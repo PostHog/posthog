@@ -113,4 +113,41 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "identifier": "The custom field key, matching a key in a subscriber's custom_fields.",
         },
     },
+    "event_actions": {
+        "description": "Every custom event action name recorded in the account.",
+        "docs_url": "https://developer.drip.com/#list-all-custom-events-actions-used-in-an-account",
+        "columns": {
+            "event_action": "The name of the custom event action, as recorded on subscriber events.",
+        },
+    },
+    "workflow_triggers": {
+        "description": "The triggers on each workflow, which define how subscribers enter it.",
+        "docs_url": "https://developer.drip.com/#list-all-workflow-triggers",
+        "columns": {
+            "id": "Identifier of the trigger within its workflow.",
+            "workflow_id": "Identifier of the workflow the trigger belongs to.",
+            "type": "The node type, always trigger.",
+            "trigger_type": "The automation trigger type, e.g. submitted_form or submitted_landing_page.",
+            "provider": "The provider that fires the trigger, e.g. drip or leadpages.",
+            "properties": "Properties that configure the trigger.",
+            "actions_required": "Setup steps still needed before the trigger can fire.",
+        },
+    },
+    "accounts": {
+        "description": "Every Drip account the API token can access.",
+        "docs_url": "https://developer.drip.com/#accounts",
+        "columns": {
+            "id": "Unique identifier for the account.",
+            "name": "The account's name. Defaults to the account's website URL.",
+            "url": "The account's website URL.",
+            "default_from_name": "Default sender name used on the account's emails.",
+            "default_from_email": "Default sender email address used on the account's emails.",
+            "default_postal_address": "Default postal address used on the account's emails.",
+            "primary_email": "The account owner's email address.",
+            "enable_third_party_cookies": "Whether visitors are tracked across multiple domains.",
+            "phone_number": "The account's primary contact number.",
+            "created_at": "Time at which the account was created.",
+            "href": "The REST API URL of the account record.",
+        },
+    },
 }

@@ -19,6 +19,7 @@ import gates  # noqa: E402
 import review_pr  # noqa: E402
 import review_local  # noqa: E402
 import openai_reviewer  # noqa: E402
+from attestations import pending_entry  # noqa: E402
 from github import CommitProvenance  # noqa: E402
 from policy import Attestation, BotAuthor, DenyException  # noqa: E402
 from review_pr import Pipeline  # noqa: E402
@@ -958,14 +959,44 @@ def test_lifted_deny_requires_full_review_in_pipeline_and_pregate(
     assert result["final_verdict"] == expected_verdict
 
 
-def test_pregate_refusal_reasoning_falls_back_to_the_gate_messages(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "context, expected_lines, absent",
+    [
+        pytest.param(
+            _pregate_context([_api_file("terraform/main.tf")]),
+            ["deny-list: matches: infra_cicd"],
+            None,
+            id="blocked-category",
+        ),
+        # A draft refuses whatever the check reports, so the migration is waiting on the check, not blocked.
+        # max_migration.txt is a sibling file the check lifts with the migration, so it waits too.
+        pytest.param(
+            _pregate_context(
+                [_api_file("posthog/migrations/0999_add_col.py"), _api_file("posthog/migrations/max_migration.txt")],
+                draft=True,
+                check_runs=_PENDING_MIGRATION_CHECK,
+            ),
+            [
+                "deny-list: waiting on the `Migration risk` check: migrations in `posthog/migrations/0999_add_col.py`",
+                "tier: T2-never while waiting on the `Migration risk` check",
+            ],
+            "matches: migrations",
+            id="category-waiting-on-a-pending-check",
+        ),
+    ],
+)
+def test_pregate_refusal_reasoning_falls_back_to_the_gate_messages(
+    monkeypatch, context: dict, expected_lines: list[str], absent: str | None
+) -> None:
     monkeypatch.setattr(review_local, "_git_diff_files", lambda *a, **k: [])
-    context = _pregate_context([_api_file("terraform/main.tf")])
 
     fallback = review_local.pregate(context)["result"]
     summarized = review_local.pregate({**context, "refusal_reasoning": "Terraform needs a human."})["result"]
 
-    assert "deny-list: matches: infra_cicd" in fallback["reviewer"]["reasoning"]
+    for line in expected_lines:
+        assert line in fallback["reviewer"]["reasoning"]
+    if absent:
+        assert absent not in fallback["reviewer"]["reasoning"]
     assert summarized["reviewer"]["reasoning"] == "Terraform needs a human."
     assert summarized["review_body"].startswith("Terraform needs a human.")
 
@@ -1016,6 +1047,17 @@ _SITE_PROOF = replace(
     publisher_files=(),
     issuer="tools/site_proof/issuer.yml",
     issuer_paths=("tools/site_proof/",),
+)
+# A workflow publisher, which the server names to routing by its workflow and job instead of an App.
+_WEB_WORKFLOW = replace(
+    _SITE_PROOF,
+    name="web_proof",
+    check="Web proof",
+    app_id=None,
+    workflow=".github/workflows/web-proof.yml",
+    job="Publish the Web proof check",
+    events=("workflow_run",),
+    paths=(r"^web/",),
 )
 # Its manifest was missing or invalid on the default branch, so the loader left it no paths.
 _SITE_UNUSABLE = replace(
@@ -1193,6 +1235,35 @@ _DOCS_MIGRATION = "docs/migrations/0999_add_col.py"
             True,
             id="every-file-proven-by-an-issuer-entry",
         ),
+        # A bot limited to one lane gets nothing from another lane's proof, such as an any-author revert proof.
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            _bot_context(["docs/a.md"], [_docs_proof(["docs/a.md"])]),
+            "REFUSED",
+            "every_file_attested",
+            [],
+            False,
+            id="a-proof-from-a-lane-the-bot-is-not-limited-to",
+        ),
+        # Reviewer routing builds its context without admission, and the limit still applies there.
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            {**_bot_context(["docs/a.md"], [_docs_proof(["docs/a.md"])]), "admitted_bot": ""},
+            "REFUSED",
+            None,
+            [],
+            False,
+            id="routing-without-admission-keeps-the-limit",
+        ),
+        pytest.param(
+            (replace(_RENOVATE, attestations=("site_proof",)),),
+            _bot_context(["site/a.md"], [_site_proof("Site proof", 80, ["site/a.md"])]),
+            None,
+            None,
+            ["Site proof"],
+            True,
+            id="a-proof-from-the-lane-the-bot-is-limited-to",
+        ),
         pytest.param(
             (_RENOVATE,),
             _bot_context(["www/a.md"], [_site_proof("Site unusable", 81, ["www/a.md"])]),
@@ -1201,6 +1272,15 @@ _DOCS_MIGRATION = "docs/migrations/0999_add_col.py"
             [],
             False,
             id="an-issuer-entry-whose-manifest-is-unusable",
+        ),
+        pytest.param(
+            (_RENOVATE,),
+            _bot_context(["web/a.md"], []),
+            "WAIT",
+            None,
+            ["Web proof"],
+            False,
+            id="pending-workflow-proof",
         ),
     ],
 )
@@ -1227,6 +1307,7 @@ def test_an_admitted_bot_is_reviewed_only_when_every_file_is_proven(
             _DOCS_REVERT,
             _SITE_PROOF,
             _SITE_UNUSABLE,
+            _WEB_WORKFLOW,
         ),
     )
     monkeypatch.setattr(review_pr, "POLICY", policy)
@@ -1239,6 +1320,9 @@ def test_an_admitted_bot_is_reviewed_only_when_every_file_is_proven(
     assert review_local.attest(context)["attested"] is (expect_verdict is None)
     proof = review_local.attestation_proof(context)
     assert ([check["check"] for check in proof["checks"]], proof["proven"]) == (proof_checks, proven)
+    # Routing polls each check by its publisher, so an entry names the publisher in full.
+    by_check = {attestation.check: attestation for attestation in policy.attestations}
+    assert proof["checks"] == [pending_entry(by_check[name]) for name in proof_checks]
     assert outcome["final"] is (expect_verdict is not None)
     if expect_verdict is None:
         assert outcome["not_final_reason"]
@@ -1246,8 +1330,9 @@ def test_an_admitted_bot_is_reviewed_only_when_every_file_is_proven(
     result = outcome["result"]
     assert result["final_verdict"] == expect_verdict
     if expect_verdict == "WAIT":
-        # The server polls for every check listed here, and `Docs note` would never report.
-        assert result["classification"]["attestations"]["pending"] == [{"check": "Docs proof", "app_id": 77}]
+        # The server polls for every check listed here, and `Docs note` would never report. Routing waits
+        # for the same checks.
+        assert result["classification"]["attestations"]["pending"] == proof["checks"]
     failed = {gate["gate"] for gate in result["gates"] if not gate["passed"]}
     if failed_gate is not None:
         assert failed_gate in failed

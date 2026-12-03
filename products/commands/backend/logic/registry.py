@@ -36,6 +36,7 @@ from .schema import (
     STAMP,
     ArgumentError,
     CommandDeclaration,
+    app_authored_note,
     help_table,
     parse_arguments,
 )
@@ -97,4 +98,8 @@ def help_text(subject: SubjectRef) -> str:
         for verb, spec in COMMANDS.items()
         if spec.listed is not None and subject.kind in spec.declaration.subject_kinds and not spec.listed(subject)
     }
-    return f"Commands you can use on {SUBJECT_NAMES[subject.kind]}:\n\n{help_table(subject.kind, hidden_verbs)}"
+    text = f"Commands you can use on {SUBJECT_NAMES[subject.kind]}:\n\n{help_table(subject.kind, hidden_verbs)}"
+    # Only a pull request comment can be posted by an app, so other subjects need no note.
+    if subject.kind == "pull_request":
+        text += f"\n\n{app_authored_note(hidden_verbs)}"
+    return text

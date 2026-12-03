@@ -19,7 +19,6 @@ from posthog.temporal.schedule import (
     cleanup_non_cloud_ai_observability_schedules,
     create_batch_trace_summarization_schedule,
     create_evaluation_sampler_schedule,
-    create_replay_count_metrics_schedule,
     create_run_quota_limiting_schedule,
     create_wa_digest_notification_schedule,
     create_wa_weekly_digest_schedule,
@@ -159,7 +158,6 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
             timedelta(minutes=trace_summarization_constants.DEFAULT_WINDOW_MINUTES),
         ),
         (create_evaluation_sampler_schedule, timedelta(minutes=SAMPLER_WINDOW_MINUTES)),
-        (create_replay_count_metrics_schedule, timedelta(hours=1)),
     ],
 )
 async def test_fixed_window_schedules_preserve_coverage(

@@ -22,8 +22,13 @@ from posthog.exceptions import Conflict
 from products.wizard.backend.facade import api as wizard_facade
 from products.wizard.backend.facade.contracts import ListWizardRunsInput, WizardRunDTO
 from products.wizard.backend.facade.enums import WizardRunEnvironment, WizardRunStatus
-from products.wizard.backend.facade.errors import IllegalStatusTransitionError, WizardRunNotFoundError
-from products.wizard.backend.presentation.permissions import WizardRunSessionAuthenticationRequired
+from products.wizard.backend.facade.errors import (
+    IllegalStatusTransitionError,
+    WizardAppNotPickableError,
+    WizardAppSelectionNotPendingError,
+    WizardRunNotFoundError,
+)
+from products.wizard.backend.presentation.permissions import WizardRunAuthenticationRequired
 from products.wizard.backend.presentation.runs.errors import (
     WIZARD_RUN_CREATION_ERRORS,
     WizardRunCreationError,
@@ -32,6 +37,7 @@ from products.wizard.backend.presentation.runs.errors import (
 from products.wizard.backend.presentation.runs.pagination import WizardRunPagination
 from products.wizard.backend.presentation.runs.serializers import (
     UpdateWizardRunTaskListSerializer,
+    WizardRunAppPickRequestSerializer,
     WizardRunCreateRequestSerializer,
     WizardRunErrorSerializer,
     WizardRunSerializer,
@@ -46,24 +52,18 @@ from products.wizard.backend.presentation.throttles import WizardRunCreateThrott
 
 class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     """
-    API endpoints for managing Wizard runs. For browser–based access.
+    API endpoints for local and cloud Wizard runs.
     """
 
-    permission_classes = [WizardRunSessionAuthenticationRequired]
-    scope_object = "wizard_session"
+    permission_classes = [WizardRunAuthenticationRequired]
+    scope_object = "wizard_run"
     scope_object_read_actions = ["list", "retrieve", "stream"]
-    scope_object_write_actions = ["create", "partial_update"]
+    scope_object_write_actions = ["create", "partial_update", "app_selection"]
     http_method_names = ["get", "post", "patch", "head", "options"]
     lookup_field = "run_id"
     lookup_value_regex = "[0-9a-fA-F-]{36}"
+    path_parameters = {"run_id": UUID}
     pagination_class = WizardRunPagination
-
-    def dangerously_get_required_scopes(self, request: Request, view: object) -> list[str] | None:
-        if self.action in ("create", "partial_update") and isinstance(
-            request.successful_authenticator, OAuthAccessTokenAuthentication
-        ):
-            return ["wizard_run:write"]
-        return None
 
     def get_throttles(self) -> list:
         if self.action == "create":
@@ -237,14 +237,41 @@ class WizardRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         return Response(WizardRunSerializer(run).data)
 
+    @extend_schema(
+        request=WizardRunAppPickRequestSerializer,
+        responses={
+            200: WizardRunSerializer,
+            400: OpenApiResponse(response=WizardRunErrorSerializer),
+            403: OpenApiResponse(response=WizardRunErrorSerializer),
+            404: OpenApiResponse(response=WizardRunErrorSerializer),
+            409: OpenApiResponse(response=WizardRunErrorSerializer),
+        },
+        description="Pick the app a cloud Wizard run works in, while the run waits for that pick.",
+    )
+    # POST /api/projects/:projectId/wizard/runs/:runId/app_selection
+    @action(detail=True, methods=["post"], url_path="app_selection")
+    def app_selection(self, request: Request, *args: object, **kwargs: object) -> Response:
+        # The pick is a person's answer in PostHog, so a token cannot give it.
+        if not isinstance(request.successful_authenticator, SessionAuthentication):
+            raise PermissionDenied("Sign in to PostHog to pick the app for this Wizard run.")
+        current = self._get_owned_run()
+        serializer = WizardRunAppPickRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            run = wizard_facade.answer_app_selection(
+                self.team_id, current.id, cast(str, serializer.validated_data["app_path"])
+            )
+        except WizardAppSelectionNotPendingError:
+            raise Conflict("This Wizard run is not waiting for an app.", code="selection_not_pending")
+        except WizardAppNotPickableError:
+            raise ValidationError({"app_path": "Pick one of the apps this run can work in."})
+        return Response(WizardRunSerializer(run).data)
+
     def _get_run(self) -> WizardRunDTO:
         try:
-            return wizard_facade.get_run(self.team_id, self._run_id())
+            return wizard_facade.get_run(self.team_id, self.kwargs["run_id"])
         except WizardRunNotFoundError:
             raise NotFound("No Wizard run was found for this project.")
-
-    def _run_id(self) -> UUID:
-        return UUID(cast(str, self.kwargs["run_id"]))
 
     def _get_owned_run(self) -> WizardRunDTO:
         run = self._get_run()

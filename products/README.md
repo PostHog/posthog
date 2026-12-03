@@ -121,7 +121,7 @@ Keep shared code minimal to avoid tight coupling.
 
 Beyond `backend/` + `frontend/` + `manifest.tsx` + `package.json`, most products also carry:
 
-- `mcp/` — MCP tool definitions (`tools.yaml`) and UI apps (the majority of products expose these)
+- `mcp/` — MCP tool definitions (`tools.yaml`), UI apps, and the product's [sections of the MCP server instructions](../services/mcp/CONTRIBUTING.md#product-instruction-sections) (`instructions/`) (the majority of products expose these)
 - `skills/` — published agent skills for the product (many products). A skill that needs a repository checkout goes in `.agents/skills/` (see `/writing-skills`)
 
 And anything else attributable to a single product — nest it here rather than in a top-level dir:
@@ -143,7 +143,7 @@ See [monorepo-layout.md](/docs/internal/monorepo-layout.md) → "What a product 
   - `package.json` - describes the frontend dependencies. Ideally they should all be `peerDependencies` of whatever is in `frontend/package.json`
   - `__init__.py` - allows imports like `products.<product>.backend.*` (only if backend exists)
     - `backend/__init__.py` - marks the backend directory as a Python package/Django app (only if backend exists).
-    - `frontend/` - React frontend code. We run oxfmt/eslint only on files in the `frontend` folder on commit.
+    - `frontend/` - React frontend code. We run oxfmt/oxlint only on files in the `frontend` folder on commit.
     - `backend/` - Python backend code. It's treated as a separate django app.
 
 ## Adding a new product
@@ -164,30 +164,37 @@ bin/hogli product:lint your_product_name
 
 The lint command validates:
 
-- **Presence**: `backend:test` must exist; isolated products must also have `backend:contract-check`
-- **Absence**: products must NOT have `backend:contract-check` if they are not isolated or have legacy interface leaks (where core still imports internals) — turbo-discover uses this key to classify products as isolated, which causes the full Django test suite to be skipped when that product changes
-- **Legacy leaks**: products with TODO legacy leak blocks in `tach.toml` show a `⚠` warning in the tach boundaries check
+- **Presence**: `backend:test` must exist
 - **Script content** (for `backend:test`):
   - No `|| true` or `|| exit 0` — these swallow test failures in CI
   - No no-op scripts (e.g., `echo 'No backend tests'`) when `backend/` contains actual test files
   - Pytest paths referenced in the command must exist on disk and contain discoverable tests
+- **No `backend:contract-check`** in `package.json` or `turbo.json`: nothing reads it, and Hoglint derives the watched files
+
+The lint does not check the boundaries between products.
+Hoglint checks them: run `hoglint check`.
+Hoglint judges its Isolated level for every product, and nothing in a product marks it: a product that passes is isolated.
+turbo-discover then skips the full Django test suite for a change in that product that leaves its watched files untouched.
+A changed non-Python file of the product outside `frontend/` and test directories, other than Markdown, runs the suite too: Hoglint watches Python modules only, and the product's `package.json` and `turbo.json` change what Turbo selects.
+Hoglint derives the watched files from the tree; `hoglint watched --level isolated` prints them per product, with the reasons a product does not pass.
 
 > [!NOTE]
 > To migrate a product to full isolation (facade + contracts + selective testing), use the `isolating-product-facade-contracts` skill. See [products/architecture.md](architecture.md) for the target architecture.
 
 ### New products must be isolated
 
-`products/isolation_baseline.txt` lists every product that is not isolated, and `hogli product:lint --all` fails when the tree and that file disagree in either direction.
-A new product not on the list must be isolated; a product that seals drops off it.
+`hoglint.ledger` records each product that passes the Isolated level as a `level:isolated <product>` line.
+A product fails the level when it has a tracked Python file under `backend/` and the ledger has no such line for it.
+`hogli product:lint --all` compares those failing products with the base commit and fails when a product fails that did not fail there.
+That covers a new product, a product that stops passing, and a product that a split or a rename creates.
+A product that passes the level needs no edit, and nothing exempts a product from the check.
+A product whose backend disappears must be removed entirely: deleting the backend while `products/<name>/` keeps other files fails the check.
+CI passes the pull request's base with `--base`; a local run compares with the merge base of origin/master.
 
-`hogli product:bootstrap` scaffolds a product that is already sealed — real facade, contracts, tach `[[interfaces]]`, `backend:contract-check`, narrowed `turbo.json` — so a new product should never need a line.
-Adding one exempts the product from isolation and keeps the full Django backend suite running on every change it makes, which is why the file is owned by DevEx in `.github/CODEOWNERS`.
-
-Regenerate after sealing a product:
-
-```bash
-bin/hogli product:lint --regenerate-baseline
-```
+`hogli product:bootstrap` scaffolds a product that is already isolated: real facade and contracts.
+The scaffold passes Hoglint's Isolated level from its first commit, so bootstrap ends with `hoglint check --write-ledger`, which adds the product's `level:isolated` line.
+Commit `hoglint.ledger` in a commit of its own, after the product, so that a reviewer sees the ledger change apart from the code. `hoglint compare` fails a pull request that lacks the line.
+A change that makes a product stop passing the level fails `hogli product:lint --all`.
 
 ### Manual setup
 
@@ -207,7 +214,6 @@ bin/hogli product:lint --regenerate-baseline
   - `backend/__init__.py` marks the backend directory as a Python package / Django app.
   - Register the backend as a Django app with an `AppConfig` that sets `label = "<name>"` (not `products.<name>`).
   - Modify `posthog/settings/web.py` and add your new product under `PRODUCTS_APPS`.
-  - Modify `tach.toml` and add a new block for your product. We use `tach` to track cross-dependencies between python apps.
   - Add your API routes in `backend/routes.py` with a `register_routes(routers)` function (e.g. `routers.projects.register(r"my_thing", MyThingViewSet, "project_my_thing", ["team_id"])`). It is auto-discovered — once the product is in `PRODUCTS_APPS`, `posthog/api/__init__.py` finds and calls `register_routes(routers)` with no edit to core. See `posthog/api/routing.py:RouterRegistry` for the available router handles (`projects`/`environments`/`organizations`/`root`).
   - For a plain Django path no router can carry, such as an inbound webhook endpoint, add an `api_urlpatterns` or `webhook_urlpatterns` list to the same `routes.py`. Core mounts them at `api/<product>/` and `webhooks/<product>/` in one slot in `posthog/urls.py`, so the routes in each list are relative to that mount. See [docs/internal/url-routing.md](../docs/internal/url-routing.md).
   - NOTE: we will automate some of these steps in the future, but for now, please do them manually.
@@ -307,18 +313,21 @@ Breaker state lives in Redis, so one worker tripping the breaker is seen by all 
 
 There is **no fail-open redirect to `default`** — product tables don't exist there, so a redirect would only produce a different error. The isolation win is _fast, contained failure_, not silent degradation. Tune via `PRODUCT_DB_CIRCUIT_BREAKER_*` env vars; disabled in tests by default.
 
-## Running tests with Turbo
+## Running product tests
 
-Products use Turborepo for selective testing. Only tests affected by your changes run.
+CI runs each product as one pytest over its whole folder, from `products/<product_name>/`, with the arguments in `PRODUCT_PYTEST_ARGV` (`.github/scripts/turbo-discover.js`).
+`products/conftest.py` skips the subtrees that other jobs run: each product's top-level `dags/`, `signals/backend/emission`, `signals/eval`, `stamphog/packages` and `warehouse_sources/sources`.
+
+`hogli test` runs the same command for a product folder, then the product's other tests, such as Jest and Go, with their own runners.
+Extra arguments go to pytest only, and a folder without Python tests skips pytest:
 
 ```bash
-# Run all product tests
-pnpm turbo run backend:test
+hogli test products/visual_review
+```
 
-# Run specific product tests
-pnpm turbo run backend:test --filter=@posthog/products-visual_review
+Turbo still decides which products CI runs. Its dry run lists the products that have a `backend:test` script, and its affected query decides which of them a change reaches:
 
-# Dry-run to see what would execute
+```bash
 pnpm turbo run backend:test --dry-run=json
 ```
 

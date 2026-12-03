@@ -54,6 +54,7 @@ export const AccountsEvents = {
     AccountPropertyEditorOpened: 'customer analytics account property editor opened',
     PropertiesWidgetConfigured: 'customer analytics account properties widget configured',
     SqlQueryTileConfigured: 'customer analytics account sql query tile configured',
+    SqlQueryConnectionSelected: 'customer analytics account sql query connection selected',
     AccountPropertySaveFailed: 'customer analytics account property save failed',
     PinnedPropertiesSaved: 'customer analytics account pinned properties saved',
     NoteClicked: 'customer analytics account note clicked',
@@ -65,6 +66,9 @@ export const AccountsEvents = {
     AutomationsLoaded: 'customer analytics account automations loaded',
     AutomationsLoadFailed: 'customer analytics account automations load failed',
     AutomationWorkflowOpened: 'customer analytics account automation workflow opened',
+    ContextViewed: 'customer analytics account context viewed',
+    ContextLoaded: 'customer analytics account context loaded',
+    ContextLoadFailed: 'customer analytics account context load failed',
     UsageIntervalChanged: 'customer analytics account usage interval changed',
     UsageSeriesToggled: 'customer analytics account usage series toggled',
     UsageSeriesBulkToggled: 'customer analytics account usage series bulk toggled',
@@ -74,6 +78,7 @@ export const AccountsEvents = {
     RelatedUsersSorted: 'customer analytics account related users sorted',
     RelatedUserEmailsCopied: 'customer analytics account related user emails copied',
     RelatedUserAdminOpened: 'customer analytics account related user admin opened',
+    RelatedUserImpersonated: 'customer analytics account related user impersonated',
     RelatedUserAccountsViewed: 'customer analytics account related user accounts viewed',
     RelatedUsersTableChanged: 'customer analytics account related users table changed',
     OpportunityClicked: 'customer analytics account opportunity clicked',
@@ -142,3 +147,5 @@ export const AccountsEvents = {
 } as const
 
 export type NotesTabFilterType = 'created_by' | 'account' | 'my_notes' | 'my_accounts' | 'tag'
+
+export const CONTEXT_WRITE_DISABLED_REASON = 'Coming soon'

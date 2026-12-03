@@ -111,8 +111,13 @@ function shouldIgnoreRowClick(target: EventTarget | null, row: HTMLTableRowEleme
 export interface DataTableProps<TData, TValue> {
     columns: ColumnDef<TData, TValue>[]
     data: TData[]
-    /** Opens or selects a record when the user clicks a non-interactive part of its row. */
-    onRowClick?: (row: TData) => void
+    /**
+     * Opens or selects a record when the user clicks a non-interactive part of its row, or presses Enter or Space on it.
+     * The event carries the modifier keys, so a caller can open the record in a new tab on cmd- or ctrl-click.
+     */
+    onRowClick?: (row: TData, event: React.MouseEvent | React.KeyboardEvent) => void
+    /** Called on a middle-click on a non-interactive part of a row, for example to open the record in a new tab. */
+    onRowAuxClick?: (row: TData, event: React.MouseEvent) => void
     /** Optional class name for a row, for example to highlight a selected record. */
     rowClassName?: (row: TData) => string | undefined
     /** Called when the user moves between pages. Page numbers are one-based. */
@@ -176,13 +181,14 @@ export interface DataTableProps<TData, TValue> {
      */
     rowSelectionDisabledReason?: (row: TData) => string | null
     /**
-     * Enables client-side pagination at this page size and renders a pager below
-     * the table. Omit for a single, un-paginated list.
+     * Enables client-side pagination at this page size. The pager below the table shows only when the rows need more
+     * than one page, so pass the same size for any number of rows. Omit for a single, un-paginated list.
      */
     pageSize?: number
     /**
      * Page-size choices shown in a selector beside the pager. Only rendered when
      * `pageSize` is set; omit to hide the selector and keep a fixed page size.
+     * The pager stays while the rows need more than one page at the smallest choice.
      */
     pageSizeOptions?: number[]
 }
@@ -382,6 +388,7 @@ function DataTableBodyInner<TData, TValue>({
     columns,
     filler,
     onRowClick,
+    onRowAuxClick,
     rowClassName,
     empty,
 }: {
@@ -390,7 +397,8 @@ function DataTableBodyInner<TData, TValue>({
     rowSelectionDisabledReason: DataTableProps<TData, TValue>['rowSelectionDisabledReason']
     columns: ColumnDef<TData, TValue>[]
     filler: boolean
-    onRowClick?: (row: TData) => void
+    onRowClick?: DataTableProps<TData, TValue>['onRowClick']
+    onRowAuxClick?: DataTableProps<TData, TValue>['onRowAuxClick']
     rowClassName?: (row: TData) => string | undefined
     empty: React.ReactNode
 }): React.ReactElement {
@@ -411,7 +419,19 @@ function DataTableBodyInner<TData, TValue>({
                             onRowClick
                                 ? (event) => {
                                       if (!shouldIgnoreRowClick(event.target, event.currentTarget)) {
-                                          onRowClick(row.original)
+                                          onRowClick(row.original, event)
+                                      }
+                                  }
+                                : undefined
+                        }
+                        onAuxClick={
+                            onRowAuxClick
+                                ? (event) => {
+                                      if (
+                                          event.button === 1 &&
+                                          !shouldIgnoreRowClick(event.target, event.currentTarget)
+                                      ) {
+                                          onRowAuxClick(row.original, event)
                                       }
                                   }
                                 : undefined
@@ -424,7 +444,7 @@ function DataTableBodyInner<TData, TValue>({
                                           (event.key === 'Enter' || event.key === ' ')
                                       ) {
                                           event.preventDefault()
-                                          onRowClick(row.original)
+                                          onRowClick(row.original, event)
                                       }
                                   }
                                 : undefined
@@ -563,6 +583,7 @@ function DataTable<TData, TValue>({
     columns,
     data,
     onRowClick,
+    onRowAuxClick,
     rowClassName,
     className,
     stickyHeader,
@@ -604,13 +625,15 @@ function DataTable<TData, TValue>({
         {}
     )
     const [pagination, setPagination] = React.useState<PaginationState>({ pageIndex: 0, pageSize: pageSize ?? 10 })
-    // Keep the page size in sync when the prop changes at runtime — reset to the
-    // first page so the new size applies from a consistent offset.
-    React.useEffect(() => {
+    // A new page size starts again from the first page. The state changes during render, so that no render pages the
+    // rows at the old size.
+    const [syncedPageSize, setSyncedPageSize] = React.useState(pageSize)
+    if (pageSize !== syncedPageSize) {
+        setSyncedPageSize(pageSize)
         if (pageSize != null) {
-            setPagination((prev) => ({ ...prev, pageIndex: 0, pageSize }))
+            setPagination({ pageIndex: 0, pageSize })
         }
-    }, [pageSize])
+    }
     const table = useReactTable({
         data,
         columns: tableColumns,
@@ -622,16 +645,20 @@ function DataTable<TData, TValue>({
         onRowSelectionChange: setRowSelection,
         enableColumnResizing: resizableColumns,
         defaultColumn: { minSize: MIN_TABLE_COLUMN_WIDTH, maxSize: Infinity },
-        state: { sorting, columnSizing, rowSelection, ...(paginated ? { pagination } : {}) },
+        state: { sorting, columnSizing, rowSelection, pagination },
         onColumnSizingChange: setColumnSizing,
         manualSorting: controlledSorting !== undefined,
         // A list sorted on the server always has an order, so its headers have no "off" state.
         enableSortingRemoval: controlledSorting === undefined,
         onSortingChange: setSorting,
-        ...(paginated ? { onPaginationChange: setPagination } : {}),
+        onPaginationChange: setPagination,
+        // The pagination options stay set without a page size, because TanStack keeps an option that a later render
+        // leaves out, and caches the pagination row model after its first use. Manual pagination is what turns paging
+        // off: TanStack then returns every row.
+        manualPagination: !paginated,
         getCoreRowModel: getCoreRowModel(),
         getSortedRowModel: getSortedRowModel(),
-        ...(paginated ? { getPaginationRowModel: getPaginationRowModel() } : {}),
+        getPaginationRowModel: getPaginationRowModel(),
     })
     const tableRef = React.useRef<HTMLTableElement>(null)
     const { columnWidths, columnWidth, fixColumnWidths } = useColumnWidths(table, tableRef, resizableColumns)
@@ -675,15 +702,18 @@ function DataTable<TData, TValue>({
                 columns={tableColumns}
                 filler={hasFiller}
                 onRowClick={onRowClick}
+                onRowAuxClick={onRowAuxClick}
                 rowClassName={rowClassName}
                 empty={empty}
             />
         </Table>
     )
 
-    // Nothing to paginate when the table is empty — the empty state already
-    // signals the absence of data, so a "0–0 of 0" pager is just noise.
-    if (!paginated || table.getFilteredRowModel().rows.length === 0) {
+    // The pager shows only when the rows need more than one page at the smallest page size on offer. An empty table
+    // shows only its empty state. A user who picks a larger size from the selector keeps the selector, to pick a smaller
+    // one again.
+    const smallestPageSize = Math.min(pagination.pageSize, ...(pageSizeOptions ?? []))
+    if (!paginated || table.getFilteredRowModel().rows.length <= smallestPageSize) {
         return tableElement
     }
 

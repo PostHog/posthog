@@ -16,7 +16,7 @@ and none for anything else. Liquid alone would loop over an object's key and val
 
 import re
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from typing import Literal
 
 from posthog.dataclasses import frozen
@@ -87,7 +87,14 @@ _DATE_TOKENS = {
 # A run of one letter is one token, so a run with no strftime code, such as DDD (day of the year), stays as written.
 _DATE_TOKEN = re.compile(r"([A-Za-z])\1*|[^A-Za-z]+")
 _MAX_OUTPUT_CHARS = 5_000_000
-HTML_ESCAPE = ' | escape | replace: "=", "&#x3D;" | replace: "`", "&#x60;"'
+# The attributes Go's html/template treats as plain text and as a link. It refuses or rewrites values in some others,
+# such as `content` and anything that holds script or style.
+PLAIN_ATTRIBUTES = frozenset({"align", "alt", "class", "height", "id", "lang", "name", "title", "valign", "width"})
+LINK_ATTRIBUTES = frozenset({"href", "src"})
+# An entity could hide where the query starts.
+_LINK_QUERY = re.compile(r"https?://[^&?#\s<>\"']{0,2000}[?#]", re.IGNORECASE)
+# The entities are written escaped, because an editor that parses the HTML decodes it once, and so does a send.
+HTML_ESCAPE = ' | escape | replace: "=", "&amp;#x3D;" | replace: "`", "&amp;#x60;"'
 
 
 @frozen
@@ -100,6 +107,12 @@ class TextValue:
     liquid: str | None = None
     # A variable the app passes, printed like a Handlebars value.
     value_path: str | None = None
+    # Where a send without an app, such as a broadcast, finds the same value.
+    person_path: str | None = None
+    # Prints HTML unescaped, so it's only valid in page text.
+    raw: bool = False
+    # Prints the tag itself when the app passes no value.
+    stays_when_missing: bool = False
 
 
 TextSplitter = Callable[[str], Iterator["str | TextValue"]]
@@ -131,14 +144,25 @@ class HandlebarsToLiquid:
         dialect: Dialect,
         root_value: Callable[[str], str | None] = lambda _name: None,
         split_text: TextSplitter | None = None,
+        root_path: str = "variables",
+        variable_names: Collection[str] = (),
+        allows_raw: bool = True,
     ) -> None:
         self.is_html = is_html
         self._dialect = dialect
         self.unsupported: list[str] = []
         self.converted: list[str] = []
+        self.person_values: list[str] = []
         self._root_value = root_value
         self._split_text = split_text
+        self._root_path = root_path
+        # Stay under `variables` when `root_path` is something else.
+        self._variable_names = variable_names
+        self._allows_raw = allows_raw
+        self.read_root = False
         self._html = HtmlContext() if is_html else None
+        # What the source wrote in the attribute so far, or None when a block makes that unclear.
+        self._attribute_start: str | None = ""
         self._loop_names: list[str] = []
         self._after_raw_html = False
         self._written = 0
@@ -147,68 +171,113 @@ class HandlebarsToLiquid:
         self._converted_root = ""
 
     def convert(self, nodes: tuple[object, ...]) -> str:
-        converted = self._nodes(nodes, (_Frame(this="variables"),))
+        converted = self._nodes(nodes, (_Frame(this=self._root_path),))
+        return self._within_limit(converted)
+
+    @staticmethod
+    def _within_limit(liquid: str) -> str:
         # Liquid counts length in UTF-16 units, so a character outside the basic plane counts twice.
-        if len(converted.encode("utf-16-le")) // 2 > _MAX_OUTPUT_CHARS:
+        if len(liquid.encode("utf-16-le")) // 2 > _MAX_OUTPUT_CHARS:
             raise OutputTooLarge
-        return converted
+        return liquid
 
     # Nodes ------------------------------------------------------------------------------------------------------------
 
     def _nodes(self, nodes: tuple[object, ...], frames: tuple[_Frame, ...]) -> str:
         out: list[str] = []
-        for node in nodes:
+        for index, node in enumerate(nodes):
+            following = nodes[index + 1] if index + 1 < len(nodes) else None
             if isinstance(node, _Text):
                 for piece in self._text(node.text):
-                    _append(out, self._spend(piece))
+                    _append(out, self._spend(piece, literal=True))
             elif isinstance(node, _Liquid):
-                self._feed(node.printed)
-                _append(out, self._spend(node.liquid))
+                _append(out, self._spend(self._kept(node.liquid, node.printed), literal=True))
             elif isinstance(node, _Output):
-                _append(out, self._spend(self._output(node, frames)))
+                after = following.text if isinstance(following, _Text) else ""
+                _append(out, self._spend(self._output(node, frames, after), literal=True))
             elif isinstance(node, _Block):
                 _append(out, self._block(node, frames))
         return "".join(out)
 
-    def _spend(self, chunk: str) -> str:
+    def _attribute_safe(self, liquid: str) -> str:
+        """Liquid for a double-quoted attribute. A double quote in it would end the attribute for an editor that parses
+        the HTML, and a send decodes the entity before it renders the tag."""
+        return liquid.replace('"', "&quot;") if self._html is not None and self._html.state == "dq" else liquid
+
+    def _spend(self, chunk: str, *, literal: bool = False) -> str:
         """Counts what the conversion writes as it goes, so a template whose paths grow with nesting stops early."""
+        if not literal:
+            chunk = self._attribute_safe(chunk)
         self._written += len(chunk)
         if self._written > _MAX_OUTPUT_CHARS:
             raise OutputTooLarge
         return chunk
 
     def _text(self, text: str) -> Iterator[str]:
-        for piece in self._split_text(text) if self._split_text else (text,):
+        pieces = list(self._split_text(text)) if self._split_text else [text]
+        for index, piece in enumerate(pieces):
+            following = pieces[index + 1] if index + 1 < len(pieces) else ""
             if isinstance(piece, str):
                 self._feed(piece)
                 yield _literal_text(piece)
-            elif (piece.liquid or piece.value_path) and self._value_fits(raw=False, in_attribute=piece.in_attribute):
-                self._feed("x")
+                continue
+            whole = (
+                piece.in_attribute
+                and not piece.raw
+                and self._is_whole_unquoted_value(following if isinstance(following, str) else "")
+            )
+            if (piece.liquid or piece.value_path) and (whole or self._piece_fits(piece)):
+                liquid = self._text_value(piece)
+                yield _in_quotes(liquid) if whole else self._attribute_safe(liquid)
+                self._feed('"x"' if whole else "x")
+                self._after_raw_html = self._after_raw_html or (piece.raw and self.is_html)
                 self.converted.append(piece.source)
-                yield self._print(piece.value_path, False) if piece.value_path else piece.liquid or ""
             else:
                 self.unsupported.append(piece.source)
                 self._feed(piece.source)
                 yield _literal_text(piece.source)
 
-    def _output(self, node: _Output, frames: tuple[_Frame, ...]) -> str:
+    def _text_value(self, piece: TextValue) -> str:
+        if piece.value_path is None:
+            return piece.liquid or ""
+        value = self._print_piece(piece.value_path, raw=piece.raw)
+        if piece.person_path is not None and self._person_value_fits():
+            self.person_values.append(piece.source)
+            person = (
+                f'{{{{ {piece.person_path} | join: "," | url_encode }}}}'
+                if self._in_link_query()
+                else self._print_piece(piece.person_path, raw=False)
+            )
+            if self._html is not None and self._html.state == "sq":
+                # A single quote would end the attribute for an editor that parses the HTML.
+                person = person.replace("['", '["').replace("']", '"]')
+            # A send through the API prints only what the app passes. An event or a workflow can also pass the value.
+            condition = f'event.event == "$transactional_email" or {piece.value_path} != nil'
+            value = f"{{% if {condition} %}}{value}{{% else %}}{person}{{% endif %}}"
+        if not piece.stays_when_missing:
+            return value
+        return f"{{% if {piece.value_path} == nil %}}{_literal_text(piece.source)}{{% else %}}{value}{{% endif %}}"
+
+    def _output(self, node: _Output, frames: tuple[_Frame, ...], following: str = "") -> str:
         if self.is_html and _ENTITY.search(node.source):
             return self._literal(node.source)
         body, raw = node.body, node.raw
         self._converted_root = ""
         if body.startswith("&"):
             body, raw = body[1:].strip(), True
+        raw = raw and self._allows_raw
         try:
             liquid, raw = self._output_liquid(body, raw, frames)
         except (_Unsupported, _Unconvertible):
             return self._literal(node.source)
-        if not self._value_fits(raw=raw, in_attribute=True):
+        whole = not raw and self._is_whole_unquoted_value(following)
+        if not whole and not self._value_fits(raw=raw, in_attribute=True):
             return self._literal(node.source)
-        self._feed("x")
+        self._feed('"x"' if whole else "x")
         self._after_raw_html = self._after_raw_html or (raw and self.is_html)
         if self._converted_root:
             self.converted.append(self._converted_root)
-        return liquid
+        return _in_quotes(liquid) if whole else self._attribute_safe(liquid)
 
     def _output_liquid(self, body: str, raw: bool, frames: tuple[_Frame, ...]) -> tuple[str, bool]:
         expression = _parse_expression(body)
@@ -219,6 +288,8 @@ class HandlebarsToLiquid:
             if len(frames) == 1 and (special := self._root_value(name)) is not None:
                 self._converted_root = name
                 return special, False
+            if (special := self._special(name, frames)) is not None:
+                return special, False
             return self._print(self._path(name, frames), raw), raw
         if self._dialect != "sendgrid":
             raise _Unsupported
@@ -227,6 +298,8 @@ class HandlebarsToLiquid:
             date = f'{self._value_path(params[0], frames)} | date: {date_format}, "UTC"'
             return self._print(date, False, may_be_a_list=False), False
         if name == "insert" and len(params) <= 2:
+            if isinstance(params[0], _Path) and (special := self._special(params[0].source, frames)) is not None:
+                return special, False
             value = self._value_path(params[0], frames)
             if len(params) == 1:
                 return self._print(value, raw), raw
@@ -260,8 +333,14 @@ class HandlebarsToLiquid:
     def _literal(self, source: str, *, noted: bool = True) -> str:
         if noted:
             self.unsupported.append(source)
-        self._feed(source)
-        return liquid_literal(source)
+        return self._kept(liquid_literal(source), source)
+
+    def _kept(self, liquid: str, printed: str) -> str:
+        """Liquid that prints a tag as it was written. A quote in the tag ends the attribute when the provider sends it
+        too, so then nothing is encoded."""
+        kept = liquid if '"' in printed else self._attribute_safe(liquid)
+        self._feed(printed)
+        return kept
 
     # Blocks -----------------------------------------------------------------------------------------------------------
 
@@ -286,6 +365,7 @@ class HandlebarsToLiquid:
         keyword = "if"
         # A comparison may first assign a value as text, and Liquid only allows that before the whole chain.
         setup: list[str] = []
+        in_double_quotes = self._html is not None and self._html.state == "dq"
         while current is not None:
             condition = self._condition(current, frames, setup)
             body = current.body
@@ -308,7 +388,10 @@ class HandlebarsToLiquid:
             else:
                 ends.append(start)
         self._merge(ends)
-        return _joined([self._spend("".join(setup)), *parts, self._spend("{% endif %}")])
+        assigns = "".join(setup)
+        if in_double_quotes:
+            assigns = assigns.replace('"', "&quot;")
+        return _joined([self._spend(assigns, literal=True), *parts, self._spend("{% endif %}")])
 
     def _dry_condition(self, block: _Block, frames: tuple[_Frame, ...]) -> None:
         """Raises when the block has no condition, without using up assignment names."""
@@ -358,7 +441,7 @@ class HandlebarsToLiquid:
         (collection,) = block.params
         if not isinstance(collection, _Path):
             raise _Unsupported
-        source = self._path(collection.source, frames)
+        source = self._value_path(collection, frames)
         names = block.block_params
         loop_name = names[0] if names and self._free_name(names[0]) else self._next_loop_name()
         frame = _Frame(
@@ -368,7 +451,14 @@ class HandlebarsToLiquid:
             index_name=names[1] if len(names) == 2 else None,
         )
         untrusted = self._html is not None and self._html.untrusted
-        before = (len(self.unsupported), len(self.converted), self._written, self._assigned, self._after_raw_html)
+        before = (
+            len(self.unsupported),
+            len(self.converted),
+            len(self.person_values),
+            self._written,
+            self._assigned,
+            self._after_raw_html,
+        )
         # The second pass of the body follows whatever raw HTML the first pass printed.
         self._after_raw_html = self._after_raw_html or (self.is_html and _has_raw_output(block.body))
         start = self._snapshot()
@@ -403,8 +493,8 @@ class HandlebarsToLiquid:
             # Each pass after the first starts where the last one ended, so values converted for the first pass
             # could land somewhere else, such as an unquoted attribute. A condition in the body whose branches end
             # in different places hides where that is.
-            unsupported, converted, self._written, self._assigned, self._after_raw_html = before
-            del self.unsupported[unsupported:], self.converted[converted:]
+            unsupported, converted, person_values, self._written, self._assigned, self._after_raw_html = before
+            del self.unsupported[unsupported:], self.converted[converted:], self.person_values[person_values:]
             if self._html is not None and start is not None:
                 self._html.restore(start)
                 self._html.untrusted = untrusted
@@ -414,7 +504,7 @@ class HandlebarsToLiquid:
         parts = [guard, inverse, opening, body]
         if inverse:
             parts.append(self._spend("{% else %}"))
-            parts.append(self._spend(inverse))
+            parts.append(self._spend(inverse, literal=True))
         return _joined([*parts, self._spend("{% endfor %}{% endif %}")])
 
     def _with(self, block: _Block, frames: tuple[_Frame, ...]) -> str:
@@ -423,7 +513,7 @@ class HandlebarsToLiquid:
         (target,) = block.params
         if not isinstance(target, _Path):
             raise _Unsupported
-        this = self._path(target.source, frames)
+        this = self._value_path(target, frames)
         # Handlebars adds no level for a context that is already the current one, so `../` inside would point
         # one level further up than the frames say.
         if this == frames[-1].this:
@@ -468,12 +558,11 @@ class HandlebarsToLiquid:
                         self.unsupported.append(piece.source)
                         piece = piece.source
                     self._feed(piece)
-                    _append(out, self._spend(_literal_text(piece)))
+                    _append(out, self._spend(_literal_text(piece), literal=True))
             elif isinstance(node, _Liquid):
-                self._feed(node.printed)
-                _append(out, self._spend(node.liquid))
+                _append(out, self._spend(self._kept(node.liquid, node.printed), literal=True))
             elif isinstance(node, _Output):
-                _append(out, self._spend(self._literal(node.source)))
+                _append(out, self._spend(self._literal(node.source), literal=True))
             elif isinstance(node, _Block):
                 _append(out, self._literal_block(node))
         return "".join(out)
@@ -506,8 +595,11 @@ class HandlebarsToLiquid:
             named = self._block_param(parts[0], frames)
             if named is not None:
                 base, parts = named, parts[1:]
-        if not all(_SEGMENT.fullmatch(part) for part in parts) or (not parts and base == "variables"):
+        if not all(_SEGMENT.fullmatch(part) for part in parts) or (not parts and base == self._root_path):
             raise _Unsupported
+        if base == self._root_path and parts[0] in self._variable_names:
+            base = "variables"
+        self.read_root = self.read_root or base == self._root_path
         return ".".join([base, *parts])
 
     def _block_param(self, name: str, frames: tuple[_Frame, ...]) -> str | None:
@@ -521,8 +613,22 @@ class HandlebarsToLiquid:
                 return "forloop.index0"
         return None
 
+    def _special(self, source: str, frames: tuple[_Frame, ...]) -> str | None:
+        """What a name with a meaning of its own converts to, written in a way that still reads the top level."""
+        read_root = self.read_root
+        base, _, name = self._path(source, frames).rpartition(".")
+        special = self._root_value(name) if base == self._root_path else None
+        if special is not None:
+            self.read_root = read_root
+            self._converted_root = name
+        return special
+
     def _value_path(self, param: object, frames: tuple[_Frame, ...]) -> str:
         if not isinstance(param, _Path):
+            raise _Unsupported
+        # It isn't a value of the recipient's, so nothing can test, count or format it.
+        if self._special(param.source, frames) is not None:
+            self._converted_root = ""
             raise _Unsupported
         return self._path(param.source, frames)
 
@@ -629,8 +735,8 @@ class HandlebarsToLiquid:
     # HTML context -----------------------------------------------------------------------------------------------------
 
     def _value_fits(self, *, raw: bool, in_attribute: bool) -> bool:
-        """Whether a value sits where Liquid escapes it the way Handlebars does: page text, or a quoted attribute
-        that holds no script or style."""
+        """Whether a value sits where Liquid escapes it the way Handlebars does: page text, the page title, or a quoted
+        attribute that holds no script or style."""
         if self._html is None:
             return True
         where = self._html.where()
@@ -638,11 +744,66 @@ class HandlebarsToLiquid:
             return False
         if where == "text":
             return True
+        if where == "title":
+            return not raw and in_attribute
         return where == "value" and in_attribute and not raw and self._html.plain_attribute()
 
+    def _print_piece(self, value: str, *, raw: bool) -> str:
+        return self._print(value, raw, may_be_a_list=not raw)
+
+    def _piece_fits(self, piece: TextValue) -> bool:
+        return self._value_fits(raw=piece.raw, in_attribute=piece.in_attribute)
+
+    def _is_whole_unquoted_value(self, following: str) -> bool:
+        """Whether the next value is all of an attribute written without quotes, as in `<a href={{x}}>`. Converting it
+        adds the quotes, so a space in the value can't start another attribute."""
+        return (
+            self._html is not None
+            and not self._html.untrusted
+            and self._html.state == "before_value"
+            and self._html.plain_attribute()
+            and following[:1] in ("\t", "\n", "\f", "\r", " ", ">")
+        )
+
     def _feed(self, text: str) -> None:
-        if self._html is not None:
-            self._html.feed(text)
+        if self._html is None:
+            return
+        was_in_value = self._in_attribute()
+        self._html.feed(text)
+        if not self._in_attribute():
+            self._attribute_start = ""
+            return
+        quote = '"' if self._html.state == "dq" else "'"
+        _head, found, tail = text.rpartition(quote)
+        if found or not was_in_value:
+            self._attribute_start = tail if found else None
+        elif self._attribute_start is not None:
+            self._attribute_start += text
+
+    def _in_attribute(self) -> bool:
+        return self._html is not None and self._html.where() == "value"
+
+    def _in_link_query(self) -> bool:
+        return (
+            self._in_attribute()
+            and self._attribute_start is not None
+            and bool(_LINK_QUERY.match(self._attribute_start))
+        )
+
+    def _person_value_fits(self) -> bool:
+        """Anyone with the project's public token can set a person's property, so it never picks where a link goes or
+        what an image loads. In an attribute it fills only text, or the query after the `?` of a written-out address.
+        """
+        if self._html is None:
+            return True
+        # Raw HTML before it can open an attribute that the text that follows can't see.
+        if self._after_raw_html:
+            return False
+        if self._html.state not in ("dq", "sq", "before_value", "unquoted"):
+            return True
+        if self._html.attribute in PLAIN_ATTRIBUTES:
+            return True
+        return self._html.attribute in LINK_ATTRIBUTES and self._in_link_query()
 
     def _snapshot(self) -> Place | None:
         return self._html.snapshot() if self._html is not None else None
@@ -650,10 +811,13 @@ class HandlebarsToLiquid:
     def _branch(
         self, start: Place | None, ends: list[Place | None], nodes: tuple[object, ...], frames: tuple[_Frame, ...]
     ) -> str:
+        self._attribute_start = None if start is not None and start.state in ("dq", "sq") else ""
         if self._html is not None and start is not None:
             self._html.restore(start)
         converted = self._nodes(nodes, frames)
         ends.append(self._snapshot())
+        if self._in_attribute():
+            self._attribute_start = None
         return converted
 
     def _merge(self, ends: list[Place | None]) -> None:
@@ -728,6 +892,10 @@ def _date_format(param: object) -> str:
 def _literal_text(text: str) -> str:
     # Handlebars prints `{%` as it stands. Liquid would read it as a tag.
     return text.replace("{%", '{{ "{%" }}')
+
+
+def _in_quotes(liquid: str) -> str:
+    return f'"{liquid.replace('"', "&quot;")}"'
 
 
 def _joined(chunks: list[str]) -> str:

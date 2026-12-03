@@ -247,6 +247,35 @@ class TestFanOut:
         assert [r.param("page") for r in doc_requests] == ["0", "1"]
         assert {r.param("sort_order") for r in doc_requests} == {"asc"}
 
+    def test_agent_versions_page_each_agent_until_an_empty_page(self) -> None:
+        def versions(agent_id: str, numbers: list[int]) -> ScriptedResponse:
+            return ScriptedResponse(json=[{"id": agent_id, "version": n, "name": f"v{n}"} for n in numbers])
+
+        result = _driver().run(
+            "agent_versions",
+            route(
+                {
+                    "/v1/agents": [
+                        ScriptedResponse(json=[{"id": "ag_1"}, {"id": "ag_2"}, {"id": "ag_gone"}]),
+                        ScriptedResponse(json=[]),
+                    ],
+                    "/v1/agents/ag_1/versions": [versions("ag_1", [0, 1]), versions("ag_1", [2]), versions("ag_1", [])],
+                    "/v1/agents/ag_2/versions": [versions("ag_2", [])],
+                    "/v1/agents/ag_gone/versions": [ScriptedResponse(status=404, json={"detail": "x"})],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(r["agent_id"], r["version"]) for r in result.rows] == [("ag_1", 0), ("ag_1", 1), ("ag_1", 2)]
+        assert result.response is not None
+        assert result.response.primary_keys == ["agent_id", "version"]
+        version_requests = [r for r in result.requests if r.path == "/v1/agents/ag_1/versions"]
+        assert [r.param("page") for r in version_requests] == ["0", "1", "2"]
+        # The versions endpoint rejects a page_size above 100.
+        assert {r.param("page_size") for r in version_requests} == {"100"}
+        assert result.committed_states[-1] == MistralAIResumeConfig(remaining_parent_ids=[])
+
     def test_resume_skips_enumeration_and_finished_parents(self) -> None:
         result = _driver().run(
             "conversation_entries",

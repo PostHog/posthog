@@ -97,7 +97,7 @@ export const WithMoreInsightTypes: Story = {
 export const WithMoreInsightTypesAndMetrics: Story = {
     render: () => <ModalStory showMore />,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.METRICS, FEATURE_FLAGS.METRICS_INSIGHT_BUILDER],
+        featureFlags: [FEATURE_FLAGS.METRICS_INSIGHT_BUILDER],
     },
 }
 

@@ -36,6 +36,7 @@ from products.tasks.backend.exceptions import (
     ProcessTaskTransientError,
     RepositoryAccessError,
     RepositoryCloneError,
+    ResumeSnapshotCredentialScrubError,
     SandboxNetworkPolicyError,
     TaskInvalidStateError,
     TaskNotFoundError,
@@ -53,6 +54,7 @@ from products.tasks.backend.logic.services.network_policy import (
     compile_network_policy,
 )
 from products.tasks.backend.logic.services.sandbox import (
+    MODAL_LOCAL_BUILD_PROVIDERS,
     ExecutionResult,
     SandboxBase,
     SandboxConfig,
@@ -97,6 +99,7 @@ from products.tasks.backend.temporal.process_task.sandbox_connection import (
 )
 from products.tasks.backend.temporal.process_task.sandbox_credentials import (
     apply_github_credentials_to_sandbox,
+    clear_github_env_from_gitlab_sandbox,
     replace_sandbox_credentials,
     sandbox_credential_lock,
     set_git_remote_token,
@@ -126,6 +129,10 @@ logger = logging.getLogger(__name__)
 SANDBOX_CREATION_CANCELLATION_WAIT_SECONDS = 10
 SANDBOX_CREATION_HEARTBEAT_SECONDS = 1
 REPOSITORY_CLONE_RETRY_DELAYS_SECONDS = (1, 2, 16, 32, 64)
+# A 429 from the egress proxy means another transfer holds the slot, not that the clone
+# is broken. Wait out the ordinary clone delays' budget instead of exhausting every
+# attempt while the peer transfers are still inside their own transfer deadline.
+EGRESS_CAPACITY_RETRY_DELAYS_SECONDS = (10, 30, 60, 90)
 GITHUB_TOKEN_RETRY_DELAYS_SECONDS = (1, 2, 16, 32, 64)
 
 NETWORK_RESTRICTED_AGENT_ENV = {
@@ -471,8 +478,9 @@ def _resolve_sandbox_github_token(
     A run that requested read-only access is resolved FIRST: a task whose team has GitHub
     connected can carry the team integration, so has_github_credentials is true for it. Resolved the
     other way around, the write-capable installation token would reach a run that asked for
-    read-only. Repository selection does not grant write access. The read-only mint is best-effort (empty string on failure, never the full token);
-    the full credential path keeps its raise-on-failure contract for repo-backed runs that can't
+    read-only. Repository selection does not grant write access. The read-only mint is best-effort
+    (empty string on failure, never the full token). A fresh repo-less run can continue without
+    GitHub when user auth needs reauthorization; a repo-backed run still fails because it cannot
     work without credentials.
 
     Everything else follows the attached integration, including a repo-less signals run: a scout or
@@ -481,6 +489,8 @@ def _resolve_sandbox_github_token(
     one only after the create-time Desktop gate passed. So a repo-less run with no integration
     stays credential-less, and an entitled discussion can clone a private repository and push.
     """
+    if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads"):
+        return ""
     if ctx.github_read_access:
         github_token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories) or ""
         TaskRun.update_state_atomic(ctx.run_id, updates={"github_read_access_available": bool(github_token)})
@@ -509,6 +519,9 @@ def _resolve_sandbox_github_token(
             or ""
         )
     except ReauthorizationRequired as e:
+        if not has_repo:
+            _log_github_unavailable_without_repository(ctx.run_id)
+            return ""
         # Expected user-actionable state — the acting user must re-link GitHub. Non-retryable and
         # kept out of the raw error stream (CredentialUnavailableError does not capture) so it does
         # not surface as error-tracking noise. Mirrors the refresh path in sandbox_credentials.py.
@@ -523,6 +536,10 @@ def _resolve_sandbox_github_token(
             f"Failed to get GitHub token for integration {ctx.github_integration_id}",
             {"github_integration_id": ctx.github_integration_id, "task_id": ctx.task_id, "error": str(e)},
         )
+
+
+def _log_github_unavailable_without_repository(run_id: str) -> None:
+    emit_agent_log(run_id, "debug", "GitHub access is unavailable. Continuing because no repository was selected.")
 
 
 def _resolve_sandbox_gitlab_token(ctx: TaskProcessingContext) -> str:
@@ -595,7 +612,7 @@ def _get_image_source_label(
     if provider == "docker":
         return "docker_base_image", "local Docker sandbox image"
 
-    if provider and provider.upper() in ("MODAL_DOCKER", "MODAL_EVALS"):
+    if provider and provider.upper() in MODAL_LOCAL_BUILD_PROVIDERS:
         return "modal_local_build", "local Modal Dockerfile build"
 
     if settings.DEBUG and not has_repo:
@@ -631,7 +648,7 @@ def _sandbox_image_kind(image_source: str, custom_image_name: str | None) -> str
 def _build_environment_variables(
     ctx: TaskProcessingContext, task: Task, github_token: str, access_token: str, gitlab_token: str = ""
 ) -> dict[str, str]:
-    environment_variables = {
+    environment_variables: dict[str, str] = {
         "POSTHOG_PERSONAL_API_KEY": access_token,
         "POSTHOG_API_URL": get_sandbox_api_url(),
         "POSTHOG_PROJECT_ID": str(ctx.team_id),
@@ -641,7 +658,8 @@ def _build_environment_variables(
     }
 
     sandbox_environment = None
-    if ctx.sandbox_environment_id:
+    profile = task.stored_profile
+    if ctx.sandbox_environment_id and not (profile and profile.network.picked_environment_network_only):
         sandbox_environment = ctx.get_sandbox_environment()
         if sandbox_environment and sandbox_environment.environment_variables:
             safe_vars, skipped_keys = filter_user_sandbox_env_vars(sandbox_environment.environment_variables)
@@ -658,7 +676,10 @@ def _build_environment_variables(
                     f"Skipped reserved/blocked sandbox environment variable keys from '{sandbox_environment.name}': {', '.join(sorted(skipped_keys))}",
                 )
 
-    if github_token:
+    if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True:
+        environment_variables.pop("GITHUB_TOKEN", None)
+        environment_variables.pop("GH_TOKEN", None)
+    elif github_token:
         environment_variables["GITHUB_TOKEN"] = github_token
         environment_variables["GH_TOKEN"] = github_token
     if gitlab_token:
@@ -1012,6 +1033,9 @@ def _create_sandbox_for_repository(input: CreateSandboxForRepositoryInput) -> Cr
             metadata=_build_sandbox_tags(ctx, prepared, use_vm_sandbox),
             vm_runtime=use_vm_sandbox,
             agent_egress_observation=bool(ctx.agent_egress_observation_config),
+            agent_egress_resume=ctx.agent_egress_enrollment_enabled
+            and ctx.agent_egress_maintain_for_run
+            and ctx.is_snapshot_resume,
             use_hotplug_golden=ctx.use_hogland_hotplug_golden,
             **resource_overrides,
         )
@@ -1354,6 +1378,16 @@ def clone_repository_in_sandbox(input: CloneRepositoryInSandboxInput) -> CloneRe
                     },
                 )
                 retry_delay = _clone_retry_delay(activity.info().attempt)
+                if _is_egress_capacity_clone_error(clone_result):
+                    capacity_delay = (
+                        _retry_delay(EGRESS_CAPACITY_RETRY_DELAYS_SECONDS, activity.info().attempt) or retry_delay
+                    )
+                    raise RepositoryCloneError(
+                        f"Could not clone {input.repository}: the Git egress proxy is at capacity",
+                        error_context,
+                        cause=RuntimeError("Git egress transfer capacity refused the clone"),
+                        next_retry_delay=capacity_delay,
+                    )
                 if _is_repository_access_denied_clone_error(clone_result):
                     installation = _installation_behind_sandbox_token(ctx) if github_token else None
                     installation_unavailable = installation is not None and installation.installation_unavailable()
@@ -1454,6 +1488,16 @@ def _is_repository_access_denied_clone_error(result: ExecutionResult) -> bool:
     output = f"{result.stdout}\n{result.stderr}".casefold()
     # A repository-not-found response can be transient, so leave it to the bounded clone retry policy.
     return "could not read username" in output or "authentication failed for" in output
+
+
+def _is_egress_capacity_clone_error(result: ExecutionResult) -> bool:
+    """The Git egress proxy refused the transfer because its transfer slots were full."""
+    if result.exit_code == 0:
+        return False
+
+    output = f"{result.stdout}\n{result.stderr}".casefold()
+    # curl reports "The requested URL returned error: 429"; HTTP/2 git reports "HTTP 429".
+    return "returned error: 429" in output or "http 429" in output
 
 
 def _is_missing_remote_branch_clone_error(result: ExecutionResult) -> bool:
@@ -1587,9 +1631,14 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
 
     This activity always fetches fresh tokens (rather than trusting whatever
     the workflow previously cached in its inputs) and persists them to the
-    in-sandbox locations that Modal secrets cannot refresh.
+    in-sandbox locations that Modal secrets cannot refresh. A restored snapshot
+    can still contain stale GitHub credentials, so this activity strips them
+    before it resolves or applies credentials for this run.
     """
     ctx = input.context
+
+    if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads") is True:
+        raise ValueError("Git egress does not support snapshot resume")
 
     with log_activity_execution(
         "inject_fresh_tokens_on_resume",
@@ -1597,9 +1646,13 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
         **ctx.to_log_context(),
     ):
         task = _load_task(ctx)
+        sandbox = get_sandbox_class_for_sandbox_id(input.sandbox_id).get_by_id(input.sandbox_id)
+        if not clear_github_env_from_gitlab_sandbox(sandbox):
+            raise ResumeSnapshotCredentialScrubError(ctx.run_id, input.sandbox_id)
 
         actor_user = get_task_run_credential_user(task, ctx.state)
         github_token = ""
+        has_repository = bool(ctx.repositories or input.repository)
         if ctx.github_read_access:
             # Same priority rule as fresh provisioning (_resolve_sandbox_github_token): a
             # read-only run must never regain the write-capable token on resume, cloned repos or
@@ -1620,11 +1673,13 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
                     or ""
                 )
             except ReauthorizationRequired as e:
-                raise CredentialUnavailableError(
-                    "GitHub user integration for this run requires reauthorization",
-                    {"github_integration_id": ctx.github_integration_id, "task_id": ctx.task_id},
-                    cause=e,
-                )
+                if has_repository:
+                    raise CredentialUnavailableError(
+                        "GitHub user integration for this run requires reauthorization",
+                        {"github_integration_id": ctx.github_integration_id, "task_id": ctx.task_id},
+                        cause=e,
+                    )
+                _log_github_unavailable_without_repository(ctx.run_id)
             except Exception as e:
                 raise _github_token_error(
                     e,
@@ -1644,8 +1699,6 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
                 {"task_id": ctx.task_id, "error": str(e)},
                 cause=e,
             )
-
-        sandbox = get_sandbox_class_for_sandbox_id(input.sandbox_id).get_by_id(input.sandbox_id)
 
         # Every clone embeds the token in its own `origin`, so a multi-repository run has to rewrite
         # each of them or the secondary checkouts keep the snapshot's expired token.
@@ -1673,6 +1726,6 @@ def invalidate_resume_snapshot(input: InvalidateResumeSnapshotInput) -> None:
     ):
         TaskRun.update_state_atomic(
             input.run_id,
-            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path"],
+            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at"],
         )
         emit_agent_log(input.run_id, "debug", "Previous session snapshot could not be restored; discarded it")

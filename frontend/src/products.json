@@ -29,13 +29,6 @@
             "intents": ["llm_evaluations", "llm_datasets"]
         },
         {
-            "path": "Taggers",
-            "category": "AI engineering",
-            "iconType": null,
-            "type": "llm_tags",
-            "intents": ["llm_analytics"]
-        },
-        {
             "path": "Prompts",
             "category": "AI engineering",
             "iconType": null,
@@ -202,14 +195,15 @@
             "type": "notebook",
             "intents": ["notebooks"]
         },
-        {
-            "path": "Product tours",
-            "category": "Product engineering",
-            "iconType": "product_tour",
-            "type": "product_tour",
-            "intents": ["product_tours"]
-        },
         { "path": "Pulse", "category": "Unreleased", "iconType": "pulse", "type": null, "intents": ["pulse"] },
+        {
+            "path": "Replay vision",
+            "category": "Product engineering",
+            "iconType": null,
+            "type": "replay_vision",
+            "intents": ["replay_vision"]
+        },
+        { "path": "Code review", "category": "Unreleased", "iconType": null, "type": null, "intents": ["review_hog"] },
         {
             "path": "Session replay",
             "category": "Product engineering",
@@ -224,14 +218,6 @@
             "type": null,
             "intents": ["heatmaps"]
         },
-        {
-            "path": "Replay vision",
-            "category": "Product engineering",
-            "iconType": null,
-            "type": "replay_vision",
-            "intents": ["replay_vision"]
-        },
-        { "path": "Code review", "category": "Unreleased", "iconType": null, "type": null, "intents": ["review_hog"] },
         { "path": "Skills", "category": "Tools", "iconType": "skill", "type": "llm_skills", "intents": ["skills"] },
         {
             "path": "Apps",
@@ -366,6 +352,7 @@
             "type": null,
             "intents": []
         },
+        { "path": "Tags", "category": "Schema", "iconType": "tag", "type": null, "intents": [] },
         {
             "path": "Event definitions",
             "category": "Schema",

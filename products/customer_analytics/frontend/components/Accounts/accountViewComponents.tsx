@@ -13,6 +13,7 @@ import { AccountPropertiesWidgetConfiguration } from '../../scenes/CustomerAnaly
 import { CustomerTasksTabContent } from '../CustomerTasks/CustomerTasksTabContent'
 import { AccountAutomationsExpansion } from './AccountAutomationsExpansion'
 import { AccountBillingExpansion } from './AccountBillingExpansion'
+import { AccountContextPane } from './AccountContextPane'
 import { AccountConversationsExpansion } from './AccountConversationsExpansion'
 import { AccountDotMatrixTile } from './AccountDotMatrixTile'
 import { AccountFeatureRequestsExpansion } from './AccountFeatureRequestsExpansion'
@@ -22,7 +23,11 @@ import { AccountOpportunitiesExpansion } from './AccountOpportunitiesExpansion'
 import { AccountRelatedUsersExpansion } from './AccountRelatedUsersExpansion'
 import { AccountRelationshipsExpansion } from './AccountRelationshipsExpansion'
 import { AccountSessionReplays } from './AccountSessionReplays'
-import { getAccountSqlQuery, getAccountSqlQueryConfigError } from './accountSqlQuery'
+import {
+    getAccountSqlQuery,
+    getAccountSqlQueryConfigError,
+    getAccountSqlQueryConnectionEngine,
+} from './accountSqlQuery'
 import { AccountSqlQueryTile } from './AccountSqlQueryTile'
 import { AccountSqlQueryTileConfiguration } from './AccountSqlQueryTileConfiguration'
 import { AccountUsersTable } from './AccountUsersTable'
@@ -36,6 +41,7 @@ import { AccountsEvents } from './constants'
 
 export type AccountSystemTabKind =
     | 'notes'
+    | 'context'
     | 'tasks'
     | 'users'
     | 'relationships'
@@ -164,6 +170,7 @@ export const ACCOUNT_VIEW_COMPONENTS: AccountViewComponentDefinition[] = [
         featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_ACCOUNT_SQL_QUERY_TILE,
         Component: (props) => (
             <AccountSqlQueryTile
+                projectId={props.projectId}
                 accountId={props.accountId}
                 externalId={props.externalId}
                 instanceId={props.instanceId}
@@ -177,6 +184,7 @@ export const ACCOUNT_VIEW_COMPONENTS: AccountViewComponentDefinition[] = [
         onConfigSaved: (config) =>
             posthog.capture(AccountsEvents.SqlQueryTileConfigured, {
                 query_length: getAccountSqlQuery(config).length,
+                connection_engine: getAccountSqlQueryConnectionEngine(config),
             }),
     },
     {
@@ -189,6 +197,21 @@ export const ACCOUNT_VIEW_COMPONENTS: AccountViewComponentDefinition[] = [
                 accountId={props.accountId}
                 embedded={props.embedded}
                 {...getTileLogicProps(props)}
+            />
+        ),
+    },
+    {
+        kind: 'context',
+        tagName: 'Context',
+        label: 'Context',
+        systemTabId: 'system:context',
+        featureFlag: FEATURE_FLAGS.CUSTOMER_ANALYTICS_CONTEXT_PANE,
+        Component: (props) => (
+            <AccountContextPane
+                accountId={props.accountId}
+                externalId={props.externalId}
+                instanceId={props.instanceId}
+                embedded={props.embedded}
             />
         ),
     },

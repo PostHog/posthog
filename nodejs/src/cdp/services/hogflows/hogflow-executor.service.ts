@@ -20,6 +20,7 @@ import {
     MinimalAppMetric,
     MinimalLogEntry,
     WarehouseWebhookPayload,
+    isEmailQueue,
 } from '../../types'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../../utils/hog-function-filtering'
 import { createInvocationResult } from '../../utils/invocation-utils'
@@ -389,11 +390,13 @@ export class HogFlowExecutorService {
 
         const runsOneActionOnly = invocation.queue === SANDBOX_QUEUE
 
+        let emailSentEarlierInDequeue = false
         while (!result || !result.finished) {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation)
+            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
+            emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {
                 if (result.error) {
@@ -702,6 +705,8 @@ export class HogFlowExecutorService {
                             : `[Person:${invocation.person?.id ?? 'unknown'}|${invocation.person?.name ?? 'unknown'}] matches conversion filters`
                 }
                 break
+            case 'exit_only_at_end':
+                break
         }
 
         if (shouldExit && hogFlow.trigger.type === 'cohort' && triggerMatch === false) {
@@ -734,6 +739,7 @@ export class HogFlowExecutorService {
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+            emailSentEarlierInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         // queuePriority is carried over explicitly: createInvocationResult resets it to
@@ -742,10 +748,9 @@ export class HogFlowExecutorService {
         // run whose email action isn't the first action executed.
         const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
             queuePriority: invocation.queuePriority,
-            queueMetadata:
-                invocation.queue === 'email'
-                    ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
-                    : undefined,
+            queueMetadata: isEmailQueue(invocation.queue)
+                ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
+                : undefined,
         })
         result.finished = false // Typically we are never finished unless we error or exit
 
@@ -799,6 +804,7 @@ export class HogFlowExecutorService {
                     action: currentAction,
                     result,
                     hogExecutorOptions: options?.hogExecutorOptions,
+                    emailSentEarlierInDequeue: options?.emailSentEarlierInDequeue,
                 })
 
                 // Stored before the error so `on_error: continue` still sees what the step returned.

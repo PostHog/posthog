@@ -39,6 +39,9 @@ export function scopeSyncsToSlack(scope: string): boolean {
     return !SCOPES_WITHOUT_SLACK_SYNC.has(scope)
 }
 
+/** How far PostHog got copying a linked thread's earlier replies, kept on its opening comment. */
+export type LinkedSlackThreadImport = 'pending' | 'done' | 'truncated' | 'failed'
+
 export function getCommentText(comment: { content?: string | null; rich_content?: JSONContent | null }): string {
     // This is only temporary until all comments are backfilled to rich content
     const content = comment.rich_content

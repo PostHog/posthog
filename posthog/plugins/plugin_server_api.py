@@ -1,7 +1,9 @@
 import re
 import json
+import http.client
 from datetime import timedelta
-from typing import Optional, Union
+from time import monotonic
+from typing import Any, Optional, Union
 
 import requests
 import structlog
@@ -55,11 +57,6 @@ def reload_hog_flows_on_workers(team_id: int, hog_flow_ids: list[str]):
 def reload_evaluations_on_workers(team_id: int, evaluation_ids: list[str]):
     logger.info(f"Reloading evaluations {evaluation_ids} on workers")
     publish_message("reload-evaluations", {"teamId": team_id, "evaluationIds": evaluation_ids})
-
-
-def reload_taggers_on_workers(team_id: int, tagger_ids: list[str]):
-    logger.info(f"Reloading taggers {tagger_ids} on workers")
-    publish_message("reload-taggers", {"teamId": team_id, "taggerIds": tagger_ids})
 
 
 def reload_provider_keys_on_workers(team_id: int, provider_key_ids: list[str]):
@@ -139,6 +136,23 @@ def create_hog_flow_scheduled_invocation(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/scheduled_invocations",
         json={"variables": variables},
         headers=get_internal_api_headers(),
+        timeout=10,
+    )
+
+
+WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.WORKFLOWS_SCHEDULED_RUNS,
+    settings_name="WORKFLOWS_CANCEL_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+def create_hog_flow_scheduled_invocations(runs: list[dict[str, Any]]) -> requests.Response:
+    token = WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.mint({"team_ids": sorted({run["team_id"] for run in runs})})
+    return internal_requests.post(
+        CDP_API_URL + "/api/hog_flows/scheduled_invocations",
+        json={"runs": runs},
+        headers={"Authorization": f"Bearer {token}"},
         timeout=10,
     )
 
@@ -270,6 +284,111 @@ def resume_workflow_step(team_id: int, origin_key: str, status: str, result: dic
         headers={"Authorization": f"Bearer {_mint_step_resume_jwt(team_id, origin_key)}"},
         timeout=10,
     )
+
+
+CDP_LIQUID_VALIDATE_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+    settings_name="CDP_LIQUID_VALIDATE_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+LIQUID_VALIDATE_MAX_RESPONSE_BYTES = 256 * 1024
+
+
+class LiquidValidationDeadlineExceeded(Exception):
+    pass
+
+
+class LiquidValidationResponseTooLarge(Exception):
+    pass
+
+
+def _set_response_socket_timeout(response: requests.Response, seconds: float) -> None:
+    raw = getattr(response, "raw", None)
+    fp = getattr(getattr(raw, "_fp", None), "fp", None)
+    sock = getattr(getattr(fp, "raw", None), "_sock", None)
+    if sock is None:
+        sock = getattr(getattr(raw, "_connection", None), "sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(max(seconds, 0.001))
+
+
+def _iter_response_chunks(response: requests.Response) -> Any:
+    raw_fp = getattr(getattr(response, "raw", None), "_fp", None)
+    content_encoding = (response.headers.get("Content-Encoding") or "").lower()
+    if raw_fp is not None and hasattr(raw_fp, "read1") and (not content_encoding or content_encoding == "identity"):
+        while True:
+            chunk = raw_fp.read1(8192)
+            if not chunk:
+                if not getattr(raw_fp, "chunked", False):
+                    remaining_bytes = getattr(raw_fp, "length", None)
+                    if isinstance(remaining_bytes, int) and remaining_bytes > 0:
+                        raise requests.exceptions.ChunkedEncodingError(
+                            f"Liquid validation response truncated with {remaining_bytes} bytes remaining"
+                        )
+                break
+            yield chunk
+        return
+    yield from response.iter_content(chunk_size=8192)
+
+
+def validate_liquid_templates(
+    team_id: int,
+    values: dict[str, Any],
+    *,
+    timeout: float | tuple[float, float] = 2,
+    deadline: float | None = None,
+) -> requests.Response:
+    """Parse the Liquid in each value with the plugin server's LiquidJS, which renders it at send time.
+    A 200 maps each input key with a broken template to its error. Raises when the key is unset."""
+    read_timeout = timeout[1] if isinstance(timeout, tuple) else timeout
+    response = internal_requests.post(
+        CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
+        json={"values": values},
+        headers={
+            "Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}",
+            "Accept-Encoding": "identity",
+        },
+        timeout=timeout,
+        stream=True,
+        allow_redirects=False,
+    )
+    if getattr(response, "_content", None) is False:
+        if response.status_code != 200:
+            response.close()
+            return response
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
+                _set_response_socket_timeout(response, min(read_timeout, remaining))
+            try:
+                for chunk in _iter_response_chunks(response):
+                    total += len(chunk)
+                    if total > LIQUID_VALIDATE_MAX_RESPONSE_BYTES:
+                        raise LiquidValidationResponseTooLarge("Liquid validation response exceeded byte limit")
+                    chunks.append(chunk)
+                    if deadline is not None:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
+                        _set_response_socket_timeout(response, min(read_timeout, remaining))
+            except (requests.RequestException, TimeoutError, OSError, http.client.HTTPException) as e:
+                if deadline is not None and monotonic() >= deadline:
+                    raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline") from e
+                if isinstance(e, requests.RequestException):
+                    raise
+                if isinstance(e, TimeoutError):
+                    raise requests.ReadTimeout(str(e)) from e
+                raise requests.ConnectionError(str(e)) from e
+            response._content = b"".join(chunks)
+        finally:
+            response.close()
+    return response
 
 
 WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE = ScopedServiceJwtPurpose(

@@ -6,7 +6,6 @@ from dataclasses import replace
 from typing import Any
 
 import requests
-from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from botocore.session import Session
@@ -18,20 +17,30 @@ from products.warehouse_sources.sources.aws_batch.settings import (
     BATCH_API_VERSION,
     NON_RETRYABLE_ERRORS,
     PAGE_SIZE,
+    UNMODELED_OPERATION_PATHS,
 )
 from products.warehouse_sources.sources.sdk import (
     BoundedRetry,
     ResumableSourceManager,
     SourceResponse,
+    aws_redact_values,
     camel_to_snake,
     frozen,
     make_tracked_session,
+    sign_aws_request,
 )
 
 _REGION = re.compile(r"(?:af|ap|ca|cn|eu|il|me|mx|sa|us)-(?:gov-)?[a-z]+-\d+")
 # A name wildcard includes every status without seven separate status walks.
 ALL_JOBS_FILTER = [{"name": "JOB_NAME", "values": ["*"]}]
-QUEUED_ENDPOINTS = ("jobs", "service_jobs")
+ALL_JOBS_ENDPOINTS = ("jobs", "service_jobs", "consumable_resource_jobs")
+# Fan-out tables page their operation once per parent ARN, sent in this request field.
+PARENT_FIELDS = {
+    "jobs": "jobQueue",
+    "service_jobs": "jobQueue",
+    "quota_shares": "jobQueue",
+    "consumable_resource_jobs": "consumableResource",
+}
 
 TRANSPORT_RETRY = BoundedRetry(
     total=3,
@@ -93,7 +102,9 @@ def error_for_response(response: requests.Response) -> AwsBatchError:
 
 
 class AwsBatchClient:
-    def __init__(self, config: AwsBatchSourceConfig, api_version: str = BATCH_API_VERSION) -> None:
+    def __init__(
+        self, config: AwsBatchSourceConfig, credentials: Credentials, api_version: str = BATCH_API_VERSION
+    ) -> None:
         if api_version != BATCH_API_VERSION:
             raise ValueError(f"Unsupported AWS Batch API version: {api_version}")
         if not _REGION.fullmatch(config.region):
@@ -102,18 +113,11 @@ class AwsBatchClient:
         self.url = f"https://batch.{config.region}.{suffix}"
         # REST-JSON has no version header. The pinned service model selects its request paths.
         self.model = Session().get_service_model("batch", api_version=api_version)
-        self.signer = SigV4Auth(
-            Credentials(config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token or None),
-            "batch",
-            config.region,
-        )
+        self.region = config.region
+        self._credentials = credentials
         self.session = make_tracked_session(
             retry=TRANSPORT_RETRY,
-            redact_values=tuple(
-                value
-                for value in (config.aws_access_key_id, config.aws_secret_access_key, config.aws_session_token)
-                if value
-            ),
+            redact_values=aws_redact_values(credentials),
         )
 
     @retry(
@@ -123,10 +127,13 @@ class AwsBatchClient:
         reraise=True,
     )
     def request(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
-        url = self.url + self.model.operation_model(operation).http["requestUri"]
+        if operation in self.model.operation_names:
+            url = self.url + self.model.operation_model(operation).http["requestUri"]
+        else:
+            url = self.url + UNMODELED_OPERATION_PATHS[operation]
         body = json.dumps(payload).encode("utf-8")
         request = AWSRequest(method="POST", url=url, data=body, headers={"Content-Type": "application/json"})
-        self.signer.add_auth(request)
+        sign_aws_request(request, self._credentials, "batch", self.region)
         response = self.session.post(url, data=body, headers=dict(request.headers), timeout=60)
         if response.status_code >= 400:
             raise error_for_response(response)
@@ -159,23 +166,51 @@ def is_service_queue(queue: dict[str, Any]) -> bool:
     return bool(queue.get("serviceEnvironmentOrder"))
 
 
-def discover_queues(
+def has_scheduling_policy(queue: dict[str, Any]) -> bool:
+    # A queue can have quota shares only through a quota-share scheduling policy.
+    return bool(queue.get("schedulingPolicyArn"))
+
+
+def discover_arns(
     client: AwsBatchClient,
     manager: ResumableSourceManager[AwsBatchResumeConfig],
-    include: Callable[[dict[str, Any]], bool] = lambda queue: True,
+    operation: str,
+    result_key: str,
+    arn_key: str,
+    include: Callable[[dict[str, Any]], bool] = lambda item: True,
 ) -> list[str]:
-    queues: list[str] = []
+    arns: list[str] = []
     token = None
     while True:
         payload: dict[str, Any] = {"maxResults": PAGE_SIZE}
         if token:
             payload["nextToken"] = token
-        body = client.request("DescribeJobQueues", payload)
-        queues.extend(queue["jobQueueArn"] for queue in body.get("jobQueues", []) if include(queue))
+        body = client.request(operation, payload)
+        arns.extend(item[arn_key] for item in body.get(result_key, []) if include(item))
         token = next_page_token(body, token)
         manager.safe_point()
         if token is None:
-            return list(dict.fromkeys(queues))
+            return list(dict.fromkeys(arns))
+
+
+def discover_queues(
+    client: AwsBatchClient,
+    manager: ResumableSourceManager[AwsBatchResumeConfig],
+    include: Callable[[dict[str, Any]], bool] = lambda queue: True,
+) -> list[str]:
+    return discover_arns(client, manager, "DescribeJobQueues", "jobQueues", "jobQueueArn", include)
+
+
+def discover_parents(
+    client: AwsBatchClient, endpoint: str, manager: ResumableSourceManager[AwsBatchResumeConfig]
+) -> list[str]:
+    if endpoint == "consumable_resource_jobs":
+        return discover_arns(client, manager, "ListConsumableResources", "consumableResources", "consumableResourceArn")
+    if endpoint == "service_jobs":
+        return discover_queues(client, manager, is_service_queue)
+    if endpoint == "quota_shares":
+        return discover_queues(client, manager, has_scheduling_policy)
+    return discover_queues(client, manager)
 
 
 def first_queue(client: AwsBatchClient, include: Callable[[dict[str, Any]], bool]) -> str | None:
@@ -329,6 +364,7 @@ def describe_page(
 
 def get_rows(
     config: AwsBatchSourceConfig,
+    credentials: Credentials,
     endpoint: str,
     manager: ResumableSourceManager[AwsBatchResumeConfig],
     api_version: str,
@@ -338,7 +374,7 @@ def get_rows(
     state = state or AwsBatchResumeConfig()
     if state.complete:
         return
-    client = AwsBatchClient(config, api_version)
+    client = AwsBatchClient(config, credentials, api_version)
     try:
         if endpoint == "job_children":
             yield from get_child_rows(client, config.region, manager, state)
@@ -346,21 +382,22 @@ def get_rows(
         if endpoint == "job_queue_snapshots":
             yield from get_snapshot_rows(client, config.region, manager, state)
             return
-        queued = endpoint in QUEUED_ENDPOINTS
-        if queued and state.queue_arns is None:
-            include = is_service_queue if endpoint == "service_jobs" else lambda queue: True
-            state = replace(state, queue_arns=discover_queues(client, manager, include))
+        parent_field = PARENT_FIELDS.get(endpoint)
+        # queue_arns holds the parent ARNs of any fan-out table, not only job queues.
+        if parent_field and state.queue_arns is None:
+            state = replace(state, queue_arns=discover_parents(client, endpoint, manager))
         while not state.complete:
             payload: dict[str, Any] = {"maxResults": PAGE_SIZE}
-            queue = None
-            if queued:
-                queues = state.queue_arns or []
-                if state.queue_index >= len(queues):
+            parent = None
+            if parent_field:
+                parents = state.queue_arns or []
+                if state.queue_index >= len(parents):
                     manager.save_state(replace(state, complete=True))
                     manager.safe_point()
                     return
-                queue = queues[state.queue_index]
-                payload["jobQueue"] = queue
+                parent = parents[state.queue_index]
+                payload[parent_field] = parent
+            if endpoint in ALL_JOBS_ENDPOINTS:
                 payload["filters"] = ALL_JOBS_FILTER
             if state.next_token:
                 payload["nextToken"] = state.next_token
@@ -368,14 +405,16 @@ def get_rows(
             items = body.get(endpoint_config.result_key, [])
             token = next_page_token(body, state.next_token)
             items = describe_page(client, endpoint, items, manager)
-            if queued:
+            if parent_field:
                 queue_index = state.queue_index + (token is None)
-                state = replace(state, next_token=token, queue_index=queue_index, complete=queue_index >= len(queues))
+                state = replace(state, next_token=token, queue_index=queue_index, complete=queue_index >= len(parents))
             else:
                 state = replace(state, next_token=token, complete=token is None)
             rows = [normalize_row(item, config.region) for item in items]
             if endpoint == "service_jobs":
-                rows = [{**row, "job_queue": queue} for row in rows]
+                rows = [{**row, "job_queue": parent} for row in rows]
+            elif endpoint == "consumable_resource_jobs":
+                rows = [{**row, "consumable_resource_arn": parent} for row in rows]
             manager.save_state(state)
             if rows:
                 yield rows
@@ -393,15 +432,14 @@ def credential_error_message(error: AwsBatchError) -> str:
 
 def validate_credentials(
     config: AwsBatchSourceConfig,
+    credentials: Credentials,
     schema_name: str | None = None,
     api_version: str = BATCH_API_VERSION,
 ) -> tuple[bool, str | None]:
-    if not config.aws_access_key_id or not config.aws_secret_access_key:
-        return False, "Enter both an AWS access key ID and a secret access key."
     if schema_name is not None and schema_name not in AWS_BATCH_ENDPOINTS:
         return False, f"Unknown AWS Batch table: {schema_name}"
     try:
-        client = AwsBatchClient(config, api_version)
+        client = AwsBatchClient(config, credentials, api_version)
     except ValueError as error:
         return False, str(error)
     try:
@@ -431,6 +469,21 @@ def validate_credentials(
             queue = first_queue(client, lambda queue: True)
             if queue:
                 client.request(operation, {"jobQueue": queue})
+        elif schema_name == "quota_shares":
+            queue = first_queue(client, has_scheduling_policy)
+            if queue:
+                client.request(operation, {"jobQueue": queue, "maxResults": 1})
+        elif schema_name == "consumable_resource_jobs":
+            resources = client.request("ListConsumableResources", {"maxResults": 1}).get("consumableResources", [])
+            if resources:
+                client.request(
+                    operation,
+                    {
+                        "consumableResource": resources[0]["consumableResourceArn"],
+                        "maxResults": 1,
+                        "filters": ALL_JOBS_FILTER,
+                    },
+                )
         elif schema_name in ("scheduling_policies", "consumable_resources"):
             items = client.request(operation, {"maxResults": 1}).get(AWS_BATCH_ENDPOINTS[schema_name].result_key, [])
             describe_page(client, schema_name, items[:1])
@@ -449,6 +502,7 @@ def validate_credentials(
 
 def aws_batch_source(
     config: AwsBatchSourceConfig,
+    credentials: Credentials,
     endpoint: str,
     manager: ResumableSourceManager[AwsBatchResumeConfig],
     api_version: str = BATCH_API_VERSION,
@@ -458,8 +512,8 @@ def aws_batch_source(
         raise ValueError(f"Unknown AWS Batch table: {endpoint}")
     return SourceResponse(
         name=endpoint,
-        items=lambda: get_rows(config, endpoint, manager, api_version),
-        primary_keys=[endpoint_config.primary_key],
+        items=lambda: get_rows(config, credentials, endpoint, manager, api_version),
+        primary_keys=list(endpoint_config.primary_keys),
         sort_mode=None,
         on_complete=manager.clear_state,
     )

@@ -51,12 +51,26 @@ export type CyclotronV2JobInit = z.infer<typeof CyclotronV2JobInitSchema>
 export type CyclotronV2IdempotentJobInit = {
     job: CyclotronV2JobInit & { id: string }
     fingerprint: string
+    alsoMatches?: string[]
     reply?: Record<string, unknown>
 }
 
 export type CyclotronV2IdempotencyKey = { fingerprint: string; reply: Record<string, unknown> | null }
 
 export type CyclotronV2IdempotentOutcome = 'created' | 'replayed' | 'mismatch'
+
+// Keyed by wait_until_condition action id. `at` is the database clock at write time.
+export type PendingWakeEntry = {
+    kind: 'match' | 'recheck'
+    at: string
+    eventName?: string
+    eventUuid?: string
+    eventTimestamp?: string
+    // A second matching event, used when the first one is the run's own trigger event. Null when the
+    // matcher looked and found none; absent when the writer never looks.
+    next?: Pick<PendingWakeEntry, 'eventName' | 'eventUuid' | 'eventTimestamp'> | null
+}
+export type PendingWake = Record<string, PendingWakeEntry>
 
 export type CyclotronV2IdempotentClaim = { outcome: CyclotronV2IdempotentOutcome; storedFingerprint?: string }
 
@@ -66,6 +80,7 @@ export const CyclotronV2RescheduleOptionsSchema = z.object({
     distinctId: z.string().nullish(),
     personId: z.string().nullish(),
     actionId: z.string().nullish(),
+    wakeOnPendingWake: z.boolean().optional(),
     queueName: z.string().optional(),
     priority: z.number().int().optional(),
 })
@@ -114,6 +129,7 @@ export interface CyclotronV2DequeuedJob {
     // responsible for terminating it (cancel() plus its own telemetry) instead of
     // executing it.
     readonly cancelRequestedAt: DateTime | null
+    readonly pendingWake: PendingWake | null
 
     ack(): Promise<void>
     fail(): Promise<void>
@@ -121,7 +137,6 @@ export interface CyclotronV2DequeuedJob {
     defer(options: { scheduledAt: Date; state?: Buffer }): Promise<void>
     cancel(): Promise<void>
     heartbeat(): Promise<void>
-    stillOwned(): Promise<boolean>
     // `cancelRequested: true` means the check-in was refused: a cancel flag landed on this
     // job (CyclotronV2Manager.cancelJobs) before the transaction took its row lock, so
     // nothing was inserted and the job is STILL HELD — the caller must dispose of it
@@ -134,7 +149,12 @@ export interface CyclotronV2DequeuedJob {
     ): Promise<{ newJobIds: string[]; cancelRequested?: boolean }>
 }
 
-export type CyclotronV2ManagerConfig = {
+export type CyclotronV2QueueRoles = {
+    emailQueues: readonly string[]
+    fairDequeueQueues: readonly string[]
+}
+
+export type CyclotronV2ManagerConfig = CyclotronV2QueueRoles & {
     pool: CyclotronV2PoolConfig
     depthLimit?: number
     depthCheckIntervalMs?: number
@@ -253,7 +273,7 @@ export interface CyclotronV2JobProducer {
  */
 export type CyclotronV2BatchLimit = { limit: number; sleepMs?: number }
 
-export type CyclotronV2WorkerConfig = {
+export type CyclotronV2WorkerConfig = Pick<CyclotronV2QueueRoles, 'fairDequeueQueues'> & {
     pool: CyclotronV2PoolConfig
     queueName: string
     batchMaxSize?: number
@@ -262,6 +282,7 @@ export type CyclotronV2WorkerConfig = {
     heartbeatTimeoutMs?: number
     releaseWriteHeartbeatLimitMs?: number
     releaseWriteRetry?: boolean
+    releaseWriteRetryUntilLimitTeams?: string
     includeEmptyBatches?: boolean
     boundedPolls?: boolean
     ownershipReadTimeoutMs?: number

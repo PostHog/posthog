@@ -1,5 +1,6 @@
 ---
 name: signals-scout-replay-vision
+disable-model-invocation: true
 scout-display-name: Replay vision
 description: >
   Signals scout for PostHog Replay Vision scanners. Watches that enabled scanners keep observing
@@ -16,6 +17,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: replay_vision
 scout-precheck-query: |

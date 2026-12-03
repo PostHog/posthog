@@ -1,5 +1,6 @@
 ---
 name: signals-scout-health-checks
+disable-model-invocation: true
 scout-display-name: Health checks
 description: >
   Signals scout over PostHog's own health checks. Bundles the project's active health issues by
@@ -12,6 +13,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: health_checks
 ---

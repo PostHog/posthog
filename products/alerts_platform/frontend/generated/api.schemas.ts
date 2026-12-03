@@ -282,6 +282,7 @@ export interface AlertRouteMatchApi {
  * * `warehouse_destination` - Warehouse destination
  * * `metrics` - Metrics
  * * `traces` - Traces
+ * * `error_tracking` - Error tracking
  */
 export type PlatformAlertConfigurationSourceKindEnumApi =
     (typeof PlatformAlertConfigurationSourceKindEnumApi)[keyof typeof PlatformAlertConfigurationSourceKindEnumApi]
@@ -293,6 +294,18 @@ export const PlatformAlertConfigurationSourceKindEnumApi = {
     WarehouseDestination: 'warehouse_destination',
     Metrics: 'metrics',
     Traces: 'traces',
+    ErrorTracking: 'error_tracking',
+} as const
+
+/**
+ * * `threshold` - Threshold
+ * * `appearance` - Appearance
+ */
+export type PlatformAlertKindEnumApi = (typeof PlatformAlertKindEnumApi)[keyof typeof PlatformAlertKindEnumApi]
+
+export const PlatformAlertKindEnumApi = {
+    Threshold: 'threshold',
+    Appearance: 'appearance',
 } as const
 
 /**
@@ -441,6 +454,17 @@ export interface PlatformAlertApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -484,6 +508,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -566,8 +595,14 @@ export interface PlatformAlertConfigurationApi {
      * * `warehouse_source` - Warehouse source
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
-     * * `traces` - Traces */
+     * * `traces` - Traces
+     * * `error_tracking` - Error tracking */
     readonly source_kind: PlatformAlertConfigurationSourceKindEnumApi
+    /** How the alert's checks decide. threshold compares a value with a bound. appearance announces each new, or returning, identity once, such as a new log pattern.
+     *
+     * * `threshold` - Threshold
+     * * `appearance` - Appearance */
+    readonly alert_kind: PlatformAlertKindEnumApi
     /** Source-specific settings. The shape depends on source_kind. The bound the alert is evaluated against is under the condition key. */
     readonly source_config: PlatformAlertConfigurationApiSourceConfig
     /** Minutes between scheduled checks. Applies when recurrence_unit is null. */
@@ -589,6 +624,8 @@ export interface PlatformAlertConfigurationApi {
     readonly datapoints_to_alarm: number
     /** Minimum minutes between notifications for the same alert. */
     readonly cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    readonly send_resolved: boolean
     /** Blocked local time windows (HH:MM in the project timezone) when the alert does not run. Null means no quiet hours. */
     readonly schedule_restriction: AlertScheduleRestrictionApi | null
     /**
@@ -660,6 +697,105 @@ export interface PaginatedPlatformAlertConfigurationListApi {
     /** @nullable */
     previous?: string | null
     results: PlatformAlertConfigurationApi[]
+}
+
+/**
+ * Product whose data the alert evaluates. It cannot change after the create.
+ */
+export type ErrorTrackingPlatformAlertConfigurationCreateApiSourceKind =
+    (typeof ErrorTrackingPlatformAlertConfigurationCreateApiSourceKind)[keyof typeof ErrorTrackingPlatformAlertConfigurationCreateApiSourceKind]
+
+export const ErrorTrackingPlatformAlertConfigurationCreateApiSourceKind = {
+    ErrorTracking: 'error_tracking',
+} as const
+
+export type ErrorTrackingPlatformAlertFiltersApiPropertiesItem = { [key: string]: unknown }
+
+/**
+ * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
+ */
+export interface ErrorTrackingPlatformAlertFiltersApi {
+    /** Property filters on the exception event. Every filter must match. */
+    properties?: ErrorTrackingPlatformAlertFiltersApiPropertiesItem[]
+}
+
+export type ErrorTrackingPlatformAlertTriggerApi =
+    (typeof ErrorTrackingPlatformAlertTriggerApi)[keyof typeof ErrorTrackingPlatformAlertTriggerApi]
+
+export const ErrorTrackingPlatformAlertTriggerApi = {
+    IssueCreated: 'issue_created',
+    IssueReopened: 'issue_reopened',
+    IssueAssigned: 'issue_assigned',
+} as const
+
+export interface ErrorTrackingPlatformAlertConditionApi {
+    /**
+     * The issue changes the alert announces. Each matching change is announced once.
+     * @minItems 1
+     */
+    triggers: ErrorTrackingPlatformAlertTriggerApi[]
+}
+
+export interface ErrorTrackingPlatformAlertConfigApi {
+    /** The issues and exceptions the alert announces. */
+    filters?: ErrorTrackingPlatformAlertFiltersApi
+    /** The issue changes the alert announces. */
+    condition: ErrorTrackingPlatformAlertConditionApi
+}
+
+/**
+ * Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.
+ */
+export type ErrorTrackingPlatformAlertConfigurationCreateApiLabels = { [key: string]: string }
+
+/**
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ */
+export type ErrorTrackingPlatformAlertConfigurationCreateApiAnnotations = { [key: string]: string }
+
+/**
+ * The settings of a new alert. Every one but source_config has a default, which is stored.
+ */
+export interface ErrorTrackingPlatformAlertConfigurationCreateApi {
+    /** Product whose data the alert evaluates. It cannot change after the create. */
+    source_kind: ErrorTrackingPlatformAlertConfigurationCreateApiSourceKind
+    /**
+     * Human-readable name of the alert. Defaults to 'Untitled alert'.
+     * @maxLength 255
+     */
+    name?: string
+    /** Whether the alert is evaluated on schedule. Defaults to true. */
+    enabled?: boolean
+    /** Settings for a error_tracking alert. The bound the alert is evaluated against is under condition. */
+    source_config: ErrorTrackingPlatformAlertConfigApi
+    /** How the alert splits its results into instances. Defaults to mode single. */
+    grouping?: GroupingApi
+    /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. Defaults to null. */
+    schedule_restriction?: AlertScheduleRestrictionApi | null
+    /**
+     * Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441. Defaults to 1.
+     * @minimum 1
+     * @maximum 1441
+     */
+    evaluation_periods?: number
+    /**
+     * Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods. Defaults to 1.
+     * @minimum 1
+     * @maximum 1441
+     */
+    datapoints_to_alarm?: number
+    /**
+     * Minimum minutes between notifications for the same alert. Defaults to 0.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
+    /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
+    labels?: ErrorTrackingPlatformAlertConfigurationCreateApiLabels
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    annotations?: ErrorTrackingPlatformAlertConfigurationCreateApiAnnotations
 }
 
 /**
@@ -1146,6 +1282,8 @@ export interface LogsPlatformAlertConfigurationCreateApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: LogsPlatformAlertConfigurationCreateApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1253,6 +1391,8 @@ export interface MetricsPlatformAlertConfigurationCreateApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: MetricsPlatformAlertConfigurationCreateApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1385,6 +1525,8 @@ export interface TracesPlatformAlertConfigurationCreateApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: TracesPlatformAlertConfigurationCreateApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1458,6 +1600,8 @@ export interface WarehouseDestinationPlatformAlertConfigurationCreateApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseDestinationPlatformAlertConfigurationCreateApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1543,6 +1687,8 @@ export interface WarehouseSourcePlatformAlertConfigurationCreateApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseSourcePlatformAlertConfigurationCreateApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1550,11 +1696,77 @@ export interface WarehouseSourcePlatformAlertConfigurationCreateApi {
 }
 
 export type PlatformAlertConfigurationCreateApi =
+    | ErrorTrackingPlatformAlertConfigurationCreateApi
     | LogsPlatformAlertConfigurationCreateApi
     | MetricsPlatformAlertConfigurationCreateApi
     | TracesPlatformAlertConfigurationCreateApi
     | WarehouseDestinationPlatformAlertConfigurationCreateApi
     | WarehouseSourcePlatformAlertConfigurationCreateApi
+
+/**
+ * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
+ */
+export type ErrorTrackingPlatformAlertConfigurationEditApiSourceKind =
+    (typeof ErrorTrackingPlatformAlertConfigurationEditApiSourceKind)[keyof typeof ErrorTrackingPlatformAlertConfigurationEditApiSourceKind]
+
+export const ErrorTrackingPlatformAlertConfigurationEditApiSourceKind = {
+    ErrorTracking: 'error_tracking',
+} as const
+
+/**
+ * Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.
+ */
+export type ErrorTrackingPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
+
+/**
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ */
+export type ErrorTrackingPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
+
+/**
+ * The settings an edit can change. Each source kind subclasses it with a typed `source_config`.
+ */
+export interface ErrorTrackingPlatformAlertConfigurationEditApi {
+    /** Product whose data the alert evaluates. It cannot change, so it must match the stored value. */
+    source_kind: ErrorTrackingPlatformAlertConfigurationEditApiSourceKind
+    /**
+     * Human-readable name of the alert.
+     * @maxLength 255
+     */
+    name: string
+    /** Whether the alert is evaluated on schedule. */
+    enabled: boolean
+    /** Settings for a error_tracking alert. The bound the alert is evaluated against is under condition. */
+    source_config: ErrorTrackingPlatformAlertConfigApi
+    /** How the alert splits its results into instances. */
+    grouping: GroupingApi
+    /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. */
+    schedule_restriction: AlertScheduleRestrictionApi | null
+    /**
+     * Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441.
+     * @minimum 1
+     * @maximum 1441
+     */
+    evaluation_periods: number
+    /**
+     * Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods.
+     * @minimum 1
+     * @maximum 1441
+     */
+    datapoints_to_alarm: number
+    /**
+     * Minimum minutes between notifications for the same alert.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
+    /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
+    labels?: ErrorTrackingPlatformAlertConfigurationEditApiLabels
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    annotations?: ErrorTrackingPlatformAlertConfigurationEditApiAnnotations
+}
 
 /**
  * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
@@ -1608,6 +1820,11 @@ export interface InsightPlatformAlertConditionApi {
     threshold: InsightThresholdApi | null
     /** How the value is compared: as it is, or as an increase or decrease from the previous interval. */
     comparison: AlertConditionApi
+    /**
+     * The threshold's name, shown with its bounds on the insight.
+     * @maxLength 255
+     */
+    threshold_name?: string
     /** The anomaly detector the alert uses in place of its threshold, or null for a threshold alert. It can't change through this API. */
     detector?: InsightPlatformAlertConditionApiDetector
 }
@@ -1694,6 +1911,8 @@ export interface InsightPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: InsightPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1757,6 +1976,8 @@ export interface LogsPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: LogsPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1820,6 +2041,8 @@ export interface MetricsPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: MetricsPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1888,6 +2111,8 @@ export interface TracesPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: TracesPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -1951,6 +2176,8 @@ export interface WarehouseDestinationPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseDestinationPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2014,6 +2241,8 @@ export interface WarehouseSourcePlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: WarehouseSourcePlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2021,12 +2250,78 @@ export interface WarehouseSourcePlatformAlertConfigurationEditApi {
 }
 
 export type PlatformAlertConfigurationEditApi =
+    | ErrorTrackingPlatformAlertConfigurationEditApi
     | InsightPlatformAlertConfigurationEditApi
     | LogsPlatformAlertConfigurationEditApi
     | MetricsPlatformAlertConfigurationEditApi
     | TracesPlatformAlertConfigurationEditApi
     | WarehouseDestinationPlatformAlertConfigurationEditApi
     | WarehouseSourcePlatformAlertConfigurationEditApi
+
+/**
+ * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
+ */
+export type PatchedErrorTrackingPlatformAlertConfigurationEditApiSourceKind =
+    (typeof PatchedErrorTrackingPlatformAlertConfigurationEditApiSourceKind)[keyof typeof PatchedErrorTrackingPlatformAlertConfigurationEditApiSourceKind]
+
+export const PatchedErrorTrackingPlatformAlertConfigurationEditApiSourceKind = {
+    ErrorTracking: 'error_tracking',
+} as const
+
+/**
+ * Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates.
+ */
+export type PatchedErrorTrackingPlatformAlertConfigurationEditApiLabels = { [key: string]: string }
+
+/**
+ * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://.
+ */
+export type PatchedErrorTrackingPlatformAlertConfigurationEditApiAnnotations = { [key: string]: string }
+
+/**
+ * The settings an edit can change. Each source kind subclasses it with a typed `source_config`.
+ */
+export interface PatchedErrorTrackingPlatformAlertConfigurationEditApi {
+    /** Product whose data the alert evaluates. It cannot change, so it must match the stored value. */
+    source_kind: PatchedErrorTrackingPlatformAlertConfigurationEditApiSourceKind
+    /**
+     * Human-readable name of the alert.
+     * @maxLength 255
+     */
+    name?: string
+    /** Whether the alert is evaluated on schedule. */
+    enabled?: boolean
+    /** Settings for a error_tracking alert. The bound the alert is evaluated against is under condition. */
+    source_config?: ErrorTrackingPlatformAlertConfigApi
+    /** How the alert splits its results into instances. */
+    grouping?: GroupingApi
+    /** Blocked local time windows (HH:MM in the project timezone) when the alert does not notify. Null means no quiet hours. */
+    schedule_restriction?: AlertScheduleRestrictionApi | null
+    /**
+     * Number of recent checks considered when deciding to fire. Most source kinds allow up to 10; metrics alerts allow up to 1441.
+     * @minimum 1
+     * @maximum 1441
+     */
+    evaluation_periods?: number
+    /**
+     * Number of breaching checks within evaluation_periods required to fire. Cannot exceed evaluation_periods.
+     * @minimum 1
+     * @maximum 1441
+     */
+    datapoints_to_alarm?: number
+    /**
+     * Minimum minutes between notifications for the same alert.
+     * @minimum 0
+     * @maximum 2147483647
+     */
+    cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
+    /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
+    labels?: PatchedErrorTrackingPlatformAlertConfigurationEditApiLabels
+    /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
+    annotations?: PatchedErrorTrackingPlatformAlertConfigurationEditApiAnnotations
+}
 
 /**
  * Product whose data the alert evaluates. It cannot change, so it must match the stored value.
@@ -2085,6 +2380,8 @@ export interface PatchedInsightPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedInsightPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2148,6 +2445,8 @@ export interface PatchedLogsPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedLogsPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2211,6 +2510,8 @@ export interface PatchedMetricsPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedMetricsPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2279,6 +2580,8 @@ export interface PatchedTracesPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedTracesPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2342,6 +2645,8 @@ export interface PatchedWarehouseDestinationPlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedWarehouseDestinationPlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2405,6 +2710,8 @@ export interface PatchedWarehouseSourcePlatformAlertConfigurationEditApi {
      * @maximum 2147483647
      */
     cooldown_minutes?: number
+    /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+    send_resolved?: boolean
     /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
     labels?: PatchedWarehouseSourcePlatformAlertConfigurationEditApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -2412,6 +2719,7 @@ export interface PatchedWarehouseSourcePlatformAlertConfigurationEditApi {
 }
 
 export type PatchedPlatformAlertConfigurationEditApi =
+    | PatchedErrorTrackingPlatformAlertConfigurationEditApi
     | PatchedInsightPlatformAlertConfigurationEditApi
     | PatchedLogsPlatformAlertConfigurationEditApi
     | PatchedMetricsPlatformAlertConfigurationEditApi
@@ -2646,6 +2954,7 @@ export type PlatformAlertsListParams = {
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
      * * `traces` - Traces
+     * * `error_tracking` - Error tracking
      * @minLength 1
      */
     source_kind?: PlatformAlertsListSourceKind
@@ -2661,6 +2970,7 @@ export const PlatformAlertsListSourceKind = {
     WarehouseDestination: 'warehouse_destination',
     Metrics: 'metrics',
     Traces: 'traces',
+    ErrorTracking: 'error_tracking',
 } as const
 
 export type PlatformAlertsEventsListParams = {

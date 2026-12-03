@@ -4,6 +4,7 @@ import { CompareFilter } from '~/queries/schema/schema-general'
 
 import {
     PagePerformanceWindow,
+    buildAiAssistantsQuery,
     buildGoogleSearchConsoleQuery,
     formatShare,
     resolvePagePerformanceWindow,
@@ -95,6 +96,15 @@ describe('pagePerformanceLogic', () => {
         expect(query).toContain('LEFT JOIN')
         expect(query).toContain('HAVING uniqIf')
         expect(query).not.toContain('OR countIf')
+    })
+
+    it('bounds the AI assistants query to twelve months on an all-time range', () => {
+        const window = resolvePagePerformanceWindow(dateFilter('all', null), { compare: false }, timezone, now)
+
+        const query = buildAiAssistantsQuery(window, null, 'properties.$pathname')
+
+        expect(query).toContain("timestamp >= '2025-08-13 12:00:00'")
+        expect(query).toContain("$start_timestamp >= '2025-08-12 12:00:00'")
     })
 
     it('builds an exact, date-bounded Search Console query with escaped identifiers', () => {

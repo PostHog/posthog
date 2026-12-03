@@ -2,13 +2,12 @@ import { Combobox } from '@base-ui/react/combobox'
 import { useActions, useValues } from 'kea'
 import { useCallback, useRef } from 'react'
 
-import { IconCheck, IconPlusSmall, IconSearch, IconX } from '@posthog/icons'
+import { IconCheck, IconExternal, IconPlusSmall, IconSearch, IconX } from '@posthog/icons'
 
 import { upgradeModalLogic } from 'lib/components/UpgradeModal/upgradeModalLogic'
 import { IconBlank } from 'lib/lemon-ui/icons'
 import { KeyboardShortcut } from 'lib/lemon-ui/KeyboardShortcut/KeyboardShortcut'
 import { ScrollableShadows } from 'lib/lemon-ui/ScrollableShadows/ScrollableShadows'
-import { preflightLogic } from 'lib/logic/preflightLogic'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
 import { MenuSeparator } from 'lib/ui/Menus/Menus'
 import { cn } from 'lib/utils/css-classes'
@@ -21,12 +20,18 @@ import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 import { globalModalsLogic } from '~/layout/globalModalsLogic'
 import { AvailableFeature } from '~/types'
 
-import { CreateProjectItem, ListItem, newAccountMenuLogic, ProjectListItem } from './newAccountMenuLogic'
+import {
+    CreateProjectItem,
+    ExternalProjectItem,
+    ListItem,
+    newAccountMenuLogic,
+    openExternalProject,
+    ProjectListItem,
+} from './newAccountMenuLogic'
 import { ProjectFreshnessIndicator } from './ProjectFreshnessIndicator'
 import { ProjectName } from './ProjectMenu'
 
 export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.Element | null {
-    const { preflight } = useValues(preflightLogic)
     const { guardAvailableFeature } = useValues(upgradeModalLogic)
     const { showCreateProjectModal } = useActions(globalModalsLogic)
     const { currentTeam } = useValues(teamLogic)
@@ -36,12 +41,13 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
         projectSearchValue: searchValue,
         filteredProjectItems: filteredItems,
         projectGroups,
+        externalProjectItems,
         hasProjectGroups,
     } = useValues(newAccountMenuLogic)
     const inputRef = useRef<HTMLInputElement>(null!)
     const createItem = filteredItems.find((p): p is CreateProjectItem => p.type === 'create')
 
-    const canCreateProject = preflight?.can_create_org !== false && !projectCreationForbiddenReason
+    const canCreateProject = !projectCreationForbiddenReason
 
     const handleItemClick = useCallback(
         (item: ListItem) => {
@@ -62,6 +68,9 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
                     }
                 )
                 closeProjectSwitcher()
+            } else if (item.type === 'external') {
+                closeProjectSwitcher()
+                openExternalProject(item)
             } else if (!item.isCurrent) {
                 const targetUrl = getProjectSwitchTargetUrl(
                     location.pathname,
@@ -91,6 +100,9 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
         }
         if (item.type === 'create') {
             return item.label
+        }
+        if (item.type === 'external') {
+            return item.name
         }
         return item.team.name
     }, [])
@@ -200,6 +212,36 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
                             </Combobox.Group>
                         ))}
 
+                        {externalProjectItems.length > 0 && (
+                            <Combobox.Group items={externalProjectItems}>
+                                <Combobox.GroupLabel className="px-2 pt-2 pb-1 text-xxs text-tertiary font-medium">
+                                    Other regions
+                                </Combobox.GroupLabel>
+                                <Combobox.Collection>
+                                    {(item: ExternalProjectItem) => (
+                                        <Combobox.Item
+                                            key={item.id}
+                                            value={item}
+                                            onClick={() => handleItemClick(item)}
+                                            render={(props) => (
+                                                <ButtonPrimitive
+                                                    {...props}
+                                                    menuItem
+                                                    className="flex-1"
+                                                    tabIndex={-1}
+                                                    data-attr="project-switcher-external-project"
+                                                >
+                                                    <IconBlank />
+                                                    <span className="flex-1 min-w-0 truncate">{item.name}</span>
+                                                    <IconExternal className="text-tertiary" />
+                                                </ButtonPrimitive>
+                                            )}
+                                        />
+                                    )}
+                                </Combobox.Collection>
+                            </Combobox.Group>
+                        )}
+
                         <MenuSeparator />
 
                         {/* Create New Project */}
@@ -217,12 +259,7 @@ export function ProjectSwitcher({ dialog = true }: { dialog?: boolean }): JSX.El
                                                     menuItem
                                                     fullWidth
                                                     disabled={!canCreateProject}
-                                                    tooltip={
-                                                        !canCreateProject
-                                                            ? projectCreationForbiddenReason ||
-                                                              'You do not have permission to create a project'
-                                                            : undefined
-                                                    }
+                                                    tooltip={projectCreationForbiddenReason ?? undefined}
                                                     tooltipPlacement="right"
                                                 >
                                                     <IconPlusSmall className="text-tertiary" />

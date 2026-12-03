@@ -43,7 +43,7 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error: Unauthorized for url: https://dialpad.com/api/v2": "Dialpad rejected your API key. Create a new key in Dialpad, then update the source.",
-            "403 Client Error: Forbidden for url: https://dialpad.com/api/v2": "Your Dialpad API key can't read one of the tables you sync. Use a company API key, and give it the `calls:list` scope to import calls.",
+            "403 Client Error: Forbidden for url: https://dialpad.com/api/v2": "Your Dialpad API key can't read one of the tables you sync. Use a company API key. Give it the `calls:list` scope to import calls, and the `digital_sessions` scope to import digital sessions.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
@@ -60,7 +60,8 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        # Each digital sessions read repeats the sessions of its lookback, so append would store them again.
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=("digital_sessions",))
 
     def validate_credentials(
         self,
@@ -72,7 +73,7 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
         if schema_name is not None and schema_name not in DIALPAD_ENDPOINTS:
             return False, f"Dialpad has no table named {schema_name}."
 
-        path = DIALPAD_ENDPOINTS[schema_name].path if schema_name is not None else _KEY_PROBE_PATH
+        path = DIALPAD_ENDPOINTS[schema_name].readable_path if schema_name is not None else _KEY_PROBE_PATH
         status = get_status(config.api_key, path)
         if status is None:
             return False, "Couldn't reach Dialpad. Try again in a few minutes."
@@ -95,7 +96,7 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
         permissions: dict[str, str | None] = {}
         for endpoint in endpoints:
             endpoint_config = DIALPAD_ENDPOINTS.get(endpoint)
-            status = get_status(config.api_key, endpoint_config.path) if endpoint_config else None
+            status = get_status(config.api_key, endpoint_config.readable_path) if endpoint_config else None
             # A throttle, a server error or a network failure is not a missing permission.
             permissions[endpoint] = self._access_message(endpoint) if status in (401, 403) else None
         return permissions
@@ -136,7 +137,8 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
                 "Enter a Dialpad API key to import your calls, users, offices and other company data.\n\n"
                 "A Dialpad company admin can create the key in the Dialpad admin settings, under **Authentication > API keys**. "
                 "Use a company API key, so the import includes the whole company and not only one user. "
-                "To import calls, give the key the `calls:list` scope."
+                "To import calls, give the key the `calls:list` scope. "
+                "To import digital sessions, give it the `digital_sessions` scope."
             ),
             iconPath="/static/warehouse-sources/dialpad/icon.png",
             docsUrl="https://posthog.com/docs/cdp/sources/dialpad",

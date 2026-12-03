@@ -27,6 +27,7 @@ from temporalio.client import (
 )
 
 from posthog.dataclasses import frozen
+from posthog.storage.customer_s3 import AWSCredentials
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.schedule import (
     a_pause_schedule,
@@ -37,7 +38,6 @@ from posthog.temporal.common.schedule import (
     update_schedule,
 )
 
-from products.batch_exports.backend.facade.contracts import AWSCredentials
 from products.batch_exports.backend.facade.enums import IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
@@ -389,6 +389,8 @@ class BaseBatchExportInputs:
         data_interval_end: For manual runs, the end date of the batch. This should be set to `None` for regularly
             scheduled runs and for backfills.
         integration_id: The ID of the integration that contains the credentials for the destination.
+        use_new_events_schema: Read events_json[_recent] for this export. Set from the destination config, so a
+            user can move one export before the rest of its project.
     """
 
     batch_export_id: str
@@ -404,6 +406,7 @@ class BaseBatchExportInputs:
     backfill_details: BackfillDetails | None = None
     batch_export_model: BatchExportModelInput | None = None
     integration_id: int | None = None
+    use_new_events_schema: bool = False
 
     def __post_init__(self) -> None:
         """Coerce string values to their declared types.
@@ -1641,6 +1644,7 @@ class BatchExportInsertInputs:
     # Total rows staged for this run (from ClickHouse), used to report export progress
     records_total: int | None = None
     on_demand: bool = False
+    use_new_events_schema: bool = False
 
     def get_is_backfill(self) -> bool:
         """Needed for backwards compatibility with existing batch exports.
