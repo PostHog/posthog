@@ -179,8 +179,6 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
         return None
     if _try_cached_admission(scanner.pk, cost, period, locked.credit_limit):
         return None
-    # Ships a release early so that during the next rollout this refresh waits for fast admissions that lock only the budget row.
-    ReplayVisionAdmissionBudget.objects.select_for_update().filter(scanner_id=scanner.pk).only("pk").first()
     # The org admission enforces a free-only ceiling, so this cache holds the scanner's own spend only.
     budget = compute_scanner_budget(scanner, period, include_free_credits=False)
     admitted = not budget.would_exceed(cost)
