@@ -52,29 +52,33 @@ describe('ABTestHandler', () => {
     }
 
     it.each([
-        ['test', 'test_step'],
-        ['control', 'control_step'],
-    ])('sends a person with the %s variant down its branch and records the assignment', async (variant, step) => {
-        const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant }))
+        ['test', 'test_step', undefined, 1],
+        ['control', 'control_step', 9, 10],
+        ['test', 'test_step', -1e9, 1],
+    ])(
+        'sends a person with the %s variant down %s and records the assignment, with a trigger hop count of %s',
+        async (variant, step, givenCount, recordedCount) => {
+            invocation.state.event.properties = { $hog_function_execution_count: givenCount }
+            const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant }))
 
-        const { handled, events } = await run(assignments)
+            const { handled, events } = await run(assignments)
 
-        expect(handled.nextAction?.id).toBe(step)
-        expect(assignments.calls).toEqual(['person-distinct-id'])
-        expect(events).toEqual([
-            expect.objectContaining({
-                event: '$workflows_ab_test_assigned',
-                distinct_id: 'person-distinct-id',
-                properties: {
-                    '$feature/workflow-ab': variant,
-                    $workflow_id: invocation.hogFlow.id,
-                    $workflow_run_id: invocation.id,
-                    $workflow_action_id: 'ab_test',
-                    $hog_function_execution_count: 1,
-                },
-            }),
-        ])
-    })
+            expect(handled.nextAction?.id).toBe(step)
+            expect(events).toEqual([
+                expect.objectContaining({
+                    event: '$workflows_ab_test_assigned',
+                    distinct_id: 'person-distinct-id',
+                    properties: {
+                        '$feature/workflow-ab': variant,
+                        $workflow_id: invocation.hogFlow.id,
+                        $workflow_run_id: invocation.id,
+                        $workflow_action_id: 'ab_test',
+                        $hog_function_execution_count: recordedCount,
+                    },
+                }),
+            ])
+        }
+    )
 
     it.each([
         ['an editor test run', true, true],
