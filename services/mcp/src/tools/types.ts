@@ -174,6 +174,11 @@ export type Context = {
      */
     trackEvent: (event: AnalyticsEvent, properties?: Record<string, unknown>) => Promise<void>
     /**
+     * Whether this request shows the Self-driving inbox line, so a tool hook can add inbox context in the same arm.
+     * Set by the request state resolver from `isInboxNudgeShown`; absent elsewhere, such as in the CLI.
+     */
+    inboxNudgeShown?: boolean
+    /**
      * Which PostHog connection this context runs through, when it runs through one at all. Set only
      * by the forwarded context (see lib/connection-forwarding.ts); absent on a local call.
      */

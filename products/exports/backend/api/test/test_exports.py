@@ -38,7 +38,6 @@ from posthog.settings import (
     OBJECT_STORAGE_SECRET_ACCESS_KEY,
 )
 from posthog.tasks import exporter
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 from posthog.test.insight_queries import browser_filtered_pageview_query
 
@@ -48,12 +47,18 @@ from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.exports.backend.api.exports import BLOCKING_EXPORTS_PER_TEAM, _blocking_exports_limiter
 from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
+from products.exports.backend.facade.exporters import get_asset_renderer
 from products.exports.backend.models.exported_asset import DATASET_EXPORT_KIND, ExportedAsset
 from products.exports.backend.source_authentication import required_scopes_for_export_target
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, FAILURE_TYPE_USER
 from products.exports.backend.tasks.image_exporter import export_image
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
+
+# The renderer session replay registers for video exports bounds how long one may take.
+_video_renderer = get_asset_renderer("video/mp4")
+assert _video_renderer is not None
+RASTERIZE_WORKFLOW_TIMEOUT = _video_renderer.timeout
 
 TEST_ROOT_BUCKET = "test_exports"
 
@@ -1686,7 +1691,7 @@ class TestExports(APIBaseTest):
         self.assertEqual(data["expires_after"], expected_expiry)
 
     @parameterized.expand(["video/mp4", "video/webm", "image/gif"])
-    @patch("products.exports.backend.api.exports.async_connect", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.facade.temporal_client.async_connect", new_callable=AsyncMock)
     def test_video_export_is_fire_and_forget(self, export_format, mock_async_connect) -> None:
         mock_client = AsyncMock()
         mock_async_connect.return_value = mock_client
@@ -1703,6 +1708,16 @@ class TestExports(APIBaseTest):
         self.assertFalse(response.json()["has_content"])
         mock_client.start_workflow.assert_awaited_once()
         mock_client.execute_workflow.assert_not_awaited()
+
+    @patch("products.exports.backend.api.exports.get_asset_renderer", return_value=None)
+    def test_video_export_without_a_renderer_is_rejected_before_the_asset_exists(self, _renderer) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports",
+            {"export_format": "video/mp4", "export_context": {"session_recording_id": "session_abc"}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(ExportedAsset.objects.filter(team=self.team, export_format="video/mp4").exists())
 
     @patch("products.exports.backend.api.exports.async_to_sync")
     @patch("products.exports.backend.api.exports.async_connect")
