@@ -43,6 +43,7 @@ import {
     MCP_CURSOR_EXEC_MODE_FLAG,
     MCP_EXEC_SKILLS_FEATURE_FLAG,
     MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+    MCP_SKILLS_EXTENSION_FLAG,
     MCP_INBOX_FIRST_FLAG,
     MCP_SELF_DRIVING_NUDGE_FLAG,
     MCP_SERVED_SKILLS_LIST_FLAG,
@@ -51,7 +52,7 @@ import {
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
-import { isInboxNudgeEligible } from './inbox-nudge'
+import { isInboxNudgeEligible, isInboxNudgeShown } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
     type InterviewRecruitmentConfig,
@@ -287,8 +288,9 @@ export class RequestStateResolver {
 
         // MCP_GATEWAY_FLAG gates no tool of its own — it gates the third-party tools `exec`
         // resolves — so the tool-definition scan can't discover it; join it in explicitly.
-        // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_INBOX_FIRST_FLAG and
-        // MCP_SELF_DRIVING_NUDGE_FLAG a prompt section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
+        // MCP_EXEC_SKILLS_FEATURE_FLAG gates the `learn` skill commands, MCP_SKILLS_EXTENSION_FLAG the same skills
+        // served through the skills protocol extension, MCP_INBOX_FIRST_FLAG and MCP_SELF_DRIVING_NUDGE_FLAG a prompt
+        // section each, and MCP_TIME_SERIES_CHARTS_FLAG the chart data block on tool results.
         // MCP_SERVED_SKILLS_LIST_FLAG limits `learn` to the served skills, and each served skill can name a flag of its own.
         const allFlagKeys = [
             ...new Set([
@@ -296,6 +298,7 @@ export class RequestStateResolver {
                 ...this.servedSkillFeatureFlags(),
                 MCP_GATEWAY_FLAG,
                 MCP_EXEC_SKILLS_FEATURE_FLAG,
+                MCP_SKILLS_EXTENSION_FLAG,
                 MCP_SERVED_SKILLS_LIST_FLAG,
                 MCP_CURSOR_EXEC_MODE_FLAG,
                 MCP_INTERVIEW_RECRUITMENT_FLAG,
@@ -513,7 +516,7 @@ export class RequestStateResolver {
 
         return {
             reqCtx,
-            context,
+            context: { ...context, inboxNudgeShown: isInboxNudgeShown(inboxNudge, inboxWaitingCount) },
             useSingleExec,
             splitWrites,
             viaMcpStore: props.viaMcpStore,

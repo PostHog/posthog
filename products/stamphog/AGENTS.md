@@ -203,6 +203,8 @@ The engine reads the stamped login as `admitted_bot`, checks it against `POLICY.
 An attestation pins its publisher through `publisher_files` or through an `issuer` manifest, never both, and one that does neither never counts for a bot, because a job of any PR could post it.
 Neither does a `sibling_files` companion, because the publisher did not name it.
 That proof is the PR's independent assurance (`assurance.every_file_proven`), and the reviewer prompt carries a provenance block for the admitted bot, because its bot-author rule would otherwise refuse the PR.
+With every file proven, that block leaves the content to the proof and asks the reviewer only for what no proof sees, so an attestation named for a bot is the approval decision for the content of its paths.
+A bot's `attestations` limit is either absent, which counts every pinned attestation, or a non-empty list. The engine refuses an empty list at policy load, and the server admits no bot from such an entry.
 A pending pinned attestation that could cover every unproven file turns that gate into a WAIT, and the check-run wake carries the `bot_admission` stamp into the re-run, because the refetched PR fails the bot pre-filter on its own.
 Removing the policy entry is enough to stop reviews.
 The next delivery skips and dismisses the standing approval, and the engine refuses a woken re-run.

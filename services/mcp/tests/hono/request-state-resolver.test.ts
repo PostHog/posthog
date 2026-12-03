@@ -1204,6 +1204,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: 3,
             exposed: true,
+            shown: true,
         },
         {
             name: 'a flag without variants',
@@ -1213,6 +1214,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: 3,
             exposed: false,
+            shown: true,
         },
         {
             name: 'the control variant',
@@ -1222,6 +1224,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: 3,
             exposed: true,
+            shown: false,
         },
         {
             name: 'the test variant without the list tool',
@@ -1231,6 +1234,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: [],
             count: undefined,
             exposed: false,
+            shown: false,
         },
         {
             name: 'the test variant in a run that PostHog started',
@@ -1241,6 +1245,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: undefined,
             exposed: false,
+            shown: false,
         },
         {
             name: 'the test variant on the PostHog app for ChatGPT and Codex',
@@ -1251,6 +1256,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             oauthClientId: CHATGPT_APP_OAUTH_CLIENT_ID,
             count: undefined,
             exposed: true,
+            shown: true,
         },
         {
             name: 'the test variant on an OAuth token whose client id left the cache',
@@ -1260,6 +1266,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: undefined,
             exposed: true,
+            shown: true,
         },
         {
             name: 'the test variant on an OAuth token from another client',
@@ -1270,6 +1277,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             oauthClientId: 'another-client',
             count: 3,
             exposed: true,
+            shown: true,
         },
         {
             name: 'the test variant on Claude web or desktop',
@@ -1279,6 +1287,7 @@ describe('RequestStateResolver MCP client contexts', () => {
             tools: ['inbox-reports-list'],
             count: undefined,
             exposed: false,
+            shown: false,
         },
         {
             name: 'the test variant with an empty inbox',
@@ -1289,10 +1298,11 @@ describe('RequestStateResolver MCP client contexts', () => {
             waiting: 0,
             count: 0,
             exposed: false,
+            shown: false,
         },
     ])(
-        'reads the inbox count and reports the exposure only where the inbox line could show: $name',
-        async ({ flag, props, scopes, tools, oauthClientId, waiting = 3, count, exposed }) => {
+        'reads the inbox count, reports the exposure and marks the context only where the inbox line could show: $name',
+        async ({ flag, props, scopes, tools, oauthClientId, waiting = 3, count, exposed, shown }) => {
             mockApiKey.scopes = scopes
             if (oauthClientId) {
                 mockTokenStore.set('oauthClientId', oauthClientId)
@@ -1309,9 +1319,14 @@ describe('RequestStateResolver MCP client contexts', () => {
 
             const result = await resolver.resolve(makeProps(props))
 
-            expect({ count: result.inboxWaitingCount, exposures: reportExposure.mock.calls }).toEqual({
+            expect({
+                count: result.inboxWaitingCount,
+                exposures: reportExposure.mock.calls,
+                shown: result.context.inboxNudgeShown,
+            }).toEqual({
                 count,
                 exposures: exposed ? [[MCP_SELF_DRIVING_NUDGE_FLAG]] : [],
+                shown,
             })
         }
     )

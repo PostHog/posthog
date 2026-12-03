@@ -344,6 +344,18 @@ class TestListsMatchCurrentRules(BaseTest):
             ("organizations", Resource(type=ResourceType.ORGANIZATION), Action.VIEW, ValueError),
             ("project_query", Resource(type=ResourceType.PROJECT), Action.QUERY, NotImplementedError),
             (
+                "view_property_values",
+                Resource(type=ResourceType.PROPERTY_VALUES, project_id=1),
+                Action.VIEW,
+                ValueError,
+            ),
+            (
+                "one_property_value",
+                Resource(type=ResourceType.PROPERTY_VALUES, project_id=1, id="1"),
+                Action.QUERY,
+                ValueError,
+            ),
+            (
                 "falls_back_to_a_parent",
                 Resource(type=ResourceType.WAREHOUSE_TABLE, project_id=1),
                 Action.QUERY,

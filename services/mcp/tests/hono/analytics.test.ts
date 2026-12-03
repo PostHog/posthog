@@ -1024,6 +1024,7 @@ describe('Hono MCP analytics contexts', () => {
                     skill: 'retention-analysis',
                     path: readKind === 'skill' ? undefined : 'references/functions.md',
                     readKind,
+                    requestedAlias: readKind === 'file' ? 'old-retention' : undefined,
                 })
 
                 expect(mockCapture).toHaveBeenCalledTimes(1)
@@ -1039,6 +1040,11 @@ describe('Hono MCP analytics contexts', () => {
                     expect(properties).not.toHaveProperty('skill_file_path')
                 } else {
                     expect(properties.skill_file_path).toBe('references/functions.md')
+                }
+                if (readKind === 'file') {
+                    expect(properties.skill_requested_alias).toBe('old-retention')
+                } else {
+                    expect(properties).not.toHaveProperty('skill_requested_alias')
                 }
             }
         )
