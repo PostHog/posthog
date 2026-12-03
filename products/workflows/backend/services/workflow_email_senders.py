@@ -12,7 +12,11 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
 from posthog.tasks.email import send_workflow_email_sender_unusable
 
-from products.workflows.backend.facade.contracts import UnusableEmailSender, UnusableEmailStep
+from products.workflows.backend.facade.contracts import (
+    UnusableEmailSender,
+    UnusableEmailStep,
+    WorkflowWithUnusableSenders,
+)
 from products.workflows.backend.facade.enums import HogFlowOriginProduct
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.services.sandbox_email.provisioning import own_sender_verification
@@ -42,23 +46,6 @@ _QUEUED_ROTATION_LIMIT = 10
 _HAS_EMAIL_STEP = Q(actions__contains=[{"type": "function_email"}]) | Q(
     actions__contains=[{"config": {"template_id": "template-email"}}]
 )
-
-
-@frozen
-class WorkflowWithUnusableSenders:
-    id: str
-    name: str
-    created_by_id: int | None
-    steps: tuple[UnusableEmailStep, ...]
-
-    @property
-    def sender_ids(self) -> list[str | None]:
-        ids = {sender.sender_id for step in self.steps for sender in step.senders}
-        return sorted(ids, key=lambda sender_id: (sender_id is None, sender_id or ""))
-
-    @property
-    def has_step_without_sender(self) -> bool:
-        return any(step.has_no_sender for step in self.steps)
 
 
 def email_step_sender_ids(action: Mapping[str, Any]) -> list[str | None]:
@@ -195,11 +182,10 @@ def _live_email_workflows(team_id: int) -> Iterator[Mapping[str, Any]]:
         ids = list(live.filter(id__gt=ids[-1]).values_list("id", flat=True)[:_WORKFLOW_PAGE_SIZE])
 
 
-def notify_unusable_email_senders(queue_notice: Callable[[int, str], None]) -> None:
-    """Queue a notice for each live workflow, in a project in the rollout, with an email sender that cannot send.
+def notify_unusable_email_senders(queue_notice: Callable[[int], None]) -> None:
+    """Queue one notice for each project in the rollout with a live workflow whose email sender cannot send.
 
-    `queue_notice` takes the project id and the workflow id. Projects outside the rollout get a log line listing
-    those workflows instead.
+    `queue_notice` takes the project id. Projects outside the rollout get a log line listing those workflows instead.
     """
     held_back = undecided = failed = 0
     for team_id in _teams_with_live_email_workflows():
@@ -222,7 +208,7 @@ class _TeamOutcome:
     undecided: int = 0
 
 
-def _notify_team(team_id: int, queue_notice: Callable[[int, str], None]) -> _TeamOutcome:
+def _notify_team(team_id: int, queue_notice: Callable[[int], None]) -> _TeamOutcome:
     workflows = live_workflows_with_unusable_senders(team_id)
     if not workflows:
         return _TeamOutcome()
@@ -243,8 +229,7 @@ def _notify_team(team_id: int, queue_notice: Callable[[int, str], None]) -> _Tea
             ],
         )
         return _TeamOutcome(held_back=len(workflows))
-    for workflow in workflows:
-        _queue_sender_unusable_email(team_id, workflow.id, queue_notice)
+    _queue_sender_unusable_email(team_id, [workflow.id for workflow in workflows], queue_notice)
     return _TeamOutcome()
 
 
@@ -325,46 +310,21 @@ def _rolled_out(team_id: int) -> bool | None:
     )
 
 
-def _queue_sender_unusable_email(team_id: int, workflow_id: str, queue_notice: Callable[[int, str], None]) -> None:
+def _queue_sender_unusable_email(team_id: int, workflow_ids: list[str], queue_notice: Callable[[int], None]) -> None:
     try:
-        queue_notice(team_id, workflow_id)
+        queue_notice(team_id)
     except Exception as error:
         sender_unusable_notice_failures_total.labels(step="dispatch").inc()
-        logger.exception("workflow_email_sender_unusable_dispatch_failed", team_id=team_id, workflow_id=workflow_id)
-        capture_exception(error, {"team_id": team_id, "workflow_id": workflow_id})
+        logger.exception("workflow_email_sender_unusable_dispatch_failed", team_id=team_id, workflow_ids=workflow_ids)
+        capture_exception(error, {"team_id": team_id, "workflow_ids": workflow_ids})
 
 
-def send_unusable_email_sender_notice(team_id: int, workflow_id: str) -> None:
-    """Email about one queued workflow, while its project is in the rollout and the workflow is live and cannot send."""
+def send_unusable_email_sender_notice(team_id: int) -> None:
+    """Email about the project's live workflows that cannot send, while the project is in the rollout."""
     # The notice waits in a queue after the scan, so a sender fix, an archive, or a rollout switch-off can land first.
     if _rolled_out(team_id) is not True:
         return
-    flow = (
-        _live_with_email_steps()
-        .filter(team_id=team_id, id=workflow_id)
-        .values("id", "name", "actions", "created_by_id")
-        .first()
-    )
-    steps = _unusable_steps(flow["actions"], own_sender_verification(team_id), _queued_sender_ids) if flow else []
-    if not flow or not steps:
+    workflows = live_workflows_with_unusable_senders(team_id)
+    if not workflows:
         return
-    workflow = WorkflowWithUnusableSenders(
-        id=str(flow["id"]), name=flow["name"] or "", created_by_id=flow["created_by_id"], steps=tuple(steps)
-    )
-    send_workflow_email_sender_unusable(
-        team_id=team_id,
-        hog_flow_id=workflow.id,
-        hog_flow_name=workflow.name,
-        created_by_id=workflow.created_by_id,
-        steps=[
-            {
-                "id": step.id,
-                "name": step.name,
-                "no_sender": step.has_no_sender,
-                "missing": any(not sender.unverified for sender in step.senders),
-                "unverified": any(sender.unverified for sender in step.senders),
-            }
-            for step in workflow.steps
-        ],
-        sender_ids=workflow.sender_ids,
-    )
+    send_workflow_email_sender_unusable(team_id=team_id, workflows=workflows)
