@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
     changes:
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # A fork PR runs in the base repo, so `repository_owner` does not exclude it,
         # but its read-only GITHUB_TOKEN cannot push to ghcr.io. Skipping here leaves
@@ -1015,7 +1015,7 @@ jobs:
     sandbox_base_image_check:
         needs: [changes, build_skills, fetch_skills, wait_for_agent, sandbox_base_build, sandbox_derived_build]
         name: Sandbox Base Image Pass
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         permissions: {}

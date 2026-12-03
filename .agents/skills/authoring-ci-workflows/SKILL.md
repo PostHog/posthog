@@ -456,8 +456,9 @@ Sizing the Playwright job: the E2E `playwright` job runs on `depot-ubuntu-24.04-
 
 **A job that runs on `push`, `schedule` or `workflow_run` also runs in the private mirror.**
 That mirror gets every master commit and is the repository with `CD_DEPLOY_ENABLED`, but it is private, so its GitHub-hosted minutes are billed where this repository's are free.
-Give such a job `runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}`, the way the fan-in gates and the CD jobs do.
+Give such a job `runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}`, the way the fan-in gates and the CD jobs do.
 Key the expression on this repository and never name the mirror in a workflow.
+The owner check keeps personal forks on GitHub-hosted runners, because Depot serves only repositories the organization owns.
 Do not guard CD out of the mirror with `github.repository == 'PostHog/posthog'`: deploys run there.
 
 Details: `/depot-github-runners`.

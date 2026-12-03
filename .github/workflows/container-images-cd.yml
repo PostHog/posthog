@@ -65,7 +65,7 @@ jobs:
         # posthog_build instead. Push only, because a manual dispatch carries no push
         # range for the filter to read, and posthog_build already always builds there.
         if: github.repository_owner == 'PostHog' && github.event_name == 'push'
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         permissions:
             contents: read
@@ -868,7 +868,7 @@ jobs:
         name: Publish ordered image alias
         needs: posthog_build
         if: ${{ !cancelled() && needs.posthog_build.result == 'success' && github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         permissions:
             id-token: write
@@ -929,7 +929,7 @@ jobs:
         name: Publish eligible shared-image channels
         needs: [posthog_build, ordered_image_alias]
         if: ${{ !cancelled() && needs.posthog_build.result == 'success' && github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 32
         continue-on-error: true
         permissions:

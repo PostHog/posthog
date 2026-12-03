@@ -963,7 +963,7 @@ jobs:
     python_tests:
         needs: [changes, code-quality, mypy, api-ratchet, warehouse-sources]
         name: Python code quality checks
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

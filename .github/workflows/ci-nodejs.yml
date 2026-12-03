@@ -1192,7 +1192,7 @@ jobs:
         # report-test-speed is deliberately not in needs: it is visible but non-gating.
         needs: [changes, tests, rust_ingestion_e2e, build, lint]
         name: Node.js Tests Pass
-        runs-on: ${{ github.repository == 'PostHog/posthog' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
