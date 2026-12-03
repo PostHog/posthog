@@ -855,6 +855,10 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
         self._team = team
         super().__init__(*args, **kwargs)
+        # Dropping the superseded filter skips its validation too, so a bad old value next to a good new one passes.
+        for deprecated, replacement in _DEPRECATED_FILTER_NAMES.items():
+            if self.data.get(replacement):
+                del self.filters[deprecated]
 
     @property
     def _timezone_info(self) -> ZoneInfo:
@@ -882,10 +886,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
             for name, field in cls.declared_filters.items()
             if name != "order_by"
         ]
-
-    def _superseded(self, name: str) -> bool:
-        replacement = _DEPRECATED_FILTER_NAMES.get(name)
-        return replacement is not None and bool(self.data.get(replacement))
 
     def _filter_labeled(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: bool
@@ -963,10 +963,8 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return queryset
 
     def _filter_highlight_group(
-        self, queryset: QuerySet[ReplayObservation], name: str, value: uuid.UUID
+        self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
     ) -> QuerySet[ReplayObservation]:
-        if self._superseded(name):
-            return queryset
         if self._team is None:
             return queryset.none()
         ranks = current_ranks(self._team.id)
@@ -984,8 +982,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def _filter_highlight_category(
         self, queryset: QuerySet[ReplayObservation], name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        if self._superseded(name):
-            return queryset
         categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), name)
         if not categories:
             return queryset
@@ -1009,8 +1005,6 @@ class ReplayObservationFilter(django_filters.FilterSet):
         return queryset.alias(_variant=KeyTextTransform("experiment_variant", "scanner_result")).filter(q)
 
 
-# OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
-# string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
 # The list endpoint's filters are discovered from the filterset, which has no way to flag one as deprecated.
 _DEPRECATED_LIST_PARAMETERS = [
     OpenApiParameter(
@@ -1025,6 +1019,8 @@ _DEPRECATED_LIST_PARAMETERS = [
     if name in _DEPRECATED_FILTER_NAMES
 ]
 
+# OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
+# string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
 _ORDER_BY_PARAMETER = OpenApiParameter(
     "order_by",
     str,

@@ -5,6 +5,7 @@ import { teamLogic } from 'scenes/teamLogic'
 
 import { visionScannersObservationsList } from '../generated/api'
 import type { ReplayObservationApi } from '../generated/api.schemas'
+import { withRetiredFilterParams } from './observationListParams'
 
 export interface HighlightFeedGroupLogicProps {
     /** The card's observation. The backend resolves its feed group from it. */
@@ -55,7 +56,7 @@ export type highlightFeedGroupLogicType = MakeLogicType<
 >
 
 /** How many of the group's other sessions the card lists before it links to the full list. */
-export const WATCH_GROUP_PREVIEW_SIZE = 5
+export const HIGHLIGHT_GROUP_PREVIEW_SIZE = 5
 
 /** The other sessions in a feed card's feed group, loaded the first time the card's popover opens. */
 export const highlightFeedGroupLogic = kea<highlightFeedGroupLogicType>([
@@ -75,15 +76,17 @@ export const highlightFeedGroupLogic = kea<highlightFeedGroupLogicType>([
                         return null
                     }
                     const page = await visionScannersObservationsList(String(values.currentTeamId), props.scannerId, {
-                        highlight_group: props.observationId,
+                        ...withRetiredFilterParams({
+                            highlight_group: props.observationId,
+                            highlight_category: props.categories,
+                        }),
                         date_from: props.dateFrom,
-                        highlight_category: props.categories,
-                        limit: WATCH_GROUP_PREVIEW_SIZE + 1,
+                        limit: HIGHLIGHT_GROUP_PREVIEW_SIZE + 1,
                     })
                     // The card's own session already sits above the list.
                     const others = page.results.filter((member) => member.id !== props.observationId)
                     return {
-                        shown: others.slice(0, WATCH_GROUP_PREVIEW_SIZE),
+                        shown: others.slice(0, HIGHLIGHT_GROUP_PREVIEW_SIZE),
                         total: page.count - (page.results.length - others.length),
                     }
                 },

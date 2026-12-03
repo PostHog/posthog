@@ -18,6 +18,9 @@ const OBSERVATION_STATUS_VALUES: readonly ObservationStatusValue[] = Object.valu
 const OBSERVATION_TRIGGERED_BY_VALUES: readonly ObservationTriggeredByValue[] = Object.values(ObservationTriggerEnumApi)
 const OBSERVATION_VERDICT_VALUES: readonly ObservationVerdictValue[] = ['yes', 'no', 'inconclusive']
 
+/** The highlight filter params under their names from before the rename. */
+export const RETIRED_FILTER_PARAM_NAMES = ['watch_group', 'watch_category'] as const
+
 /** Newest first: the sort the table falls back to, and the one the URL leaves out. */
 export const DEFAULT_OBSERVATIONS_SORT: ObservationsSorting = { columnKey: 'created_at', order: -1 }
 
@@ -190,13 +193,24 @@ export function observationListUrlParams({
     return params
 }
 
+/** A backend from before the rename ignores the highlight names and returns unfiltered rows, so requests also send the old names. */
+export function withRetiredFilterParams<T extends { highlight_group?: string; highlight_category?: string }>(
+    params: T
+): T & { watch_group?: string; watch_category?: string } {
+    return {
+        ...params,
+        ...(params.highlight_group ? { watch_group: params.highlight_group } : {}),
+        ...(params.highlight_category ? { watch_category: params.highlight_category } : {}),
+    }
+}
+
 /** Translate kea filter + sort state into the query params accepted by the list and stats endpoints. */
 export function buildObservationListParams(
     { filters, sort, scanner }: Pick<ObservationTableState, 'filters' | 'sort'> & { scanner: ReplayScanner | null },
     limit?: number,
     offset?: number
 ): ObservationListParams {
-    const params: ObservationListParams = { ...observationFilterParams(filters) }
+    const params: ObservationListParams = withRetiredFilterParams(observationFilterParams(filters))
     if (limit !== undefined) {
         params.limit = limit
     }

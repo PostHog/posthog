@@ -25,6 +25,7 @@ import { visionObservationsRetrieve, visionObservationsViewedCreate } from '../g
 import type { ReplayObservationApi, VisionObservationsRetrieveParams } from '../generated/api.schemas'
 import { scheduleObservationPoll } from '../logics/observationPolling'
 import { requestObservationRetry } from '../logics/observationRetry'
+import { withRetiredFilterParams } from '../replay_scanners/observationListParams'
 import { ReplayScannerTab } from '../replay_scanners/replayScannerSceneLogic'
 import { OBSERVATION_LIST_FILTER_KEYS, OBSERVATION_LIST_URL_PARAM_KEYS } from '../replay_scanners/types'
 import { searchBreadcrumb } from '../search/observationQueries'
@@ -384,7 +385,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                     const response = await visionObservationsRetrieve(
                         String(teamId),
                         props.id,
-                        values.pageNeighbors ? undefined : values.neighborParams
+                        values.pageNeighbors ? undefined : withRetiredFilterParams(values.neighborParams)
                     )
                     // The poll and the stream both reload, so a slow in-flight response must not land over a settled one.
                     breakpoint()

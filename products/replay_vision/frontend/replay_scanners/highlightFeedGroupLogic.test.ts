@@ -25,6 +25,7 @@ describe('highlightFeedGroupLogic', () => {
         expect(listSpy).not.toHaveBeenCalled()
         await expectLogic(logic, () => logic.actions.loadMembers()).toFinishAllListeners()
         const params = new URL(listSpy.mock.calls[0][0].request.url).searchParams
+        expect([params.get('watch_group'), params.get('watch_category')]).toEqual(['card', 'failure'])
         expect([params.get('highlight_group'), params.get('date_from'), params.get('highlight_category')]).toEqual([
             'card',
             '-30d',
