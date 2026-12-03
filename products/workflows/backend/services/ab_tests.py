@@ -71,6 +71,7 @@ class ABTestConfigSerializer(serializers.Serializer):
 
 class _PublishedABTestConfigSerializer(serializers.Serializer):
     experiment_id = serializers.IntegerField(min_value=1, help_text="The experiment that holds the published test.")
+    holdout = serializers.BooleanField(required=False, help_text="Set by publishing when the challenger sends nothing.")
     metrics_hash = serializers.CharField(
         required=False, help_text="Set by publishing: a hash of the metrics the experiment launched with."
     )
@@ -378,14 +379,19 @@ def _tracks_clicks(email: dict[str, Any]) -> bool:
     return config.get("sensitive") is not True
 
 
+def _refuse_holdout_sends(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
+    if any(_SENDS.match(action.get("type") or "") for action in _arm_actions(actions, edges, step, 1)):
+        raise serializers.ValidationError(
+            {"actions": f"The holdout arm of '{step['id']}' sends messages. A holdout sends nothing, so remove them."}
+        )
+
+
 def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
     config = step["config"]
     for index, arm in enumerate(config["arms"]):
         arm_actions = _arm_actions(actions, edges, step, index)
-        if arm.get("holdout") and any(_SENDS.match(action.get("type") or "") for action in arm_actions):
-            raise serializers.ValidationError(
-                {"actions": f"The holdout arm of '{step['id']}' sends messages. Remove them to start the test."}
-            )
+        if arm.get("holdout"):
+            _refuse_holdout_sends(actions, edges, step)
         if any(action.get("type") == "function_email" and not _tracks_clicks(action) for action in arm_actions):
             raise serializers.ValidationError(
                 {
@@ -416,6 +422,10 @@ def launch_ab_tests(
             and "experiment_id" not in (action.get("config") or {})
         ):
             raise WorkflowStale()
+    # The worker routes a holdout like any challenger, so a step added to its arm after publishing would send.
+    for step in actions:
+        if step.get("type") == AB_TEST_ACTION_TYPE and (step.get("config") or {}).get("holdout"):
+            _refuse_holdout_sends(actions, edges, step)
     drafts = [
         action
         for action in actions
@@ -501,6 +511,7 @@ def launch_ab_tests(
         assert stored is not None
         step["config"] = {
             "experiment_id": experiment.id,
+            **({"holdout": True} if challenger.get("holdout") else {}),
             "metrics_hash": ab_test_metrics_hash(stored.metrics or [], stored.metrics_secondary or []),
         }
     return actions

@@ -666,6 +666,27 @@ class TestABTestSteps(APIBaseTest):
             assert config["goal"]["events"][0]["filters"]["events"][0]["id"] == "signed_up"
             assert config["goal"]["window"] == "3d"
 
+    def test_a_running_holdout_refuses_a_send_added_to_its_arm(self):
+        flow_id, _ = self._publish(_with(lambda g, c: c["arms"][1].update(holdout=True)))
+        flow = HogFlow.objects.get(id=flow_id)
+        actions = [*flow.actions, {"id": "email", "name": "Email", "type": "function_email", "config": {}}]
+        edges = [edge for edge in flow.edges if edge["to"] != "exit_b"] + [
+            {"from": STEP_ID, "to": "email", "type": "branch", "index": 1},
+            {"from": "email", "to": "exit_b", "type": "continue"},
+        ]
+
+        with self.assertRaises(ValidationError) as raised:
+            launch_ab_tests(
+                team_id=self.team.id,
+                user_id=self.user.id,
+                workflow_id=str(flow.id),
+                workflow_name="Flow",
+                actions=actions,
+                edges=edges,
+            )
+
+        assert "holdout arm" in str(raised.exception.detail)
+
     @parameterized.expand(
         [
             ("tracked_email", lambda g, c: None, None),
