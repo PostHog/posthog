@@ -49,7 +49,7 @@ test('edits and deletes a check from the data catalog', async ({ page, playwrigh
         (response) =>
             response.url().includes('/query/HogQLMetadata/') && response.request().method() === 'POST' && response.ok()
     )
-    await page.getByRole('menuitem', { name: 'Edit' }).click()
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
     await metadataResponse
     await page.getByTestId('data-quality-check-advanced-options').click()
     await page.getByLabel('Description').fill('Every order keeps a positive id')
@@ -67,7 +67,7 @@ test('edits and deletes a check from the data catalog', async ({ page, playwrigh
     expect(editedCheck.last_run_at).toEqual(check.last_run_at)
 
     await page.getByLabel(`Actions for check ${CHECK_NAME}`).click()
-    await page.getByRole('menuitem', { name: 'Delete' }).click()
+    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
     await page.getByRole('button', { name: 'Delete' }).click()
 
     await expect(page.getByText(CHECK_NAME)).toHaveCount(0)
