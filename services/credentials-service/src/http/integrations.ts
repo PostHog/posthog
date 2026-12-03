@@ -1,6 +1,7 @@
 // `/v1/integrations/*`. Each route names its operation, so the token must hold it and the
-// deployment's policy must allow it. The owner always comes from the token: no route reads an
-// owner or a team from the path, the query or the body.
+// deployment's policy must allow it. The owner always comes from the token: no route takes an
+// owner from the path or the body. `DELETE /` reads `owner` from the query only to check it
+// against the token's owner, and answers 403 `forbidden_op` when they differ.
 
 import { type Context, Hono, type Next } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
