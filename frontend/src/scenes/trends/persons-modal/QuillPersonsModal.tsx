@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import { router } from 'kea-router'
 
 import { IconChevronDown } from '@posthog/icons'
 import {
@@ -32,7 +31,6 @@ import { exportsLogic } from 'lib/components/ExportButton/exportsLogic'
 import ViewRecordingsPlaylistButton from 'lib/components/ViewRecordingButton/ViewRecordingsPlaylistButton'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
-import { newInternalTab } from 'lib/utils/newInternalTab'
 import { pluralize } from 'lib/utils/strings'
 import { AnalyticsSearchInput } from 'scenes/analytics/AnalyticsSearchInput'
 import { InsightErrorState, InsightValidationError } from 'scenes/insights/EmptyStates'
@@ -79,15 +77,10 @@ interface FooterAction {
     description?: string
 }
 
-function runMenuAction(action: FooterAction): void {
-    action.onClick()
-    if (action.to) {
-        if (action.targetBlank) {
-            newInternalTab(action.to)
-        } else {
-            router.actions.push(action.to)
-        }
-    }
+function linkProps(action: FooterAction): { render?: JSX.Element } {
+    return action.to
+        ? { render: <LinkPrimitive to={action.to} target={action.targetBlank ? '_blank' : undefined} /> }
+        : {}
 }
 
 export function QuillPersonsModal({
@@ -310,8 +303,8 @@ export function QuillPersonsModal({
                             </div>
                         )}
                     </CredenzaBody>
-                    {mainAction && (
-                        <CredenzaFooter>
+                    <CredenzaFooter>
+                        {mainAction && (
                             <ButtonGroup>
                                 <Button
                                     variant="primary"
@@ -319,17 +312,7 @@ export function QuillPersonsModal({
                                     disabledReason={mainAction.disabledReason}
                                     tooltip={mainAction.description}
                                     data-attr={mainAction.dataAttr}
-                                    {...(mainAction.to
-                                        ? {
-                                              nativeButton: false,
-                                              render: (
-                                                  <LinkPrimitive
-                                                      to={mainAction.to}
-                                                      target={mainAction.targetBlank ? '_blank' : undefined}
-                                                  />
-                                              ),
-                                          }
-                                        : {})}
+                                    {...(mainAction.to ? { nativeButton: false, ...linkProps(mainAction) } : {})}
                                 >
                                     {mainAction.label}
                                 </Button>
@@ -352,10 +335,11 @@ export function QuillPersonsModal({
                                             {menuActions.map((action) => (
                                                 <DropdownMenuItem
                                                     key={action.key}
-                                                    onClick={() => runMenuAction(action)}
+                                                    onClick={action.onClick}
                                                     disabledReason={action.disabledReason}
                                                     description={action.description}
                                                     data-attr={action.dataAttr}
+                                                    {...linkProps(action)}
                                                 >
                                                     {action.label}
                                                 </DropdownMenuItem>
@@ -364,15 +348,16 @@ export function QuillPersonsModal({
                                     </DropdownMenu>
                                 )}
                             </ButtonGroup>
-                        </CredenzaFooter>
-                    )}
+                        )}
+                    </CredenzaFooter>
+                    {/* Inside the content, so Base UI treats it as a nested dialog and keeps focus in it. */}
+                    <QuillSaveCohortModal
+                        onSave={(cohortTitle) => saveAsCohort(cohortTitle)}
+                        onCancel={() => setIsCohortModalOpen(false)}
+                        isOpen={isCohortModalOpen}
+                    />
                 </CredenzaContent>
             </Credenza>
-            <QuillSaveCohortModal
-                onSave={(cohortTitle) => saveAsCohort(cohortTitle)}
-                onCancel={() => setIsCohortModalOpen(false)}
-                isOpen={isCohortModalOpen}
-            />
         </QuillSurfaceContext.Provider>
     )
 }
