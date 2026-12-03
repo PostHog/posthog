@@ -5,7 +5,7 @@ from prometheus_client import REGISTRY
 
 from posthog.query_cache.metrics import count_cache_write_data, count_query_cache_hit
 
-celery_app = Celery("test_query_cache_metrics", set_as_current=False)
+celery_app = Celery("query_cache_metrics_test", set_as_current=False)
 
 
 @celery_app.task
