@@ -248,8 +248,20 @@ const EXPECTATIONS: Expectation[] = [
                 'test-selection-verdict',
                 'capture-test-selection',
             ],
-            skipped: ['handle-snapshots', 'cancel-backend-on-openapi-check-failure'],
+            skipped: ['handle-snapshots', 'cancel-backend-on-openapi-check-failure', 'runtime-test-map'],
         }
+    ),
+    // Only the full 3-hourly matrix records the runtime test map; the core-only hourly runs skip it.
+    depotBackend(
+        {
+            name: 'full scheduled run',
+            github: { ...schedule(), event: { ...schedule().event, schedule: '23 */3 * * *' } },
+        },
+        { runs: ['django', 'turbo-tests', 'runtime-test-map'], skipped: ['test-selection-verdict'] }
+    ),
+    depotBackend(
+        { name: 'core-only hourly run', github: schedule() },
+        { skipped: ['runtime-test-map', 'test-selection-verdict'] }
     ),
     depotBackend(
         { name: 'ready PR with Trunk uploads', vars: { TRUNK_UPLOAD_ENABLED: 'true' } },
