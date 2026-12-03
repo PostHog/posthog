@@ -150,8 +150,13 @@ async function withScopeHint(error: unknown, scopes: readonly string[] | undefin
     if (credentials?.source === 'workload') {
         return error.withHint(workloadScopesHint(scopes))
     }
-    if (!canStepUp(credentials)) {
+    if (credentials?.key.status().kind === 'personal_api_key') {
         return error.withHint(`${addToKeyHint(scopes)} Check that the key can access this project too.`)
+    }
+    if (!canStepUp(credentials)) {
+        return error.withHint(
+            `Check that your credentials have the ${scopes.join(', ')} scope and access to this project.`
+        )
     }
     const { scopesNotCovered } = await import('@/posthog/scopes')
     const missing = scopesNotCovered(credentials?.key.status().scopes ?? [], scopes)
