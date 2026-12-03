@@ -250,6 +250,7 @@ SUBSCRIPTION_PLAN_NAMES: dict[str, str] = {"claude": "Claude plan", "codex": "Ch
 CODEX_SUBSCRIPTION_EGRESS_DOMAINS: tuple[str, ...] = ("chatgpt.com",)
 
 RESUME_SNAPSHOT_KIND = "directory"
+DEFAULT_RESUME_SNAPSHOT_TTL_DAYS = 30
 DEFAULT_SANDBOX_WORKING_DIR = "/tmp/workspace"
 # Directory a sandbox clones repositories under, as `<root>/<organization>/<repository>`. Anything
 # that tells an agent where its checkout is must read it from here (see `sandbox_repo_path`), or a

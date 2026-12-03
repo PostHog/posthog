@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from posthog.dataclasses import frozen
 
-from products.tasks.backend.constants import DEFAULT_TRUSTED_DOMAINS
+from products.tasks.backend.constants import DEFAULT_RESUME_SNAPSHOT_TTL_DAYS, DEFAULT_TRUSTED_DOMAINS
 
 if TYPE_CHECKING:
     from posthog.temporal.oauth import PosthogMcpScopes
@@ -250,6 +250,7 @@ class TaskProfile:
 
     agent_policy: AgentPolicy = AgentPolicy()
     enforced_checks: frozenset[ContractCheck] = frozenset()
+    resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
 
 
 @frozen
@@ -344,6 +345,8 @@ _profiles: dict[str, TaskProfile] = {}
 def register_task_profile(profile: TaskProfile) -> None:
     if len(profile.mcp_exclude_tools) > MAX_MCP_EXCLUDE_TOOLS:
         raise TaskProfileError(f"Task profile {profile.key!r} hides more than {MAX_MCP_EXCLUDE_TOOLS} MCP tools")
+    if profile.resume_snapshot_ttl_days < 1:
+        raise TaskProfileError(f"Task profile {profile.key!r} must keep resume snapshots for at least one day")
     existing = _profiles.get(profile.key)
     if existing is not None and existing != profile:
         raise TaskProfileError(f"Task profile {profile.key!r} is already registered with different values")
