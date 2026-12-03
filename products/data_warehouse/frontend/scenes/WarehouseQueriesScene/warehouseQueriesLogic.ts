@@ -115,6 +115,7 @@ export interface warehouseQueriesLogicValues {
     runningFailed: boolean
     runningLoading: boolean
     runningRows: RunningQueryRow[]
+    showInternal: boolean
     sourceFilter: string | null
     sourceOptions: {
         label: string
@@ -211,6 +212,9 @@ export interface warehouseQueriesLogicActions {
     setRangeFilter: (range: HistoryRangeFilter) => {
         range: HistoryRangeFilter
     }
+    setShowInternal: (show: boolean) => {
+        show: boolean
+    }
     setSourceFilter: (source: string | null) => {
         source: string | null
     }
@@ -241,7 +245,8 @@ export interface warehouseQueriesLogicMeta {
             statusFilter: HistoryStatusFilter,
             sourceFilter: string | null,
             principalFilter: string | null,
-            rangeFilter: HistoryRangeFilter
+            rangeFilter: HistoryRangeFilter,
+            showInternal: boolean
         ) => string
         historyRows: (history: QueryHistoryResponseApi | null) => QueryHistoryRowApi[]
         hasMoreHistory: (history: QueryHistoryResponseApi | null) => boolean
@@ -284,6 +289,7 @@ function buildHistoryParams(
         statusFilter: HistoryStatusFilter
         sourceFilter: string | null
         principalFilter: string | null
+        showInternal: boolean
     },
     from: string
 ): ManagedWarehouseConsoleQueriesRetrieveParams {
@@ -293,6 +299,7 @@ function buildHistoryParams(
         ...(filters.statusFilter !== 'all' ? { state: filters.statusFilter } : {}),
         ...(filters.sourceFilter ? { source: filters.sourceFilter } : {}),
         ...(filters.principalFilter ? { principal: filters.principalFilter } : {}),
+        ...(filters.showInternal ? { include_internal: true } : {}),
     }
 }
 
@@ -316,6 +323,7 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
         setSourceFilter: (source: string | null) => ({ source }),
         setPrincipalFilter: (principal: string | null) => ({ principal }),
         setRangeFilter: (range: HistoryRangeFilter) => ({ range }),
+        setShowInternal: (show: boolean) => ({ show }),
         toggleHistoryRow: (id: number) => ({ id }),
         retryRunning: true,
         setHistoryFrom: (from: string) => ({ from }),
@@ -350,6 +358,12 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
             '24h' as HistoryRangeFilter,
             {
                 setRangeFilter: (_, { range }) => range,
+            },
+        ],
+        showInternal: [
+            false,
+            {
+                setShowInternal: (_, { show }) => show,
             },
         ],
         historyFrom: [
@@ -508,8 +522,8 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
             ): RunningQueryRow[] =>
                 (running?.queries ?? []).map((query) => ({
                     ...query,
-                    loginLabel: principalLabel(query.user, context),
-                    canCancel: canCancelQuery(isAdmin, ownUserId, query.user),
+                    loginLabel: principalLabel(query.principal ?? query.user, context),
+                    canCancel: canCancelQuery(isAdmin, ownUserId, query.principal ?? query.user),
                 })),
         ],
         // The row left the running list while the dialog was open, because the query finished.
@@ -524,13 +538,14 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 cancelTargetId ? (rows.find((row) => row.query_id === cancelTargetId) ?? null) : null,
         ],
         historyFilterKey: [
-            (s) => [s.statusFilter, s.sourceFilter, s.principalFilter, s.rangeFilter],
+            (s) => [s.statusFilter, s.sourceFilter, s.principalFilter, s.rangeFilter, s.showInternal],
             (
                 status: HistoryStatusFilter,
                 source: string | null,
                 principal: string | null,
-                range: HistoryRangeFilter
-            ): string => JSON.stringify([status, source, principal, range]),
+                range: HistoryRangeFilter,
+                showInternal: boolean
+            ): string => JSON.stringify([status, source, principal, range, showInternal]),
         ],
         historyRows: [(s) => [s.history], (history: QueryHistoryResponseApi | null) => history?.queries ?? []],
         hasMoreHistory: [
@@ -596,6 +611,10 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 posthog.capture('warehouse queries filter changed', { filter: 'range', value: range })
                 actions.loadHistory()
             },
+            setShowInternal: ({ show }) => {
+                posthog.capture('warehouse queries filter changed', { filter: 'internal', value: show })
+                actions.loadHistory()
+            },
             toggleHistoryRow: ({ id }) => {
                 if (values.expandedRowIds.includes(id)) {
                     posthog.capture('warehouse query row expanded')
@@ -634,7 +653,7 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                     await managedWarehouseConsoleQueriesCancelCreate(
                         String(values.currentTeamId),
                         queryId,
-                        values.isAdmin ? undefined : { principal: row.user }
+                        values.isAdmin ? undefined : { principal: row.principal ?? row.user }
                     )
                     actions.cancelRequested(queryId)
                     posthog.capture('warehouse query cancel requested')
