@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
 
@@ -80,16 +80,23 @@ class TestPlanDeletionRules(SimpleTestCase):
             ("setting_shorter_than_the_pass", 6, 12, 6),
             ("pass_shorter_than_the_setting", 24, 12, 12),
             ("nothing_set", None, None, None),
+            ("exempt_team", 6, 12, None, [1]),
         ]
     )
     def test_deletion_months(
-        self, _name: str, setting: int | None, pass_months: int | None, expected: int | None
+        self,
+        _name: str,
+        setting: int | None,
+        pass_months: int | None,
+        expected: int | None,
+        exempt_team_ids: Sequence[int] = (),
     ) -> None:
         retention = (
             TeamEventsRetention(organization_id=UUID(int=0), team_id=1, months=setting) if setting is not None else None
         )
 
-        assert deletion_months(retention, pass_months) == expected
+        with override_settings(EVENTS_DELETION_EXEMPT_TEAM_IDS=exempt_team_ids):
+            assert deletion_months(1, retention, pass_months) == expected
 
     @parameterized.expand(
         [
