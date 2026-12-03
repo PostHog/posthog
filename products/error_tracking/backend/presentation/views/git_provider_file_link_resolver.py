@@ -270,6 +270,18 @@ def get_gitlab_file_url(
     return None
 
 
+def _fresh_installation_token(github: GitHubIntegration, *, team_id: int) -> str | None:
+    """The installation token, refreshed when expired. ``None`` when the refresh fails: the integration
+    path is an optional fallback, so a failed token mint reads as not found instead of a 500."""
+    if github.access_token_expired():
+        try:
+            github.refresh_access_token()
+        except GitHubIntegrationError:
+            logger.warning("github_file_link_token_refresh_failed", team_id=team_id)
+            return None
+    return github.integration.sensitive_config.get("access_token")
+
+
 class GitProviderFileLinksViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "error_tracking"
     scope_object_read_actions = ["resolve_github", "resolve_gitlab"]
@@ -320,15 +332,7 @@ class GitProviderFileLinksViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if integration:
             github = GitHubIntegration(integration, source="error_tracking", priority=Priority.NORMAL)
 
-            if github.access_token_expired():
-                try:
-                    github.refresh_access_token()
-                except GitHubIntegrationError:
-                    # The fallback is optional, so a failed token mint reads as not found instead of a 500.
-                    logger.warning("github_file_link_token_refresh_failed", team_id=self.team.id)
-                    return Response({"found": False})
-
-            token = github.integration.sensitive_config.get("access_token")
+            token = _fresh_installation_token(github, team_id=self.team.id)
             if token:
                 url = get_github_file_url(
                     code_sample=code_sample,
