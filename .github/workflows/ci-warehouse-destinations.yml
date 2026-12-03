@@ -379,10 +379,7 @@ jobs:
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
                   read -r -a test_targets <<< "$TEST_PATHS"
                   # The JUnit report stays in RUNNER_TEMP and is never uploaded; the next step only summarizes it.
-                  # test_snowflake_schema_without_permissions creates a user and a role, so it needs CREATE USER and
-                  # CREATE ROLE on the account. The CI role does not get them: a leaked key could then add logins.
                   pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5 \
-                      --deselect products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py::test_snowflake_schema_without_permissions \
                       --junitxml="$RUNNER_TEMP/warehouse-destinations-junit.xml"
 
             # Annotations show the counts and failing tests on the PR. They pass through the same secret masking
