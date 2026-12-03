@@ -14,7 +14,7 @@ from posthog.models.integration.auth_types import ANY
 from posthog.models.integration.tiktok_ads import config_with_string_ids
 
 store_tiktok_ads_ids_as_strings = import_module(
-    "posthog.migrations.1466_tiktok_ads_ids_as_strings"
+    "posthog.migrations.1468_tiktok_ads_ids_as_strings"
 ).store_tiktok_ads_ids_as_strings
 
 LARGE_ID = 7123456789012345678

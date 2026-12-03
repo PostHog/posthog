@@ -63,7 +63,7 @@ def store_tiktok_ads_ids_as_strings(apps, schema_editor) -> None:
 
 
 class Migration(migrations.Migration):
-    dependencies = [("posthog", "1465_remove_async_migration_models")]
+    dependencies = [("posthog", "1467_drop_team_secret_token_unique_indexes")]
 
     operations = [
         migrations.RunPython(store_tiktok_ads_ids_as_strings, migrations.RunPython.noop, elidable=True),
