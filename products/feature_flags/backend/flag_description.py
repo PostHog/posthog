@@ -13,12 +13,14 @@ class ConditionShape:
     rollout: float | None
     has_properties: bool
     aggregation: int | None
+    pinned: bool
 
 
 @frozen
 class FlagDescription:
     active: bool
     holdout: bool
+    holdout_exclusion: float | None
     enrollment: bool
     multivariate: bool
     early_exit: bool
@@ -40,18 +42,21 @@ def _group_index(value: object) -> int | None:
 def describe_flag(flag: FeatureFlag) -> FlagDescription | None:
     if detect_config_format(flag.filters).kind != "v1":
         return None
-    variants, runtime = _mappings(flag.variants), flag.evaluation_runtime
+    variants, runtime, holdout = _mappings(flag.variants), flag.evaluation_runtime, flag.holdout
+    exclusion = holdout.get("exclusion_percentage") if isinstance(holdout, Mapping) else None
     conditions = tuple(
         ConditionShape(
             rollout=parse_percentage(condition_rollout_percentage(condition)),
             has_properties=bool(condition.get("properties")),
             aggregation=_group_index(condition_aggregation(condition, flag.aggregation_group_type_index)),
+            pinned=bool(condition.get("variant")),
         )
         for condition in _mappings(flag.conditions)
     )
     return FlagDescription(
         active=bool(flag.active) and not flag.deleted and not flag.archived,
-        holdout=bool(flag.holdout),
+        holdout=bool(holdout),
+        holdout_exclusion=parse_percentage(exclusion),
         enrollment=flag.has_feature_enrollment,
         multivariate=bool(variants),
         early_exit=flag.early_exit,

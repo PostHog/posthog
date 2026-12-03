@@ -330,8 +330,11 @@ def _describe_for_launch_check(flag: FeatureFlag) -> FlagDescription | None:
 
 
 def _send_launch_check(team: Team, properties: dict[str, Any]) -> None:
-    with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
-        report_team_action(team, "feature flag launch checked", properties)
+    try:
+        with posthoganalytics.new_context(fresh=True, capture_exceptions=False):
+            report_team_action(team, "feature flag launch checked", properties)
+    except Exception as error:
+        capture_exception(error)
 
 
 _NO_STORED_VALUE = object()
@@ -2964,7 +2967,7 @@ class FeatureFlagSerializer(
             if before and (after := describe_flag(flag)) and after != before:
                 properties = {"source": get_event_source(request), "was_impersonated": is_impersonated(request)}
                 properties |= {"before": asdict(before), "after": asdict(after)}
-                transaction.on_commit(functools.partial(_send_launch_check, flag.team, properties), robust=True)
+                transaction.on_commit(functools.partial(_send_launch_check, flag.team, properties))
         except Exception as error:
             capture_exception(error)
 

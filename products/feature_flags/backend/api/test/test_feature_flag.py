@@ -17308,13 +17308,14 @@ def _shape(rollout: float) -> dict[str, Any]:
     return {
         "active": True,
         "holdout": False,
+        "holdout_exclusion": None,
         "enrollment": False,
         "multivariate": False,
         "early_exit": False,
         "remote_configuration": False,
         "device_bucketing": False,
         "evaluation_runtime": "all",
-        "conditions": [{"rollout": rollout, "has_properties": False, "aggregation": None}],
+        "conditions": [{"rollout": rollout, "has_properties": False, "aggregation": None, "pinned": False}],
         "variants": [],
     }
 
@@ -17463,13 +17464,14 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
             if kwargs["event"] == "feature flag launch checked":
                 raise ConnectionError("capture down")
 
+        captured: list[BaseException] = []
         with (
-            self.assertLogs("django.test", level="ERROR") as logs,
             patch("posthog.event_usage.posthoganalytics.capture", side_effect=fail_launch_event),
+            patch("products.feature_flags.backend.api.feature_flag.capture_exception", side_effect=captured.append),
         ):
             response = self._patch(flag, {"filters": FULL})
 
-        assert any("capture down" in line for line in logs.output)
+        assert [str(error) for error in captured] == ["capture down"]
 
         assert response.status_code == status.HTTP_200_OK, response.content
         flag.refresh_from_db()

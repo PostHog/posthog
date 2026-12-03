@@ -12,13 +12,14 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 FULL_PERSON_FLAG = FlagDescription(
     active=True,
     holdout=False,
+    holdout_exclusion=None,
     enrollment=False,
     multivariate=False,
     early_exit=False,
     remote_configuration=False,
     device_bucketing=False,
     evaluation_runtime="all",
-    conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None),),
+    conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None, pinned=False),),
     variants=(),
 )
 
@@ -69,6 +70,7 @@ class TestDescribeFlag(SimpleTestCase):
         assert description == FlagDescription(
             active=True,
             holdout=True,
+            holdout_exclusion=10.0,
             enrollment=True,
             multivariate=True,
             early_exit=True,
@@ -76,9 +78,9 @@ class TestDescribeFlag(SimpleTestCase):
             device_bucketing=False,
             evaluation_runtime="all",
             conditions=(
-                ConditionShape(rollout=30.0, has_properties=True, aggregation=1),
-                ConditionShape(rollout=100.0, has_properties=True, aggregation=None),
-                ConditionShape(rollout=0.0, has_properties=False, aggregation=1),
+                ConditionShape(rollout=30.0, has_properties=True, aggregation=1, pinned=True),
+                ConditionShape(rollout=100.0, has_properties=True, aggregation=None, pinned=False),
+                ConditionShape(rollout=0.0, has_properties=False, aggregation=1, pinned=False),
             ),
             variants=(60.0, 40.0),
         )
