@@ -44,16 +44,33 @@ def _make_cache_key(prefix: str, *args: str) -> str:
 # so cache hits are common. A new message changes last_message_at in the key, so the next poll misses.
 
 
-def get_messages_cache_key(team_id: int, ticket_id: str, last_message_at: str | None, after: str | None = None) -> str:
-    """Cache key for widget messages endpoint."""
-    return _make_cache_key("messages", str(team_id), ticket_id, last_message_at or "none", after or "initial")
+def get_messages_cache_key(
+    team_id: int,
+    ticket_id: str,
+    last_message_at: str | None,
+    after: str | None = None,
+    *,
+    viewer_verified: bool = False,
+) -> str:
+    """Cache key for widget messages endpoint.
+
+    A verified viewer's response holds attachment URLs that an unverified viewer must not get,
+    so the two never share an entry.
+    """
+    key = _make_cache_key("messages", str(team_id), ticket_id, last_message_at or "none", after or "initial")
+    return f"{key}:verified" if viewer_verified else key
 
 
 def get_cached_messages(
-    team_id: int, ticket_id: str, last_message_at: str | None, after: str | None = None
+    team_id: int,
+    ticket_id: str,
+    last_message_at: str | None,
+    after: str | None = None,
+    *,
+    viewer_verified: bool = False,
 ) -> dict | None:
     """Get cached messages response."""
-    key = get_messages_cache_key(team_id, ticket_id, last_message_at, after)
+    key = get_messages_cache_key(team_id, ticket_id, last_message_at, after, viewer_verified=viewer_verified)
     try:
         return cache.get(key)
     except Exception:
@@ -67,9 +84,11 @@ def set_cached_messages(
     response_data: dict,
     last_message_at: str | None,
     after: str | None = None,
+    *,
+    viewer_verified: bool = False,
 ) -> None:
     """Cache messages response."""
-    key = get_messages_cache_key(team_id, ticket_id, last_message_at, after)
+    key = get_messages_cache_key(team_id, ticket_id, last_message_at, after, viewer_verified=viewer_verified)
     try:
         cache.set(key, response_data, timeout=MESSAGES_CACHE_TTL)
     except Exception:
