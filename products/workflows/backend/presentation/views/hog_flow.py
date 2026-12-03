@@ -101,6 +101,9 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.presentation.hog_functions import (
     COHORT_NOT_READY_CODE,
     DATA_WAREHOUSE_SOURCES,
@@ -7728,7 +7731,10 @@ class HogFlowViewSet(
 
     def _require_project_wide_editor_access_to_test_unsaved_workflows(self) -> None:
         # An unsaved workflow has no row for the object check, so a grant on any one workflow would let it through.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id),
+            action=Action.EDIT,
+        ):
             raise exceptions.PermissionDenied("You need edit access to workflows to test a workflow before it's saved.")
 
     @extend_schema(request=HogFlowInvocationSerializer, responses={200: _FallbackSerializer})
