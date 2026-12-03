@@ -34,7 +34,13 @@ SCENARIOS = {
     18081: {"name": "never", "login": "never", "events": 0},
     18082: {"name": "denied", "login": "deny", "events": 0},
     18083: {"name": "quiet", "login": "approve", "events": 0},
+    # A returning user: the login approves the project the app already sends to, as in the
+    # `storefront-posthog` and `storefront-connected` fixtures.
+    18084: {"name": "existing", "login": "approve", "events": 12, "project": 4242},
 }
+
+# The project token the fixtures with PostHog already in them use.
+EXISTING_TOKEN = "phc_hedgegoods4242existingprojecttoken"
 
 APP_HOSTS = {"us.posthog.com", "eu.posthog.com"}
 INGEST_HOSTS = {"us.i.posthog.com", "eu.i.posthog.com"}
@@ -94,14 +100,14 @@ def bearer(flow: http.HTTPFlow) -> str | None:
     return auth[7:] if auth.lower().startswith("bearer ") else None
 
 
-def new_project() -> dict:
-    pid = next(_ids)
+def new_project(pid: int | None = None, api_token: str | None = None) -> dict:
+    pid = next(_ids) if pid is None else pid
     project = {
         "id": pid,
         "uuid": f"0190a000-0000-7000-8000-{pid:012d}",
         "name": "Default project",
         "organization": "0190a000-0000-7000-8000-000000000001",
-        "api_token": "phc_" + secrets.token_urlsafe(30).replace("-", "a"),
+        "api_token": api_token or "phc_" + secrets.token_urlsafe(30).replace("-", "a"),
         "timezone": "UTC",
         "session_recording_opt_in": False,
         "capture_console_log_opt_in": False,
@@ -175,7 +181,11 @@ def token(flow, scenario):
             log("login_denied", flow, scenario, user_code=login["user_code"], polls=login["polls"])
             return respond(flow, 400, {"error": "access_denied"})
         if login["project"] is None:
-            login["project"] = new_project()["id"]
+            fixed = SCENARIOS_BY_NAME[login["scenario"]].get("project")
+            if fixed is None:
+                login["project"] = new_project()["id"]
+            else:
+                login["project"] = fixed if fixed in projects else new_project(fixed, EXISTING_TOKEN)["id"]
         log(
             "login_approved",
             flow,

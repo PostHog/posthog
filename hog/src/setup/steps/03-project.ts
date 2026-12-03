@@ -8,8 +8,7 @@ import { completed, runNext, type SetupRun, type Step } from '../setup-run'
 import { SETUP_COMMAND } from '../state'
 
 // A failed intent only costs PostHog a hint about what to show first, so it warns and setup goes on.
-async function recordIntents(run: SetupRun): Promise<void> {
-    const products = run.state?.products ?? []
+export async function recordIntents(run: SetupRun, products: readonly ProductId[]): Promise<void> {
     if (products.length === 0) {
         return
     }
@@ -43,8 +42,8 @@ const EnablementSchema = z.object({ results: z.record(z.string(), z.string()) })
 
 // Picking session replay means recording sessions, so setup turns it on rather than leave it to the
 // agent. A failure only warns: the agent can still turn it on with `hog api`.
-async function enableProducts(run: SetupRun): Promise<void> {
-    const picked = (run.state?.products ?? []).filter((id) => ENABLEMENT[id] !== undefined)
+export async function enableProducts(run: SetupRun, products: readonly ProductId[]): Promise<void> {
+    const picked = products.filter((id) => ENABLEMENT[id] !== undefined)
     if (picked.length === 0) {
         return
     }
@@ -97,8 +96,9 @@ export const project: Step = {
             run.ctx.reload()
         }
 
-        await recordIntents(run)
-        await enableProducts(run)
+        const products = run.state?.products ?? []
+        await recordIntents(run, products)
+        await enableProducts(run, products)
         await run.complete('project')
 
         return undefined

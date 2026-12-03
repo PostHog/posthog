@@ -51,6 +51,13 @@ const SetupStateSchema = z.object({
     hostPicked: z.enum(['default', 'last_login']).optional().catch(undefined),
     reads: z.array(SkillFileSchema),
     completed: z.array(z.string()).transform((ids) => ids.filter((id): id is StepId => isStepId(id))),
+    // Products asked for in a folder that was already set up, kept until hog turns them on, so a login
+    // in between doesn't lose them.
+    adding: z
+        .array(z.string())
+        .transform((ids) => ids.flatMap((id) => ProductIdSchema.safeParse(id).data ?? []))
+        .optional()
+        .catch(undefined),
 })
 
 export type SetupState = z.output<typeof SetupStateSchema>

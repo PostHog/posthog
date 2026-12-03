@@ -2,6 +2,7 @@ import { join } from 'node:path'
 
 import type { Context } from '@/core/context'
 
+import { addProducts, productsToAdd } from './add-products'
 import { AGENTS_FILE, blockStage } from './agents-md'
 import { productLabel, type ProductId } from './products'
 import type { DoneStep, EventsContext, SetupInput, SetupResult } from './result'
@@ -192,7 +193,9 @@ export async function runSetup(ctx: Context, input: SetupInput): Promise<SetupRe
     const run = new SetupRun(ctx, input, scope, await readState(ctx, scope))
 
     if (completed(run, 'connected') || (run.state === undefined && (await cloneIsConnected(run)))) {
-        return connectedResult(run)
+        // `--products` in a folder that is already set up adds them, whoever set the folder up.
+        const adding = productsToAdd(run)
+        return adding.length > 0 ? addProducts(run, adding) : connectedResult(run)
     }
 
     for (const id of STEP_IDS) {

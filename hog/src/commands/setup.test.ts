@@ -556,6 +556,95 @@ describe('hog setup', () => {
         })
     })
 
+    test("a teammate adds a product to a folder someone else set up, after logging in to the folder's project", async () => {
+        const machine = world({
+            '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
+            '/work/AGENTS.md':
+                '# My app\n\n<!-- posthog:setup:start -->\nThis folder sends data to PostHog project 42.\n<!-- posthog:setup:end -->\n',
+        })
+
+        const asked = await machine.run(['setup', '--products', 'error-tracking'])
+        expect(asked.json()).toMatchObject({
+            step: 'login',
+            code: 'setup_login_pending',
+            next: { kind: 'wait', message: expect.stringContaining('Pick project 42 on that page.') },
+        })
+
+        // The resumed call has no --products, and still adds the product once the login is approved.
+        const added = await machine.run(['setup'])
+        expect(added.json()).toMatchObject({
+            step: 'products',
+            status: 'in_progress',
+            code: 'setup_products_added',
+            next: {
+                kind: 'read',
+                read: [expect.stringContaining('error')],
+                instructions: expect.stringContaining("so hog didn't install it again"),
+            },
+            context: { loggedIn: true, projectId: '42', host: EU },
+        })
+        expect(added.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
+            { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
+        ])
+        expect(added.requests.filter((r) => r.url.endsWith('/product_enablement/')).map((r) => r.body)).toEqual([
+            { products: ['error_tracking'] },
+        ])
+        const agentsMd = machine.files['/work/AGENTS.md'] ?? ''
+        expect(agentsMd).toStartWith('# My app\n\n<!-- posthog:setup:start -->')
+        expect(agentsMd).toContain(`project 42 on ${EU}`)
+        expect(agentsMd.split('\n').find((line) => line.startsWith('- '))).toContain('Debugging errors')
+        expect(readJson(machine.files['/work/posthog.json'] ?? '')).toEqual({ host: EU, projectId: 42 })
+
+        const after = await machine.run(['setup'])
+        expect(after.json()).toMatchObject({ status: 'connected', context: { loggedIn: true } })
+        expect(after.requests.some((r) => r.url.endsWith('/product_enablement/'))).toBe(false)
+    })
+
+    test('a finished folder adds a new product without logging in or installing again', async () => {
+        const machine = world()
+        await machine.run(['setup', ...ANSWERS])
+        await machine.run(['setup'])
+        const state = readJson(machine.files[statePath('/work')] ?? '{}') as { completed: string[] }
+        machine.files[statePath('/work')] = JSON.stringify({
+            ...state,
+            completed: [...state.completed, 'install', 'review', 'verify', 'products', 'mcp', 'connected'],
+        })
+        expect((await machine.run(['setup', 'status'])).json()).toMatchObject({ status: 'connected' })
+
+        const added = await machine.run(['setup', '--products', 'error-tracking,session-replay'])
+        expect(added.json()).toMatchObject({
+            step: 'products',
+            code: 'setup_products_added',
+            next: { kind: 'read', read: [expect.stringContaining('error')] },
+        })
+        expect(added.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
+        expect(added.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
+            { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
+        ])
+
+        // A product the folder already has changes nothing.
+        const again = await machine.run(['setup', '--products', 'session-replay'])
+        expect(again.json()).toMatchObject({ status: 'connected' })
+        expect(again.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
+    })
+
+    test('hog setup status names the products a resumed setup will add, and changes nothing', async () => {
+        const machine = world({
+            '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
+            '/work/AGENTS.md': '<!-- posthog:setup:start -->\nProject 42.\n<!-- posthog:setup:end -->\n',
+        })
+        machine.login = 'pending'
+        await machine.run(['setup', '--products', 'surveys'])
+
+        const status = await machine.run(['setup', 'status'])
+        expect(status.json()).toMatchObject({
+            step: 'products',
+            code: 'setup_products_pending',
+            next: { kind: 'run', command: 'hog setup', instructions: expect.stringContaining('Surveys') },
+        })
+        expect(status.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
+    })
+
     test('each app in a monorepo keeps its own setup, from its own posthog.json', async () => {
         const machine = world({
             '/repo/.git/HEAD': 'ref: refs/heads/main\n',
