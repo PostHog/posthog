@@ -3012,7 +3012,7 @@ class Resolver(CloningVisitor):
         )
         return node
 
-    def _visit_select_column(self, expr: ast.Expr) -> ast.Expr:
+    def _visit_select_column(self, expr: ast.Expr):
         new_expr = self.visit(expr)
         if isinstance(expr, ast.ArrayAccess) and isinstance(new_expr, ast.Alias) and new_expr.hidden:
             # The hidden alias of a bracket key read would name this column in the execution passes only. The HogQL
