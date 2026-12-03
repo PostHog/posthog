@@ -1458,6 +1458,7 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/
 - [x] `Remediation exceptions (DescribeRemediationExceptions, POST /)` — lists resources excluded from remediation and why (low)
 - [x] `Organization config rules (DescribeOrganizationConfigRules, POST /)` — lists rules deployed across an AWS Organization, with their deployment status (low)
 - [x] `Discovered resource counts (GetDiscoveredResourceCounts, POST /)` — gives resource counts by type for inventory trend dashboards (low)
+- [ ] `Organization config rule statuses (DescribeOrganizationConfigRuleStatuses, POST /)` — gives the deployment status of each organization rule; organization_config_rules holds only the rule definitions (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe/Select operations in the botocore model and removed items already built. All reads use POST /. Remediation configurations, remediation exceptions and evaluation status need ConfigRuleNames, so fan out over config_rules (DescribeRemediationConfigurations takes up to 25 names per call). Aggregate calls need an aggregator name from DescribeConfigurationAggregators. Recorder, delivery channel, stored query and retention reads were excluded as setup.
 

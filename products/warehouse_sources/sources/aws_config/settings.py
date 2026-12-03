@@ -241,6 +241,8 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     for name, endpoint in AWS_CONFIG_ENDPOINTS.items()
     if endpoint.incremental_field is not None
 }
+# Only the management or delegated administrator account can read organization rules, so the table is opt-in.
+SHOULD_SYNC_DEFAULT = {"organization_config_rules": False}
 # A configuration item can reach the API after its capture time, so each sync reads the last hour again.
 INCREMENTAL_LOOKBACK_SECONDS = {"resource_config_history": 3600}
 

@@ -792,23 +792,28 @@ def test_access_denied_only_blocks_selected_table(session: MagicMock, schema_nam
 
 
 @pytest.mark.parametrize(
-    "code,message",
+    "code,message,schema,operation",
     [
-        ("UnrecognizedClientException", "Check the access key ID"),
-        ("InvalidSignatureException", "Check the secret access key"),
-        ("ExpiredTokenException", "expired"),
-        ("OptInRequired", "Enable AWS Config"),
-        ("SubscriptionRequiredException", "Enable AWS Config"),
-        ("OrganizationAccessDeniedException", "management account"),
-        ("InternalError", "try again"),
+        ("UnrecognizedClientException", "Check the access key ID", None, "DescribeConfigRules"),
+        ("InvalidSignatureException", "Check the secret access key", None, "DescribeConfigRules"),
+        ("ExpiredTokenException", "expired", None, "DescribeConfigRules"),
+        ("OptInRequired", "Enable AWS Config", None, "DescribeConfigRules"),
+        ("SubscriptionRequiredException", "Enable AWS Config", None, "DescribeConfigRules"),
+        ("InternalError", "try again", None, "DescribeConfigRules"),
+        (
+            "OrganizationAccessDeniedException",
+            "management account",
+            "organization_config_rules",
+            "DescribeOrganizationConfigRules",
+        ),
     ],
 )
-def test_credential_errors_are_actionable(code: str, message: str) -> None:
+def test_credential_errors_are_actionable(code: str, message: str, schema: str | None, operation: str) -> None:
     with scripted_network([ScriptedResponse(status=400, json={"__type": code, "message": "Vendor error"})]) as network:
-        valid, reason = validate_credentials(make_config(), CREDENTIALS, "2014-11-12")
+        valid, reason = validate_credentials(make_config(), CREDENTIALS, "2014-11-12", schema)
     assert not valid
     assert message in (reason or "")
-    assert len(network.requests_log) == 1
+    assert [request.headers["x-amz-target"] for request in network.requests_log] == [f"StarlingDoveService.{operation}"]
 
 
 @pytest.mark.parametrize(

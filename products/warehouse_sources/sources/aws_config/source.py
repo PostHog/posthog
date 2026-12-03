@@ -15,6 +15,7 @@ from products.warehouse_sources.sources.aws_config.settings import (
     ERROR_MESSAGES,
     INCREMENTAL_FIELDS,
     INCREMENTAL_LOOKBACK_SECONDS,
+    SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     AWS_AUTH_NON_RETRYABLE_ERRORS,
@@ -89,6 +90,7 @@ class AwsConfigSource(ResumableSource[AwsConfigSourceConfig, AwsConfigResumeConf
             merge_only=INCREMENTAL_LOOKBACK_SECONDS.keys(),
             descriptions=ENDPOINT_DESCRIPTIONS,
             default_incremental_lookback_seconds=INCREMENTAL_LOOKBACK_SECONDS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
         )
 
     def validate_credentials(
