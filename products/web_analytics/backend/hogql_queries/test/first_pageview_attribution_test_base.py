@@ -15,15 +15,15 @@ class FirstPageviewAttributionTestMixin:
     team: "Team"
 
     def _seed_ssr_poisoned_session(self) -> None:
-        # The $feature_flag_called fires before the first pageview, so raw_sessions
-        # v2 attributes the session to it and blanks the entry UTMs. Both events
+        # A server-side event with no UTMs fires before the first pageview, so
+        # raw_sessions v2 takes the entry UTMs from it and leaves them blank. Both events
         # matter: this session reads as Direct under entry attribution and Paid
         # Search under first-pageview attribution.
         session_id = str(uuid7("2024-06-26"))
         _create_person(team_id=self.team.pk, distinct_ids=["d1"], properties={"name": "d1"})
         _create_event(
             team=self.team,
-            event="$feature_flag_called",
+            event="server_side_render",
             distinct_id="d1",
             timestamp="2024-06-26T10:00:00",
             properties={"$session_id": session_id, "$referring_domain": "$direct"},
