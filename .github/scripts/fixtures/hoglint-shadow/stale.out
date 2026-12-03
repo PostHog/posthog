@@ -1,0 +1,76 @@
+findings and new pairs are against base code under the base policy
+findings resolved (0)
+findings new (583)
+  get-model	apps.get_model	posthog.admin.console.organization_deletion_panels	unresolved-model-label
+  get-model	apps.get_model	posthog.api.file_system.access_levels	unresolved-model-label
+  model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	ee.api.ee_event_definition	write(create)
+  model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.tasks.event_definitions	write(update)
+ledger lines added (879)
+  get-model	apps.get_model	posthog.admin.console.organization_deletion_panels	unresolved-model-label  1
+  get-model	apps.get_model	posthog.api.file_system.access_levels	unresolved-model-label  4
+ledger lines removed (0)
+zero-net swaps (0)
+existing debt in touched modules (advisory) (47)
+  export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.dashboards.backend.facade.api	export-shape(class)  1
+policy entries changed (5)
+  relax    removed  conditions.public-surface-reports  (more groups pass isolated)
+  neutral  changed  rules.facade-no-drf  (no effect on base or head code)
+  tighten  changed  rules.get-model  (19 findings appear)
+  tighten  changed  rules.model-crossings  (863 findings appear)
+  relax    changed  zones.contracts  (more groups pass isolated)
+new group edges (pair, kind, context) (4)
+  today experiments exposes prod
+  today experiments reference prod
+  today feature_flags exposes prod
+  today feature_flags reference prod
+new or changed limit sites: the reading does not follow them (a person's review; never blocks) (0)
+files that stop being watched (advisory: a change to one no longer runs the full suite) (0)
+code growth (fails) (0)
+admitted moves (review) (0)
+code growth a new exception allows (needs a person's review) (0)
+rule growth (passes) (664)
+  get-model apps.get_model unresolved-model-label access_control: 0 -> 1
+  get-model apps.get_model unresolved-model-label core: 0 -> 19
+debt the new scanner, policy or environment no longer sees (review) (0)
+incomplete, introduced (blocks) (0)
+incomplete, ambiguous replacement (blocks) (0)
+incomplete, exposed by the scanner and policy change in code the base already had (blocks) (0)
+incomplete, inherited (reported) (110)
+  dynamic-imports: dynamic-import '' did not resolve
+  dynamic-imports: dynamic-import '' did not resolve
+hoglint: this commit is blocked: 6 new findings, 1 other problem.
+New findings by rule:
+     6  model-crossings
+Fix each finding, or stop and tell the person. Do not edit hoglint.ledger, hoglint.exceptions.toml, hoglint.toml or a preset to make this check pass.
+hoglint.ledger records 1 finding that the code no longer has.
+  stale  model-crossings products.event_definitions.backend.models.event_definition.EventDefinition posthog.api.event_definition instance-single  2 -> 1
+  why: the ledger must equal the scan, so a fixed finding leaves the ledger.
+  fix (safe): run `hoglint ledger shrink`, then stage hoglint.ledger. It removes stale lines and never adds one.
+new findings (6)
+  model-crossings: ee.api.ee_event_definition uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape write(create), which the rule does not allow
+    at ee/api/ee_event_definition.py:298
+    why: Outside its product, a model may appear only as a type, a cast, value rows, a signal sender or in the team-extension registry. A query or a write from outside the product depends on the tables of that product.
+    fix (needs care): If the code reads a few values, call a facade function that returns them as values or as a contract type.
+    fix (needs care): If the code changes the record, call a facade function that makes the change. Pass the id.
+    needs a person: If no facade function fits, stop and tell the person. The owners of the product decide what its facade offers.
+    see: hoglint explain model-crossings
+  model-crossings: posthog.api.event_definition uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape write(update), which the rule does not allow
+    at posthog/api/event_definition.py:1023  [team-analytics]
+  model-crossings: posthog.tasks.event_definitions uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape instance-many(order_by), which the rule does not allow
+    at posthog/tasks/event_definitions.py:46  [team-analytics]
+  model-crossings: posthog.tasks.event_definitions uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape write(update), which the rule does not allow
+    at posthog/tasks/event_definitions.py:110  [team-analytics]
+  model-crossings: posthog.tasks.event_definitions uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape write(update), which the rule does not allow
+    at posthog/tasks/event_definitions.py:117  [team-analytics]
+  model-crossings: posthog.tasks.event_definitions uses products.event_definitions.backend.models.event_definition.EventDefinition in the shape lock, which the rule does not allow
+    at posthog/tasks/event_definitions.py:128  [team-analytics]
+advisory rows (6529)
+  public-surface: bin.inject_mcp_intents names products.mcp_analytics.backend.models.MCPSession, which is not exported to it
+    at bin/inject_mcp_intents.py:104  [mcp-analytics]
+unknowns (110)
+  receiver-direction [inherited, not-modelled] posthog/caching/organization_serializer_cache.py:94: signal 'model' did not resolve
+  receiver-direction [inherited, not-modelled] posthog/caching/organization_serializer_cache.py:95: signal 'model' did not resolve
+unknowns attributed against the base: 0 introduced, 0 ambiguous, 110 inherited
+level isolated: 50 pass, 52 fail
+6104 findings accepted by the ledger
+What the hook checks and what to do: hoglint help hook.

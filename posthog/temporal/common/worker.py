@@ -50,11 +50,6 @@ from posthog.temporal.mcp_analytics.intent_clustering.metrics import (
     MCPA_CLUSTERING_LATENCY_HISTOGRAM_METRICS,
     MCPAClusteringMetricsInterceptor,
 )
-from posthog.temporal.session_replay.delete_recordings.metrics import (
-    DELETE_RECORDINGS_LATENCY_HISTOGRAM_BUCKETS,
-    DELETE_RECORDINGS_LATENCY_HISTOGRAM_METRICS,
-    DeleteRecordingsMetricsInterceptor,
-)
 from posthog.temporal.usage_report.metrics import (
     USAGE_REPORTS_LATENCY_HISTOGRAM_BUCKETS,
     USAGE_REPORTS_LATENCY_HISTOGRAM_METRICS,
@@ -143,7 +138,6 @@ ALL_INTERCEPTOR_CLASSES = [
     LivenessInterceptor,
     PostHogClientInterceptor,
     SloInterceptor,
-    DeleteRecordingsMetricsInterceptor,
     EvalsMetricsInterceptor,
     SummarizationMetricsInterceptor,
     ClusteringMetricsInterceptor,
@@ -193,12 +187,6 @@ def histogram_buckets_for_queue(task_queue: str) -> dict[str, list[float]]:
             zip(
                 EVAL_REPORTS_LATENCY_HISTOGRAM_METRICS,
                 itertools.repeat(EVAL_REPORTS_LATENCY_HISTOGRAM_BUCKETS),
-            )
-        )
-        | dict(
-            zip(
-                DELETE_RECORDINGS_LATENCY_HISTOGRAM_METRICS,
-                itertools.repeat(DELETE_RECORDINGS_LATENCY_HISTOGRAM_BUCKETS),
             )
         )
         | dict(zip(USAGE_REPORTS_LATENCY_HISTOGRAM_METRICS, itertools.repeat(USAGE_REPORTS_LATENCY_HISTOGRAM_BUCKETS)))

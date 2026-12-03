@@ -3,12 +3,12 @@ revision = 5
 requires-python = "==3.14.10"
 resolution-markers = [
     "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
-    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'",
+    "(platform_python_implementation == 'PyPy' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment') or (sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')",
     "platform_python_implementation != 'PyPy' and sys_platform != 'darwin' and sys_platform != 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
     "platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
+    "(platform_python_implementation == 'PyPy' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment') or (sys_platform == 'emscripten' and extra == 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment')",
     "platform_python_implementation != 'PyPy' and sys_platform != 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
-    "(platform_python_implementation == 'PyPy' or sys_platform == 'emscripten') and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment'",
+    "(platform_python_implementation == 'PyPy' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment') or (sys_platform == 'emscripten' and extra != 'group-7-posthog-inbox-ranking' and extra != 'group-7-posthog-sentiment')",
 ]
 conflicts = [[
     { package = "posthog", group = "inbox-ranking" },
@@ -1949,16 +1949,16 @@ pyarrow = [
 
 [[package]]
 name = "deltalite"
-version = "0.1.19"
+version = "0.1.20"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/4c/69/d4109db2aa6d0ad7bb2a6f7a2a0bb383821e72aa8f9b3695bd6403eb769d/deltalite-0.1.19.tar.gz", hash = "sha256:ead3b104800facc14c46c935f0661ba4173eac78a1a5fb38b0cb82fe1fe78de4", size = 403909, upload-time = "2026-12-02T11:57:06.803Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c1/ac/bca1270ed22cc623220586f7635c3abbb931a131532fea6d4d4e7f60e32d/deltalite-0.1.20.tar.gz", hash = "sha256:b3cc578c58d751b8dd36db11ca8fea820208c28b5db8c15d919607cc3afd7d74", size = 531728, upload-time = "2026-12-03T12:09:58.53Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/8b/0c8420c10dd64ccca173f10fac98a28dd6580fec7b0167e2afaac04ef636/deltalite-0.1.19-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:6993b09e5f21eef8ea771013b08fc5c433d69d0697433a2506408a316526df62", size = 19628567, upload-time = "2026-12-02T11:56:44.777Z" },
-    { url = "https://files.pythonhosted.org/packages/80/07/a0c7077369c435271a51df76e2ae467ba9d023a12e24b3dd66cadceb7654/deltalite-0.1.19-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:2eb3b5c0cedad05afbd03d4bbf99fb866e4751531a75ccda88eabe7fe6ba6dc6", size = 19004619, upload-time = "2026-12-02T11:56:47.206Z" },
-    { url = "https://files.pythonhosted.org/packages/65/14/147c490031ca617b917a123103f8cee8befa66976413f9e1490766e059ac/deltalite-0.1.19-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:33ac3ca874e1517966eda89b65e9f562cf0556bae4d273bf6428ba90562e312d", size = 67511833, upload-time = "2026-12-02T11:56:49.949Z" },
-    { url = "https://files.pythonhosted.org/packages/5b/52/a5b7cf467cdfa10c12817a6364f665893fce00a469f584a5c0468db98f65/deltalite-0.1.19-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:e23f0ceccade3a0df4f41c2db3eccb812ecdeefadb511ed535b44206b2dabfac", size = 70343347, upload-time = "2026-12-02T11:56:56.816Z" },
-    { url = "https://files.pythonhosted.org/packages/ee/bc/4efd645d384bb061c8eacba0aeb39919ad8bcfdcf4b1a172ed9764782c54/deltalite-0.1.19-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:02cf84f4bc011925402eb087bb9632927afe08c198a5887c1c32fb8e6e32372b", size = 67645923, upload-time = "2026-12-02T11:57:00.851Z" },
-    { url = "https://files.pythonhosted.org/packages/d6/66/dbe0da8fb0a1c2e8f76f859d4a44adfa644b0b36dfe0a035f72036f1a5ce/deltalite-0.1.19-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:af34c6a6a2912de237fd69f16981e826d105aa3bf077e66c396a32f0065722b9", size = 68061869, upload-time = "2026-12-02T11:57:04.102Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/16/aba0a67b490cc4b9f159a80a723e6a1d8f7efa3e61612ed38162f5ee22bf/deltalite-0.1.20-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:f08a3fb8e05c79be870e956f7c1bf880b3c44b28ce97339abc3f5c0f4eb87ccb", size = 19985880, upload-time = "2026-12-03T12:09:26.676Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/dc/f70f0d51184bd242df61f57a8d4e7c956f59826d747235d13969de71f6e8/deltalite-0.1.20-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:b3e103f50ab78f5953dd2ebd305c3eb181cb6c9ee6ffc54ab2b4ff7bf7271125", size = 19334627, upload-time = "2026-12-03T12:09:29.561Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/f1/6ed543a1a4e75f7a56932dbfdd4d310b865eaec80417e6890f2197235352/deltalite-0.1.20-cp312-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:b82ec32ea774e09da2fc8f6d36e66d681933dede87f8b7592279cf6bd3bd8ffe", size = 68534415, upload-time = "2026-12-03T12:09:32.943Z" },
+    { url = "https://files.pythonhosted.org/packages/05/10/7ccb81a1042a474ac323ba1c593981a7e63b0f9d44531933cf6aaf2ad85c/deltalite-0.1.20-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:6fd1bcc019c0131d58d2fdca27775bc3adbaef2a9b9edbf6faf930b26a2928f2", size = 71420943, upload-time = "2026-12-03T12:09:37.267Z" },
+    { url = "https://files.pythonhosted.org/packages/73/9e/11733c1e7479f3ebcb6f6ba6ec98d15c9cb4d868cbc8020f980684ab7f28/deltalite-0.1.20-cp312-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:e97340f42202a85cffb6a1d510124559e9ed20642eca330e2d0571b755a6d2ca", size = 68677953, upload-time = "2026-12-03T12:09:41.489Z" },
+    { url = "https://files.pythonhosted.org/packages/69/df/226d36a8e7b0a264751c18888db3575cbbaf6ccd67a1bdbbda6588b61f7d/deltalite-0.1.20-cp312-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:2297b2068e74acb1d4cd5c7d30981bd405e2f92aec5ad3f1b0da2c79cc295580", size = 69090707, upload-time = "2026-12-03T12:09:55.859Z" },
 ]
 
 [[package]]
@@ -3388,17 +3388,17 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "hoglint"
-version = "0.2.7"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "orjson" },
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cf/a3/2294a64ef4350fc372908b13a03c5b9057ecb5929ee83ff810e7dd4a4c5e/hoglint-0.2.7-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:094bb7381dbc0360a3bc7dfc81579c545451608f4558c146936cb03022506b42", size = 6264579, upload-time = "2026-11-30T15:27:51.436Z" },
-    { url = "https://files.pythonhosted.org/packages/af/98/e10111509f26e37e2bd00a7280827ebbaf12e3eacecb925c0e1f83691179/hoglint-0.2.7-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:8b0e74d3c8021a3b7ef28c1c28f41b3a250778673a24441bc8fe4f978b77f416", size = 5995467, upload-time = "2026-11-30T15:27:53.204Z" },
-    { url = "https://files.pythonhosted.org/packages/76/53/7fc6dbee79c4f21af1d2a4727c1268d4b75e860e300fc1327da9b24a8a64/hoglint-0.2.7-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:bb5060231edee5fff61c6ed29273890c936578cbeaaf41c88c8687b392183731", size = 6076740, upload-time = "2026-11-30T15:27:55.268Z" },
-    { url = "https://files.pythonhosted.org/packages/2d/cf/b372f63e28939ebfcd1bd5da94ce8a7473350d4d49ff69f81003cb64af05/hoglint-0.2.7-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:28c394fb54adea24a224e2c0a07e93f67519f36c9885f813ecb388507a862b30", size = 6463740, upload-time = "2026-11-30T15:27:57.333Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/67/ee84a61fd6aa2fa0ae0f19491c9255c6cce65a8b7c90e026802f25efd305/hoglint-0.3.2-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:17dae1259edc6f2b53be02feb574c67c302917d3f308d88651a442a03b5df376", size = 6352126, upload-time = "2026-12-03T11:29:57.058Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/ae/f20e3d6c3cfdb7dd0b6a3aa63c1876674fe666431517490e4a499bb08eee/hoglint-0.3.2-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:56a1d5af3d1b395829d5413adb6a79da3103a6b59511292169c995fc77b255b5", size = 6090787, upload-time = "2026-12-03T11:29:59.304Z" },
+    { url = "https://files.pythonhosted.org/packages/62/de/1f6da0dce4dc4de160ed1ef0b20f814ebab998e01523acce4dbe9c71bb40/hoglint-0.3.2-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6ab320b35388bb0b3fcc253c473706593706e43a69d57f29c50499f33cab697c", size = 6158568, upload-time = "2026-12-03T11:30:01.541Z" },
+    { url = "https://files.pythonhosted.org/packages/51/c4/89601e22a689e18486f9085ce27ac2b93e56e5337fa191410fe6237f3fc1/hoglint-0.3.2-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:0e04e12c6c6121230ba69e9d9c8f241736e889c741ff40e08372c9bffc322eb6", size = 6555805, upload-time = "2026-12-03T11:30:03.373Z" },
 ]
 
 [[package]]
@@ -6307,7 +6307,7 @@ inbox-ranking = [
     { name = "onnx" },
     { name = "onnxruntime" },
     { name = "torch", version = "2.10.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation != 'PyPy' and sys_platform == 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
-    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation == 'PyPy' or sys_platform != 'darwin') and extra == 'group-7-posthog-inbox-ranking' or extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment'" },
+    { name = "torch", version = "2.10.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_python_implementation == 'PyPy' and extra == 'group-7-posthog-inbox-ranking') or (sys_platform != 'darwin' and extra == 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
 ]
 proto-codegen = [
     { name = "grpcio-tools" },
@@ -6366,7 +6366,7 @@ requires-dist = [
     { name = "databricks-sql-connector", specifier = "~=4.8.0" },
     { name = "defusedxml", specifier = "~=0.7.1" },
     { name = "deltalake", extras = ["pyarrow"], specifier = "==1.6.3" },
-    { name = "deltalite", specifier = "==0.1.19" },
+    { name = "deltalite", specifier = "==0.1.20" },
     { name = "disposable-email-domains", specifier = "~=0.0.289" },
     { name = "dj-database-url", specifier = "~=3.1.2" },
     { name = "django", specifier = "~=6.1.4" },
@@ -6465,7 +6465,7 @@ requires-dist = [
     { name = "playwright", specifier = "~=1.60.0" },
     { name = "polars", specifier = "==1.44.2" },
     { name = "posthog-hogland", specifier = "==0.4.1" },
-    { name = "posthoganalytics", specifier = "==8.7.1" },
+    { name = "posthoganalytics", specifier = "==8.10.1" },
     { name = "protobuf", specifier = "~=6.33.6" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "psycopg2-binary", specifier = "==2.9.13" },
@@ -6551,7 +6551,7 @@ dev = [
     { name = "flameprof", specifier = "~=0.4" },
     { name = "grpcio-tools", specifier = "~=1.75.1" },
     { name = "hogli", editable = "tools/hogli" },
-    { name = "hoglint", specifier = "==0.2.7" },
+    { name = "hoglint", specifier = "==0.3.2" },
     { name = "hypothesis", specifier = "~=6.151.14" },
     { name = "libcst", specifier = ">=1.9.0,<2.0.0" },
     { name = "mypy", specifier = "~=2.4.1" },
@@ -6635,16 +6635,16 @@ wheels = [
 
 [[package]]
 name = "posthoganalytics"
-version = "8.7.1"
+version = "8.10.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/29/a7/c444f1161a5ed41f4d50c0ea2f30803be4d2b7c916473b2a05d6d06c64a7/posthoganalytics-8.7.1.tar.gz", hash = "sha256:24837602a68349b804791218ef0758f973e15756b4542263d8208f4a0a11ceb5", size = 559594, upload-time = "2026-12-01T16:50:08.266Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f9/d5/eef8aae35e38c1659590d2515fc438135a3318d9b63b710e5b3187ec9824/posthoganalytics-8.10.1.tar.gz", hash = "sha256:8d8df6a7d007c6344852e9a086e5fccd6bf883b947620e0aadf3558c19504e45", size = 571653, upload-time = "2026-12-02T20:21:53.851Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/62/a5e08f35353dcef972524b06d63d25d3f169fb53ba9fb93ed4a566cb3dfb/posthoganalytics-8.7.1-py3-none-any.whl", hash = "sha256:41feb571463ef0c2eaf12e660bddaa9615006194d9fe252ca3ae38d799e102c6", size = 642313, upload-time = "2026-12-01T16:50:06.277Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/db/eb6ff68c56b37aeb95f3daae89b5ca43448ace2f01786fc33583170e1204/posthoganalytics-8.10.1-py3-none-any.whl", hash = "sha256:79690c7b713c3d621d40b6618e5bc9302372e90a43a3b1cc5c1d19c61602d9b0", size = 655281, upload-time = "2026-12-02T20:21:52.136Z" },
 ]
 
 [[package]]
@@ -9140,7 +9140,7 @@ version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
-    { name = "cffi", marker = "implementation_name != 'pypy' and os_name == 'nt'" },
+    { name = "cffi", marker = "(implementation_name != 'pypy' and os_name == 'nt' and platform_python_implementation == 'PyPy') or (implementation_name != 'pypy' and os_name == 'nt' and sys_platform != 'darwin') or (implementation_name != 'pypy' and os_name == 'nt' and extra != 'group-7-posthog-inbox-ranking') or (extra == 'group-7-posthog-inbox-ranking' and extra == 'group-7-posthog-sentiment')" },
     { name = "idna" },
     { name = "outcome" },
     { name = "sniffio" },

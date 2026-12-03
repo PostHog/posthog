@@ -25,8 +25,6 @@ rules:
       owners: team-platform-features
     - match: '/quota_limiting/'
       owners: team-billing
-    - match: '/session_replay/'
-      owners: team-replay
     - match: '/sync_person_distinct_ids/'
       owners: team-ingestion
     - match: '/tests/test_clickhouse_client_routing.py'
@@ -57,13 +55,6 @@ rules:
     - match:
           - '/tests/cleanup_property_definitions/test_*.py'
       owners: team-analytics
-    - match:
-          - '/tests/session_replay/count_playlist_items/test_*.py'
-          - '/tests/session_replay/delete_recordings/test_*.py'
-          - '/tests/session_replay/enforce_max_replay_retention/test_*.py'
-          - '/tests/session_replay/rasterize_recording/test_*.py'
-          - '/tests/session_replay/replay_count_metrics/test_*.py'
-      owners: team-replay
     - match:
           - '/tests/warehouse_sources_queue_partition_management/test_*.py'
       owners: team-warehouse-sources
