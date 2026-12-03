@@ -259,10 +259,10 @@ class _ExportedPropertiesNarrower:
     def _rewrite_reads(self, node: "SubqueryNode", name: str) -> None:
         reads = self.optimizer.reads.get((id(node), name))
         if reads is not None:
-            for alias_node, field_node in reads.sites.values():
-                self._rewrite_read(alias_node, field_node)
+            for holder, field_node in reads.sites.values():
+                self._rewrite_read(holder, field_node)
 
-    def _rewrite_read(self, alias_node: ast.Alias, field_node: ast.Field) -> None:
+    def _rewrite_read(self, holder: ast.Alias | ast.SelectQuery, field_node: ast.Field) -> None:
         property_type = field_node.type
         assert isinstance(property_type, ast.PropertyType)
         base_chain = field_node.chain[: len(field_node.chain) - len(property_type.chain)]
@@ -271,10 +271,15 @@ class _ExportedPropertiesNarrower:
             array=base, property=ast.Constant(value=property_type.chain[0]), type=ast.StringType(nullable=True)
         )
         new_expr = document_key_extract(lookup, list(property_type.chain[1:]))
-        alias_node.expr = new_expr
-        if isinstance(alias_node.type, ast.FieldAliasType):
+        if isinstance(holder, ast.SelectQuery):
+            position = next(index for index, column in enumerate(holder.select) if column is field_node)
+            holder.select[position] = new_expr
+            self._exprs_by_name.pop(id(holder), None)
+            return
+        holder.expr = new_expr
+        if isinstance(holder.type, ast.FieldAliasType):
             # The resolver shares this type object with the select scope's column and alias maps
-            alias_node.type.type = new_expr.type or ast.UnknownType()
+            holder.type.type = new_expr.type or ast.UnknownType()
 
     def _rewrite_export(self, node: ast.SelectQuery, name: str) -> None:
         expr = self._select_expr(node, name)

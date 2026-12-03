@@ -21,12 +21,12 @@ _MAX_COLLECTION_PASSES = 50
 @frozen(frozen=False)
 class ColumnReads:
     """How the readers of one subquery column use it. `whole` is set by any read of the column itself; `keys` are the
-    first keys of `column.<key>` reads, with the reads themselves in `sites`, by the hidden alias the resolver wraps
-    every field in."""
+    first keys of `column.<key>` reads, with the reads themselves in `sites`, each with the node that holds it: the
+    hidden alias the resolver wraps a field in, or the select whose column the read is."""
 
     whole: bool = False
     keys: set[str] = field(default_factory=set)
-    sites: dict[int, tuple[ast.Alias, ast.Field]] = field(default_factory=dict)
+    sites: dict[int, tuple[ast.Alias | ast.SelectQuery, ast.Field]] = field(default_factory=dict)
 
 
 class ProjectionPushdownOptimizer(TraversingVisitor):
@@ -78,6 +78,7 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         # True during the collecting passes; gates pruning to the final one (see class docstring)
         self.collecting: bool = False
         self._alias_stack: list[ast.Alias] = []
+        self._select_stack: list[ast.SelectQuery] = []
         # Alias types a clause named directly (`ORDER BY p`), which reads the aliased column's value itself
         self.alias_referenced_types: set[int] = set()
 
@@ -110,6 +111,13 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
         )
 
     def visit_select_query(self, node: ast.SelectQuery) -> ast.SelectQuery:
+        self._select_stack.append(node)
+        try:
+            return self._visit_select_query(node)
+        finally:
+            self._select_stack.pop()
+
+    def _visit_select_query(self, node: ast.SelectQuery) -> ast.SelectQuery:
         # Phase 1: Register subqueries and CTEs for demand tracking
         if node.ctes:
             self._register_ctes(node.ctes)
@@ -521,22 +529,32 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
             return node
         self.demands[id(child)].add(field_type.name)
         reads = self.reads[(id(child), field_type.name)]
-        if self._is_key_read(property_type, node):
+        holder = self._key_read_holder(property_type, node)
+        if holder is not None:
             assert property_type is not None
             reads.keys.add(cast(str, property_type.chain[0]))
-            reads.sites[id(self._alias_stack[-1])] = (self._alias_stack[-1], node)
+            reads.sites[id(node)] = (holder, node)
         else:
             reads.whole = True
         return node
 
-    def _is_key_read(self, property_type: ast.PropertyType | None, node: ast.Field) -> bool:
-        """A `column.<key>` read the resolver wrapped in a hidden alias, which `exported_properties` can re-point.
-        A read of the JSON text itself, or of a position, needs the blob."""
+    def _key_read_holder(
+        self, property_type: ast.PropertyType | None, node: ast.Field
+    ) -> ast.Alias | ast.SelectQuery | None:
+        """The node that holds a `column.<key>` read, where `exported_properties` can re-point the read: the hidden
+        alias the resolver wrapped it in, or the select whose column it is, which is where the resolver leaves a
+        bracket read bare. A read of the JSON text itself, or of a position, needs the blob."""
         if property_type is None or property_type.as_json or not property_type.chain:
-            return False
+            return None
         if not isinstance(property_type.chain[0], str):
-            return False
-        return bool(self._alias_stack) and self._alias_stack[-1].expr is node
+            return None
+        if self._alias_stack and self._alias_stack[-1].expr is node:
+            return self._alias_stack[-1]
+        if not all(isinstance(key, str) for key in property_type.chain):
+            return None
+        if self._select_stack and any(column is node for column in self._select_stack[-1].select):
+            return self._select_stack[-1]
+        return None
 
     def _collect_join_constraint_column_demands(self, from_clause: ast.JoinExpr) -> None:
         """Collect demands from JOIN constraints"""

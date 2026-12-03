@@ -756,6 +756,9 @@ class TestPrinter(BaseTest):
         self.assertEqual(self._expr("[1,2,3]?.[1]", dialect="hogql"), "[1, 2, 3]?.[1]")
         self.assertEqual(self._expr("[1,2,3]?.[1]", dialect="clickhouse"), "[1, 2, 3][1]")  # no nullish
 
+    def test_bracket_key_read_as_a_select_column_prints_no_alias(self):
+        self.assertNotIn(" AS email FROM", self._select("SELECT properties['email'] FROM events"))
+
     def test_tuples(self):
         self.assertEqual(self._expr("(1,2)"), "tuple(1, 2)")
         self.assertEqual(self._expr("(1,2,[])"), "tuple(1, 2, [])")

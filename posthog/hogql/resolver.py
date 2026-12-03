@@ -1154,6 +1154,10 @@ class Resolver(CloningVisitor):
                     select_nodes.append(visited_col)
                 continue
             new_expr = self.visit(expr)
+            if isinstance(expr, ast.ArrayAccess) and isinstance(new_expr, ast.Alias) and new_expr.hidden:
+                # The hidden alias of a bracket key read would name this column in the execution passes only. The
+                # HogQL pass keeps the bare field, so the passes would export different columns from this select.
+                new_expr = new_expr.expr
             if isinstance(new_expr.type, ast.AsteriskType):
                 # A PIVOT produces output columns named after its IN-list values, which we can't
                 # enumerate at resolve time. Snowflake names them in ways HogQL can't express, so
@@ -2992,7 +2996,12 @@ class Resolver(CloningVisitor):
             array.type = array.type.get_child(node.property.value, self.context)
             # A key read through a subquery column is narrowed only when a hidden alias wraps it, as `visit_field` wraps
             # `properties.key`. The HogQL pass names result columns, so it keeps the bare field and its column name.
-            if self.dialect != "hogql" and isinstance(array.type, ast.PropertyType):
+            # A read with a position in its chain stays bare, so its subquery keeps the blob.
+            if (
+                self.dialect != "hogql"
+                and isinstance(array.type, ast.PropertyType)
+                and all(isinstance(key, str) for key in array.type.chain)
+            ):
                 property_alias = "__".join(str(s) for s in array.type.chain)
                 return ast.Alias(
                     alias=property_alias,
