@@ -1,5 +1,4 @@
 import type { McpServer } from "@agentclientprotocol/sdk";
-import { LOCAL_TOOLS_MCP_NAME } from "@posthog/harness/extensions/local-tools";
 import {
   isPostHogExecDescriptor,
   POSTHOG_GATED_EXEC_TOOLS,
@@ -16,6 +15,10 @@ interface CodexMcpServerPolicyConfig {
   required?: boolean;
   startup_timeout_sec?: number;
 }
+
+// The backend reserves this name for its own PostHog MCP server: imported and
+// relayed servers that collide with it are dropped before launch.
+const POSTHOG_MCP_SERVER_NAME = "posthog";
 
 // Codex drops a server that does not finish its handshake in 10s by default.
 const REQUIRED_POSTHOG_MCP_STARTUP_TIMEOUT_SEC = 30;
@@ -92,6 +95,7 @@ export function toCodexMcpServers(
     gatePosthogExec?: boolean;
     requirePosthogMcp?: boolean;
     toolOnly?: boolean;
+    localTools?: McpServer | null;
   },
 ): Record<string, CodexMcpServerConfig> | undefined {
   if (!servers || servers.length === 0) {
@@ -101,6 +105,17 @@ export function toCodexMcpServers(
   const out: Record<string, CodexMcpServerConfig> = {};
   const taken = new Set<string>();
   for (const server of servers) {
+    // A tool-only run reads untrusted text with every call pre-approved, so it
+    // mounts only the backend's PostHog server and this adapter's local tools,
+    // matched by exact reserved name and object identity rather than a pattern
+    // a Store or relayed server could also match.
+    if (
+      options?.toolOnly &&
+      server.name !== POSTHOG_MCP_SERVER_NAME &&
+      server !== options.localTools
+    ) {
+      continue;
+    }
     // `approval_mode: "prompt"` makes codex ask before every exec call; the
     // per-sub-tool regex filtering happens in the adapter's approval handlers,
     // which auto-accept calls the session's permission policy does not gate.
@@ -109,14 +124,11 @@ export function toCodexMcpServers(
       tool: "exec",
     });
     const policy: CodexMcpServerPolicyConfig = {
-      // Under a tool-only run's "never" approval policy codex denies any call
-      // needing approval before the adapter sees it. Only PostHog's own servers
-      // are approved up front, bounded by the run token's scopes; every other
-      // server's calls stay denied.
+      // Under "never" codex denies a call needing approval before the adapter
+      // sees it, so the mounted servers are approved up front, bounded by the
+      // run token's scopes.
       ...(options?.toolOnly
-        ? isPosthog || server.name === LOCAL_TOOLS_MCP_NAME
-          ? { default_tools_approval_mode: "approve" as const }
-          : {}
+        ? { default_tools_approval_mode: "approve" as const }
         : options?.gatePosthogExec && isPosthog
           ? {
               tools: Object.fromEntries(

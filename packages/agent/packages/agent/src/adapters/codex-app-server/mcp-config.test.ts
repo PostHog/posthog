@@ -95,20 +95,40 @@ describe("toCodexMcpServers", () => {
     });
   });
 
-  // Codex denies a call needing approval under approval_policy "never" before
-  // the adapter sees it, so a tool-only run approves PostHog's own servers up
-  // front and leaves every other server's calls to that denial.
-  it("approves only PostHog's own servers in a tool-only run", () => {
+  // A tool-only run reads untrusted text under approval_policy "never", so it
+  // mounts only the backend's PostHog server and the adapter's own local tools;
+  // a Store install or relayed server reusing those names must not get in.
+  it("mounts only PostHog's own servers in a tool-only run", () => {
+    const localTools = {
+      type: "stdio",
+      name: "posthog-code-tools",
+      command: "node",
+      args: [],
+    } as unknown as McpServer;
     const servers = [
-      { type: "http", name: "posthog_cloud", url: "https://mcp.example/mcp" },
-      { type: "stdio", name: "posthog-code-tools", command: "node", args: [] },
+      { type: "http", name: "posthog", url: "https://mcp.example/mcp" },
+      {
+        type: "http",
+        name: "posthog_custom",
+        url: "https://store.example/mcp",
+      },
+      {
+        type: "http",
+        name: "posthog-code-tools",
+        url: "http://127.0.0.1:9000/relay",
+      },
       { type: "http", name: "other", url: "https://other.example/mcp" },
+      localTools,
     ] as unknown as McpServer[];
 
     expect(
-      toCodexMcpServers(servers, { gatePosthogExec: true, toolOnly: true }),
+      toCodexMcpServers(servers, {
+        gatePosthogExec: true,
+        toolOnly: true,
+        localTools,
+      }),
     ).toEqual({
-      posthog_cloud: {
+      posthog: {
         url: "https://mcp.example/mcp",
         default_tools_approval_mode: "approve",
       },
@@ -117,7 +137,6 @@ describe("toCodexMcpServers", () => {
         args: [],
         default_tools_approval_mode: "approve",
       },
-      other: { url: "https://other.example/mcp" },
     });
   });
 
