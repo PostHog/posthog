@@ -1,26 +1,28 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonButton, LemonInput, LemonLabel } from '@posthog/lemon-ui'
+import { IconExternal } from '@posthog/icons'
+import { LemonBanner, LemonButton, LemonInput, LemonLabel, LemonSelect, Spinner } from '@posthog/lemon-ui'
 
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
+import { urls } from 'scenes/urls'
 
-import { testSenderResultBanner } from './emailTestFlow'
 import { MessageTemplateLogicProps } from './messageTemplateLogic'
 import { messageTemplateTestSendLogic } from './messageTemplateTestSendLogic'
-import { TestEmailSender } from './TestEmailSender'
 
 export function SendTestEmailModal(props: MessageTemplateLogicProps & { isOpen: boolean }): JSX.Element {
     const { isOpen, ...logicProps } = props
     const logic = messageTemplateTestSendLogic(logicProps)
     const {
         recipientEmail,
+        senderIntegrationId,
+        emailIntegrations,
+        integrationsLoading,
         sendDisabledReason,
         testSendResult,
         testSendResultLoading,
         testSendSkipReason,
-        sentWithTestSender,
     } = useValues(logic)
-    const { setModalOpen, setRecipientEmail, sendTestEmail } = useActions(logic)
+    const { setModalOpen, setRecipientEmail, setSenderIntegrationId, sendTestEmail } = useActions(logic)
 
     return (
         <LemonModal
@@ -57,13 +59,35 @@ export function SendTestEmailModal(props: MessageTemplateLogicProps & { isOpen: 
                 </div>
                 <div className="flex flex-col gap-1">
                     <LemonLabel>From</LemonLabel>
-                    <TestEmailSender {...logicProps} />
+                    {integrationsLoading && emailIntegrations.length === 0 ? (
+                        <Spinner />
+                    ) : emailIntegrations.length > 0 ? (
+                        <LemonSelect
+                            value={senderIntegrationId}
+                            onChange={(id) => setSenderIntegrationId(id)}
+                            options={emailIntegrations.map((integration) => ({
+                                label: integration.display_name,
+                                value: integration.id,
+                            }))}
+                            data-attr="send-test-email-sender"
+                            fullWidth
+                        />
+                    ) : (
+                        <div className="flex gap-2 items-center">
+                            <span className="text-muted">No email senders configured yet</span>
+                            <LemonButton
+                                size="small"
+                                type="secondary"
+                                to={urls.workflows('channels')}
+                                targetBlank
+                                icon={<IconExternal />}
+                            >
+                                Connect email sender
+                            </LemonButton>
+                        </div>
+                    )}
                 </div>
-                {sentWithTestSender ? (
-                    testSendResult ? (
-                        <LemonBanner {...testSenderResultBanner(testSendResult)} />
-                    ) : null
-                ) : testSendSkipReason ? (
+                {testSendSkipReason ? (
                     <LemonBanner type="warning">{testSendSkipReason}</LemonBanner>
                 ) : testSendResult && testSendResult.status === 'error' ? (
                     <LemonBanner type="error">

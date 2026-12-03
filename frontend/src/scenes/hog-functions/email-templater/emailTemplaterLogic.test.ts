@@ -1054,7 +1054,10 @@ describe('emailTemplaterLogic', () => {
             }
         )
 
-        it('keeps the newer canvas when an earlier read of it ends after a later save', async () => {
+        it.each([
+            { laterRead: 'a later save', startLaterRead: () => logic.actions.flushPendingDesignEdit() },
+            { laterRead: 'the edit debounce', startLaterRead: () => jest.advanceTimersByTimeAsync(500) },
+        ])('keeps the newer canvas when an earlier read of it ends after $laterRead', async ({ startLaterRead }) => {
             jest.useFakeTimers()
             const heldExports: (() => void)[] = []
             logic.actions.setEmailEditorRef({
@@ -1070,9 +1073,9 @@ describe('emailTemplaterLogic', () => {
             editorDesign = DESIGN_EDITED
             editorListeners['design:updated']()
             logic.actions.flushPendingDesignEdit()
-            // The old editor reports a typed edit late, so the second save reads the newer canvas unannounced.
+            // The old editor reports a typed edit late, so the later read sees the newer canvas unannounced.
             editorDesign = DESIGN_TYPED_LATER
-            logic.actions.flushPendingDesignEdit()
+            await startLaterRead()
             const [earlierRead, laterRead] = heldExports
             laterRead()
             await jest.advanceTimersByTimeAsync(0)
