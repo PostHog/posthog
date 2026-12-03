@@ -20,6 +20,7 @@ from typing import Any
 from change_prover.core.policy import Refused
 
 PATH = "common/storybook/storybook-timings.json"
+REGULAR_FILE_MODE = "100644"
 # The account `ci-storybook-update-test-timing.yml` opens the pull request and pushes the commit as.
 TESTS_BOT_USER_ID = 250237707
 BROWSERS = frozenset({"chromium", "firefox", "webkit"})
@@ -38,6 +39,12 @@ def check_author(author_id: int) -> bool:
 def check_changes(files: Collection[str]) -> None:
     if list(files) != [PATH]:
         raise Refused(f"the pull request changes more than {PATH}")
+
+
+def check_mode(mode: str) -> None:
+    """Refuse any mode but a plain file's, because a mode-only change passes every content check."""
+    if mode != REGULAR_FILE_MODE:
+        raise Refused(f"{PATH} does not have mode {REGULAR_FILE_MODE}")
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -66,9 +73,11 @@ def check_manifest(text: bytes) -> None:
     if len(text) > MAX_BYTES:
         raise Refused(f"the manifest is larger than {MAX_BYTES} bytes")
     try:
-        manifest = json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_refuse_constant)
+        # `json.loads` on bytes also accepts UTF-16, UTF-32 and a byte order mark, which the Node readers
+        # refuse, and those readers then use no timings. A `str` with a byte order mark raises here.
+        manifest = json.loads(text.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_refuse_constant)
     except ValueError as error:
-        raise Refused("the manifest is not valid JSON") from error
+        raise Refused("the manifest is not valid UTF-8 JSON without a byte order mark") from error
     if not isinstance(manifest, dict) or not manifest:
         raise Refused("the manifest is not a non-empty JSON object")
     if len(manifest) > MAX_STORY_FILES:

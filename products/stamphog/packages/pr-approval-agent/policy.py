@@ -705,7 +705,11 @@ def _parse_bot_authors(raw: Any, attestations: tuple[Attestation, ...]) -> tuple
         _require(isinstance(login, str) and login.endswith("[bot]"), f"{context}.login: must end with [bot]")
         _require(login not in {b.login for b in bot_authors}, f"{context}.login: duplicate {login!r}")
         pinned = {attestation.name for attestation in attestations if attestation.pins_publisher}
-        allowed = _parse_string_list(entry.get("attestations", []), f"{context}.attestations")
+        allowed = (
+            _parse_string_list(entry["attestations"], f"{context}.attestations", non_empty=True)
+            if "attestations" in entry
+            else ()
+        )
         for attestation_name in allowed:
             _require(
                 attestation_name in pinned,

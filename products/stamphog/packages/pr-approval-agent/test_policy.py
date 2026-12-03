@@ -1151,6 +1151,7 @@ _BOT_AUTHOR = {"name": "renovate", "login": "renovate[bot]", "id": 29139614}
             "not an attestation that pins its publisher",
             id="limited-to-an-unpinned-attestation",
         ),
+        pytest.param([{**_BOT_AUTHOR, "attestations": []}], "must be a non-empty list", id="limited-to-no-attestation"),
     ],
 )
 def test_bot_authors_name_one_app_account_each(tmp_path: Path, entries: list[dict], error: str | None) -> None:

@@ -258,10 +258,14 @@ attestations:
       issuer: tools/change-prover/issuer.yml
 # Stamphog reviews PRs from these bots. It approves one only when an attestation that pins its
 # publisher, through `issuer` or `publisher_files`, proved every file the PR changes.
+# The reviewer then judges only what no proof sees, so adding an attestation to a bot's
+# `attestations` list decides that its proof alone approves the content of those paths.
 bot_authors:
     - name: renovate
       login: 'renovate[bot]'
       id: 29139614
+      # Renovate PRs only change dependencies. A revert proof covers any path, so it stays out.
+      attestations: [dependency_proof]
     - name: tests-posthog
       # ci-storybook-update-test-timing.yml opens the Storybook timing manifest PRs as this App.
       # Workflows that run on pull requests can also mint a token for it, so its PRs count only the

@@ -79,11 +79,12 @@ def _parse_bot_authors(raw_text: str | None, repository: str) -> list[dict[str, 
 def _is_identity(entry: dict[str, Any]) -> bool:
     name, login, user_id = entry.get("name"), entry.get("login"), entry.get("id")
     # The engine reads `attestations`, which limits the proofs that count for the bot, and refuses
-    # the whole policy when it is malformed.
-    limits = entry.get("attestations", [])
+    # the whole policy when it is malformed or empty.
+    limits = entry.get("attestations", ["absent"])
     return (
         {"name", "login", "id"} <= set(entry) <= {"name", "login", "id", "attestations"}
         and isinstance(limits, list)
+        and bool(limits)
         and all(isinstance(limit, str) and limit for limit in limits)
         and isinstance(name, str)
         and bool(name)

@@ -24,7 +24,9 @@ def manifest(entries: object) -> bytes:
     ("text", "reason"),
     [
         (manifest({STORY: {"chromium": 12.5, "firefox": 3, "webkit": 0.5}}), None),
-        (b"not json", "not valid JSON"),
+        (b"not json", "not valid UTF-8 JSON"),
+        (b"\xef\xbb\xbf" + manifest({STORY: {"chromium": 1}}), "not valid UTF-8 JSON"),
+        (json.dumps({STORY: {"chromium": 1}}).encode("utf-16"), "not valid UTF-8 JSON"),
         (manifest([STORY]), "not a non-empty JSON object"),
         (manifest({}), "not a non-empty JSON object"),
         (f'{{"{STORY}": {{"chromium": 1}}, "{STORY}": {{"chromium": 2}}}}'.encode(), "repeats a key"),
@@ -73,12 +75,14 @@ class TimingGitHub(prover.GitHub):
 
 
 REFRESHED = {PATH: manifest({STORY: {"chromium": 9.1, "firefox": 4.2, "webkit": 3.3}}).decode()}
+EXECUTABLE: dict[str, str] = {}
 
 
 @pytest.mark.parametrize(
     ("files", "author", "pusher", "expected"),
     [
         (REFRESHED, TESTS_BOT_USER_ID, TESTS_BOT_USER_ID, [PATH]),
+        (EXECUTABLE, TESTS_BOT_USER_ID, TESTS_BOT_USER_ID, "does not have mode 100644"),
         # Any other author gets a check that attests nothing, so stamphog does not wait on their PR.
         (REFRESHED, 1, 1, None),
         (REFRESHED, TESTS_BOT_USER_ID, 42, "not pushed by the pull request author"),
@@ -98,7 +102,12 @@ def test_the_timing_manifest_proof_on_a_real_repository(
         },
     )
     upstream.git("switch", "-q", "-c", "pr")
-    head = upstream.commit("Refresh the timings", files)
+    if files is EXECUTABLE:
+        upstream.git("update-index", "--chmod=+x", PATH)
+        upstream.git("commit", "-q", "-m", "Make the manifest executable")
+        head = upstream.head()
+    else:
+        head = upstream.commit("Refresh the timings", files)
     runner = Repo(tmp_path / "runner")
     runner.git("remote", "add", "origin", upstream.path.as_uri())
     runner.git("fetch", "-q", "--depth=1", "origin", issuer)

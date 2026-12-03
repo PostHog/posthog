@@ -1399,7 +1399,7 @@ class Pipeline:
         for completed_review in assurance.get("head_review_evidence") or []:
             bullets.append(f"{describe_review_evidence(completed_review)}.")
         if assurance.get("every_file_proven"):
-            bullets.append("A pinned CI check proved every changed file.")
+            bullets.append("Every changed file is covered by a pinned proof.")
         if head_reviewers:
             bullets.append(f"{', '.join(head_reviewers)} reviewed the current head.")
         elif thumbs:

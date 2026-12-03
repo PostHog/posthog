@@ -54,5 +54,6 @@ def prove(request: TimingProveRequest, git: Git) -> Proof:
     text = git.show(head, timing_manifest.PATH)
     if text is None:
         raise Refused(f"the pull request deletes {timing_manifest.PATH}")
+    timing_manifest.check_mode(git.mode(head, timing_manifest.PATH) or "")
     timing_manifest.check_manifest(text)
     return Proof(files, dict(sorted(pins.items())))
