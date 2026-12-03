@@ -113,6 +113,8 @@ class NetworkPolicy:
     levels: tuple[NetworkAccess, ...]
     allowed_domains: tuple[str, ...] = ()
     include_default_domains: bool = False
+    # A picked environment sets only the network access, never its variables or image.
+    picked_environment_network_only: bool = False
 
     def __post_init__(self) -> None:
         if not self.levels:

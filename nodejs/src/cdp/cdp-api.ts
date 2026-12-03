@@ -425,6 +425,7 @@ export class CdpApi {
     private emailTrackingService: EmailTrackingService
     private sandboxFeedbackService: SandboxFeedbackService
     private fingerprintSigner: EncryptedFields
+    private sealedFingerprintSigner?: EncryptedFields
     private recipientTokensService: RecipientTokensService
     private batchExportHogFunctionService: BatchExportHogFunctionService
     private groupsManager: GroupsManagerService
@@ -496,6 +497,9 @@ export class CdpApi {
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
+        this.sealedFingerprintSigner = config.CDP_SEALED_STATE_KEYS
+            ? new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
+            : undefined
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -2133,6 +2137,7 @@ export class CdpApi {
             refusalDeadline: this.refusalDeadline,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
+            sealedFingerprintSigner: this.sealedFingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
                 producer: new IntakeProducer(

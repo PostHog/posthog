@@ -15371,6 +15371,11 @@ export namespace Schemas {
       last_notice_at: string | null;
     }
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type AlertManagedVia = {[key: string]: string};
+
     export interface InsightsThresholdBounds {
       /** Alert fires when the value drops below this number. */
       lower?: number | null;
@@ -16074,6 +16079,8 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via: AlertManagedVia;
     }
 
     /**
@@ -30784,6 +30791,36 @@ export namespace Schemas {
       has_more: boolean;
     }
 
+    export interface TopCluster {
+      /** The cluster's id within its run. */
+      id: number;
+      /** The cluster's title, written when the run labelled its clusters. */
+      title: string;
+      /** How many items the run placed in the cluster. */
+      size: number;
+      /** The cluster's size over the items the run analysed, from 0 to 1. Outliers count among the items analysed, so the shares of a run's clusters can add up to less than 1. Zero when the run analysed no items. */
+      share: number;
+    }
+
+    export interface ClusterRunSummary {
+      /** The run's id, as the clusters page reads it. */
+      id: string;
+      /** The name of the clustering job the run belongs to. */
+      jobName: string;
+      /** When the run finished and recorded its clusters. */
+      ranAt: string;
+      /** The start of the time window the run analysed. */
+      windowStart: string;
+      /** The end of the time window the run analysed. */
+      windowEnd: string;
+      /** The length of the time window the run analysed, in whole days, at least 1. */
+      windowDays: number;
+      /** How many items the run analysed, outliers included. */
+      itemsAnalysed: number;
+      /** The run's 4 largest clusters, largest first, without outliers. Fewer when the run found fewer. */
+      clusters: TopCluster[];
+    }
+
     export interface DiffCluster {
       x: number;
       y: number;
@@ -30968,7 +31005,7 @@ export namespace Schemas {
          */
       kmeans_max_k?: number;
       /**
-         * Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)
+         * Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.
          * @maxLength 50
          */
       run_label?: string;
@@ -50986,6 +51023,8 @@ export namespace Schemas {
       bucketStatus: BucketStatusEnum[];
       /** Key of the category a categorical evaluation's trend follows. */
       trackedCategory: string | null;
+      /** Position in the default urgency order: errored, then worse by how much worse, then silent, then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent. */
+      urgencyRank: number;
     }
 
     /**
@@ -64173,6 +64212,7 @@ export namespace Schemas {
      * * `task_model` - task_model
      * * `task_repository` - task_repository
      * * `task_mcp_installations` - task_mcp_installations
+     * * `task_sandbox_environment` - task_sandbox_environment
      * * `signals_scout` - signals_scout
      * * `posthog_survey` - posthog_survey
      * * `task_skills` - task_skills
@@ -64202,6 +64242,7 @@ export namespace Schemas {
       TaskModel: 'task_model',
       TaskRepository: 'task_repository',
       TaskMcpInstallations: 'task_mcp_installations',
+      TaskSandboxEnvironment: 'task_sandbox_environment',
       SignalsScout: 'signals_scout',
       PosthogSurvey: 'posthog_survey',
       TaskSkills: 'task_skills',
@@ -73220,6 +73261,22 @@ export namespace Schemas {
       Never: 'never',
     } as const;
 
+    export type LatestClusterRunStatus = typeof LatestClusterRunStatus[keyof typeof LatestClusterRunStatus];
+
+
+    export const LatestClusterRunStatus = {
+      NotSetUp: 'not_set_up',
+      NoRun: 'no_run',
+      Ok: 'ok',
+    } as const;
+
+    export interface LatestClusterRun {
+      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+      status: LatestClusterRunStatus;
+      /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+      run: ClusterRunSummary | null;
+    }
+
     /**
      * * `preserve` - preserve
      * * `two_column` - two_column
@@ -74111,6 +74168,11 @@ export namespace Schemas {
      */
     export type LogsAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type LogsAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface LogsAlertFilters {
       filterGroup?: PropertyGroupFilter | null;
       serviceNames?: string[] | null;
@@ -74297,6 +74359,8 @@ export namespace Schemas {
       labels?: LogsAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
       annotations?: LogsAlertConfigurationAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via: LogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
       /**
@@ -74323,6 +74387,11 @@ export namespace Schemas {
      * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.
      */
     export type LogsAlertConfigurationDetailAnnotations = {[key: string]: string};
+
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type LogsAlertConfigurationDetailManagedVia = {[key: string]: string};
 
     export interface LogsAlertDestinationConfig {
       /** The HogFunction IDs that delete this destination as a group. A destination moved off HogFunctions keeps the IDs it had, though those HogFunctions are deleted. */
@@ -74460,6 +74529,8 @@ export namespace Schemas {
       labels?: LogsAlertConfigurationDetailLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
       annotations?: LogsAlertConfigurationDetailAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via: LogsAlertConfigurationDetailManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
       /**
@@ -94518,6 +94589,11 @@ export namespace Schemas {
       person_ids?: string[];
     }
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type PatchedAlertManagedVia = {[key: string]: string};
+
     export interface PatchedAlert {
       readonly id?: string;
       readonly created_by?: UserBasic;
@@ -94616,6 +94692,8 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via?: PatchedAlertManagedVia;
     }
 
     export interface PatchedAlertReceiverWrite {
@@ -99217,6 +99295,11 @@ export namespace Schemas {
      */
     export type PatchedLogsAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type PatchedLogsAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface PatchedLogsAlertConfiguration {
       /** Unique identifier for this alert. */
       readonly id?: string;
@@ -99308,6 +99391,8 @@ export namespace Schemas {
       labels?: PatchedLogsAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
       annotations?: PatchedLogsAlertConfigurationAnnotations;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via?: PatchedLogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned?: boolean;
       /**
@@ -116189,6 +116274,191 @@ export namespace Schemas {
          * @maxItems 50
          */
       signals: WizardScanSignal[];
+      /**
+         * Path of the app that uses the tool, from the workspace root. `.` is that root.
+         * @maxLength 512
+         * @nullable
+         */
+      app?: string | null;
+    }
+
+    /**
+     * * `monorepo` - monorepo
+     * * `single` - single
+     */
+    export type WizardRepoTypeEnum = typeof WizardRepoTypeEnum[keyof typeof WizardRepoTypeEnum];
+
+
+    export const WizardRepoTypeEnum = {
+      Monorepo: 'monorepo',
+      Single: 'single',
+    } as const;
+
+    /**
+     * * `static` - static
+     * * `decisions` - decisions
+     * * `agentic` - agentic
+     * * `person` - person
+     */
+    export type WizardAppTraitSourceEnum = typeof WizardAppTraitSourceEnum[keyof typeof WizardAppTraitSourceEnum];
+
+
+    export const WizardAppTraitSourceEnum = {
+      Static: 'static',
+      Decisions: 'decisions',
+      Agentic: 'agentic',
+      Person: 'person',
+    } as const;
+
+    export interface WizardAppTraitSourceAnswer {
+      /** The trait source: static rules, the Decisions model, an agent, or a person.
+       *
+       * * `static` - static
+       * * `decisions` - decisions
+       * * `agentic` - agentic
+       * * `person` - person */
+      source: WizardAppTraitSourceEnum;
+      /** The value this source gave the trait. */
+      value: unknown;
+      /**
+         * How sure a model source is of its answer, from 0 to 1. Null for the other sources.
+         * @minimum 0
+         * @maximum 1
+         * @nullable
+         */
+      confidence?: number | null;
+    }
+
+    /**
+     * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
+     */
+    export type WizardDiscoveredAppTraits = {[key: string]: unknown};
+
+    /**
+     * The value each trait source gave, keyed by trait name.
+     */
+    export type WizardDiscoveredAppSources = {[key: string]: WizardAppTraitSourceAnswer[]};
+
+    export interface WizardDiscoveredApp {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+      traits: WizardDiscoveredAppTraits;
+      /** The value each trait source gave, keyed by trait name. */
+      sources: WizardDiscoveredAppSources;
+      /**
+         * Names of the traits whose sources disagree.
+         * @maxItems 64
+         * @items.maxLength 64
+         */
+      unsettled: string[];
+    }
+
+    export interface WizardAppOption {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /**
+         * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
+         * @maxLength 64
+         * @nullable
+         */
+      framework?: string | null;
+      /**
+         * Display name of the framework, such as `Next.js`.
+         * @maxLength 128
+         * @nullable
+         */
+      framework_name?: string | null;
+      /** Whether the program can run in this app. */
+      eligible: boolean;
+      /**
+         * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
+         * @maxLength 50
+         * @nullable
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      exclusion_reason?: string | null;
+      /** Whether a source named this app the repository's main app. */
+      is_main_app: boolean;
+    }
+
+    /**
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default
+     */
+    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
+
+
+    export const WizardAppPickedByEnum = {
+      Person: 'person',
+      Caller: 'caller',
+      Default: 'default',
+    } as const;
+
+    export interface WizardAppDiscoverySelection {
+      /**
+         * The program whose app selection this is, such as `posthog-integration`.
+         * @maxLength 50
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      program_id: string;
+      /**
+         * The options: each app as this program sees it, eligible or not.
+         * @maxItems 25
+         */
+      apps: WizardAppOption[];
+      /**
+         * Path of the app the run takes when nobody picks another.
+         * @maxLength 512
+         */
+      default_app: string;
+      /**
+         * Path of the app the run works in.
+         * @maxLength 512
+         */
+      selected_app: string;
+      /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+       *
+       * * `person` - person
+       * * `caller` - caller
+       * * `default` - default */
+      picked_by: WizardAppPickedByEnum;
+    }
+
+    export interface WizardAppDiscovery {
+      /** Whether the repository holds several apps or one.
+       *
+       * * `monorepo` - monorepo
+       * * `single` - single */
+      repo_type: WizardRepoTypeEnum;
+      /**
+         * The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.
+         * @maxLength 64
+         * @nullable
+         */
+      workspace_tool?: string | null;
+      /** False when the setup agent could not look at the whole repository, so apps can be missing. */
+      complete: boolean;
+      /**
+         * How many apps the setup agent found. This can be more than the number of apps listed.
+         * @minimum 0
+         * @maximum 100000
+         */
+      app_count: number;
+      /**
+         * The apps the setup agent found, with their traits.
+         * @maxItems 25
+         */
+      apps: WizardDiscoveredApp[];
+      /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+      selection?: WizardAppDiscoverySelection | null;
     }
 
     export interface RecordWizardScanRequest {
@@ -116222,6 +116492,8 @@ export namespace Schemas {
       tools: WizardScanTool[];
       /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
       complete?: boolean;
+      /** The apps the scan found, their traits, and the app the run works in. */
+      discovery?: WizardAppDiscovery | null;
     }
 
     /**
@@ -125815,6 +126087,8 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
+      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
       /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -134910,6 +135184,8 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
+      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
     }
@@ -134921,6 +135197,10 @@ export namespace Schemas {
       errors: number;
       /** How many of them have user feedback. */
       feedback: number;
+      /** How many of them took at least 10 seconds. */
+      slow: number;
+      /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+      needsReview: number;
     }
 
     export interface TraceList {
@@ -134930,6 +135210,8 @@ export namespace Schemas {
       counts: TraceListCounts | null;
       /** The cursor of the next page, or null on the last one. */
       nextCursor: string | null;
+      /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
+      slowAfterMs: number;
     }
 
     export type TraceMessageRoleEnum = typeof TraceMessageRoleEnum[keyof typeof TraceMessageRoleEnum];
@@ -146811,10 +147093,12 @@ export namespace Schemas {
      */
     tool?: string;
     /**
-     * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
+     * * `slow` - slow
+     * * `needs_review` - needs_review
      * @minLength 1
      */
     view?: AiObservabilityTracesListView;
@@ -146826,6 +147110,8 @@ export namespace Schemas {
     export const AiObservabilityTracesListView = {
       Errors: 'errors',
       Feedback: 'feedback',
+      Slow: 'slow',
+      NeedsReview: 'needs_review',
     } as const;
 
     export type AiObservabilityTracesClustersRetrieveParams = {
@@ -149173,6 +149459,10 @@ export namespace Schemas {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string;
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string;
     };
 
     export type DashboardsListFormat = typeof DashboardsListFormat[keyof typeof DashboardsListFormat];
@@ -152271,11 +152561,13 @@ export namespace Schemas {
 
     export type EvaluationsRunsRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152308,11 +152600,13 @@ export namespace Schemas {
 
     export type EvaluationsScoreDistributionRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152323,11 +152617,13 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -163032,6 +163328,13 @@ export namespace Schemas {
 
     export type WebVitalsRetrieve200 = { [key: string]: unknown };
 
+    export type WizardDiscoveryDetectedSourcesRetrieveParams = {
+    /**
+     * Only return sources a scan found at or after this time, such as the start of a wizard run.
+     */
+    seen_since?: string;
+    };
+
     export type WizardRegistryListParams = {
     /**
      * Number of results to return per page.
@@ -163089,13 +163392,6 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
-    };
-
-    export type WizardScansDetectedSourcesRetrieveParams = {
-    /**
-     * Only return sources a scan found at or after this time, such as the start of a wizard run.
-     */
-    seen_since?: string;
     };
 
     export type WizardSessionsListParams = {
