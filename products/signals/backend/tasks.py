@@ -574,11 +574,15 @@ def sweep_monitoring_research_requests() -> None:
 @shared_task(ignore_result=True, soft_time_limit=120, time_limit=150)
 @skip_team_scope_audit
 def sweep_stuck_research_reports() -> None:
+    from products.signals.backend.github_readiness_tasks import sweep_github_outage_reports  # noqa: PLC0415
     from products.signals.backend.research_recovery import (
         recover_stuck_research_reports,  # noqa: PLC0415 — keeps the temporal deps off the import path
     )
 
-    recover_stuck_research_reports()
+    try:
+        sweep_github_outage_reports.delay()
+    finally:
+        recover_stuck_research_reports()
 
 
 @shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
