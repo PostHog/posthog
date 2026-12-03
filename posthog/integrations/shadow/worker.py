@@ -110,15 +110,19 @@ class ShadowWorker:
             return state
 
     def _loop(self, state: _ProcessState) -> None:
-        while True:
-            job = state.jobs.get()
-            if job is _STOP:
-                return
-            self._run(job)
-            _close_thread_connections()
-            # A thread of an older pid serves a queue that no submit reaches any more.
-            if os.getpid() != state.pid:
-                return
+        while self._serve_next(state):
+            pass
+
+    def _serve_next(self, state: _ProcessState) -> bool:
+        # A job holds a sample with decrypted credentials. This frame ends after each job, so the
+        # thread holds no job while it waits for the next one.
+        job = state.jobs.get()
+        if job is _STOP:
+            return False
+        self._run(job)
+        _close_thread_connections()
+        # A thread of an older pid serves a queue that no submit reaches any more.
+        return os.getpid() == state.pid
 
     def _run(self, job: ShadowJob) -> None:
         try:
