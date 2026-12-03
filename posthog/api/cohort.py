@@ -2924,7 +2924,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             if is_deletion_change and deleted_state is False:
                 AsyncDeletion.objects.filter(
                     deletion_type=DeletionType.Cohort_full,
-                    key__startswith=f"{cohort.pk}_{cohort.version}",  # We target this _prefix_, so all teams are covered
+                    key__startswith=f"{cohort.pk}_",
                 ).delete()
             if import_from_csv or populate_from_query:
                 self._claim_static_population(cohort, "csv" if import_from_csv else "query")

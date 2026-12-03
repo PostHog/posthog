@@ -5156,30 +5156,30 @@ email@example.org,
         self.assertEqual(new_cohort.is_static, False)
         self.assertEqual(new_cohort.name, "cohort A (dynamic copy)")
 
-    def test_deletion_of_cohort_cancels_async_deletion(self):
-        cohort = Cohort.objects.create(
-            team=self.team,
-            groups=[{"properties": [{"key": "$some_prop", "value": "something", "type": "person"}]}],
-            name="cohort1",
+    def test_restore_cancels_full_deletions_across_versions_and_environments(self):
+        sibling = Team.objects.create(organization=self.organization, project=self.team.project)
+        cohort = Cohort.objects.create(team=self.team, version=1, pending_version=1)
+        url = f"/api/projects/{self.team.id}/cohorts/{cohort.pk}"
+        archived = self.client.patch(url, {"deleted": True})
+        self.assertEqual(archived.status_code, 200, archived.json())
+        self.assertCountEqual(
+            AsyncDeletion.objects.filter(deletion_type=DeletionType.Cohort_full).values_list("key", flat=True),
+            [f"{cohort.pk}_1", f"{cohort.pk}_1_{sibling.pk}"],
         )
 
-        self.client.patch(
-            f"/api/projects/{self.team.id}/cohorts/{cohort.pk}",
-            data={
-                "deleted": True,
-            },
+        Cohort.objects.filter(pk=cohort.pk).update(version=2, pending_version=2)
+        other = Cohort.objects.create(team=self.team)
+        other_deletion = AsyncDeletion.objects.create(
+            team_id=self.team.pk, deletion_type=DeletionType.Cohort_full, key=f"{other.pk}_1"
         )
-
-        self.assertEqual(len(AsyncDeletion.objects.all()), 1)
-
-        self.client.patch(
-            f"/api/projects/{self.team.id}/cohorts/{cohort.pk}",
-            data={
-                "deleted": False,
-            },
+        stale_deletion = AsyncDeletion.objects.create(
+            team_id=self.team.pk, deletion_type=DeletionType.Cohort_stale, key=f"{cohort.pk}_2"
         )
-
-        self.assertEqual(len(AsyncDeletion.objects.all()), 0)
+        restored = self.client.patch(url, {"deleted": False})
+        self.assertEqual(restored.status_code, 200, restored.json())
+        self.assertCountEqual(
+            AsyncDeletion.objects.values_list("pk", flat=True), [other_deletion.pk, stale_deletion.pk]
+        )
 
     @patch("posthog.api.cohort.report_user_action")
     def test_cohort_property_validation_missing_operator(self, patch_capture):
