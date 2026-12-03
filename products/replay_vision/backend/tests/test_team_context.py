@@ -4,7 +4,7 @@ from posthog.test.base import BaseTest
 
 from posthog.models import Team
 
-from products.event_definitions.backend.facade.api import copy_definition_metadata
+from products.event_definitions.backend.facade.testing import create_event_definition, set_definition_metadata
 from products.posthog_ai.backend.models.assistant import CoreMemory
 from products.replay_vision.backend.temporal.team_context import (
     _MAX_EVENT_DESCRIPTION_LEN,
@@ -14,8 +14,6 @@ from products.replay_vision.backend.temporal.team_context import (
     fetch_product_context,
 )
 from products.replay_vision.backend.temporal.types import ScannerLlmInputs
-
-from ee.models.event_definition import EnterpriseEventDefinition
 
 
 def _rows(*event_names: str) -> tuple[list[str], list[list[str]]]:
@@ -49,11 +47,8 @@ class TestFetchEventDescriptions(BaseTest):
     def _define(
         self, name: str, description: str | None, team: Team | None = None, project_id: int | None = None
     ) -> None:
-        definition = EnterpriseEventDefinition.objects.create(
-            team=team or self.team, project_id=project_id, name=name, description=description
-        )
-        copy_definition_metadata("event", [definition.pk])
-        EnterpriseEventDefinition.objects.filter(pk=definition.pk).update(description="stale")
+        definition_id = create_event_definition(team_id=(team or self.team).id, project_id=project_id, name=name)
+        set_definition_metadata("event", definition_id, description=description)
 
     def test_returns_described_custom_events_ordered_by_session_frequency(self):
         self._define("checkout_completed", "User paid for their cart.")
