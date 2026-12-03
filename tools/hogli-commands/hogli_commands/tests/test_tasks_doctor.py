@@ -56,12 +56,10 @@ class Stack:
     forward: str | None = "box"
     worker_pids: list[int] = field(default_factory=list)
     worker_environ: dict[str, str] | None = None
-    orgs: list[tuple[str, bool]] | None = None
     open_ports: set[int] = field(default_factory=lambda: {28011, 28012})
     box: dict[str, str] | None = None
     boxes: list[tuple[str, str | None]] = field(default_factory=list)
     modal_toml: str | None = None
-    dsns: list[str] = field(default_factory=list)
     platform: str = "linux"
     tailscale_dns: str | None = _DNS
     funnel_allowed: set[str] | None = field(default_factory=lambda: {f"{_DNS}:443", f"{_DNS}:10000"})
@@ -94,10 +92,6 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
             raise stack.token
         return stack.token
 
-    def org_plans(dsn: str) -> list[tuple[str, bool]] | None:
-        stack.dsns.append(dsn)
-        return stack.orgs
-
     def box_results(name: str, laptop_dns: str | None) -> list[doctor.CheckResult] | None:
         stack.boxes.append((name, laptop_dns))
         if stack.box is None:
@@ -121,7 +115,6 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
     monkeypatch.setattr(doctor, "forward_target", lambda: stack.forward)
     monkeypatch.setattr(doctor, "worker_pids", lambda: stack.worker_pids)
     monkeypatch.setattr(doctor, "worker_environ", lambda pid: stack.worker_environ)
-    monkeypatch.setattr(doctor, "org_plans", org_plans)
     monkeypatch.setattr(_shared, "port_open", lambda port: port in stack.open_ports)
     monkeypatch.setattr(doctor, "_box_results", box_results)
     monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
@@ -306,9 +299,6 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
             None,
         ),
         ("worker", _all(_set(MODAL_TOKEN_SECRET=_REFERENCE), _worker(dict(_CONFIGURED))), "pass", None),
-        ("org_plan", _set(), "skip", None),
-        ("org_plan", _attr("orgs", [("Hedgebox", True)]), "pass", None),
-        ("org_plan", _attr("orgs", [("Hedgebox", True), ("Free org", False)]), "warn", doctor.ORG_PLAN_FIX),
         ("legacy_keys", _set(), "pass", None),
         ("legacy_keys", _set(SANDBOX_LLM_GATEWAY_URL="http://localhost:3308"), "warn", "hogli tasks:setup"),
         ("legacy_keys", _set(SANDBOX_AI_GATEWAY_WORKER_URL="http://localhost:3308"), "warn", "hogli tasks:setup"),
@@ -452,20 +442,9 @@ def test_modal_checks_the_pair_the_sdk_would_use(stack: Stack, monkeypatch: pyte
     assert verified == [(_MODAL_ID, "as-toml2")]
 
 
-def test_org_plan_queries_the_configured_database(stack: Stack) -> None:
-    stack.run()
-    assert stack.dsns == [_DATABASE_URL]
-
-
-def test_org_plan_does_not_claim_a_capped_count_is_the_total(stack: Stack) -> None:
-    stack.orgs = [(f"Org {index}", False) for index in range(doctor.ORG_LIMIT)]
-    assert f"of the first {doctor.ORG_LIMIT} orgs" in stack.check("org_plan")["reason"]
-
-
 @pytest.mark.parametrize("args", [(), ("--json",)])
 def test_output_never_contains_secrets(stack: Stack, args: tuple[str, ...]) -> None:
     stack.token = click.ClickException(f"refused {_TOKEN}")
-    stack.orgs = [("Hedgebox", False)]
     stack.worker_pids = [1]
     stack.worker_environ = {}
     stack.env_local["SANDBOX_MCP_URL"] = f"https://user:{_URL_PASSWORD}@{_DNS}:10000/mcp"
