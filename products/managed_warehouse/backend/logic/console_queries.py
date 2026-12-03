@@ -21,6 +21,7 @@ from products.managed_warehouse.backend.facade.contracts import (
 )
 from products.managed_warehouse.backend.logic import console_pricing
 from products.managed_warehouse.backend.logic.console_labels import (
+    SCHEMA_DISCOVERY_PRINCIPAL_PREFIX,
     member_display_names,
     principal_label,
     principal_team_ids,
@@ -54,8 +55,12 @@ def list_query_history(
     team_id: int | None,
     limit: int | None,
     cursor: str | None,
+    include_internal: bool = False,
 ) -> QueryHistoryPage:
-    """A page of finished queries of the whole organization."""
+    """A page of finished queries of the whole organization.
+
+    Queries PostHog runs itself to list tables are left out unless ``include_internal``.
+    """
     params: dict[str, Any] = {
         "from": date_from.isoformat() if date_from else None,
         "to": date_to.isoformat() if date_to else None,
@@ -65,6 +70,8 @@ def list_query_history(
         "team_id": team_id,
         "limit": limit,
         "cursor": cursor,
+        # The control plane takes only true or false and rejects an empty value, so false is left out.
+        "include_internal": "true" if include_internal else None,
     }
     body = call_control_plane(
         lambda: hogtower.list_query_history(
@@ -76,8 +83,11 @@ def list_query_history(
         principals = [str(r["principal"]) for r in rows]
         member_names = member_display_names(organization_id, sql_editor_user_ids(principals))
         team_names = team_display_names(organization_id, principal_team_ids(principals))
+        history_rows = (_history_row(r, member_names, team_names) for r in rows)
+        # Filtering here as well covers rows stored before the control plane marked them, and a control plane
+        # that ignores the parameter. A page can therefore come back shorter than ``limit``.
         return QueryHistoryPage(
-            queries=tuple(_history_row(r, member_names, team_names) for r in rows),
+            queries=tuple(r for r in history_rows if include_internal or not r.internal),
             next_cursor=body.get("next_cursor") or None,
         )
 
@@ -104,6 +114,7 @@ def _history_row(r: dict[str, Any], member_names: dict[int, str], team_names: di
         billable_bytes=_billable_bytes(r),
         cpu_seconds=r.get("cpu_seconds"),
         query=str(r.get("query") or ""),
+        internal=bool(r.get("internal")) or str(r["principal"]).startswith(SCHEMA_DISCOVERY_PRINCIPAL_PREFIX),
         estimated_cost_usd=Decimal(_billable_bytes(r))
         / Decimal(console_pricing.TIB)
         * console_pricing.COMPUTE_USD_PER_TIB,
