@@ -10,7 +10,6 @@ rules:
           - Use a constant job name: a string literal or an UPPER_CASE module constant.
           - Put the variable part in a metric label, for example `Gauge("...", "...", ["kind"], registry=registry)`.
           - Or use a process counter that Prometheus scrapes. Celery, web, Temporal and Node processes already expose one.
-            Shadow-read code must never push to the Pushgateway.
 
           If the set of job names is small, fixed and reviewed, add
           `# nosemgrep: pushgateway-job-name-must-be-constant -- <reason>`.
