@@ -245,7 +245,14 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
         ancestors.add(value)
         try {
             if (Array.isArray(value)) {
-                return Array.prototype.map.call(value, (item) => walk('', item, depth + 1, ancestors))
+                // A plain array, because an array's own `map` or `constructor` can be anything a caller set.
+                const items: unknown[] = new Array(value.length)
+                for (let index = 0; index < value.length; index++) {
+                    if (index in value) {
+                        items[index] = walk('', value[index], depth + 1, ancestors)
+                    }
+                }
+                return items
             }
             const walked = Object.fromEntries(
                 Object.entries(value).map(([name, item]) => [
