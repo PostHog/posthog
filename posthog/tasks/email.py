@@ -1066,7 +1066,7 @@ def _send_workflow_email_sender_unusable(
         json.dumps(
             [
                 sorted([*_broken_senders(workflow), hidden] for workflow, hidden in zip(shown, hidden_steps)),
-                sorted(workflow.id for workflow in unlisted),
+                len(unlisted),
             ]
         ).encode()
     )
@@ -1098,6 +1098,7 @@ def _send_workflow_email_sender_unusable(
             "workflow_count": len(workflows),
             "unlisted_count": len(workflows) - len(listed),
             "workflows_path": f"/project/{team.id}/workflows",
+            "broadcasts_path": f"/project/{team.id}/broadcasts",
             "channels_path": f"/project/{team.id}/workflows/channels",
         },
     )

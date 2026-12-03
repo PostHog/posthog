@@ -294,14 +294,14 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
-            ("too_many_workflows", 26, 1, 25, 25, "found. And 1 more workflow. Open it from Workflows ."),
+            ("too_many_workflows", 26, 1, 25, 25, "found. And 1 more workflow. Open it from Workflows or Broadcasts ."),
             (
                 "too_many_steps",
                 3,
                 60,
                 2,
                 100,
-                "found. And 20 more steps. Open the workflow to see them. And 1 more workflow. Open it from Workflows .",
+                "found. And 20 more steps. Open the workflow to see them. And 1 more workflow. Open it from Workflows or Broadcasts .",
             ),
             (
                 "one_workflow_with_too_many_steps",
@@ -332,12 +332,21 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert listed_workflows(message) == [str(flow.id) for flow in flows[:shown]]
         assert text.count("A sender can't be found.") == shown_steps
         assert more in text
-        assert (f'/project/{self.team.id}/workflows"' in body) is (shown < workflow_count)
+        for unlisted_path in ("workflows", "broadcasts"):
+            assert (f'/project/{self.team.id}/{unlisted_path}"' in body) is (shown < workflow_count)
 
         last = flows[-1]
         last.actions = [*last.actions[:-1], email_step(f"step_{step_count - 1}", "Welcome email", self.unverified)]
         last.save()
         notify_unusable_workflow_email_senders()
+        if shown < workflow_count:
+            last.status = HogFlow.State.DRAFT
+            last.save()
+            self.workflow(
+                "Replacement",
+                *[email_step(f"step_{step}", "Welcome email", self.deleted) for step in range(step_count)],
+            )
+            notify_unusable_workflow_email_senders()
 
         assert len(mail.outbox) == 1
 
