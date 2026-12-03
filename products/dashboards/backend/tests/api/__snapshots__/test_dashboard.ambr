@@ -1799,6 +1799,8 @@
                                                       3,
                                                       4,
                                                       5 /* ... */)
+  ORDER BY "posthog_alertconfiguration"."created_at" ASC,
+           "posthog_alertconfiguration"."id" ASC
   '''
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.13
@@ -4117,6 +4119,8 @@
                                                       3,
                                                       4,
                                                       5 /* ... */)
+  ORDER BY "posthog_alertconfiguration"."created_at" ASC,
+           "posthog_alertconfiguration"."id" ASC
   '''
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.178
@@ -8123,6 +8127,8 @@
                                                       3,
                                                       4,
                                                       5 /* ... */)
+  ORDER BY "posthog_alertconfiguration"."created_at" ASC,
+           "posthog_alertconfiguration"."id" ASC
   '''
 # ---
 # name: TestDashboard.test_adding_insights_is_not_nplus1_for_gets.82
