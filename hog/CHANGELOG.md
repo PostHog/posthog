@@ -1,5 +1,38 @@
 # hog
 
+## 1.0.3 — 2026-12-03
+
+### Patch changes
+
+- [5c686b75110](https://github.com/PostHog/posthog/commit/5c686b7511008133e6976d47de77d9de11bb0a87) When a proxy or firewall blocks PostHog, `hog auth login` and `hog setup` now fail with `host_unreachable` and say which host to allow through it, instead of a hint about self-hosted PostHog. — Thanks @MattBro!
+- [a4219ca075f](https://github.com/PostHog/posthog/commit/a4219ca075f9bddb70dcf5f99012ee6ddb3e0947) A failed symbol upload now says which step failed. `upload_failed` is split into `upload_start_failed` when PostHog doesn't start the upload, `storage_upload_failed` when object storage refuses the file, and `storage_unreachable` when object storage doesn't answer. The JSON error carries the HTTP status as `http_status` when there is one. — Thanks @rafaeelaudibert!
+- [91acf767f69](https://github.com/PostHog/posthog/commit/91acf767f6932e083f092452059a297bd02f8677) `hog setup` points every product at its `instrument-<product>` skill, such as `instrument-session-replay` and `instrument-mcp-analytics`. A product whose skill isn't published under that name yet gets a `hog skills search` command. — Thanks @rafaeelaudibert!
+- Changes built into hog since v1.0.2, from these pull requests:
+
+  - [#144813](https://github.com/PostHog/posthog/pull/144813) feat(alerts): add a per-alert setting to skip resolve notifications
+  - [#136858](https://github.com/PostHog/posthog/pull/136858) feat(workflows): add resend sending domains to posthog during import
+  - [#128025](https://github.com/PostHog/posthog/pull/128025) feat(mcp): let agents link and unlink a Slack thread after confirmation
+  - [#142864](https://github.com/PostHog/posthog/pull/142864) feat(self-driving): list inbox reports on error tracking issue reads
+  - [#146456](https://github.com/PostHog/posthog/pull/146456) chore(replay): move replay temporal code into products/session_replay
+  - [#146579](https://github.com/PostHog/posthog/pull/146579) feat(signals): add mcp tools for project self-driving settings
+  - [#140335](https://github.com/PostHog/posthog/pull/140335) fix(cohorts): write real-time cohorts with a hyphen
+  - [#145365](https://github.com/PostHog/posthog/pull/145365) feat(mcp): link time series charts to posthog
+  - [#144549](https://github.com/PostHog/posthog/pull/144549) feat(error-tracking): flag frames missing symbols in mcp issue tool
+  - [#146592](https://github.com/PostHog/posthog/pull/146592) feat(signals): add per-scout rolling spend limits
+  - [#147180](https://github.com/PostHog/posthog/pull/147180) feat(replay-vision): rename watch filters and reason field to highlight
+  - [#147163](https://github.com/PostHog/posthog/pull/147163) chore(deps): Update @posthog/mcp to 1.11.0
+  - [#143706](https://github.com/PostHog/posthog/pull/143706) feat(flags): delete a flag in several projects from the projects tab
+  - [#147127](https://github.com/PostHog/posthog/pull/147127) feat(conversations): add ai handoffs tab behind a feature flag
+  - [#145731](https://github.com/PostHog/posthog/pull/145731) feat(analytics): rename collections from the title and the collections list
+  - [#142716](https://github.com/PostHog/posthog/pull/142716) feat(workflows): add the messaging scope for sending push notifications
+  - [#146649](https://github.com/PostHog/posthog/pull/146649) feat(mcp): resolve skill aliases in learn, hog skills and the skills build
+
+- [a8e4398c3ad](https://github.com/PostHog/posthog/commit/a8e4398c3ad1a25eced2d4f56e363241b83d7c77) A release lookup or creation that PostHog refuses with 401 or 403 now fails as `access_denied`. On a 403, the hint says where to add the `error_tracking:write` scope for the credentials in use: the trusted workload policy for a CI job, `hog auth add` for a login, or the personal API key's settings. Any other command that PostHog refuses with 403 for a personal API key now names the same settings page. Other release failures keep their codes, and the JSON error carries the HTTP status as `http_status`. — Thanks @rafaeelaudibert!
+- [ce35b56f294](https://github.com/PostHog/posthog/commit/ce35b56f294f9fec3728a311b5546df9b54bec2e) When `hog setup` can't check for events, it now says so and why, with `context.events.status` set to `failed`, instead of reporting that PostHog received no events. — Thanks @MattBro!
+- [56bcd4022f1](https://github.com/PostHog/posthog/commit/56bcd4022f1fbc7db98908fd318fdfe7c93e5487) While a login waits for approval, `hog setup` now tells agents how long each run waits (`waitSeconds`, `maxRunSeconds`) and how many runs to make (`maxRuns`), and a run no longer waits longer than that when PostHog asks for slower polling. — Thanks @MattBro!
+- [9a84b9eecab](https://github.com/PostHog/posthog/commit/9a84b9eecabe45a8ddcf7fbd51d19d8d2fb854f8) `hog setup --products` now adds products to a folder where PostHog is already set up, even when someone else set it up. hog logs in to the project in `posthog.json` if it needs to, updates the PostHog section in AGENTS.md, and gives your agent the product skills, without installing PostHog again. Once your agent has set the products up, the next `hog setup` turns them on. When the app already sends to a different project than the one you logged in to, `hog setup` tells your agent to keep the app's token and ask you which project to use. — Thanks @rafaeelaudibert!
+- [270a9d8a431](https://github.com/PostHog/posthog/commit/270a9d8a4318f7c9c128de2ede0e9cf87b05a62d) `hog api` and `hog skills` now show a tool or skill behind a PostHog feature flag to a logged-in PostHog Cloud user whose flag is on, the way the PostHog MCP server does. Before, hog hid them from everyone. — Thanks @rafaeelaudibert!
+
 ## 1.0.2 — 2026-12-02
 
 ### Patch changes
