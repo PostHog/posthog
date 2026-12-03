@@ -92,6 +92,8 @@ The Mode column gives the `PLUGIN_SERVER_MODE` of the Node role.
 | `ingestion-analytics-turbo`             | `ingestion-api`                | `analytics`      | `turbo`      | `ingestion-analytics-turbo`           | `ingestion-analytics-turbo-1024`      |
 | `ingestion-clientwarnings-main`         | `ingestion-api`                | `clientwarnings` | —            | `ingestion-clientwarnings-main`       | `ingestion-clientwarnings-main-32`    |
 | `ingestion-heatmaps-main`               | `ingestion-api`                | `heatmaps`       | —            | `ingestion-heatmaps-main`             | `ingestion-heatmaps-main-128`         |
+| `ingestion-ai-main`                     | `ingestion-v2`                 | `ai`             | `main`       | `ingestion-ai-main`                   | `ingestion-ai-main-32`                |
+| `ingestion-ai-overflow`                 | `ingestion-v2`                 | `ai`             | `overflow`   | `ingestion-ai-overflow`               | `ingestion-ai-overflow-8`             |
 | `ingestion-errortracking-main`          | `ingestion-errortracking`      | `errortracking`  | —            | `ingestion-errortracking-main`        | `ingestion-errortracking-main-128`    |
 | `ingestion-errortracking-overflow`      | `ingestion-errortracking`      | `errortracking`  | —            | `ingestion-errortracking-overflow`    | `ingestion-errortracking-overflow-32` |
 | `logs-ingestion`                        | `ingestion-logs`               | —                | —            | `logs-ingestion`                      | `ingestion-logs`                      |
