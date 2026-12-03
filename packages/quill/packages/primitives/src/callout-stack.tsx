@@ -2,7 +2,11 @@ import './callout-stack.css'
 
 import * as React from 'react'
 
-import { CalloutStackNavContext, type CalloutStackNavContextValue } from './callout'
+import {
+    CalloutStackNavContext,
+    type CalloutStackNavContextValue,
+    type CalloutStackNavDirection,
+} from './callout-stack-nav'
 import { cn } from './lib/utils'
 
 /** How many callouts peek out under the front one. The rest wait, hidden, behind them. */
@@ -58,26 +62,11 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
     // Dismissing the last callout leaves the index past the end, so clamp it rather than store a correction.
     const front = Math.max(0, Math.min(requestedIndex, count - 1))
 
-    const rootRef = React.useRef<HTMLDivElement>(null)
-    React.useImperativeHandle(ref, () => rootRef.current!, [])
-    const pendingFocus = React.useRef<'previous' | 'next' | null>(null)
+    // Set by a click on the front callout's buttons; the new front callout moves focus to the same button.
+    const pendingFocus = React.useRef<CalloutStackNavDirection | null>(null)
 
-    // The buttons belong to the front callout, so a click remounts them in the next one: move focus with them.
-    // This runs in the stack, not the buttons, because the items lift `inert` in their own effects, which run first.
-    React.useLayoutEffect(() => {
-        const direction = pendingFocus.current
-        if (direction) {
-            pendingFocus.current = null
-            rootRef.current
-                ?.querySelector<HTMLElement>(
-                    `[data-slot='callout-stack-item'][data-depth='0'] [data-slot='callout-stack-nav'] [data-direction='${direction}']`
-                )
-                ?.focus()
-        }
-    }, [front])
-
-    const goTo = (next: number, direction: 'previous' | 'next'): void => {
-        const wrapped = (next + count) % count
+    const onNavigate = (direction: CalloutStackNavDirection): void => {
+        const wrapped = (front + (direction === 'next' ? 1 : -1) + count) % count
         pendingFocus.current = direction
         if (indexProp === undefined) {
             setUncontrolledIndex(wrapped)
@@ -91,8 +80,7 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
         previousLabel,
         nextLabel,
         positionLabel,
-        onPrevious: () => goTo(front - 1, 'previous'),
-        onNext: () => goTo(front + 1, 'next'),
+        onNavigate,
     }
 
     if (count === 0) {
@@ -101,7 +89,7 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
 
     return (
         <div
-            ref={rootRef}
+            ref={ref}
             data-slot="callout-stack"
             data-peek={Math.min(count - 1, PEEK_DEPTH)}
             data-animate-in={animateIn || undefined}
@@ -112,7 +100,7 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
                 // Distance behind the front callout, counting forward and wrapping, so "next" brings depth 1 forward.
                 const depth = (i - front + count) % count
                 return (
-                    <CalloutStackItem key={item.key ?? i} depth={depth}>
+                    <CalloutStackItem key={item.key ?? i} depth={depth} pendingFocus={pendingFocus}>
                         {depth === 0 && count > 1 ? (
                             <CalloutStackNavContext.Provider value={nav}>{item}</CalloutStackNavContext.Provider>
                         ) : (
@@ -125,14 +113,31 @@ const CalloutStack = React.forwardRef<HTMLDivElement, CalloutStackProps>(functio
     )
 })
 
-function CalloutStackItem({ depth, children }: { depth: number; children: React.ReactNode }): React.ReactElement {
+function CalloutStackItem({
+    depth,
+    pendingFocus,
+    children,
+}: {
+    depth: number
+    pendingFocus: React.MutableRefObject<CalloutStackNavDirection | null>
+    children: React.ReactNode
+}): React.ReactElement {
     const ref = React.useRef<HTMLDivElement>(null)
     const isFront = depth === 0
 
-    // Set `inert` on the element: React 18 drops a boolean `inert` prop and React 19 drops an empty string.
     React.useLayoutEffect(() => {
+        // Set `inert` on the element: React 18 drops a boolean `inert` prop and React 19 drops an empty string.
         ref.current?.toggleAttribute('inert', !isFront)
-    }, [isFront])
+        // The buttons belong to the front callout, so a click remounts them here. Focus can land only once `inert` is off.
+        if (isFront && pendingFocus.current) {
+            ref.current
+                ?.querySelector<HTMLElement>(
+                    `[data-slot='callout-stack-nav'] [data-direction='${pendingFocus.current}']`
+                )
+                ?.focus()
+            pendingFocus.current = null
+        }
+    }, [isFront, pendingFocus])
 
     return (
         <div

@@ -12,15 +12,17 @@
 
         position: relative;
         display: grid;
+        padding-block-end: var(--quill-callout-stack-reserved, 0);
         isolation: isolate;
     }
 
+    /* Room under the front callout for the peeking edges, one peek per callout behind it, up to two */
     .quill-callout-stack[data-peek='1'] {
-        padding-block-end: var(--quill-callout-stack-peek);
+        --quill-callout-stack-reserved: var(--quill-callout-stack-peek);
     }
 
     .quill-callout-stack[data-peek='2'] {
-        padding-block-end: calc(var(--quill-callout-stack-peek) * 2);
+        --quill-callout-stack-reserved: calc(var(--quill-callout-stack-peek) * 2);
     }
 
     .quill-callout-stack__item {
@@ -43,14 +45,6 @@
         /* Match the front callout's height, so only the bottom edge shows below it */
         block-size: calc(100% - var(--quill-callout-stack-reserved, 0px));
         pointer-events: none;
-    }
-
-    .quill-callout-stack[data-peek='1'] > .quill-callout-stack__item:not([data-depth='0']) {
-        --quill-callout-stack-reserved: var(--quill-callout-stack-peek);
-    }
-
-    .quill-callout-stack[data-peek='2'] > .quill-callout-stack__item:not([data-depth='0']) {
-        --quill-callout-stack-reserved: calc(var(--quill-callout-stack-peek) * 2);
     }
 
     .quill-callout-stack__item[data-depth='1'] {

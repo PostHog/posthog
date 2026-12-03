@@ -1,17 +1,10 @@
 import './callout.css'
 
-import {
-    ChevronLeftIcon,
-    ChevronRightIcon,
-    CircleCheckIcon,
-    InfoIcon,
-    OctagonAlertIcon,
-    TriangleAlertIcon,
-    XIcon,
-} from 'lucide-react'
+import { CircleCheckIcon, InfoIcon, OctagonAlertIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import * as React from 'react'
 
 import { Button } from './button'
+import { CalloutStackNav, CalloutStackNavContext, type CalloutStackNavContextValue } from './callout-stack-nav'
 import { Item, ItemActions, ItemContent, ItemMedia } from './item'
 import { cn } from './lib/utils'
 
@@ -25,50 +18,11 @@ type CalloutTone = 'default' | 'info' | 'success' | 'warning' | 'destructive'
 
 const CalloutToneContext = React.createContext<CalloutTone>('default')
 
-/**
- * Set by CalloutStack on its front callout only, so that callout renders the
- * previous and next buttons beside its close button. Callouts outside a stack,
- * and the ones behind the front, get null and render no navigation.
- */
-type CalloutStackNavContextValue = {
-    position: number
-    count: number
-    previousLabel: string
-    nextLabel: string
-    positionLabel: (position: number, count: number) => string
-    onPrevious: () => void
-    onNext: () => void
-}
-
-const CalloutStackNavContext = React.createContext<CalloutStackNavContextValue | null>(null)
-
-function CalloutStackNav(): React.ReactElement {
-    const nav = React.useContext(CalloutStackNavContext)!
-    return (
-        <div
-            role="group"
-            aria-label={nav.positionLabel(nav.position, nav.count)}
-            data-slot="callout-stack-nav"
-            className="quill-callout__stack-nav"
-        >
-            <Button size="icon-sm" data-direction="previous" aria-label={nav.previousLabel} onClick={nav.onPrevious}>
-                <ChevronLeftIcon />
-            </Button>
-            <span aria-hidden className="quill-callout__stack-position">
-                {nav.position}/{nav.count}
-            </span>
-            <Button size="icon-sm" data-direction="next" aria-label={nav.nextLabel} onClick={nav.onNext}>
-                <ChevronRightIcon />
-            </Button>
-        </div>
-    )
-}
-
 /** Puts the stack navigation just before CalloutClose, so the tab order is the actions, the navigation, then close. */
-function withStackNav(children: React.ReactNode): React.ReactNode {
+function withStackNav(children: React.ReactNode, navValue: CalloutStackNavContextValue): React.ReactNode {
     const items = React.Children.toArray(children)
     const closeIndex = items.findIndex((child) => React.isValidElement(child) && child.type === CalloutClose)
-    const nav = <CalloutStackNav key="quill-callout-stack-nav" />
+    const nav = <CalloutStackNav key="quill-callout-stack-nav" nav={navValue} />
     if (closeIndex === -1) {
         return [...items, nav]
     }
@@ -121,7 +75,7 @@ const Callout = React.forwardRef<HTMLDivElement, CalloutProps>(function Callout(
                         {toneLabel}
                     </span>
                 )}
-                {stackNav ? withStackNav(children) : children}
+                {stackNav ? withStackNav(children, stackNav) : children}
             </Item>
         </CalloutToneContext.Provider>
     )
@@ -237,8 +191,6 @@ export {
     CalloutDescription,
     CalloutActions,
     CalloutClose,
-    CalloutStackNavContext,
-    type CalloutStackNavContextValue,
     type CalloutTone,
     type CalloutProps,
 }
