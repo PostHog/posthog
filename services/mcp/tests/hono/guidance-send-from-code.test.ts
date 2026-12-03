@@ -127,7 +127,7 @@ describe('the send-from-code notice after an MCP test send', () => {
     function session(
         mode: 'direct' | 'exec',
         overrides: Partial<ResolvedState> = {},
-        roster = ['integrations-email-create']
+        roster = ['integrations-email-create', 'integrations-email-status-retrieve']
     ): {
         send: (
             tool: 'workflows-send-email' | 'workflows-send-email-template',
@@ -245,15 +245,18 @@ describe('the send-from-code notice after an MCP test send', () => {
 
             const firstLine = notice?.split('\n')[0] ?? ''
             expect(firstLine).toContain('Verify a sending domain before sending to customers')
-            expect(firstLine).toContain('integrations-email-create')
+            for (const pointer of ['agent_action', 'integrations-email-create', 'integrations-email-status-retrieve']) {
+                expect(firstLine).toContain(pointer)
+            }
             expect(notice).toContain('from you requested: "hello@example.com"')
         }
     )
 
     it.each([
-        ['the flag is off', { toolFeatureFlags: {} }, ['integrations-email-create'], 'flag_off'],
+        ['the flag is off', { toolFeatureFlags: {} }, undefined, 'flag_off'],
         ['the caller is a sandbox run', { apiKeyScopes: ['task:write', 'internal_run:read'] }, undefined, undefined],
         ['the caller cannot verify a sending domain', {}, [], undefined],
+        ["the caller cannot read a sending domain's status", {}, ['integrations-email-create'], undefined],
     ] as const)('shows no notice when %s', async (_case, overrides, roster, expectedOutcome) => {
         const { send } = session('direct', overrides as Partial<ResolvedState>, roster ? [...roster] : undefined)
 

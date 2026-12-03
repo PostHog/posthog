@@ -1,4 +1,5 @@
 export const VERIFY_SENDING_DOMAIN_TOOL = 'integrations-email-create'
+export const SENDING_DOMAIN_STATUS_TOOL = 'integrations-email-status-retrieve'
 
 const DOCS_URL = 'https://posthog.com/docs/workflows/transactional-emails'
 const MAX_QUOTED_LENGTH = 200
@@ -74,7 +75,7 @@ export function sendFromCodeNotice(send: QueuedSend, project: SendProject): stri
     return [
         ...(send.fromTestSender
             ? [
-                  `Verify a sending domain before sending to customers: this email went out from the PostHog test sender, which only reaches members of the user's organization. Start with ${VERIFY_SENDING_DOMAIN_TOOL} for the domain they send from.`,
+                  `Verify a sending domain before sending to customers: this email went out from the PostHog test sender, which only reaches members of the user's organization. Follow the agent_action of the sandbox_sender warning: it names ${VERIFY_SENDING_DOMAIN_TOOL} for a new domain, or ${SENDING_DOMAIN_STATUS_TOOL} for a sender that still waits on its DNS records.`,
               ]
             : []),
         "This email went out with the user's own PostHog login. Tell the user they can send it from their server code with a project secret API key, and offer to write that code.",
@@ -90,6 +91,6 @@ export function sendFromCodeNotice(send: QueuedSend, project: SendProject): stri
         'Steps',
         `1. Use posthog-node@6 in Node.js, posthog~=8.0 in Python or posthog-go in Go, and send the email with the facts above. In Deno or Supabase Edge, POST it with fetch to ${appOrigin}/api/projects/${project.id}/messaging/send/email/ with the header Authorization: Bearer and the key. For another language, follow ${DOCS_URL}`,
         '2. Give each email a new idempotency key, such as the sign-up id plus the template key.',
-        '3. Do not wrap the send in your own retry loop. Once PostHog accepts a send, it retries delivery itself. Handle the error the send returns, so that a failed send does not break the request that triggered it.',
+        '3. Retry a send that fails with a network error, a 429 or a 5xx, with the same idempotency key. Once PostHog accepts a send, it retries delivery itself, so never send it again. Handle any other error the send returns, so that a failed send does not break the request that triggered it.',
     ].join('\n')
 }

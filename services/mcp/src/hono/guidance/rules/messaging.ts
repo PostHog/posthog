@@ -1,5 +1,10 @@
 import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
-import { queuedSend, sendFromCodeNotice, VERIFY_SENDING_DOMAIN_TOOL } from 'products/workflows/mcp/sendFromCodeNotice'
+import {
+    queuedSend,
+    SENDING_DOMAIN_STATUS_TOOL,
+    sendFromCodeNotice,
+    VERIFY_SENDING_DOMAIN_TOOL,
+} from 'products/workflows/mcp/sendFromCodeNotice'
 
 import type { GuidanceCall } from '../engine'
 import type { GuidanceRule } from '../rule-schema'
@@ -36,7 +41,7 @@ const rules: GuidanceRule[] = [
         threshold: 1,
         maxPerSession: 1,
         suppressIfCalled: [],
-        requiresTool: [VERIFY_SENDING_DOMAIN_TOOL],
+        requiresTool: [VERIFY_SENDING_DOMAIN_TOOL, SENDING_DOMAIN_STATUS_TOOL],
         condition: ({ call }) => queuedSend(call.confirmedArgs, call.result) !== undefined,
         text: async (call, productState) =>
             sendFromCodeNotice(queuedSend(call.confirmedArgs, call.result)!, await productState.project()),
