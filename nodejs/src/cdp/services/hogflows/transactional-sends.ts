@@ -460,7 +460,7 @@ export class TransactionalSends {
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
-            this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal)
+            await this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal)
             return { refused: checks.refusal }
         }
 
@@ -536,29 +536,40 @@ export class TransactionalSends {
         }
     }
 
-    private recordRefusedBatch(
+    private async recordRefusedBatch(
         teamId: number,
         hogFlow: HogFlow,
         requests: KeyedTransactionalEmailRequest[],
         refusal: TransactionalSendRefusal
-    ): void {
+    ): Promise<void> {
         const reason = LOGGED_REFUSALS[refusal]
         if (!reason || !requests.length) {
             return
         }
-        const messageIds = requests.map((request) => {
-            const messageId = new UUIDT().toString()
-            this.deps.emailStatus.queueRefusedSend({
-                teamId,
-                messageId,
-                recipient: request.to,
-                functionId: hogFlow.id,
-                reason,
-                messageCreatedAt: undefined,
+        const recalled = await this.deps.runIntake.recallAllWithin(
+            requests.map((request) => ({
+                runId: transactionalEmailRunId(teamId, request.idempotency_key),
+                fingerprint: '',
+            })),
+            'transactional-email'
+        )
+        const messageIds = requests
+            .filter((_, i) => recalled[i].status === 'absent')
+            .map((request) => {
+                const messageId = new UUIDT().toString()
+                this.deps.emailStatus.queueRefusedSend({
+                    teamId,
+                    messageId,
+                    recipient: request.to,
+                    functionId: hogFlow.id,
+                    reason,
+                    messageCreatedAt: undefined,
+                })
+                return messageId
             })
-            return messageId
-        })
-        void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageIds[0]))
+        if (messageIds.length) {
+            void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageIds[0]))
+        }
     }
 
     private recordRefusedRecipients(

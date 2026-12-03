@@ -5829,10 +5829,8 @@ describe('CDP API', () => {
                             : []
                     )
                     expect(
-                        emailStatusRows()
-                            .filter((row) => row.message_id === single.body.invocation_id)
-                            .map(({ status }) => status)
-                    ).not.toContain('failed')
+                        emailStatusRows().filter((row) => row.recipient === accepted.to && row.status === 'failed')
+                    ).toEqual([])
                 }
             )
 
