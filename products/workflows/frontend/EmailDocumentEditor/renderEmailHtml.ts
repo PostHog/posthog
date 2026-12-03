@@ -15,6 +15,7 @@ import {
     isEmailDocEmpty,
     resolvePageStyle,
 } from './emailDocument'
+import { DEFAULT_MENU_PADDING_X, DEFAULT_MENU_PADDING_Y, safeMenuAttrs } from './emailMenu'
 import { changesLiquidValue, htmlToEmailText } from './htmlToEmailText'
 import { encodeLiquidQuotes } from './liquidQuotes'
 
@@ -299,6 +300,9 @@ export function safeEmailDoc(node: JSONContent): JSONContent {
     }
     if (attrs && node.type === 'emailSpacer' && 'backgroundColor' in attrs) {
         attrs.backgroundColor = safeColor(attrs.backgroundColor) || null
+    }
+    if (attrs && node.type === 'emailMenu') {
+        Object.assign(attrs, safeMenuAttrs(attrs))
     }
     return {
         ...node,
@@ -598,6 +602,71 @@ function renderImage(node: JSONContent, ctx: RenderContext): string {
     return blockCell({ ...style, borderRadius: undefined, borderWidth: undefined }, inner, NO_SIDES)
 }
 
+const MENU_SEPARATOR_CLASS = 'ph-menu-sep'
+
+/** The menu's links as an email writes them. Its own function, so the canvas shows the same markup the email sends. */
+export function menuItemsHtml(
+    rawAttrs: Record<string, any> | undefined,
+    style: EmailBlockStyle,
+    page: EmailPageStyle
+): string {
+    const { items, layout, separator } = safeMenuAttrs(rawAttrs)
+    const vertical = layout === 'vertical'
+    const align = style.textAlign ?? 'center'
+    const padding = `${px(style.innerPaddingY, DEFAULT_MENU_PADDING_Y)}px ${px(style.innerPaddingX, DEFAULT_MENU_PADDING_X)}px`
+    const itemCss = css({
+        display: vertical ? 'block' : 'inline-block',
+        padding,
+        'font-family': safeFont(style.fontFamily ?? page.fontFamily),
+        'font-size': `${px(style.fontSize, page.fontSize)}px`,
+        'font-weight': style.fontWeight ? px(style.fontWeight) : undefined,
+        'line-height': style.lineHeight ? lineHeightCss(style.lineHeight) : 'normal',
+        'letter-spacing': style.letterSpacing ? `${signedPx(style.letterSpacing)}px` : undefined,
+        'text-transform': style.uppercase ? 'uppercase' : undefined,
+    })
+    const textColor = safeColor(style.color, page.textColor)
+    const linkColor = safeColor(style.linkColor, page.linkColor)
+    // Outlook on Windows ignores padding on a link and inline blocks, so it gets a table whose cells carry the padding.
+    const cell = (inner: string): string =>
+        vertical
+            ? `<!--[if mso]><tr><td style="padding:${padding}"><![endif]-->${inner}<!--[if mso]></td></tr><![endif]-->`
+            : `<!--[if mso]><td style="padding:${padding}"><![endif]-->${inner}<!--[if mso]></td><![endif]-->`
+    const links = items.map((item) => {
+        const text = escapeText(item.text)
+        const href = safeEmailLink(item.url)
+        return cell(
+            href
+                ? `<a href="${escapeAttribute(href)}" target="_blank" style="${itemCss};color:${linkColor};text-decoration:none">${text}</a>`
+                : `<span style="${itemCss};color:${textColor}">${text}</span>`
+        )
+    })
+    // Hidden on phones, where the links can wrap onto more lines, as in the old editor.
+    const between = separator
+        ? cell(
+              `<span class="${MENU_SEPARATOR_CLASS}" style="${itemCss};color:${textColor}">${escapeText(separator)}</span>`
+          )
+        : ''
+    const table = `<table role="presentation" border="0" cellpadding="0" cellspacing="0" align="${align}">`
+    return `<div style="text-align:${align};font-size:0">${
+        vertical ? `<!--[if mso]>${table}<![endif]-->` : `<!--[if mso]>${table}<tr><![endif]-->`
+    }${links.join(between)}${vertical ? '<!--[if mso]></table><![endif]-->' : '<!--[if mso]></tr></table><![endif]-->'}</div>`
+}
+
+function renderMenu(node: JSONContent, ctx: RenderContext): string {
+    const style = styleOf(node)
+    if (!safeMenuAttrs(node.attrs).items.length) {
+        return ''
+    }
+    const hideSeparator = `.${MENU_SEPARATOR_CLASS} { display: none !important; }`
+    if (ctx.phoneRules && !ctx.phoneRules.includes(hideSeparator)) {
+        ctx.phoneRules.push(hideSeparator)
+    }
+    return blockCell(
+        { ...style, textAlign: style.textAlign ?? 'center', borderRadius: undefined, borderWidth: undefined },
+        menuItemsHtml(node.attrs, style, ctx.page)
+    )
+}
+
 function buttonHoverClass(style: EmailBlockStyle, background: string, color: string, ctx: RenderContext): string {
     const hoverBackground = safeColor(style.hoverBackgroundColor)
     const hoverColor = safeColor(style.hoverColor)
@@ -860,6 +929,8 @@ function renderBlock(node: JSONContent, parentCtx: RenderContext): string {
             return renderImage(node, ctx)
         case 'emailButton':
             return renderButton(node, ctx)
+        case 'emailMenu':
+            return renderMenu(node, ctx)
         case 'emailColumns':
             return renderColumns(node, ctx)
         case 'emailSection':
@@ -1202,6 +1273,11 @@ function blockText(node: JSONContent): string {
             }
             return href && label ? `${label}: ${href}` : label
         }
+        case 'emailMenu':
+            return safeMenuAttrs(node.attrs)
+                .items.map((item) => withLinkAddress(item.text, safeEmailLink(item.url)))
+                .filter((line) => line.trim())
+                .join('\n')
         case 'emailColumns':
             return (node.content ?? []).map(visibleText).filter(Boolean).join('\n\n')
         case 'emailColumn':

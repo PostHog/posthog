@@ -674,50 +674,33 @@ function hexColor(value: unknown, fallback: string): string {
     return /^#[0-9a-f]{3,8}$/i.test(String(value ?? '')) ? String(value) : fallback
 }
 
-function menuItemCss(values: Record<string, any>): string {
-    const fontFamily = fontStyleFrom(values).fontFamily?.replace(/["<>;]/g, '')
-    const fontWeight = parsePx(values.fontWeight)
-    const letterSpacing = parsePx(values.letterSpacing)
-    return [
-        `padding:${String(values.padding ?? '5px 15px').replace(/[^0-9a-z .%-]/gi, '')}`,
-        `display:${values.layout === 'vertical' ? 'block' : 'inline-block'}`,
-        `font-size:${parsePx(values.fontSize) ?? 14}px`,
-        fontFamily && `font-family:${fontFamily}`,
-        fontWeight && `font-weight:${fontWeight}`,
-        letterSpacing && `letter-spacing:${letterSpacing}px`,
-    ]
-        .filter(Boolean)
-        .join(';')
-}
-
-function menuItemHtml(item: { text?: string; link?: any }, values: Record<string, any>, itemCss: string): string {
-    const text = escapeHtml(String(item.text ?? ''))
-    const href = linkUrl(item.link)
-    if (!href) {
-        return `<span style="${itemCss};color:${hexColor(values.textColor, '#444444')}">${text}</span>`
-    }
-    const target = item.link?.values?.target === '_self' ? '_self' : '_blank'
-    return `<a href="${escapeHtml(href)}" target="${target}" style="${itemCss};color:${hexColor(values.linkColor, '#0068A5')};text-decoration:none">${text}</a>`
-}
-
-function menuHtml(values: Record<string, any>): string {
-    const itemCss = menuItemCss(values)
-    const items = (values.menu?.items ?? []).map((item: { text?: string }) => menuItemHtml(item, values, itemCss))
-    const separator = values.layout === 'vertical' ? '' : String(values.separator ?? '')
-    // The old editor hides the separator on phones, with a rule every converted email keeps.
-    const between = separator
-        ? ` ${menuItemHtml({ text: separator }, values, itemCss).replace('<span ', '<span class="hide-mobile" ')} `
-        : ' '
-    return `<div style="text-align:${align(values.align) ?? 'center'}">${items.join(between)}</div>`
-}
-
+/** The old editor's menu as this editor's own, with the same links, separator and text style. */
 function menuBlocks(values: Record<string, any>): JSONContent[] {
     const padding = containerPadding(values)
-    if (values.menu?.items?.length) {
+    const oldItems: { text?: string; link?: unknown }[] = Array.isArray(values.menu?.items) ? values.menu.items : []
+    if (oldItems.length) {
+        const itemPadding = parseSides(values.padding ?? '5px 15px')
+        const vertical = values.layout === 'vertical'
         return [
             {
-                type: 'emailHtml',
-                attrs: { html: menuHtml(values), emailStyle: compact({ padding, inheritText: true }) },
+                type: 'emailMenu',
+                attrs: {
+                    items: oldItems.map((item) => ({ text: String(item.text ?? ''), url: linkUrl(item.link) })),
+                    layout: vertical ? 'vertical' : 'horizontal',
+                    separator: vertical ? '' : String(values.separator ?? ''),
+                    emailStyle: compact({
+                        ...fontStyleFrom(values),
+                        fontSize: parsePx(values.fontSize) ?? 14,
+                        fontWeight: parsePx(values.fontWeight),
+                        letterSpacing: parsePx(values.letterSpacing) || undefined,
+                        color: hexColor(values.textColor, '#444444'),
+                        linkColor: hexColor(values.linkColor, '#0068A5'),
+                        textAlign: align(values.align) ?? 'center',
+                        innerPaddingX: itemPadding?.left ?? 15,
+                        innerPaddingY: itemPadding?.top ?? 5,
+                        padding,
+                    }),
+                },
             },
         ]
     }

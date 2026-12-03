@@ -230,6 +230,16 @@
         );
     }
 
+    .email-canvas-menu-items {
+        font-size: 0;
+    }
+
+    .email-canvas-menu-empty {
+        font-size: 13px;
+        line-height: 1.4;
+        color: var(--color-text-secondary);
+    }
+
     .email-canvas-image img {
         display: inline-block;
         max-width: 100%;
