@@ -262,7 +262,11 @@
         visibility: hidden;
     }
 
-    .CardMeta--header-status .CardMeta__refresh {
+    // A hidden icon still takes up room wherever the header lays it out in-flow (header status, quill),
+    // which cuts the title short next to empty space. Drop it there; the "⋯" menu has refresh and copy link.
+    .CardMeta--header-status .CardMeta__refresh,
+    .CardMeta--quill .CardMeta__refresh,
+    .CardMeta--quill .CardMeta__copy-link {
         display: none;
     }
 }
