@@ -348,8 +348,8 @@ A read of a value inside an object or an array extracts it from the property's t
 `IS NULL` and `IS NOT NULL` on a String or untyped property test the path without reading its value.
 On a Numeric, Boolean or DateTime property they test the converted value, so a stored value that does not convert counts as missing.
 The exception is a NULL test that the legacy table answers with `has(map, key)` from a property-group map: there the native table tests the path, so both tables count the same events.
-The native table also tests the path when the key has a materialized column on the legacy table.
-The legacy table converts that column's value, so the two tables can differ for that key.
+When a key in such a map also has a materialized column, the legacy table reads that column and converts its value.
+The native table still tests the path, so the two tables can differ for that key.
 Whole-document reads put each stored object and array back and still remove declared defaults.
 A string that is a valid JSON object or array reads as that object or array, because nothing records whether the cleaner stored it or the SDK sent that text.
 An empty property name uses a bound `getSubcolumn` call because ClickHouse rejects empty SQL identifiers.

@@ -1321,7 +1321,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         return None
 
     def _single_key_property(self, expr: ast.Expr) -> tuple[ast.FieldType, str] | None:
-        """`_single_key_property_or_flag` for a property with its own backing column; virtual feature flags have none."""
+        """`_single_key_property_or_flag` without virtual feature-flag properties, which have no backing column."""
         single = self._single_key_property_or_flag(expr)
         if single is not None and not self._is_virtual_feature_flag_property(*single):
             return single
@@ -1996,11 +1996,11 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         return _json_property_presence_expr(prop.field_type, prop.key, source=prop.source, present=present)
 
     def _typed_native_null_test_in_property_group(self, operand: ast.Expr, *, present: bool) -> ast.Expr | None:
-        """The NULL test of the native property inside the type cast `operand`, as a test of its stored path, or None.
+        """The NULL test of the native property that `operand` reads through a cast or an alias, as a test of its path.
 
-        Under OPTIMIZED the legacy table answers the NULL test of a property-group key with `has(map, key)`. That test
+        None unless the legacy table answers the same NULL test with `has(map, key)` from a property group. That test
         is true for a stored value that the cast cannot convert, such as text in a Numeric property or a variant name
-        in a Boolean flag property. The native table has no property groups, so it tests the stored path for those keys.
+        in a Boolean flag property. The native table has no property groups, so it tests the stored path there.
         """
         if self.context.modifiers.propertyGroupsMode != PropertyGroupsMode.OPTIMIZED:
             return None
