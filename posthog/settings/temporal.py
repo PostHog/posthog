@@ -44,6 +44,7 @@ TEMPORAL_WORKER_ZOMBIE_EXIT_ENABLED: bool = get_from_env(
 TEMPORAL_WORKER_ZOMBIE_EXIT_GRACE_SECONDS: float = get_from_env(
     "TEMPORAL_WORKER_ZOMBIE_EXIT_GRACE_SECONDS", 180.0, type_cast=float
 )
+TEMPORAL_ORGANIZATION_ADMISSION_MODE: str = get_from_env("TEMPORAL_ORGANIZATION_ADMISSION_MODE", "off")
 MAX_CONCURRENT_WORKFLOW_TASKS: int | None = get_from_env(
     "MAX_CONCURRENT_WORKFLOW_TASKS", None, optional=True, type_cast=int
 )
@@ -602,6 +603,7 @@ ERROR_TRACKING_TASK_QUEUE = _set_temporal_task_queue("error-tracking-task-queue"
 ERROR_TRACKING_LIFECYCLE_TASK_QUEUE = _set_temporal_task_queue("error-tracking-lifecycle-task-queue")
 EVENT_SCREENSHOTS_TASK_QUEUE = _set_temporal_task_queue("event-screenshots-task-queue")
 WEB_ANALYTICS_TASK_QUEUE = _set_temporal_task_queue("web-analytics-task-queue")
+WEB_ANALYTICS_WARMING_TASK_QUEUE = _set_temporal_task_queue("web-analytics-warming-task-queue")
 # Polled by the temporal-worker-self-driving fleet. The default matches it, so a deploy without the
 # env var still registers the autoresearch coordinator schedule on the queue that fleet polls.
 AUTORESEARCH_TASK_QUEUE = _set_temporal_task_queue(os.getenv("AUTORESEARCH_TASK_QUEUE", "self-driving-task-queue"))

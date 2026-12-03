@@ -1394,6 +1394,17 @@ class AIObservabilityTranslationDailyThrottle(_TranslationMemberRateThrottle):
     rate = "500/day"
 
 
+class AIBlobBurstThrottle(_UserBucketRateThrottle):
+    # A trace page requests one blob per media item, so the budget is generous but also covers session users.
+    scope = "ai_blob_burst"
+    rate = "600/minute"
+
+
+class AIBlobSustainedThrottle(_UserBucketRateThrottle):
+    scope = "ai_blob_sustained"
+    rate = "20000/hour"
+
+
 class AIObservabilitySummarizationBurstThrottle(PersonalApiKeyOrUserRateThrottle):
     # Rate limit for LLM-powered summarization endpoint
     # Conservative limits to control OpenAI API costs
@@ -1939,6 +1950,33 @@ class WidgetTeamWriteThrottle(_WidgetTeamTokenThrottle):
     """Keep this off GET poll views so list and message polling cannot exhaust it."""
 
     scope = "widget_team_write"
+
+
+class WidgetUploadIPThrottle(_CountedWidgetThrottle):
+    """Rate limit widget file uploads per client IP, separately for each widget token.
+
+    The key ignores widget_session_id, because a client chooses that value and can send a new one
+    with each upload. It holds the token, so uploads to one team's widget cannot use up the
+    bucket of another team's customers behind the same address.
+    """
+
+    scope = "widget_upload_ip"
+    rate = "20/minute"
+
+    @staticmethod
+    def client_address(request: "Request") -> str:
+        """The address to limit an upload by.
+
+        A client can send any X-Forwarded-For value, so the forwarded address counts only when the
+        trusted proxy chain vouches for it. Otherwise the limit applies to the connecting peer.
+        """
+        from posthog.utils import get_trusted_client_ip
+
+        return get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR") or ""
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
+        token_digest = hashlib.sha256(request.headers.get("X-Conversations-Token", "").encode()).hexdigest()
+        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{self.client_address(request)}"}
 
 
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)

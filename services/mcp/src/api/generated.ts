@@ -2320,6 +2320,7 @@ export namespace Schemas {
      * * `marketing_analytics` - marketing_analytics
      * * `mcp_analytics` - mcp_analytics
      * * `mcp_registry` - mcp_registry
+     * * `messaging` - messaging
      * * `messaging_preference` - messaging_preference
      * * `metrics` - metrics
      * * `notebook` - notebook
@@ -2448,6 +2449,7 @@ export namespace Schemas {
       MarketingAnalytics: 'marketing_analytics',
       McpAnalytics: 'mcp_analytics',
       McpRegistry: 'mcp_registry',
+      Messaging: 'messaging',
       MessagingPreference: 'messaging_preference',
       Metrics: 'metrics',
       Notebook: 'notebook',
@@ -2576,6 +2578,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -2827,6 +2830,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -3250,6 +3254,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -8175,6 +8180,15 @@ export namespace Schemas {
       Organization: 'organization',
     } as const;
 
+    export type AnnotationsStyle = typeof AnnotationsStyle[keyof typeof AnnotationsStyle];
+
+
+    export const AnnotationsStyle = {
+      Markers: 'markers',
+      Lines: 'lines',
+      Hover: 'hover',
+    } as const;
+
     export type Curve = typeof Curve[keyof typeof Curve];
 
 
@@ -8382,6 +8396,8 @@ export namespace Schemas {
       aggregationAxisPrefix?: string | null;
       /** Render only annotations with this scope. Unset renders every scope. */
       annotationsScope?: AnnotationScope | null;
+      /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+      annotationsStyle?: AnnotationsStyle | null;
       breakdown_histogram_bin_count?: number | null;
       /** Chart rendering style overrides (line shape). */
       chartStyle?: ChartStyle | null;
@@ -15301,6 +15317,15 @@ export namespace Schemas {
       reasons?: AiFeedbackReasonEnum[];
     }
 
+    export type AiHandoffReasonEnum = typeof AiHandoffReasonEnum[keyof typeof AiHandoffReasonEnum];
+
+
+    export const AiHandoffReasonEnum = {
+      ReplyReady: 'reply_ready',
+      QuestionReady: 'question_ready',
+      NeedsAnswer: 'needs_answer',
+    } as const;
+
     /**
      * Payload for recording whether a human adopted an AI draft.
      */
@@ -17624,7 +17649,7 @@ export namespace Schemas {
     export interface AnomalySearchResponse {
       /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
       scoring_enabled: boolean;
-      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
+      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count comes from a copy of these insights that scoring refreshes every few hours, so it can lag behind recent views, edits and alerts. */
       watched_insights: number;
       /** Insights with at least one scored bucket in the range. Results cover only these insights. */
       insights_scored_in_range: number;
@@ -49440,6 +49465,13 @@ export namespace Schemas {
       ingestion_enabled?: boolean;
       /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
       ai_issue_summaries_enabled?: boolean;
+      /**
+         * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
+         * @minimum 1
+         * @maximum 365
+         * @nullable
+         */
+      auto_resolve_after_days?: number | null;
     }
 
     /**
@@ -60161,6 +60193,8 @@ export namespace Schemas {
     export interface FileSystemMoveRequest {
       /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
       new_path: string;
+      /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+      reject_merge?: boolean;
     }
 
     export interface FileSystemRankedSearchItem {
@@ -62784,6 +62818,15 @@ export namespace Schemas {
        * * `failure` - Failure
        * * `struggle` - Struggle
        * * `revenue` - Revenue */
+      highlight_category?: HighlightFeedCategoryEnum;
+      /**
+         * Deprecated: use `highlight_category`, which carries the same value.
+       *
+       * * `failure` - Failure
+       * * `struggle` - Struggle
+       * * `revenue` - Revenue
+         * @deprecated
+         */
       watch_category?: HighlightFeedCategoryEnum;
       /**
          * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
@@ -73591,9 +73634,9 @@ export namespace Schemas {
     } as const;
 
     export interface LatestClusterRun {
-      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project has no enabled traces job. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
       status: LatestClusterRunStatus;
-      /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+      /** The newest scheduled run of one enabled traces job: the default traces job when it has a run, else the oldest enabled traces job that has one. Null unless the status is `ok`. */
       run: ClusterRunSummary | null;
     }
 
@@ -79051,6 +79094,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -91919,6 +91963,13 @@ export namespace Schemas {
          * @nullable
          */
       readonly last_message_author_id: number | null;
+      /** What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer. */
+      readonly ai_handoff_reason: AiHandoffReasonEnum | null;
+      /**
+         * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+         * @nullable
+         */
+      readonly ai_note_preview: string | null;
       readonly unread_team_count: number;
       readonly unread_customer_count: number;
       /** @nullable */
@@ -97413,6 +97464,13 @@ export namespace Schemas {
       ingestion_enabled?: boolean;
       /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
       ai_issue_summaries_enabled?: boolean;
+      /**
+         * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
+         * @minimum 1
+         * @maximum 365
+         * @nullable
+         */
+      auto_resolve_after_days?: number | null;
     }
 
     /**
@@ -103578,6 +103636,19 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * @minimum 0.01
+         * @exclusiveMaximum 100000000
+         * @nullable
+         */
+      spend_limit_usd?: number | null;
+      /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+       *
+       * * `day` - Day
+       * * `week` - Week
+       * * `month` - Month */
+      spend_limit_window?: CalendarUnitEnum | null;
       /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
@@ -112426,6 +112497,7 @@ export namespace Schemas {
     /**
      * * `event` - Event
      * * `person` - Person
+     * * `cohort` - Cohort
      */
     export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
 
@@ -112433,18 +112505,20 @@ export namespace Schemas {
     export const QueryBatchPropertyTypeEnum = {
       Event: 'event',
       Person: 'person',
+      Cohort: 'cohort',
     } as const;
 
     export interface QueryBatchProperty {
       /**
-         * The property's name, such as `$browser`.
+         * The property's name, such as `$browser`. For a cohort, the cohort's ID.
          * @maxLength 400
          */
       key: string;
-      /** Whether `key` is an event or a person property.
+      /** Whether `key` is an event property, a person property, or a cohort the person is in.
        *
        * * `event` - Event
-       * * `person` - Person */
+       * * `person` - Person
+       * * `cohort` - Cohort */
       type: QueryBatchPropertyTypeEnum;
       /**
          * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
@@ -122419,6 +122493,26 @@ export namespace Schemas {
       readonly message_cap_default: number;
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * @minimum 0.01
+         * @exclusiveMaximum 100000000
+         * @nullable
+         */
+      readonly spend_limit_usd: number | null;
+      /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+       *
+       * * `day` - Day
+       * * `week` - Week
+       * * `month` - Month */
+      readonly spend_limit_window: CalendarUnitEnum | null;
+      /**
+         * What this scout spent in its current spend limit window, in USD. Null when no limit is set, or when spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_in_window_usd: number | null;
+      /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
+      readonly spend_limit_reached: boolean;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -126470,8 +126564,6 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
-      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
       /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -128549,7 +128641,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
@@ -128599,7 +128691,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
@@ -134883,6 +134975,34 @@ export namespace Schemas {
       metadata: TextReprMetadata;
     }
 
+    export interface TicketAiHandoffCountsResponse {
+      /**
+         * Tickets the AI agent has handed to a teammate and that nobody has replied to since.
+         * @minimum 0
+         */
+      total: number;
+      /**
+         * Handoffs with a drafted reply to review and send.
+         * @minimum 0
+         */
+      reply_ready: number;
+      /**
+         * Handoffs with a drafted clarifying question to review and send.
+         * @minimum 0
+         */
+      question_ready: number;
+      /**
+         * Handoffs where the AI agent could not draft a reply.
+         * @minimum 0
+         */
+      needs_answer: number;
+      /**
+         * New or open tickets the AI agent is still working on.
+         * @minimum 0
+         */
+      in_progress: number;
+    }
+
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
@@ -135656,8 +135776,6 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
-      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
     }
@@ -135669,9 +135787,7 @@ export namespace Schemas {
       errors: number;
       /** How many of them have user feedback. */
       feedback: number;
-      /** How many of them took at least 10 seconds. */
-      slow: number;
-      /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+      /** How many of them have an error and have no saved human review. */
       needsReview: number;
     }
 
@@ -135682,8 +135798,6 @@ export namespace Schemas {
       counts: TraceListCounts | null;
       /** The cursor of the next page, or null on the last one. */
       nextCursor: string | null;
-      /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
-      slowAfterMs: number;
     }
 
     export type TraceMessageRoleEnum = typeof TraceMessageRoleEnum[keyof typeof TraceMessageRoleEnum];
@@ -147516,11 +147630,10 @@ export namespace Schemas {
      */
     tool?: string;
     /**
-     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, and `needs_review` only traces that errored and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
-     * * `slow` - slow
      * * `needs_review` - needs_review
      * @minLength 1
      */
@@ -147533,7 +147646,6 @@ export namespace Schemas {
     export const AiObservabilityTracesListView = {
       Errors: 'errors',
       Feedback: 'feedback',
-      Slow: 'slow',
       NeedsReview: 'needs_review',
     } as const;
 
@@ -149435,6 +149547,10 @@ export namespace Schemas {
     };
 
     export type ConversationsTicketsListParams = {
+    /**
+     * Return only tickets the AI agent has handed to a teammate: the AI run is finished, the ticket is new or open, and no teammate has replied publicly since the run. Accepts a single reason or a comma-separated list. Valid values: `reply_ready`, `question_ready`, `needs_answer`.
+     */
+    ai_handoff?: string;
     /**
      * Filter by AI triage outcome. Accepts a single value or a comma-separated list. Valid values: `persisted`, `suggested`, `escalated_with_findings`, `escalated_with_best`, `escalated_no_reply`, `skipped_unactionable`, `skipped_team_replied`, `skipped_channel_excluded`, `blocked_unsafe`, `blocked_unsafe_reply`, `clarified`, `suggested_clarification`, `in_progress`.
      */
@@ -153137,7 +153253,11 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`.
+     * When true, keep only events last ingested more than 30 days ago. Events never seen are left out. The inverse of `exclude_stale`.
+     */
+    only_stale?: boolean;
+    /**
+     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`. `-query_usage` and `query_usage` sort by query usage in the last 30 days, most or least queried first, and replace every other key.
      */
     ordering?: string[];
     /**
@@ -162367,6 +162487,14 @@ export namespace Schemas {
      */
     group?: string;
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean;
@@ -162419,11 +162547,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162643,6 +162771,14 @@ export namespace Schemas {
      */
     group?: string;
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean;
@@ -162703,11 +162839,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162729,6 +162865,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162782,11 +162926,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162808,6 +162952,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162861,11 +163013,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162911,6 +163063,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162964,11 +163124,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
