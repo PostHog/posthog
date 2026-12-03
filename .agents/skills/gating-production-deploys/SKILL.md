@@ -79,8 +79,8 @@ the helper. Use `.github/actions/shared-image-releases`
 for `inspect` and `publish`. The legacy paths-filter action owns manifest loading
 and projection. Selective channels compare each destination frontier with the
 successful build and publish only eligible digests. Keep channels empty until
-their infrastructure, policy entry, seed and consumer binding have separate
-activation review. Services built elsewhere retain their existing
+their infrastructure, policy entry, seed evidence and consumer binding have
+separate activation review. Services built elsewhere retain their existing
 publisher family.
 
 The publisher validates source policy offline, then authenticates with the
