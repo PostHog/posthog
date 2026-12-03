@@ -122,12 +122,18 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     PostgresProducer,
     SyncTypeLiteral,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.resume_range import (
+    RESUME_RANGE_FLAG,
+    ResumeRangeRuns,
+    resume_range_for_batch,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import (
     BatchWriteResult,
     S3BatchWriter,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.writer import ParquetCompression
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild import TableRebuildRun
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_schema_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.cursor import SourceCursorManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import (
     ResumableSourceManager,
@@ -224,6 +230,10 @@ class PipelineV3(Generic[ResumableData]):
     # The grace of the run's `ShutdownMonitor`. The age checks of a hand-off leave it out.
     _shutdown_grace_seconds: float = 0.0
     _resumed_incremental_run_uuid: str | None = None
+    _resumed_incremental_value: Any = None
+    # The cursor column of a resumed attempt that may replace a cursor range instead of merging,
+    # decided on its first batch (see `resume_range.py`). None keeps the merge.
+    _resume_range_column: str | None = None
     _sent_resumed_run_finalization: bool = False
     _writes_staged_repartition_scheme: bool = False
     # Set only for a run whose batches record the watermark that each loaded prefix covers.
@@ -331,6 +341,7 @@ class PipelineV3(Generic[ResumableData]):
             raise ValueError("A source that resumes from its own cursor cannot send a replace scope")
         self._preemption = preemption
         self._resumed_incremental_run_uuid = resumed_incremental_run_uuid
+        self._resumed_incremental_value = resumed_incremental_value
         self._sent_resumed_run_finalization = False
         is_resume = self._continues_incremental_handoff or (
             self._resumable_source_manager is not None and self._resumable_source_manager.can_resume()
@@ -530,6 +541,9 @@ class PipelineV3(Generic[ResumableData]):
 
     async def _stage_batch(self, pa_table: pa.Table, batch_index: int, row_count: int) -> int:
         """Write the batch and tell the queue. Returns the rows to count towards usage."""
+        if batch_index == 0 and self._resume_range_column is not None:
+            # Before the batch has a queue row, so the loader sees the range before any batch of it.
+            await self._start_resume_range(pa_table, self._resume_range_column)
         batch_result = await asyncio.to_thread(self._s3_batch_writer.write_batch, pa_table, batch_index)
         self._batch_results.append(batch_result)
 
@@ -645,6 +659,59 @@ class PipelineV3(Generic[ResumableData]):
             await database_sync_to_async_pool(TableRebuildRun.record)(self._schema, run_uuid)
         except Exception:
             await self._logger.aexception("V3 Pipeline: Failed to record the table rebuild")
+
+    async def _resume_range_candidate(self, *, sync_type: str) -> str | None:
+        """The cursor column, when this attempt may replace a cursor range instead of merging.
+
+        Only a resumed attempt of a run whose first attempt rebuilt the table qualifies: every row of
+        the table then comes from this run, read in ascending order of the cursor, so the rows that
+        this attempt reads again are exactly the rows above the value it resumes after.
+        """
+        if (
+            not self._continues_incremental_handoff
+            or self._resumed_incremental_value is None
+            or sync_type != "incremental"
+            or self._run_uuid is None
+            or not self._schema.incremental_field
+            or self._schema.is_webhook
+            or self._resource.cdc_write_mode is not None
+            or self._resource.lanes
+            or self._resource.replace_scope is not None
+            or self._resource.sort_mode != "asc"
+            or self._resumable_source_manager is not None
+            # A destination delivers each batch as it is, so a delete in Delta does not reach it.
+            or self._external_destination_ids
+            or not TableRebuildRun(self._schema.sync_type_config).started_in(self._job.workflow_run_id)
+        ):
+            return None
+        try:
+            enabled = await database_sync_to_async_pool(is_schema_flag_enabled)(self._schema, RESUME_RANGE_FLAG)
+        except Exception:
+            await self._logger.aexception("V3 Pipeline: Failed to evaluate the resume range flag")
+            return None
+        return normalize_column_name(self._schema.incremental_field) if enabled else None
+
+    async def _start_resume_range(self, pa_table: pa.Table, column: str) -> None:
+        """Decide on the first batch whether every batch of this attempt replaces a cursor range.
+
+        The range is recorded on the schema before the producer stamps it on a queue row. A failure
+        leaves the batches unstamped, so they merge as before.
+        """
+        resume_range = resume_range_for_batch(column, self._resumed_incremental_value, pa_table)
+        if resume_range is None or self._run_uuid is None:
+            await self._logger.ainfo("V3 Pipeline: The resumed attempt merges, its cursor does not allow a range")
+            return
+        try:
+            await database_sync_to_async_pool(ResumeRangeRuns.record)(self._schema, self._run_uuid, resume_range)
+        except Exception:
+            await self._logger.aexception("V3 Pipeline: Failed to record the resume range")
+            return
+        self._pg_producer.resume_range = resume_range
+        await self._logger.ainfo(
+            "V3 Pipeline: The resumed attempt replaces the rows above its resume value",
+            resume_range_column=resume_range.column,
+            resume_range_kind=resume_range.kind,
+        )
 
     def _keeps_table_on_reset(self) -> bool:
         return False
@@ -1068,6 +1135,8 @@ class PipelineV3(Generic[ResumableData]):
                 and self._run_uuid is not None
             ):
                 await self._record_table_rebuild(self._run_uuid)
+
+            self._resume_range_column = await self._resume_range_candidate(sync_type=sync_type)
 
             # A source can do blocking work when it builds its items, such as the DNS lookup of a
             # host check. The source thread pool keeps that work off the event loop, as iteration

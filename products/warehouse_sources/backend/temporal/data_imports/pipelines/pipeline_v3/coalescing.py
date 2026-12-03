@@ -31,6 +31,15 @@ _MB = 1024 * 1024
 
 
 @frozen
+class ResumeRangeKey:
+    """The cursor range a resumed attempt replaces (see `resume_range.py`), as a key of its load shape."""
+
+    column: str
+    kind: str
+    value: str
+
+
+@frozen
 class LoadShape:
     """The load configuration every member of a set must share.
 
@@ -55,6 +64,9 @@ class LoadShape:
     # A run's replace scope is applied by its first batch, so batches with different scopes, which
     # are batches of different runs, never share a write.
     replace_scope_manifest: str | None = None
+    # A resumed attempt that replaces a cursor range writes its first batch with a predicate that
+    # covers only its own rows, so it never shares a write with another attempt.
+    resume_range: ResumeRangeKey | None = None
 
 
 @frozen
@@ -99,6 +111,7 @@ class CoalesceMember:
                 cdc_write_mode=metadata.get("cdc_write_mode"),
                 external_destination_ids=_external_ids(metadata.get("external_destination_ids"), batch.destination_ids),
                 replace_scope_manifest=_manifest_path(metadata.get("replace_scope")),
+                resume_range=_range_key(metadata.get("resume_range")),
             ),
         )
 
@@ -128,6 +141,7 @@ class CoalesceMember:
                 cdc_write_mode=signal.cdc_write_mode,
                 external_destination_ids=_external_ids(signal.external_destination_ids, signal.destination_ids),
                 replace_scope_manifest=signal.replace_scope.manifest_path if signal.replace_scope else None,
+                resume_range=_range_key(signal.resume_range.to_dict() if signal.resume_range else None),
             ),
         )
 
@@ -174,6 +188,13 @@ def _arrow_bytes(value: object) -> int | None:
 def _manifest_path(raw: object) -> str | None:
     path = raw.get("manifest_path") if isinstance(raw, dict) else None
     return path if isinstance(path, str) else None
+
+
+def _range_key(raw: object) -> ResumeRangeKey | None:
+    # The metadata is free-form JSON. A malformed value still keys the batch apart from the others.
+    if not isinstance(raw, dict):
+        return None
+    return ResumeRangeKey(column=str(raw.get("column")), kind=str(raw.get("kind")), value=str(raw.get("value")))
 
 
 def _key_tuple(keys: Sequence[str] | None) -> tuple[str, ...] | None:
@@ -223,6 +244,9 @@ def join_violation(current: Sequence[CoalesceMember], candidate: CoalesceMember)
     if candidate.batch_index == 0 and not candidate.is_resume:
         # A fresh run's first batch may overwrite the table, and only the head of a set overwrites.
         return "a fresh run starts its own write"
+    if candidate.batch_index == 0 and candidate.shape.resume_range is not None:
+        # Its write deletes the rows above the range, and only the head of a set deletes.
+        return "a resumed attempt that replaces a cursor range starts its own write"
     if any(member.run_uuid == candidate.run_uuid for member in current):
         return "a run reappears after another run"
     return None

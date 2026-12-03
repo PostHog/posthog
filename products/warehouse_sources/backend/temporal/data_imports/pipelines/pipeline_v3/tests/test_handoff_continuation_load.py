@@ -1,4 +1,6 @@
+import json
 import shutil
+import asyncio
 from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -20,7 +22,13 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 )
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.test.helpers import (
+    make_local_table_ref,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.writer import DeltaWriter
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
+    process_message,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import PipelineV3
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild import TableRebuildRun
@@ -33,6 +41,8 @@ _PIPELINE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.
 _EXTRACT = "products.warehouse_sources.backend.temporal.data_imports.pipelines.common.extract"
 _TABLE_REBUILD = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.table_rebuild"
 _PRODUCER = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer"
+_PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
+_RESUME_RANGE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.resume_range"
 _WORKFLOW_RUN_ID = "wfrun-abc"
 _PAGE_ROWS = 4
 
@@ -86,6 +96,7 @@ class _Import:
     attempts: int = 0
     pages_read: int = 0
     reads_in_incremental_order: bool = True
+    resume_range_enabled: bool = False
     source_reads: list[int | None] = field(default_factory=list)
 
     def __post_init__(self) -> None:
@@ -186,6 +197,8 @@ class _Import:
             stack.enter_context(patch.object(schema_models, "update_sync_type_config_keys", self._update_config))
             stack.enter_context(patch(f"{_PIPELINE}.update_sync_type_config_keys", self._update_config))
             stack.enter_context(patch(f"{_TABLE_REBUILD}.update_sync_type_config_keys", self._update_config))
+            stack.enter_context(patch(f"{_RESUME_RANGE}.update_sync_type_config_keys", self._update_config))
+            stack.enter_context(patch(f"{_PIPELINE}.is_schema_flag_enabled", return_value=self.resume_range_enabled))
             for module in (_PIPELINE, _EXTRACT):
                 stack.enter_context(patch(f"{module}.database_sync_to_async_pool", new=_passthrough_pool))
             for name in (
@@ -250,6 +263,55 @@ class _Import:
                     should_overwrite_table=row["batch_index"] == 0 and not row["is_resume"],
                     primary_keys=["id"],
                 )
+
+    def queued_batches(self) -> list[dict[str, Any]]:
+        """Each queue row once, as the message the loader decodes from it."""
+        messages: dict[tuple[str, int], dict[str, Any]] = {}
+        for row in self.queue:
+            metadata = json.loads(row["metadata"])
+            messages.setdefault(
+                (row["run_uuid"], row["batch_index"]),
+                {
+                    **{key: value for key, value in row.items() if key not in ("metadata", "destination_ids")},
+                    # The table is what this test checks, not the completion of the job.
+                    "is_final_batch": False,
+                    "primary_keys": metadata.get("primary_keys"),
+                    "resume_range": metadata.get("resume_range"),
+                },
+            )
+        return list(messages.values())
+
+    def _load_through_the_loader(self, messages: list[dict[str, Any]]) -> None:
+        def local_ref(**kwargs: Any) -> DeltaTableRef:
+            ref = make_local_table_ref(self.table_uri)
+            ref._is_first_sync = kwargs["is_first_sync"]
+            return ref
+
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{_PROCESSOR}.posthoganalytics"))
+            stack.enter_context(patch(f"{_PROCESSOR}.mark_batch_as_processed"))
+            stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
+            stack.enter_context(patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: self.staging.tables[path]))
+            stack.enter_context(patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=local_ref))
+            # A merge then runs as a delta-rs MERGE, which the table history names.
+            stack.enter_context(patch.object(DeltaWriter, "_write_via_deltalite", AsyncMock(return_value=False)))
+            job_model = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataJob"))
+            job_model.objects.prefetch_related.return_value.get.return_value.schema.sync_type_config = (
+                self.schema.sync_type_config
+            )
+            for message in messages:
+                process_message(message)
+
+    async def load_through_the_loader(self, *, round_robin: bool) -> None:
+        """Load the queue with the real loader, run after run, or one batch of each run in turn."""
+        messages = self.queued_batches()
+        if round_robin:
+            by_run: dict[str, list[dict[str, Any]]] = {}
+            for message in messages:
+                by_run.setdefault(message["run_uuid"], []).append(message)
+            runs = list(by_run.values())
+            messages = [run[i] for i in range(max(len(run) for run in runs)) for run in runs if i < len(run)]
+        await asyncio.to_thread(self._load_through_the_loader, messages)
 
     def complete_job(self) -> None:
         """Promote the staged watermark of the last attempt, as the loader does when the job completes."""
@@ -347,3 +409,49 @@ async def test_an_unordered_run_moves_the_watermark_to_its_largest_value_only_wh
 
     # The last row holds 28. The watermark is the largest value, which arrived in the middle of the read.
     assert run.schema.sync_type_config["incremental_field_last_value"] == 101
+
+
+@pytest.mark.parametrize(
+    "source_rows", [pytest.param(_UNIQUE, id="unique_values"), pytest.param(_TIES, id="equal_values")]
+)
+@pytest.mark.parametrize("round_robin", [pytest.param(False, id="run_after_run"), pytest.param(True, id="round_robin")])
+@pytest.mark.parametrize(
+    "scenario, handoffs, replaces_ranges",
+    [
+        pytest.param("first_sync", [2], True, id="first_sync_one_handoff"),
+        pytest.param("first_sync", [1, 1, 1], True, id="first_sync_handoff_on_every_page"),
+        pytest.param("rebuild", [2, 2, 1], True, id="rebuild_after_reset_then_two_continuations"),
+        pytest.param("existing_table", [2, 2], False, id="existing_table_merges"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_resumed_attempt_of_a_rebuild_replaces_its_range_and_loads_each_source_row_once(
+    tmp_path: Path,
+    source_rows: list[Row],
+    round_robin: bool,
+    scenario: str,
+    handoffs: list[int],
+    replaces_ranges: bool,
+) -> None:
+    run = _Import(table_uri=str(tmp_path / "orders"), source_rows=source_rows, resume_range_enabled=True)
+    if scenario != "first_sync":
+        earlier_rows = [row for row in source_rows if row[1] <= source_rows[5][1]]
+        deltalake.write_deltalake(
+            run.table_uri, pa.table({"id": [r[0] for r in earlier_rows], "n": [r[1] for r in earlier_rows]})
+        )
+        run.schema.table = DataWarehouseTable(name="orders", team_id=1)
+        run.schema.sync_type_config["incremental_field_last_value"] = earlier_rows[-1][1]
+    if scenario == "rebuild":
+        run.schema.sync_type_config["reset_pipeline"] = True
+
+    for pages in [*handoffs, None]:
+        if not await run.run_attempt(shut_down_after_pages=pages, reset_pipeline=scenario == "rebuild"):
+            break
+    await run.load_through_the_loader(round_robin=round_robin)
+
+    resumed = [message for message in run.queued_batches() if message["is_resume"]]
+    assert resumed
+    assert all((message["resume_range"] is not None) == replaces_ranges for message in resumed)
+    assert run.loaded_ids() == [row[0] for row in source_rows]
+    operations = [commit["operation"] for commit in deltalake.DeltaTable(run.table_uri).history()]
+    assert ("MERGE" in operations) != replaces_ranges

@@ -50,7 +50,7 @@ The loader writes the batches it gets.
 It does not care which source or which schema made them.
 Its instructions are the `ExportSignalMessage`: sync type, primary keys, partition settings, replace scope, write mode and destinations.
 It also reads run markers in the schema's `sync_type_config`, which `pipelines/README.md` describes.
-The extractor records `table_rebuild_run_uuid` and the loader reads it, so a change to that marker changes both sides.
+The extractor records `table_rebuild_run_uuid` and `resume_range_runs`, and the loader reads them, so a change to one of those markers changes both sides.
 The loader records and reads `append_run_in_progress` and `replace_scope_run_uuid` itself.
 
 - **A new load behavior is a generic write instruction that the extractor sets.** The loader never branches on a source type, a vendor or a schema name. `replace_scope` is the model: the extractor decides which rows a run replaces, and the loader only deletes and appends.

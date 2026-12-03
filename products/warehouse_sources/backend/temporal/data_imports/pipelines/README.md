@@ -32,8 +32,20 @@ A first sync and a reset are different: the table is empty, so the first batch o
 A merge into such a table finds no row to update, but it must read the key columns of each file to prove that.
 An attempt that loads this way and reads the source from the start records itself in `sync_type_config["table_rebuild_run_uuid"]` (`pipeline_v3/table_rebuild.py`).
 A later attempt of the same workflow run that also reads from the start loads the same way, and the loader skips the batches of the attempt that it replaced.
-An attempt that continues from a cursor merges, because it can read a row again that an earlier attempt already queued.
+An attempt that continues from a cursor can read a row again that an earlier attempt already queued: the rows that hold the newest value of that attempt.
+Without the `warehouse-resume-range-replace` flag, such an attempt merges each batch.
 The append keeps one row for each key in a batch, not in the run: a key that the source holds in two batches stays twice until a later run merges that key.
+
+With the flag, a continuing attempt of a rebuild run replaces a cursor range instead (`pipeline_v3/resume_range.py`).
+The attempt reads strictly above a value `v`, and the earlier attempts queued every row up to `v`.
+
+- The extractor decides on the attempt's first batch. The cursor must be an integer, a date or a timestamp, and the column and `v` must both have a time zone or both have none. The first batch must hold no null cursor and only rows above `v`. Otherwise the attempt merges as before.
+- The extractor records `(run_uuid, v)` in `sync_type_config["resume_range_runs"]` before the first batch gets its queue row, and stamps `resume_range` on each batch of the attempt.
+- The first batch writes with `overwrite` and the predicate `cursor > v`, so one commit deletes the rows above `v` and adds the batch. The commit carries the batch tag, so a redelivery skips it. The other batches append.
+- A batch of an earlier attempt that loads later drops its rows above the lowest `v` of the later attempts, because those attempts bring the rows again. When a later attempt already started, the delete of the first batch stops at its `v`, so it never removes the rows of that attempt.
+- The loader refuses a batch of the attempt that holds a row at or below `v`.
+- The same condition as the append above applies: the result equals the merge while the cursor of a key does not change during the run.
+- Not for a webhook schema, a CDC or laned run, a replace scope, a source that resumes from its own cursor, or a run with external destinations.
 
 ## Incremental runs that replace rows by file
 

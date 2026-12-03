@@ -5094,6 +5094,9 @@ def _sized_batches(sizes: list[tuple[object, int]], **overrides: Any) -> list[Pe
     ]
 
 
+_RANGE = {"column": "n", "kind": "integer", "value": 10}
+
+
 class TestCoalesceGroup:
     """Which consecutive batches the Delta sink may load as one write. A set that crosses a run, skips
     an index or grows past the caps would merge rows the writer must never see together."""
@@ -5129,6 +5132,8 @@ class TestCoalesceGroup:
             ({"is_resume": True, "metadata": {"partition_keys": ["id"], "partition_count": 4}}, [[0, 1], [0, 1]]),
             # The writer takes the head's first-sync flag, which decides between an append and a merge.
             ({"is_resume": True, "is_first_ever_sync": True}, [[0, 1], [0, 1]]),
+            # Batch 0 of a resumed attempt that replaces a cursor range deletes rows, so it heads its own write.
+            ({"is_resume": True, "metadata": {"resume_range": _RANGE}}, [[0, 1], [0, 1]]),
         ],
         ids=[
             "resume_joins",
@@ -5139,12 +5144,26 @@ class TestCoalesceGroup:
             "other_primary_keys_split",
             "other_partitioning_splits",
             "first_sync_flag_splits",
+            "resume_range_splits",
         ],
     )
     def test_consecutive_runs(self, second_run: dict[str, Any], expected: list[list[int]]):
         first_sync_type = second_run.get("sync_type", "incremental")
         batches = _run_batches(2, run_uuid="run-1", sync_type=first_sync_type) + _run_batches(
             2, run_uuid="run-2", **second_run
+        )
+        assert self._sets(batches) == expected
+
+    @pytest.mark.parametrize(
+        "second_run_range,expected",
+        [(_RANGE, [[0, 1], [0, 1]]), ({**_RANGE, "value": 20}, [[0, 1], [0, 1]])],
+        ids=["same_range", "other_range"],
+    )
+    def test_a_resumed_attempt_with_a_range_never_joins_another_attempt(
+        self, second_run_range: dict[str, Any], expected: list[list[int]]
+    ):
+        batches = _run_batches(2, run_uuid="run-1", is_resume=True, metadata={"resume_range": _RANGE}) + _run_batches(
+            2, run_uuid="run-2", is_resume=True, metadata={"resume_range": second_run_range}
         )
         assert self._sets(batches) == expected
 

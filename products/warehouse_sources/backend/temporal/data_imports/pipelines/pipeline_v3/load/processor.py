@@ -139,6 +139,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     SyncTypeLiteral,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import ReplaceScopeRun
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.resume_range import (
+    ResumeRange,
+    ResumeRangeRuns,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import (
     read_parquet,
     read_parquet_first_values,
@@ -1440,6 +1444,28 @@ def process_message(
         _process_message_reported(message, export_signal, progress_callback, verify_ownership, attempt)
 
 
+def _later_attempt_range(schema: ExternalDataSchema, members: list[tuple[str, int]]) -> ResumeRange | None:
+    """The range above which the rows of these batches come again from a later resumed attempt.
+
+    A set loads as one table, so every run in it must give the same range. Sets never mix the
+    batches of a resumed attempt with those of another attempt, so a mixed answer declines the set.
+    """
+    runs = ResumeRangeRuns(schema.sync_type_config)
+    ranges = {runs.floor_for(run_uuid) for run_uuid in {run_uuid for run_uuid, _ in members}}
+    if len(ranges) > 1:
+        raise CoalescingDeclined("the batches of the set have different resume ranges")
+    return next(iter(ranges))
+
+
+def _loads_resume_range(export_signal: ExportSignalMessage) -> bool:
+    """Whether this batch replaces a cursor range instead of merging (see `resume_range.py`)."""
+    return (
+        export_signal.resume_range is not None
+        and export_signal.sync_type == "incremental"
+        and export_signal.cdc_write_mode is None
+    )
+
+
 def combine_export_signals(signals: list[ExportSignalMessage]) -> ExportSignalMessage:
     """The message one write of several consecutive batches stands for.
 
@@ -1648,6 +1674,8 @@ def _process_message_reported(
             )
             return
 
+        # A later resumed attempt of the same run reads every row above this range again.
+        later_attempt_range: ResumeRange | None = None
         if export_signal.sync_type == "incremental" and export_signal.cdc_write_mode is None:
             rebuild = TableRebuildRun(schema.sync_type_config)
             replace_run = ReplaceScopeRun(schema.sync_type_config)
@@ -1662,6 +1690,7 @@ def _process_message_reported(
                     batch_index=export_signal.batch_index,
                 )
                 return
+            later_attempt_range = _later_attempt_range(schema, members)
 
         with timer.step("idempotency_check"):
             if constituents is not None:
@@ -1763,6 +1792,24 @@ def _process_message_reported(
             else:
                 pa_table = read_parquet(export_signal.s3_path)
 
+        resume_range = export_signal.resume_range if _loads_resume_range(export_signal) else None
+        if resume_range is not None:
+            resume_range.check_batch(pa_table)
+        dropped_all_rows = False
+        if later_attempt_range is not None:
+            rows_read = pa_table.num_rows
+            pa_table = later_attempt_range.drop_rows_above(pa_table)
+            if pa_table.num_rows < rows_read:
+                dropped_all_rows = pa_table.num_rows == 0
+                logger.info(
+                    "resume_range_rows_of_earlier_attempt_dropped",
+                    team_id=export_signal.team_id,
+                    external_data_schema_id=export_signal.schema_id,
+                    run_uuid=export_signal.run_uuid,
+                    batch_index=export_signal.batch_index,
+                    rows_dropped=rows_read - pa_table.num_rows,
+                )
+
         logger.debug(
             "parquet_file_read",
             batch_index=export_signal.batch_index,
@@ -1791,7 +1838,12 @@ def _process_message_reported(
                 f"The Delta table of schema {export_signal.schema_id} is missing, so the empty batch of "
                 f"run {export_signal.run_uuid} cannot apply its replace scope"
             )
-        skips_write = is_scope_carrier
+        # A batch whose rows a later attempt brings again has nothing to add. A batch that overwrites
+        # the table still writes, because the overwrite removes the rows of an earlier job.
+        overwrites_table = export_signal.batch_index == 0 and not export_signal.is_resume
+        skips_write = is_scope_carrier or (
+            dropped_all_rows and existing_delta_table is not None and not overwrites_table
+        )
 
         # A history table keeps its own layout, whatever partitioning the main table uses.
         if not skips_write and not stages_history(cdc_write_mode, export_signal.sync_type):
@@ -1915,14 +1967,24 @@ def _process_message_reported(
         else:
             # The scope already removed every row this run brings again, so its batches only add rows.
             # A first sync or a reset keeps the incremental load, whose batch 0 overwrites the table.
+            # A resumed attempt that replaces a cursor range appends too: its first batch deletes the
+            # rows above the range in the same commit.
             write_type: Literal["incremental", "full_refresh", "append"] = (
                 "append"
-                if export_signal.replace_scope is not None and not export_signal.is_first_ever_sync
+                if (export_signal.replace_scope is not None and not export_signal.is_first_ever_sync)
+                or resume_range is not None
                 else _get_write_type(export_signal.sync_type)
+            )
+            # A later attempt that already started owns the rows above its own range, so the delete
+            # stops there. The batch holds no row above it: `later_attempt_range` dropped those.
+            replace_predicate = (
+                resume_range.predicate(upper=later_attempt_range)
+                if resume_range is not None and export_signal.batch_index == 0
+                else None
             )
 
             # First batch should overwrite the table, but only if not resuming
-            should_overwrite_table = export_signal.batch_index == 0 and not export_signal.is_resume
+            should_overwrite_table = overwrites_table
 
             logger.debug(
                 "writing_to_delta_lake",
@@ -1936,7 +1998,7 @@ def _process_message_reported(
                 timer.step("write"),
                 DELTA_WRITE_DURATION_SECONDS.labels(write_type=write_type).time(),
             ):
-                if write_type == "incremental" and primary_keys:
+                if (write_type == "incremental" or resume_range is not None) and primary_keys:
                     pa_table = _dedupe_before_write(pa_table, primary_keys)
                 delta_writer = DeltaWriter(delta_table_ref)
                 delta_table = async_to_sync(delta_writer.write)(
@@ -1946,6 +2008,7 @@ def _process_message_reported(
                     primary_keys=primary_keys,
                     progress_callback=progress_callback,
                     commit_metadata=commit_metadata,
+                    replace_predicate=replace_predicate,
                 )
                 deltalite_file_count_change = delta_writer.deltalite_file_count_change
 

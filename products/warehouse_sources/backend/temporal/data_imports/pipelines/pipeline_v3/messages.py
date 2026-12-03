@@ -4,6 +4,7 @@ from typing import Any, Literal, Optional
 
 from posthog.dataclasses import frozen
 
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.resume_range import ResumeRange
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     PartitionFormat,
     PartitionMode,
@@ -82,6 +83,9 @@ class ExportSignalMessage:
     # rather than as none. Resolved once per run, because the consumer reads it per batch.
     external_destination_ids: Optional[list[str]] = None
     replace_scope: Optional[ReplaceScopeRef] = None
+    # Set on every batch of a resumed attempt of a table-rebuild run that replaces a cursor range
+    # instead of merging (see `resume_range.py`).
+    resume_range: Optional[ResumeRange] = None
     # Jobs that worker restarts stopped and whose cursor this run continues. Their queued batches
     # hold the rows before that cursor, so this run must not complete while one of them is unloaded.
     continued_job_ids: list[str] = field(default_factory=list)
@@ -123,5 +127,6 @@ class ExportSignalMessage:
             destination_ids=data.get("destination_ids") or [],
             external_destination_ids=data.get("external_destination_ids"),
             replace_scope=ReplaceScopeRef.from_dict(data.get("replace_scope")),
+            resume_range=ResumeRange.from_dict(data.get("resume_range")),
             continued_job_ids=list(data.get("continued_job_ids") or []),
         )

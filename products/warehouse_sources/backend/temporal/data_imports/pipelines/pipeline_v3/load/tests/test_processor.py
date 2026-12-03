@@ -4,7 +4,7 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 import pytest
 import time_machine
@@ -84,6 +84,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.resume_range import (
+    ResumeRangeViolationError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.test_mocks import mock_delta_table
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 from products.warehouse_sources.backend.types import ExternalDataSourceType
@@ -2613,6 +2616,166 @@ class TestTableRebuildLoad:
                 process_message(_message(run_uuid="0190bbbb-a1", batch_index=0, s3_path="s3://bucket/later/0"))
 
             assert [name for row_id, name in self._table_rows(tmp) if row_id == 4] == ["later_4"]
+
+
+# One rebuild run in three attempts. The first rebuilds the table. The second resumes above 6 and
+# the third above 11, so rows 7 and 8 and row 12 are queued twice. The source holds rows 1 to 14.
+_RANGE_ATTEMPTS: dict[int, list[list[int]]] = {
+    1: [[1, 2, 3], [4, 5, 6], [7, 8]],
+    2: [[7, 8, 9], [10, 11, 12]],
+    3: [[12, 13, 14]],
+}
+_RANGE_AFTER = {2: 6, 3: 11}
+
+Step = tuple[str, int, int]
+
+
+def _range_steps(*steps: tuple[int, int]) -> list[Step]:
+    return [("load", attempt, index) for attempt, index in steps]
+
+
+_EVERY_RANGE_RECORDED: list[Step] = [("record", 2, 0), ("record", 3, 0)]
+
+
+class TestResumeRangeLoad:
+    @staticmethod
+    def _rows(ids: list[int]) -> pa.Table:
+        return pa.table({"id": ids, "n": ids, "name": [f"row_{row_id}" for row_id in ids]})
+
+    @staticmethod
+    def _range(attempt: int) -> dict[str, Any]:
+        return {"column": "n", "kind": "integer", "value": _RANGE_AFTER[attempt]}
+
+    @contextmanager
+    def _loader(self, table_path: str, config: dict[str, Any], *, redis: bool = False) -> Iterator[None]:
+        batches = {
+            f"s3://bucket/a{attempt}/{index}": self._rows(ids)
+            for attempt, attempt_batches in _RANGE_ATTEMPTS.items()
+            for index, ids in enumerate(attempt_batches)
+        }
+
+        def local_ref(**kwargs: Any) -> DeltaTableRef:
+            ref = make_local_table_ref(table_path)
+            ref._is_first_sync = kwargs["is_first_sync"]
+            return ref
+
+        @contextmanager
+        def no_redis() -> Iterator[None]:
+            yield None
+
+        with ExitStack() as stack:
+            stack.enter_context(patch(f"{_PROCESSOR}.posthoganalytics"))
+            stack.enter_context(patch(f"{_PROCESSOR}.mark_batch_as_processed"))
+            if not redis:
+                stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
+            stack.enter_context(patch(f"{_IDEMPOTENCY}.get_redis_client", no_redis))
+            stack.enter_context(patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: batches[path]))
+            stack.enter_context(patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=local_ref))
+            # A merge then runs as a delta-rs MERGE, which the table history names.
+            stack.enter_context(patch.object(DeltaWriter, "_write_via_deltalite", AsyncMock(return_value=False)))
+            job_model = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataJob"))
+            job = MagicMock()
+            job.schema.sync_type_config = config
+            job_model.objects.prefetch_related.return_value.get.return_value = job
+            yield
+
+    def _load(
+        self,
+        table_path: str,
+        steps: list[Step],
+        config: dict[str, Any] | None = None,
+        *,
+        redis: bool = False,
+        delivery: int = 1,
+    ) -> None:
+        config = config if config is not None else {"table_rebuild_run_uuid": f"{_WORKFLOW_RUN}-a1"}
+        with self._loader(table_path, config, redis=redis):
+            for action, attempt, index in steps:
+                run_uuid = f"{_WORKFLOW_RUN}-a{attempt}"
+                if action == "record":
+                    config.setdefault("resume_range_runs", {})[run_uuid] = self._range(attempt)
+                    continue
+                process_message(
+                    _message(
+                        run_uuid=run_uuid,
+                        batch_index=index,
+                        s3_path=f"s3://bucket/a{attempt}/{index}",
+                        is_first_ever_sync=attempt == 1,
+                        is_resume=attempt > 1,
+                        resume_range=self._range(attempt) if attempt > 1 else None,
+                    ),
+                    attempt=delivery,
+                )
+
+    @staticmethod
+    def _ids(table_path: str) -> list[int]:
+        return sorted(cast(list[int], DeltaTable(table_path).to_pyarrow_table().column("id").to_pylist()))
+
+    @staticmethod
+    def _operations(table_path: str) -> list[str]:
+        return [commit["operation"] for commit in DeltaTable(table_path).history()]
+
+    @parameterized.expand(
+        [
+            (
+                "attempt_after_attempt",
+                _EVERY_RANGE_RECORDED + _range_steps((1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (3, 0)),
+            ),
+            (
+                "round_robin_across_attempts",
+                _EVERY_RANGE_RECORDED + _range_steps((1, 0), (2, 0), (3, 0), (1, 1), (2, 1), (1, 2)),
+            ),
+            (
+                "newest_attempt_first_after_the_rebuild_batch",
+                _EVERY_RANGE_RECORDED + _range_steps((1, 0), (3, 0), (2, 0), (2, 1), (1, 1), (1, 2)),
+            ),
+            (
+                "each_attempt_starts_after_the_batches_before_it_loaded",
+                [
+                    *_range_steps((1, 0), (1, 1), (1, 2)),
+                    ("record", 2, 0),
+                    *_range_steps((2, 0)),
+                    ("record", 3, 0),
+                    *_range_steps((3, 0), (2, 1)),
+                ],
+            ),
+        ]
+    )
+    def test_every_source_row_loads_once_without_a_merge(self, _name: str, steps: list[Step]) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._load(tmp, steps)
+
+            assert self._ids(tmp) == list(range(1, 15))
+            assert "MERGE" not in self._operations(tmp)
+
+    def test_a_redelivered_first_batch_does_not_delete_the_batches_after_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config: dict[str, Any] = {"table_rebuild_run_uuid": f"{_WORKFLOW_RUN}-a1"}
+            self._load(tmp, [*_range_steps((1, 0), (1, 1), (1, 2)), ("record", 2, 0)], config=config)
+            self._load(tmp, _range_steps((2, 0), (2, 1)), config=config, redis=True)
+
+            self._load(tmp, _range_steps((2, 0)), config=config, redis=True, delivery=2)
+
+            assert self._ids(tmp) == list(range(1, 13))
+
+    def test_a_resumed_batch_with_a_row_at_or_below_its_range_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self._load(tmp, _range_steps((1, 0), (1, 1)))
+            version = DeltaTable(tmp).version()
+
+            with self._loader(tmp, {"table_rebuild_run_uuid": f"{_WORKFLOW_RUN}-a1"}):
+                with pytest.raises(ResumeRangeViolationError):
+                    process_message(
+                        _message(
+                            run_uuid=f"{_WORKFLOW_RUN}-a2",
+                            batch_index=1,
+                            s3_path="s3://bucket/a1/1",
+                            is_resume=True,
+                            resume_range=self._range(2),
+                        )
+                    )
+
+            assert DeltaTable(tmp).version() == version
 
 
 FileRows = dict[str, list[int]]

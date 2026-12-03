@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     ReplaceScopeRef,
     SyncTypeLiteral,
 )
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.resume_range import ResumeRange
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3 import BatchWriteResult
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     PartitionFormat,
@@ -140,6 +141,7 @@ class PostgresProducer:
         )
 
         self._replace_scope: ReplaceScopeRef | None = None
+        self._resume_range: ResumeRange | None = None
         self._continued_job_ids: list[str] = list(continued_job_ids or [])
 
         with _queue_db_errors():
@@ -170,6 +172,15 @@ class PostgresProducer:
     @replace_scope.setter
     def replace_scope(self, value: ReplaceScopeRef | None) -> None:
         self._replace_scope = value
+
+    @property
+    def resume_range(self) -> ResumeRange | None:
+        """The cursor range that every queue row of this attempt replaces (see `resume_range.py`)."""
+        return self._resume_range
+
+    @resume_range.setter
+    def resume_range(self, value: ResumeRange | None) -> None:
+        self._resume_range = value
 
     @property
     def has_held_batch(self) -> bool:
@@ -371,6 +382,8 @@ class PostgresProducer:
             metadata[LOADED_PREFIX_CURSOR_KEY] = loaded_prefix_cursor
         if self._replace_scope is not None:
             metadata["replace_scope"] = self._replace_scope.to_dict()
+        if self._resume_range is not None:
+            metadata["resume_range"] = self._resume_range.to_dict()
         if self._continued_job_ids:
             metadata["continued_job_ids"] = self._continued_job_ids
         # Lets queue readers show the source type without reading the main database.

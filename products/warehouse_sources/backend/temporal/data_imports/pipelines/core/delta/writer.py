@@ -123,7 +123,22 @@ def _write_deltalake(
     mode: Literal["error", "append", "overwrite", "ignore"],
     schema_mode: Literal["merge", "overwrite"] | None,
     commit_properties: deltalake.CommitProperties | None = None,
+    predicate: str | None = None,
 ) -> None:
+    if predicate is not None:
+        # delta-rs takes a predicate only with an overwrite: it replaces the rows that match.
+        if mode != "overwrite":
+            raise ValueError("A predicate applies to an overwrite only")
+        deltalake.write_deltalake(
+            table_or_uri=table_or_uri,
+            data=table_data,
+            partition_by=partition_by,
+            mode="overwrite",
+            schema_mode=schema_mode,
+            commit_properties=commit_properties,
+            predicate=predicate,
+        )
+        return
     deltalake.write_deltalake(
         table_or_uri=table_or_uri,
         data=table_data,
@@ -551,7 +566,16 @@ class DeltaWriter:
         primary_keys: Sequence[Any] | None,
         progress_callback: Callable[[], None] | None = None,
         commit_metadata: dict[str, str] | None = None,
+        replace_predicate: str | None = None,
     ) -> deltalake.DeltaTable:
+        """Write `data` to the table.
+
+        `replace_predicate` applies to an append only: the write then deletes the rows that match the
+        predicate and adds `data` in one commit. delta-rs refuses the write when a row of `data` does
+        not match the predicate.
+        """
+        if replace_predicate is not None and write_type != "append":
+            raise ValueError("A replace predicate applies to an append only")
         # `.nbytes` rather than the slice-accurate accounting: tables reaching the writer are
         # materialised chunks, not zero-copy slices, and the merge working set scales with the full
         # buffers delta-rs will read anyway. This reports the merge *input* only — the decompressed
@@ -842,7 +866,9 @@ class DeltaWriter:
                 # forever. Align to the stored decimal types up front, exactly as the merge path does.
                 data = align_incoming_decimals_to_delta(data, delta_table.schema())
 
-            await self._logger.adebug(f"write: write_type = append")
+            await self._logger.adebug(
+                f"write: write_type = append, replace_predicate = {replace_predicate is not None}"
+            )
 
             append_target = delta_table
             await execute_with_conflict_retry(
@@ -851,9 +877,10 @@ class DeltaWriter:
                     append_target,
                     data,
                     partition_by=PARTITION_KEY if use_partitioning else None,
-                    mode="append",
+                    mode="overwrite" if replace_predicate is not None else "append",
                     schema_mode="merge",
                     commit_properties=commit_properties,
+                    predicate=replace_predicate,
                 ),
                 "write: append",
                 self._logger,
