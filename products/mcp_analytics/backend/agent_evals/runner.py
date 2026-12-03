@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import SplitResult, unquote, urlsplit
+from uuid import uuid4
 
 import anthropic
 from anthropic.types import Message, MessageParam, TextBlockParam, ToolParam
@@ -17,6 +18,7 @@ from mcp.client.streamable_http import streamablehttp_client
 from mcp.types import AudioContent, CallToolResult, ImageContent, Implementation, TextContent, Tool
 
 from posthog.dataclasses import frozen
+from posthog.llm.gateway_client import ai_gateway_headers
 
 from products.mcp_analytics.backend.agent_evals.agent_loop import (
     AgentTrial,
@@ -147,6 +149,9 @@ async def _run_scenario(
     scenario: Scenario,
     trial: int,
 ) -> AgentTrial:
+    # Without one the gateway opens a trace per request, which scatters the turns of a trial.
+    trace = ai_gateway_headers(trace_id=str(uuid4()))
+
     async def create_message(messages: list[MessageParam]) -> Message:
         # Streaming, because the SDK refuses MAX_TOKENS without it for models with a lower non-streaming cap.
         async with client.messages.stream(
@@ -158,6 +163,7 @@ async def _run_scenario(
             # Omitted unless chosen, because models without effort support reject the field.
             output_config={"effort": config.effort} if config.effort else anthropic.omit,
             extra_body={"cache_control": {"type": "ephemeral"}},
+            extra_headers=trace,
         ) as stream:
             return await stream.get_final_message()
 

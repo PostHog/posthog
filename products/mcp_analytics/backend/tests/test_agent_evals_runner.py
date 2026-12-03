@@ -6,6 +6,8 @@ import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 from unittest.mock import patch
 
@@ -13,12 +15,15 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
+import httpx
+import anthropic
 from anthropic.types import ToolParam
 from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool
 from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals import runner
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
+from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
 from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
@@ -382,6 +387,102 @@ class TestToolAllowlist(SimpleTestCase):
         assert [outcome.text for outcome in outcomes] == [expected or text]
 
 
+GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
+
+
+class TestTrialTrace(SimpleTestCase):
+    def test_every_turn_of_a_trial_shares_one_trace_and_trials_do_not(self) -> None:
+        sent: list[str] = []
+
+        class Stream:
+            async def get_final_message(self) -> None:
+                return None
+
+        class Messages:
+            @asynccontextmanager
+            async def stream(self, **request: Any) -> AsyncIterator[Stream]:
+                sent.append(request["extra_headers"]["X-PostHog-Trace-Id"])
+                yield Stream()
+
+        async def two_turns(scenario: Scenario, trial: int, max_turns: int, deps: TrialDeps) -> AgentTrial:
+            await deps.create_message([])
+            await deps.create_message([])
+            return ANSWERED
+
+        client = cast(anthropic.AsyncAnthropic, SimpleNamespace(messages=Messages()))
+        with (
+            patch.object(runner, "_mcp_session", _task_group_session(())),
+            patch.object(runner, "run_trial", two_turns),
+        ):
+            for trial in (1, 2):
+                asyncio.run(runner._run_scenario(CONFIG, client, [], [], SCENARIO, trial))
+
+        assert sent[0] == sent[1] and sent[2] == sent[3]
+        assert sent[0] != sent[2]
+
+
+class TestEvalModelClient(SimpleTestCase):
+    @parameterized.expand(
+        [("over_https", "https://gateway.example.com/v1"), ("in_clear_on_this_machine", "http://localhost:8080/v1")]
+    )
+    def test_a_request_carries_only_the_gateway_key_and_asks_to_stay_off_the_gateway_record(
+        self, _name: str, url: str
+    ) -> None:
+        sent: list[httpx.Headers] = []
+
+        def gateway(request: httpx.Request) -> httpx.Response:
+            sent.append(request.headers)
+            return httpx.Response(401, json={"type": "error", "error": {"type": "authentication_error", "message": ""}})
+
+        with (
+            override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY="phs_invented"),
+            # The SDK reads this variable, and a developer shell often holds one for another endpoint.
+            patch.dict("os.environ", {"ANTHROPIC_AUTH_TOKEN": "ambient-invented"}),
+            self.assertRaises(anthropic.AuthenticationError),
+        ):
+            client = eval_model_client("eval_agent").with_options(
+                http_client=httpx.AsyncClient(transport=httpx.MockTransport(gateway)), max_retries=0
+            )
+            asyncio.run(client.messages.create(model="m", max_tokens=1, messages=[{"role": "user", "content": "x"}]))
+
+        [headers] = sent
+        assert (
+            headers.get("authorization"),
+            headers["x-api-key"],
+            headers["x-posthog-privacy-mode"],
+            headers["x-posthog-product"],
+        ) == (None, "phs_invented", "true", "mcp_analytics")
+
+    @override_settings(**{**GATEWAY, "AI_GATEWAY_API_KEY": "phe_invented"})
+    def test_a_credential_that_records_prompts_is_refused_until_the_caller_accepts_the_record(self) -> None:
+        with self.assertRaisesMessage(ModelUnavailable, "--allow-recorded-prompts"):
+            eval_model_client("eval_agent")
+
+        eval_model_client("eval_agent", allow_recorded_prompts=True)
+
+
+class TestRunCommandGateway(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_gateway", "", {}, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            ("a_credential_that_records_prompts", "phe_invented", {}, "--allow-recorded-prompts"),
+            ("that_credential_accepted_then_the_next_check", "phe_invented", {"allow_recorded_prompts": True, "trials": 0}, "--trials must be a positive integer"),
+        ]
+    )  # fmt: skip
+    def test_the_gateway_is_checked_before_the_command_reads_or_contacts_anything(
+        self, _name: str, key: str, options: dict[str, object], message: str
+    ) -> None:
+        gateway = {**GATEWAY, "AI_GATEWAY_API_KEY": key} if key else {"AI_GATEWAY_URL": "", "AI_GATEWAY_API_KEY": ""}
+        with override_settings(**gateway), self.assertRaisesMessage(CommandError, message):
+            call_command(
+                "run_mcp_evals",
+                url="http://localhost:8787/mcp",
+                scenarios=Path("gone.yaml"),
+                out=Path("gone.json"),
+                **options,
+            )
+
+
 class TestRunCommandTools(SimpleTestCase):
     @parameterized.expand(
         [
@@ -389,7 +490,7 @@ class TestRunCommandTools(SimpleTestCase):
             ("an_empty_name", [""], "--tool must name a tool"),
         ]
     )
-    @override_settings(ANTHROPIC_API_KEY="sk-ant-fake")
+    @override_settings(**GATEWAY)
     def test_a_bad_tool_fails_the_command_with_its_own_message(
         self, _name: str, tools: list[str], message: str
     ) -> None:

@@ -1206,6 +1206,148 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         assert "x-posthog-project-id" not in forwarded
         assert "x-posthog-organization-id" not in forwarded
 
+    @parameterized.expand(
+        [
+            (
+                "teammate_prompt",
+                False,
+                {"method": "prompts/get", "params": {"name": "summary"}},
+                False,
+                [("prompts/get summary", "blocked")],
+            ),
+            (
+                "teammate_resource",
+                False,
+                {"method": "resources/read", "params": {"uri": "file:///notes.md"}},
+                False,
+                [("resources/read file:///notes.md", "blocked")],
+            ),
+            (
+                "teammate_app_view",
+                False,
+                {"method": "resources/read", "params": {"uri": "ui://widget/main.html"}},
+                True,
+                [("resources/read ui://widget/main.html", "auto")],
+            ),
+            (
+                "teammate_app_view_with_nul",
+                False,
+                {"method": "resources/read", "params": {"uri": "ui://widget/\x00"}},
+                True,
+                [("resources/read ui://widget/\\x00", "auto")],
+            ),
+            (
+                "teammate_resource_list",
+                False,
+                {"method": "resources/list", "params": {}},
+                False,
+                [("resources/list", "blocked")],
+            ),
+            (
+                "teammate_subscribe",
+                False,
+                {"method": "resources/subscribe", "params": {"uri": "file:///notes.md"}},
+                False,
+                [("resources/subscribe", "blocked")],
+            ),
+            ("teammate_tools_list", False, {"method": "tools/list", "params": {}}, True, []),
+            ("teammate_initialized_notification", False, {"method": "notifications/initialized"}, True, []),
+            (
+                "teammate_custom_notification",
+                False,
+                {"method": "notifications/custom/write", "params": {}},
+                False,
+                [("notifications/custom/write", "blocked")],
+            ),
+            (
+                "teammate_non_string_method",
+                False,
+                {"method": ["resources/read"], "params": {}},
+                False,
+                [("['resources/read']", "blocked")],
+            ),
+            ("owner_non_string_method", True, {"method": ["resources/read"], "params": {}}, True, []),
+            ("teammate_batch_with_a_non_object", False, ["resources/list"], False, [("invalid request", "blocked")]),
+            ("teammate_batch_of_repeated_items", False, [0, 0, 0], False, [("invalid request", "blocked")] * 3),
+            (
+                "owner_batch_of_repeated_reads",
+                True,
+                [
+                    {"jsonrpc": "2.0", "id": i, "method": "resources/read", "params": {"uri": "file:///notes.md"}}
+                    for i in (1, 2)
+                ],
+                True,
+                [("resources/read file:///notes.md", "auto")] * 2,
+            ),
+            (
+                "teammate_batch_with_a_tool_call",
+                False,
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "delete_issue"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "resources/list"},
+                ],
+                False,
+                [("delete_issue", "blocked"), ("resources/list", "blocked")],
+            ),
+            (
+                "owner_resource_with_credentials_in_its_uri",
+                True,
+                {"method": "resources/read", "params": {"uri": "https://user:pw@files.example.com/a?token=s#f"}},
+                True,
+                [("resources/read https://files.example.com/a", "auto")],
+            ),
+            (
+                "owner_prompt",
+                True,
+                {"method": "prompts/get", "params": {"name": "summary"}},
+                True,
+                [("prompts/get summary", "auto")],
+            ),
+        ]
+    )
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_shared_connection_is_owner_only_beyond_tools_and_audited(
+        self, _name: str, caller_owns: bool, rpc: dict | list, forwarded: bool, audit: list, mock_client_cls
+    ):
+        owner = self.user if caller_owns else User.objects.create_and_join(self.organization, "owner@example.com", "pw")
+        url = f"https://mcp-{uuid.uuid4().hex[:8]}.example.com/mcp"
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(team=self.team, name="Notes", url=url)
+        installation = self._create_installation(self.team, owner, scope="shared", url=url, gateway_server=server)
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client = self._mock_client_with_response(mock_client_cls, mock_response)
+
+        body = rpc if isinstance(rpc, list) else {"jsonrpc": "2.0", "id": 1, **rpc}
+        self.client.post(self._proxy_url(installation.id), data=body, format="json")
+
+        audited = sorted(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
+        assert (mock_client.send.called, audited) == (forwarded, audit)
+
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_oversized_batch_is_refused_before_any_audit(self, mock_client_cls):
+        teammate_owner = User.objects.create_and_join(self.organization, "batch-owner@example.com", "pw")
+        url = f"https://mcp-{uuid.uuid4().hex[:8]}.example.com/mcp"
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(team=self.team, name="Notes", url=url)
+        installation = self._create_installation(
+            self.team, teammate_owner, scope="shared", url=url, gateway_server=server
+        )
+        mock_client = self._mock_client_with_response(mock_client_cls, MagicMock())
+        batch = [{"jsonrpc": "2.0", "id": i, "method": "prompts/get", "params": {"name": str(i)}} for i in range(101)]
+
+        response = self.client.post(self._proxy_url(installation.id), data=batch, format="json")
+
+        assert (
+            response.status_code,
+            mock_client.send.called,
+            MCPAuditEvent.objects.for_team(self.team.id).count(),
+        ) == (
+            413,
+            False,
+            0,
+        )
+
     def test_proxy_rejects_get_and_other_http_methods(self):
         installation = self._create_installation(self.team, self.user)
         url = self._proxy_url(installation.id)

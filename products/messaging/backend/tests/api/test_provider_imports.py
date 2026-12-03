@@ -10,7 +10,6 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
-from products.messaging.backend.facade.provider_imports import ProviderImportRejected
 from products.messaging.backend.models.provider_import_run import ProviderImportRun
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError
 
@@ -177,8 +176,7 @@ class TestProviderImportsAPI(APIBaseTest):
         self.organization_membership.save(update_fields=["level"])
         steps = ["categories", "suppressions", "opt_outs", "contacts"]
 
-        with patch("products.messaging.backend.facade.provider_imports.feature_enabled_or_false", return_value=True):
-            response = self.client.post(self._url(), {"provider": "customerio", "steps": steps})
+        response = self.client.post(self._url(), {"provider": "customerio", "steps": steps})
 
         assert response.status_code == expected, response.json()
 
@@ -335,70 +333,23 @@ class TestProviderImportsAPI(APIBaseTest):
         start_workflow.assert_not_called()
 
 
-@patch("products.messaging.backend.facade.provider_imports.feature_enabled_or_false", return_value=False)
-class TestProviderImportFlag(APIBaseTest):
-    @parameterized.expand([("resend",), ("postmark",), ("mailchimp",)])
-    def test_a_flagged_provider_stays_hidden_and_refused_while_its_flag_is_off(
-        self, _flag: MagicMock, provider: str
-    ) -> None:
+class TestProviderImportOptions(APIBaseTest):
+    def test_offers_every_provider_and_its_contact_steps(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
 
-        providers = self.client.get(f"{url}providers/").json()
-        response = self.client.post(url, {"provider": provider, "steps": ["suppressions"], "api_key": "a_key"})
+        providers = {row["key"]: row for row in self.client.get(f"{url}providers/").json()}
 
-        assert [provider["key"] for provider in providers] == ["customerio"]
-        assert response.status_code == 400
-        assert f"Unknown import provider: {provider}" in str(response.json())
+        assert sorted(providers) == ["customerio", "mailchimp", "mailgun", "postmark", "resend", "sendgrid"]
+        for key in ("customerio", "mailgun", "sendgrid"):
+            assert {"contacts", "new_people"} <= {step["key"] for step in providers[key]["steps"]}, key
 
-    def test_mailgun_needs_its_flag_and_a_region(self, flag: MagicMock) -> None:
+    def test_mailgun_needs_a_region(self) -> None:
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-        body = {"provider": "mailgun", "steps": ["bounces"], "api_key": "key"}
-        flag.return_value = False
-        assert "mailgun" not in [row["key"] for row in self.client.get(f"{url}providers/").json()]
-        assert self.client.post(url, body).status_code == 400
-
-        flag.return_value = True
         mailgun = next(row for row in self.client.get(f"{url}providers/").json() if row["key"] == "mailgun")
-        response = self.client.post(url, body)
+
+        response = self.client.post(url, {"provider": "mailgun", "steps": ["bounces"], "api_key": "key"})
 
         assert [setting["key"] for setting in mailgun["settings"]] == ["region", "template_versions", "mailing_lists"]
         assert any("names on the email preferences page" in step for step in mailgun["next_steps"])
         assert response.status_code == 400
         assert "Mailgun region" in response.json()["detail"]
-
-    def test_mailgun_contacts_need_their_own_flag(self, flag: MagicMock) -> None:
-        flag.side_effect = lambda key, *_args, **_kwargs: key == "workflows-mailgun-import"
-        url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-
-        [mailgun] = [row for row in self.client.get(f"{url}providers/").json() if row["key"] == "mailgun"]
-        response = self.client.post(
-            url,
-            {
-                "provider": "mailgun",
-                "steps": ["bounces", "complaints", "unsubscribes", "mailing_lists", "contacts"],
-                "settings": {"region": "us"},
-                "api_key": "key",
-            },
-        )
-
-        assert not {"contacts", "new_people"} & {step["key"] for step in mailgun["steps"]}
-        assert response.status_code == 400
-        assert "no step named contacts" in response.json()["detail"]
-
-    @parameterized.expand([("contacts_off", False), ("contacts_on", True)])
-    @patch("products.messaging.backend.presentation.views.provider_imports.start_provider_import")
-    def test_a_flagged_step_stays_hidden_and_refused_while_its_flag_is_off(
-        self, _name: str, contacts_on: bool, start: MagicMock, flag: MagicMock
-    ) -> None:
-        flag.side_effect = lambda key, *_args, **_kwargs: contacts_on or key == "workflows-sendgrid-import"
-        start.side_effect = ProviderImportRejected("started", "invalid_credentials")
-        url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
-
-        sendgrid = next(row for row in self.client.get(f"{url}providers/").json() if row["key"] == "sendgrid")
-        body = {"provider": "sendgrid", "steps": ["suppressions", "contacts"], "api_key": "a_key"}
-        response = self.client.post(url, body)
-
-        assert ("contacts" in [step["key"] for step in sendgrid["steps"]]) == contacts_on
-        assert ("Contacts don't become people" in sendgrid["not_imported"]) != contacts_on
-        assert response.status_code == 400
-        assert response.json()["detail"] == ("started" if contacts_on else "SendGrid has no step named contacts.")
