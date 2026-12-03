@@ -14,6 +14,7 @@ import {
     safeBackgroundImage,
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
+import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { providerThumbnail } from './emailVideo'
 import { isTextOfHtml } from './htmlToEmailText'
@@ -650,7 +651,7 @@ function textAsHtmlBlock(html: string, style: EmailBlockStyle): JSONContent {
 }
 
 /** The same hosted icons the old editor's export links to, as an HTML block, so a footer looks the way it did. */
-function socialIconsHtml(values: Record<string, any>): string {
+function oldEditorSocialHtml(values: Record<string, any>): string {
     const iconType = String(values.icons?.iconType ?? 'circle-black').replace(/[^a-z-]/gi, '')
     const size = parsePx(values.iconSize) ?? 32
     const spacing = parsePx(values.spacing) ?? 5
@@ -668,6 +669,30 @@ function socialIconsHtml(values: Record<string, any>): string {
         .join(`<!--[if mso]></td><td style="padding-left:${spacing}px"><![endif]-->`)
     const side = align(values.align) ?? 'center'
     return `<div style="text-align:${side};font-size:0;line-height:0"><!--[if mso]><table role="presentation" align="${side}" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->${cells}<!--[if mso]></td></tr></table><![endif]--></div>`
+}
+
+/** The old editor's social block as this editor's own, when every icon and the style are ones we host. */
+function nativeSocialIcons(values: Record<string, any>): JSONContent | null {
+    const iconStyle = safeSocialStyle(values.icons?.iconType ?? 'circle')
+    const oldIcons: { name?: string; url?: string }[] = Array.isArray(values.icons?.icons) ? values.icons.icons : []
+    const icons = oldIcons.map((icon) => ({ network: socialNetworkFromOldEditorName(icon.name)?.key, url: icon.url }))
+    if (!iconStyle || !icons.length || icons.some((icon) => !icon.network)) {
+        return null
+    }
+    return {
+        type: 'emailSocial',
+        attrs: {
+            icons: icons.map((icon) => ({ network: icon.network, url: String(icon.url ?? '') })),
+            iconStyle,
+            iconSize: parsePx(values.iconSize) ?? 32,
+            spacing: parsePx(values.spacing) ?? 5,
+            emailStyle: compact({
+                textAlign: align(values.align) ?? 'center',
+                padding: containerPadding(values),
+                backgroundColor: values.backgroundColor || undefined,
+            }),
+        },
+    }
 }
 
 /**
@@ -1230,16 +1255,21 @@ function convertContentBlocksWithoutPhone(
                 },
             ]
         }
-        case 'social':
+        case 'social': {
+            const native = nativeSocialIcons(values)
+            if (native) {
+                return [native]
+            }
             return [
                 {
                     type: 'emailHtml',
                     attrs: {
-                        html: socialIconsHtml(values),
+                        html: oldEditorSocialHtml(values),
                         emailStyle: compact({ padding: containerPadding(values), inheritText: true }),
                     },
                 },
             ]
+        }
         case 'menu':
             return menuBlocks(values)
         case 'video':

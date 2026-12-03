@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { hashBytes } from '@/hono/cache/SharedBlobCache'
 import { CONTEXT_MILL_URL, contextMillEntries, omnibusSkillFiles, unzipOmnibusArchives } from '@/resources/internals'
 import type { ContextMillResource } from '@/resources/manifest-types'
-import { CONTEXT_MILL_AUDIENCES, isHeaderServedToCli, PRODUCT_AUDIENCES } from '@/skills/served-skills'
+import { isHeaderServedToCli } from '@/skills/served-skills'
 import {
     type LearnCommands,
     learnCommands,
@@ -202,15 +202,11 @@ function resourceSkill(id: string, files: Unzipped): SkillDefinition | undefined
     }
 }
 
-function servedNames(
-    catalog: SkillCatalog,
-    audiences: readonly string[],
-    featureFlags: FeatureFlagValues
-): Set<string> {
+function servedNames(catalog: SkillCatalog, featureFlags: FeatureFlagValues): Set<string> {
     return new Set(
         catalog
             .listHeaders()
-            .filter((header) => isHeaderServedToCli(header, audiences, featureFlags))
+            .filter((header) => isHeaderServedToCli(header, featureFlags))
             .map(({ name }) => name)
     )
 }
@@ -233,14 +229,14 @@ function servedOmnibus(
     if (!omnibus) {
         return undefined
     }
-    const served = servedNames(omnibus, CONTEXT_MILL_AUDIENCES, featureFlags)
+    const served = servedNames(omnibus, featureFlags)
     return omnibus.filter((name) => served.has(name))
 }
 
 // The flags of the skills the CLI would serve with their flag on, so no other skill's flag is asked for.
-function cliFeatureFlags(catalog: SkillCatalog | undefined, audiences: readonly string[]): string[] {
+function cliFeatureFlags(catalog: SkillCatalog | undefined): string[] {
     return (catalog?.listHeaders() ?? []).flatMap(({ featureFlag, ...header }) =>
-        featureFlag && isHeaderServedToCli({ ...header, featureFlag }, audiences, { [featureFlag]: true })
+        featureFlag && isHeaderServedToCli({ ...header, featureFlag }, { [featureFlag]: true })
             ? [featureFlag]
             : []
     )
@@ -508,7 +504,7 @@ function combineSkills(
     const definitions: SkillDefinition[] = []
     // Each product skill says in its own header who it is for. One the CLI does not serve still keeps its
     // name, as on the server, so a context-mill skill cannot take that name and be served in its place.
-    const served = product ? servedNames(product, PRODUCT_AUDIENCES, featureFlags) : new Set<string>()
+    const served = product ? servedNames(product, featureFlags) : new Set<string>()
     const add = (skill: SkillDefinition | undefined, kind: SkillKind): boolean => {
         if (!skill || kinds.has(skill.name) || (product?.hasOwnName(skill.name) && !served.has(skill.name))) {
             return false
@@ -580,8 +576,8 @@ export function createSkillsLibrary(options: SkillsLibraryOptions): SkillsLibrar
     const loadNames = memoizeWhileFresh(async (): Promise<LoadedCatalog> => {
         const [product, contextMill] = await Promise.all([loadProductSkills(), loadContextMill()])
         const featureFlags = await flagsFor([
-            ...cliFeatureFlags(product.catalog, PRODUCT_AUDIENCES),
-            ...cliFeatureFlags(contextMill.release?.omnibus(), CONTEXT_MILL_AUDIENCES),
+            ...cliFeatureFlags(product.catalog),
+            ...cliFeatureFlags(contextMill.release?.omnibus()),
         ])
 
         return {

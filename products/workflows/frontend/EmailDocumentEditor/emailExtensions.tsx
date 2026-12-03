@@ -10,14 +10,16 @@ import { LinkExtension } from 'lib/components/RichContentEditor/LinkExtension'
 
 import { EmailHtmlBlockView } from './components/EmailHtmlBlockView'
 import { EmailImageBlockView } from './components/EmailImageBlockView'
+import { EmailSocialBlockView } from './components/EmailSocialBlockView'
 import { EmailVariableChip } from './components/EmailVariableChip'
 import { EmailVideoBlockView } from './components/EmailVideoBlockView'
 import { EmailBlockStyle, SECTION_PADDING } from './emailDocument'
+import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING, safeSocialAttrs } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { lineHeightCss, safeColor, safeEmailLink, safeEmailStyle, safeEmailVisibility } from './renderEmailHtml'
 
 const COLUMN_BLOCKS =
-    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailVideo'
+    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial | emailVideo'
 const STYLED_BLOCKS = [
     'paragraph',
     'bulletList',
@@ -30,6 +32,7 @@ const STYLED_BLOCKS = [
     'emailColumn',
     'emailSection',
     'emailHtml',
+    'emailSocial',
     'emailVideo',
 ]
 
@@ -342,6 +345,44 @@ export const EmailHtmlBlock = Node.create({
     },
 })
 
+export const EmailSocial = Node.create({
+    name: 'emailSocial',
+    group: 'block',
+    atom: true,
+    draggable: true,
+    selectable: true,
+    addAttributes() {
+        return {
+            icons: {
+                default: [],
+                // Copy and paste go through html, which would otherwise turn the list into "[object Object]".
+                parseHTML: (element: HTMLElement) => {
+                    try {
+                        return safeSocialAttrs({ icons: JSON.parse(element.getAttribute('data-icons') ?? '[]') }).icons
+                    } catch {
+                        return []
+                    }
+                },
+                renderHTML: (attributes: Record<string, any>) => ({
+                    'data-icons': JSON.stringify(attributes.icons ?? []),
+                }),
+            },
+            iconStyle: { default: 'circle' },
+            iconSize: { default: DEFAULT_SOCIAL_ICON_SIZE },
+            spacing: { default: DEFAULT_SOCIAL_SPACING },
+        }
+    },
+    parseHTML() {
+        return [{ tag: 'div[data-email-social]' }]
+    },
+    renderHTML({ HTMLAttributes }) {
+        return ['div', mergeAttributes(HTMLAttributes, { 'data-email-social': '' })]
+    },
+    addNodeView() {
+        return ReactNodeViewRenderer(EmailSocialBlockView)
+    },
+})
+
 export const EmailVideo = Node.create({
     name: 'emailVideo',
     group: 'block',
@@ -603,6 +644,7 @@ export const emailSchemaExtensions = [
     EmailImage,
     EmailSpacer,
     EmailHtmlBlock,
+    EmailSocial,
     EmailVideo,
     EmailColumn,
     withCanvasStyle(EmailColumns),

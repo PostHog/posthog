@@ -21,6 +21,11 @@ describe('emailEditorAdapter', () => {
             2,
         ],
         [
+            'with social icons is not read by an editor from before them, which would drop the block',
+            { type: 'emailSection', content: [{ type: 'emailSocial', attrs: { icons: [] } }] },
+            3,
+        ],
+        [
             'with a video is not read by an editor from before videos, which would drop it',
             { type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ' } },
             5,

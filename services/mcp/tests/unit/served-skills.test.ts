@@ -61,6 +61,7 @@ describe('served skills', () => {
         { label: 'a flag that is not a string', entry: { feature_flag: true } },
         { label: 'a consumer the server does not know', entry: { consumers: ['slak'] } },
         { label: 'an audience the server does not serve', entry: { audience: 'internal' } },
+        { label: 'a scout skill, which the server does not serve', entry: { audience: 'scout' } },
         { label: 'an empty consumer list', entry: { consumers: [] } },
     ])('rejects $label, so a typo cannot change who gets a skill', ({ entry }) => {
         expect(() => parseServedSkills({ skills: { 'some-skill': entry } })).toThrow()
@@ -68,7 +69,7 @@ describe('served skills', () => {
 
     it.each([
         { label: 'a customer skill', header: { audience: 'customer' }, expected: true },
-        { label: 'a scout skill', header: { audience: 'scout' }, expected: true },
+        { label: 'a scout skill', header: { audience: 'scout' }, expected: false },
         { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: false },
         {
             label: 'a flagged customer skill whose flag is on',
@@ -84,9 +85,7 @@ describe('served skills', () => {
         { label: 'an internal skill', header: { audience: 'internal' }, expected: false },
         { label: 'a skill with no audience', header: {}, expected: false },
     ])('the CLI serves $label from its header: $expected', ({ header, featureFlags, expected }) => {
-        expect(isHeaderServedToCli({ name: 'some-skill', ...header }, ['customer', 'scout'], featureFlags)).toBe(
-            expected
-        )
+        expect(isHeaderServedToCli({ name: 'some-skill', ...header }, featureFlags)).toBe(expected)
     })
 
     it('does not serve a context-mill skill that names a consumer, because context-mill cannot name one', () => {

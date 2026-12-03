@@ -53,6 +53,9 @@ from .facade.contracts import (
     OrganizationProductSpend,
     OrganizationWallet,
     OrganizationWalletUnavailable,
+    ProductPricingRule,
+    ProductUsage,
+    ProductUsageUnavailable,
     TeamAccessChange,
     TeamCreditAdded,
     TeamCreditRefused,
@@ -947,9 +950,13 @@ def organization_access(org_id: str) -> OrganizationAccess:
 
 def _gateway_usd(value: object, field: str) -> Decimal:
     try:
-        return Decimal(str(value))
+        amount = Decimal(str(value))
     except InvalidOperation as exc:
         raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}") from exc
+    # Decimal parses "NaN" and "Infinity", which cannot be summed, sorted or shown as an amount.
+    if not amount.is_finite():
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is not a decimal, got {value!r}")
+    return amount
 
 
 def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWallet:
@@ -973,3 +980,38 @@ def organization_wallet(org_id: str, start: date, end: date) -> OrganizationWall
         raise OrganizationWalletUnavailable("The AI gateway internal API is not configured in this region.") from exc
     except gateway_internal_client.AIGatewayInternalError as exc:
         raise OrganizationWalletUnavailable(f"The wallet is unavailable: {exc}") from exc
+
+
+def product_usage(start: date, end: date) -> list[ProductUsage]:
+    params = {
+        "group_by": "product",
+        "from": f"{start.isoformat()}T00:00:00Z",
+        "to": f"{end.isoformat()}T00:00:00Z",
+    }
+    try:
+        rules = {
+            policy.product: ProductPricingRule(kind=policy.kind, rate_bps=policy.rate_bps)
+            for policy in gateway_internal_client.get_pricing_policies()
+        }
+        # A product with a rule and no usage still gets a row.
+        totals: dict[str | None, tuple[Decimal, Decimal]] = {product: (Decimal(0), Decimal(0)) for product in rules}
+        for row in gateway_internal_client.get_usage_report_rows(params):
+            keys = row.get("keys")
+            # The gateway sends a null product for usage with no product, so a missing key is a malformed row.
+            product = keys.get("product", "") if isinstance(keys, dict) else ""
+            if product is not None and (not isinstance(product, str) or not product):
+                raise gateway_internal_client.AIGatewayInternalError("usage report row had no product key")
+            price, cost = totals.get(product, (Decimal(0), Decimal(0)))
+            totals[product] = (
+                price + _gateway_usd(row.get("charged_usd"), "charged_usd"),
+                cost + _gateway_usd(row.get("list_usd"), "list_usd"),
+            )
+    except gateway_internal_client.AIGatewayNotConfigured as exc:
+        raise ProductUsageUnavailable("The AI gateway internal API is not configured in this region.") from exc
+    except gateway_internal_client.AIGatewayInternalError as exc:
+        raise ProductUsageUnavailable(f"The products report is unavailable: {exc}") from exc
+    products = [
+        ProductUsage(product=product, pricing_rule=rules.get(product or ""), price_usd=price, cost_usd=cost)
+        for product, (price, cost) in totals.items()
+    ]
+    return sorted(products, key=lambda usage: (-usage.price_usd, usage.product is None, usage.product or ""))

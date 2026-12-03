@@ -11,6 +11,7 @@ import { EmailBoxFields } from './EmailBoxFields'
 import { EmailColumnsFields } from './EmailColumnsFields'
 import { EmailHtmlCodeField } from './EmailHtmlCodeField'
 import { EmailSectionFields } from './EmailSectionFields'
+import { EmailSocialFields } from './EmailSocialFields'
 import { EmailTextFields } from './EmailTextFields'
 import { EmailVideoFields } from './EmailVideoFields'
 import { EmailVisibilityFields } from './EmailVisibilityFields'
@@ -38,6 +39,7 @@ const BLOCK_LABELS: Record<string, string> = {
     emailSpacer: 'Spacer',
     emailHtml: 'Custom HTML',
     emailVideo: 'Video',
+    emailSocial: 'Social icons',
 }
 
 export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | null {
@@ -340,6 +342,21 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
                     onChange={(height) => setBlockAttribute(editor, pos, 'height', height ?? 24)}
                     attr="email-editor-spacer-height"
                 />
+            )
+            break
+        case 'emailSocial':
+            fields = (
+                <>
+                    <EmailSocialFields editor={editor} pos={pos} attrs={node.attrs} />
+                    <EmailAlignField value={style.textAlign ?? 'center'} onChange={(textAlign) => set({ textAlign })} />
+                    <EmailBoxFields
+                        key={`box-${pos}`}
+                        style={style}
+                        set={set}
+                        defaultPadding={DEFAULT_TEXT_PADDING}
+                        showBorder={false}
+                    />
+                </>
             )
             break
         case 'emailVideo':

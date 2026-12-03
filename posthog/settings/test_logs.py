@@ -1,5 +1,11 @@
+import io
 import logging
 import logging.config
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
 
 import structlog
 from opentelemetry import (
@@ -84,3 +90,49 @@ def test_hypercache_info_logs_route_to_stdout_with_warnings_on_stderr() -> None:
         "console_stdout_info",
         "console_stderr_warning",
     ]
+
+
+@pytest.mark.parametrize("formatter_name", ["json", "default"])
+@pytest.mark.parametrize("get_logger", [logging.getLogger, structlog.get_logger], ids=["stdlib", "structlog"])
+def test_formatters_scrub_credential_urls(formatter_name: str, get_logger: Callable[[str], Any]) -> None:
+    url = "https://user:pw@example.com/a?api_key=abc"
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    configurator = logging.config.DictConfigurator(logs.LOGGING)
+    handler.setFormatter(configurator.configure_formatter(dict(logs.LOGGING["formatters"][formatter_name])))
+    name = f"test.scrub.{formatter_name}.{get_logger.__module__}"
+    stdlib_logger = logging.getLogger(name)
+    stdlib_logger.addHandler(handler)
+    stdlib_logger.setLevel(logging.INFO)
+    stdlib_logger.propagate = False
+    try:
+        try:
+            raise ValueError(f"404 for url: {url}")
+        except ValueError as error:
+            if get_logger is structlog.get_logger:
+                get_logger(name).exception(
+                    "fetching %s",
+                    url,
+                    url=url,
+                    error=error,
+                    target=urlsplit("https://user:pw@example.com/?token=abc"),
+                    authorization="Bearer abcdefghijklmnopqrstuvwxyz",
+                    request={"headers": {"Authorization": "Bearer zyxwvutsrqponmlkjihgfedcba"}},
+                    password="fixture-password-value",
+                    key="cache:team:2",
+                )
+            else:
+                get_logger(name).exception("fetching %s", url)
+    finally:
+        stdlib_logger.removeHandler(handler)
+
+    output = stream.getvalue()
+    assert "fetching https://example.com/a?api_key=[REDACTED]" in output
+    assert "404 for url: https://example.com/a?api_key=[REDACTED]" in output
+    assert "api_key=abc" not in output
+    assert "user:pw" not in output
+    assert "token=abc" not in output
+    assert "abcdefghijklmnopqrstuvwxyz" not in output
+    assert "zyxwvutsrqponmlkjihgfedcba" not in output
+    assert "fixture-password-value" not in output
+    assert get_logger is logging.getLogger or "cache:team:2" in output

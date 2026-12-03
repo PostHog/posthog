@@ -1,3 +1,5 @@
+import type { JSONContent } from '@tiptap/core'
+
 import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
 import { renderEmailHtml } from './renderEmailHtml'
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
@@ -166,21 +168,43 @@ describe('unlayerToEmailDocument', () => {
         ])
     })
 
-    it('keeps a social footer looking the same, as an HTML block whose icons wrap on a narrow screen', () => {
-        const { document } = unlayerToEmailDocument(
-            design([
-                content('social', {
-                    iconSize: 15,
-                    icons: { iconType: 'circle-black', icons: [{ name: 'GitHub', url: 'https://example.com/gh' }] },
-                }),
-            ])
-        )
+    it('turns a social footer into social icons we host, and keeps one with a network we lack as the old html', () => {
+        const social = (icons: Record<string, any>[]): JSONContent | undefined =>
+            unlayerToEmailDocument(
+                design([
+                    content('social', {
+                        iconSize: 24,
+                        spacing: 6,
+                        align: 'left',
+                        containerPadding: '12px',
+                        icons: { iconType: 'squared-black', icons },
+                    }),
+                ])
+            ).document?.doc.content?.[0]
 
-        const node = document?.doc.content?.[0]
-        expect(node?.type).toEqual('emailHtml')
-        expect(node?.attrs?.html).toContain('social/icons/circle-black/github.png')
-        expect(node?.attrs?.html).toContain('href="https://example.com/gh"')
-        expect(node?.attrs?.html).toContain('style="display:inline-table;')
+        expect(
+            social([
+                { name: 'LinkedIn', url: 'https://example.com/in' },
+                { name: 'Email', url: 'hello@example.com' },
+            ])
+        ).toEqual({
+            type: 'emailSocial',
+            attrs: {
+                icons: [
+                    { network: 'linkedin', url: 'https://example.com/in' },
+                    { network: 'email', url: 'hello@example.com' },
+                ],
+                iconStyle: 'squared-black',
+                iconSize: 24,
+                spacing: 6,
+                emailStyle: { textAlign: 'left', padding: { top: 12, right: 12, bottom: 12, left: 12 } },
+            },
+        })
+
+        const unknown = social([{ name: 'Snapchat', url: 'https://example.com/snap' }])
+        expect(unknown?.type).toEqual('emailHtml')
+        expect(unknown?.attrs?.html).toContain('href="https://example.com/snap"')
+        expect(unknown?.attrs?.html).toContain('style="display:inline-table;')
     })
 
     it('keeps a menu looking the same, as an HTML block, and an empty one as the space it took', () => {
@@ -937,6 +961,23 @@ describe('unlayerToEmailDocument', () => {
                         },
                     ],
                 },
+                {
+                    type: 'emailSocial',
+                    attrs: {
+                        icons: [
+                            { network: 'x', url: 'https://example.com/x' },
+                            { network: 'youtube', url: '' },
+                        ],
+                        iconStyle: 'rounded',
+                        iconSize: 40,
+                        spacing: 12,
+                        emailStyle: {
+                            textAlign: 'right',
+                            padding: { top: 4, right: 0, bottom: 4, left: 0 },
+                            backgroundColor: '#eeeeff',
+                        },
+                    },
+                },
             ],
         }
 
@@ -955,7 +996,17 @@ describe('unlayerToEmailDocument', () => {
             'emailColumns',
             'emailHtml',
             'emailColumns',
+            'emailSocial',
         ])
+        // The page's padding moves onto the blocks next to it in the old editor, as it does for every block.
+        expect(back?.content?.[11].attrs).toEqual({
+            ...doc.content[11].attrs,
+            emailStyle: {
+                textAlign: 'right',
+                padding: { top: 4, right: 24, bottom: 28, left: 24 },
+                backgroundColor: '#eeeeff',
+            },
+        })
         expect(back?.content?.[10].attrs?.emailVisibility).toMatchObject(doc.content[10].attrs?.emailVisibility)
         expect(back?.attrs?.page.bodyBackgroundColor).toEqual('#fafafa')
         expect(back?.content?.[6].attrs).toEqual({ height: 16 })

@@ -12,10 +12,12 @@ import { useSendFromCodeTarget } from './useSendFromCodeTarget'
 
 export function SendFromCodeAgentPrompt({
     from,
+    templateKey,
     surface,
 }: {
     from: string | null
-    surface: SendFromCodeSurface
+    templateKey?: string
+    surface: SendFromCodeSurface | 'code_email'
 }): JSX.Element {
     const { projectToken, ...target } = useSendFromCodeTarget()
 
@@ -37,17 +39,18 @@ export function SendFromCodeAgentPrompt({
                         if (!projectToken) {
                             return
                         }
-                        void copyToClipboard(sendFromCodePrompt({ ...target, projectToken, from }), 'prompt').then(
-                            (copied) => {
-                                if (copied) {
-                                    // pinned: analytics event name
-                                    posthog.capture('transactional email agent prompt copied', { surface })
-                                }
+                        void copyToClipboard(
+                            sendFromCodePrompt({ ...target, projectToken, from, templateKey }),
+                            'prompt'
+                        ).then((copied) => {
+                            if (copied) {
+                                // pinned: analytics event name
+                                posthog.capture('transactional email agent prompt copied', { surface })
                             }
-                        )
+                        })
                     }}
                 >
-                    Copy prompt for your agent
+                    {templateKey ? 'Copy prompt to send this email' : 'Copy prompt for your agent'}
                 </LemonButton>
             </div>
         </div>

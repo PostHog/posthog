@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core'
 
 import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
 import { safeVideoAttrs, videoSource, videoThumbnail } from './emailVideo'
+import { safeSocialAttrs, socialNetwork } from './emailSocialIcons'
 import {
     isEmptyCondition,
     oldEditorBlockHtml,
@@ -223,6 +224,32 @@ function dividerContent(node: JSONContent, outer: EmailSides): Content {
     }
 }
 
+/** The old editor's own social block, so "Use old editor" keeps the icons editable there. */
+function socialContent(node: JSONContent, outer: EmailSides): Content | null {
+    const { icons, iconStyle, iconSize, spacing } = safeSocialAttrs(node.attrs)
+    if (!icons.length) {
+        return null
+    }
+    const style = styleOf(node)
+    return {
+        type: 'social',
+        values: {
+            icons: {
+                iconType: iconStyle,
+                icons: icons.map((icon) => ({
+                    name: socialNetwork(icon.network)?.label ?? icon.network,
+                    url: icon.url,
+                })),
+            },
+            iconSize,
+            spacing,
+            align: style.textAlign ?? 'center',
+            containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
+            ...(style.backgroundColor ? { backgroundColor: style.backgroundColor } : {}),
+        },
+    }
+}
+
 /** The old editor's own video, so "Use old editor" keeps it editable there. */
 function videoContent(node: JSONContent, outer: EmailSides): Content {
     const attrs = safeVideoAttrs(node.attrs)
@@ -284,6 +311,8 @@ function blockContentOf(
             return dividerContent(node, outer)
         case 'emailVideo':
             return videoContent(node, outer)
+        case 'emailSocial':
+            return socialContent(node, outer)
         case 'emailHtml':
             return {
                 type: 'html',

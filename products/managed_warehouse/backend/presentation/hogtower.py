@@ -648,6 +648,19 @@ def list_users(organization_id: object) -> TranslatedResponse:
     return _send("GET", f"{_warehouse_path(organization_id)}/users", timeout=CONSOLE_TIMEOUT_SECONDS)
 
 
+def create_user(organization_id: object, username: str) -> TranslatedResponse:
+    """v2 POST /warehouses/:id/users: create a named login with access to every project.
+
+    The generated password is in the response only. A name already taken answers 409.
+    """
+    return _send(
+        "POST",
+        f"{_warehouse_path(organization_id)}/users",
+        json_body={"username": username},
+        timeout=CONSOLE_TIMEOUT_SECONDS,
+    )
+
+
 def put_project_login(organization_id: object, team_id: int, mode: str) -> TranslatedResponse:
     """v2 PUT /warehouses/:id/teams/:team_id/logins/:mode: mint or rotate a project login.
 
