@@ -66,6 +66,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
     state_timeline: [],
     destination_types: [],
     platform_owned: false,
+    managed_via: {},
     first_enabled_at: null,
     created_at: '2026-08-12T12:00:00.000Z',
     created_by: {
