@@ -189,7 +189,7 @@ class ErrorTrackingQueryRunner(ErrorTrackingQueryRunnerAccessMixin, AnalyticsQue
                 RECENT_ISSUE_STATE_OVERLAY_UNAVAILABLE.labels(read="recent_states").inc()
                 return []
 
-    def _calculate(self):
+    def _calculate(self) -> ErrorTrackingQueryResponse:
         recent_issue_states = self.recent_issue_states()
         context = self._hogql_context(recent_issue_states)
         builder = self._make_builder(include_recent_issue_state=bool(recent_issue_states))
