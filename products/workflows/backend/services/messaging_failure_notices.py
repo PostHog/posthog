@@ -1,6 +1,7 @@
-from dataclasses import fields
+from dataclasses import fields, replace
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from django.db import transaction
 from django.utils import timezone
@@ -44,6 +45,8 @@ _BELL_TYPES = {
 }
 # Keeps every title inside the bell's 255-character column.
 _NAME_LIMIT = 200
+# Recoveries that keep closing the episode leave the notice to the next check.
+_CLAIM_ATTEMPTS = 3
 
 
 @frozen
@@ -101,6 +104,8 @@ def digest_date_for(moment: datetime) -> date:
 
 
 def report_failure(failure: MessagingFailure) -> ReportOutcome:
+    # One spelling per workflow, so episodes and access rules match the stored id.
+    failure = replace(failure, resource_id=str(UUID(failure.resource_id)))
     team = Team.objects.select_related("organization").get(id=failure.team_id)
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
@@ -135,16 +140,16 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
 
 def report_recovered(team_id: int, kind: MessagingFailureKind, resource_id: str) -> None:
     MessagingNoticeEpisode.objects.for_team(team_id).filter(
-        kind=kind, resource_id=resource_id, closed_at__isnull=True
+        kind=kind, resource_id=str(UUID(resource_id)), closed_at__isnull=True
     ).update(closed_at=timezone.now())
 
 
 def send_sender_notice(notice: SenderNotice) -> ReportOutcome:
-    if not notice.campaign_key.strip():
-        raise ValueError("A sender notice needs a campaign key, which deduplicates its bell and email.")
     team = Team.objects.select_related("organization").get(id=notice.team_id)
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
+    if not notice.campaign_key.strip():
+        raise ValueError("A sender notice needs a campaign key, which deduplicates its bell and email.")
     creator_id = (
         HogFlow.objects.filter(team_id=team.id, id=notice.workflow_id).values_list("created_by_id", flat=True).first()
         if notice.workflow_id
@@ -209,13 +214,15 @@ def _is_due(episode: MessagingNoticeEpisode, signature: str, now: datetime) -> b
 def _claim_notice(scope_id: int, failure: MessagingFailure, now: datetime) -> MessagingNoticeEpisode | None:
     episodes = MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
     episode = None
-    while episode is None:
+    for _ in range(_CLAIM_ATTEMPTS):
         opened, _ = episodes.get_or_create(
             team_id=scope_id, kind=failure.kind, resource_id=failure.resource_id, closed_at=None
         )
         # A recovery can close the episode before the lock; then a new one opens.
         episode = episodes.select_for_update().filter(pk=opened.pk, closed_at=None).first()
-    if not _is_due(episode, failure.signature, now):
+        if episode is not None:
+            break
+    if episode is None or not _is_due(episode, failure.signature, now):
         return None
     episode.signature = failure.signature
     episode.notices_sent += 1

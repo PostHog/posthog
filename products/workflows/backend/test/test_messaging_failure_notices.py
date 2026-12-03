@@ -188,6 +188,13 @@ class TestMessagingFailureNotices(BaseTest):
         assert len(stored_notifications_for_team(self.team.id)) == 1
         assert len(self.queued_for()) == len(self.recipients())
 
+    def test_another_spelling_of_the_workflow_id_is_the_same_workflow(self) -> None:
+        report_messaging_failure(self.failure())
+
+        outcome = report_messaging_failure(replace(self.failure(), resource_id=str(self.workflow.id).upper()))
+
+        assert outcome.reason == NoticeSkipReason.DEDUPED
+
     @parameterized.expand(
         [
             ("signature_changed", {"signature": "step_b"}, timedelta(hours=1)),
@@ -420,3 +427,5 @@ class TestMessagingFailureNotices(BaseTest):
 
         assert stored_notifications_for_team(self.team.id) == []
         assert mail.outbox == []
+        self.flag_on = False
+        assert send_sender_notice(replace(self.sender_notice(), campaign_key=key)).reason == NoticeSkipReason.FLAG_OFF

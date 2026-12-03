@@ -1,4 +1,5 @@
 from collections.abc import Collection
+from uuid import UUID
 
 from posthog.models import OrganizationDomain, Team, User
 
@@ -12,7 +13,10 @@ def users_who_can_view_workflow(
 ) -> list[User]:
     """The `users` that the workflow detail route lets view this workflow, checked the way that route checks them."""
     workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
-    workflow = Resource(type=ResourceType.HOG_FLOW, id=hog_flow_id, project_id=team.id, created_by_id=created_by_id)
+    # Access rules store the canonical id, so another spelling would miss an object-level denial.
+    workflow = Resource(
+        type=ResourceType.HOG_FLOW, id=str(UUID(hog_flow_id)), project_id=team.id, created_by_id=created_by_id
+    )
     with authorization.authorization_session():
         return [
             user
