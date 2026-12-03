@@ -274,9 +274,9 @@ describe('emailTemplaterLogic', () => {
                 flag: true,
                 value: {
                     ...DEFAULT_EMAIL_TEMPLATE,
-                    html: '<p>Video</p>',
+                    html: '<p>Timer</p>',
                     design: {
-                        body: { rows: [{ cells: [1], columns: [{ contents: [{ type: 'video', values: {} }] }] }] },
+                        body: { rows: [{ cells: [1], columns: [{ contents: [{ type: 'timer', values: {} }] }] }] },
                     },
                 },
                 expected: true,
@@ -288,7 +288,7 @@ describe('emailTemplaterLogic', () => {
                     ...DEFAULT_EMAIL_TEMPLATE,
                     html: '',
                     design: {
-                        body: { rows: [{ cells: [1], columns: [{ contents: [{ type: 'video', values: {} }] }] }] },
+                        body: { rows: [{ cells: [1], columns: [{ contents: [{ type: 'timer', values: {} }] }] }] },
                     },
                 },
                 expected: false,
