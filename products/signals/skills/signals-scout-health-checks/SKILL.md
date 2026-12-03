@@ -34,7 +34,7 @@ close out with one line that says the guide was not installed, and file no repor
 
 ## Quick close-out: is anything actually wrong?
 
-Call `health-issues-summary` first — it returns total active non-dismissed issues plus breakdowns `by_severity` and `by_kind` in one cheap read. If `total` is 0, the project's setup is healthy right now. Write one scratchpad entry and close out empty:
+Call `health-issues-summary` first — it returns total active non-dismissed issues plus breakdowns `by_severity` and `by_kind` in one cheap read. If `unsnoozed.total` is 0, the project's setup is healthy right now. Write one scratchpad entry and close out empty:
 
 - key: `pattern:health:clean-team{team_id}`
 - content: "0 active health issues at {timestamp}"
