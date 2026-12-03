@@ -1,4 +1,4 @@
-"""SDK metrics of the anomaly scoring tick. Attributes stay low cardinality, so ids go to the logs only."""
+"""SDK metrics of anomaly scoring. Attributes stay low cardinality, so ids go to the logs only."""
 
 import posthoganalytics
 from posthoganalytics.metrics_capture import PostHogMetrics
@@ -28,3 +28,10 @@ def record_candidates(candidates: int) -> None:
     metrics = _metrics()
     if metrics is not None:
         metrics.gauge("anomaly_scoring.candidates", candidates, attributes={})
+
+
+def record_watched_set_read(*, hit: bool) -> None:
+    """One search read of the stored watched set. A miss computes the set in the request."""
+    metrics = _metrics()
+    if metrics is not None:
+        metrics.count("anomaly_scoring.watched_set.reads", 1, attributes={"outcome": "hit" if hit else "miss"})
