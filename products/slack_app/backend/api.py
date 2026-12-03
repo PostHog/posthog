@@ -266,7 +266,7 @@ MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
 
 # Outlives Slack's retry window (3 retries over about 5 minutes), so the last retry can still claim the marker.
 EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS = 60 * 10
-# Outlives the slowest forward, and expires if the worker dies mid-forward so a later retry is dropped.
+# Outlives the slowest routing attempt, and expires if the worker dies mid-attempt so a later retry is dropped.
 EVENT_IN_FLIGHT_MARKER_TTL_SECONDS = 60
 
 ROUTE_HANDLED_LOCALLY = "handled_locally"
@@ -860,18 +860,7 @@ def _proxy_event_and_return_route(
     request: HttpRequest, target_domain: str, extra_headers: dict[str, str] | None = None
 ) -> str:
     """Forward and translate the upstream result into a routing outcome string."""
-    event_id = _slack_event_id(_parse_event_body(request.body))
-    # A forward can outlast Slack's 3s deadline, and Slack retries as soon as it passes. The in-flight marker makes
-    # that retry wait for this outcome. A failed forward writes its marker first, so a retry always finds one of them.
-    if event_id:
-        safe_cache_set(_event_marker_key("event_in_flight", event_id), True, timeout=EVENT_IN_FLIGHT_MARKER_TTL_SECONDS)
-    try:
-        upstream = _proxy_event_to_region(request, target_domain, extra_headers)
-        if upstream is None:
-            _mark_event_route_failed(event_id)
-    finally:
-        if event_id:
-            safe_cache_delete(_event_marker_key("event_in_flight", event_id))
+    upstream = _proxy_event_to_region(request, target_domain, extra_headers)
     return ROUTE_PROXIED if upstream is not None else ROUTE_PROXY_FAILED
 
 
@@ -5501,15 +5490,16 @@ def _claim_event_route_failed_marker(event_id: str) -> bool:
         return False
 
 
-def _parse_event_body(body: bytes) -> Any:
+def _parse_event_body(body: bytes) -> dict[str, Any] | None:
     try:
-        return json.loads(body)
+        data = json.loads(body)
     except json.JSONDecodeError:
         return None
+    return data if isinstance(data, dict) else None
 
 
-def _slack_event_id(data: Any) -> str | None:
-    event_id = data.get("event_id") if isinstance(data, dict) else None
+def _slack_event_id(data: dict[str, Any] | None) -> str | None:
+    event_id = data.get("event_id") if data else None
     return event_id if isinstance(event_id, str) and event_id else None
 
 
@@ -5552,11 +5542,41 @@ def _retry_disposition(request: HttpRequest, event_id: str | None) -> RetryDispo
     return disposition
 
 
-def _mark_event_route_failed(event_id: str | None) -> None:
-    if event_id:
-        safe_cache_set(
-            _event_marker_key("event_route_failed", event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS
-        )
+def _route_and_mark_failure(
+    request: HttpRequest,
+    event: dict[str, Any],
+    slack_team_id: str,
+    *,
+    event_id: str | None,
+    is_ext_shared_channel: bool,
+    replayed: bool,
+) -> str:
+    route = functools.partial(
+        route_posthog_code_event_to_relevant_region,
+        request,
+        event,
+        slack_team_id,
+        event_id=event_id,
+        is_ext_shared_channel=is_ext_shared_channel,
+        replayed=replayed,
+    )
+    # Only an attempt that can forward to the other region can return ROUTE_PROXY_FAILED, so only it pays for markers.
+    if not event_id or was_proxied(request) or not cross_region_routing_enabled():
+        return route()
+    # The marker covers the whole attempt, because integration lookups before any forward can also outlast Slack's
+    # 3s deadline.
+    in_flight_key = _event_marker_key("event_in_flight", event_id)
+    safe_cache_set(in_flight_key, True, timeout=EVENT_IN_FLIGHT_MARKER_TTL_SECONDS)
+    try:
+        result = route()
+        if result == ROUTE_PROXY_FAILED:
+            safe_cache_set(
+                _event_marker_key("event_route_failed", event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS
+            )
+        return result
+    finally:
+        # Deleted after the failed marker is written, so a retry always finds one of the two markers.
+        safe_cache_delete(in_flight_key)
 
 
 @csrf_exempt
@@ -5608,7 +5628,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                     resources=_link_shared_resource_refs(event),
                 )
             is_ext_shared = bool(raw_is_ext_shared_channel)
-            result = route_posthog_code_event_to_relevant_region(
+            result = _route_and_mark_failure(
                 request,
                 event,
                 slack_team_id,
@@ -5623,7 +5643,6 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                 event_id=event_id,
             )
             if result == ROUTE_PROXY_FAILED:
-                _mark_event_route_failed(event_id)
                 return HttpResponse(status=502)
 
         return HttpResponse(status=202)

@@ -143,6 +143,7 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             ),
         ]
     )
+    @override_settings(CLOUD_DEPLOYMENT="US")
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
     def test_retry_is_dropped_unless_this_region_failed_to_route_the_event(
@@ -157,17 +158,19 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("forward_fails_so_a_later_retry_replays", 500, 502, 202),
-            ("forward_succeeds_so_a_later_retry_drops", 200, 202, 200),
+            ("during_lookups_then_forward_fails", "lookups", 500, 502, 202),
+            ("during_forward_then_forward_fails", "forward", 500, 502, 202),
+            ("during_forward_then_forward_succeeds", "forward", 200, 202, 200),
         ]
     )
-    @override_settings(DEBUG=False)
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
     @patch("products.slack_app.backend.api.requests.request")
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
-    def test_retry_during_a_forward_is_deferred_until_the_forward_has_an_outcome(
+    def test_retry_during_the_first_attempt_is_deferred_until_it_has_an_outcome(
         self,
         _name,
+        retry_during: str,
         forward_status: int,
         expected_first_status: int,
         expected_later_retry_status: int,
@@ -178,30 +181,36 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
         from products.slack_app.backend.api import _proxy_event_and_return_route
 
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
-        mock_route.side_effect = lambda request, *_args, **_kwargs: _proxy_event_and_return_route(
-            request, "us.posthog.com"
-        )
         payload = self._mention_payload("Ev_SLOW")
-        retry_statuses_during_forward: list[int] = []
+        retry_statuses_during_first_attempt: list[int] = []
+
+        def send_retry(phase: str) -> None:
+            if phase == retry_during and not retry_statuses_during_first_attempt:
+                retry = self._post_retry(payload, "1", reason="http_timeout")
+                retry_statuses_during_first_attempt.append(retry.status_code)
+
+        def route_with_slow_lookups(request, *_args, **_kwargs):
+            send_retry("lookups")
+            return _proxy_event_and_return_route(request, "us.posthog.com")
 
         def slow_forward(**_kwargs):
-            retry = self._post_retry(payload, "1", reason="http_timeout")
-            retry_statuses_during_forward.append(retry.status_code)
+            send_retry("forward")
             return MagicMock(status_code=forward_status)
 
+        mock_route.side_effect = route_with_slow_lookups
         mock_request.side_effect = slow_forward
         first = self._post_event(payload)
         mock_request.side_effect = None
         mock_request.return_value = MagicMock(status_code=200)
         later_retry = self._post_retry(payload, "2")
 
-        assert (retry_statuses_during_forward, first.status_code, later_retry.status_code) == (
+        assert (retry_statuses_during_first_attempt, first.status_code, later_retry.status_code) == (
             [503],
             expected_first_status,
             expected_later_retry_status,
         )
 
-    @override_settings(DEBUG=False)
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
     @patch("products.slack_app.backend.api.requests.request")
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
