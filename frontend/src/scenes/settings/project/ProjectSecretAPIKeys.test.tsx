@@ -46,13 +46,22 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         ai_credential: null,
     }))
 
-// An HTTP fake of the key endpoint. Like the serializer, it keeps only the label and scopes of a new key.
-const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[]): void => {
+// An HTTP fake of the key endpoint. Like the API, it refuses scopes outside `<object>:read|write`, such as `*`,
+// and keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
+const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> = Promise.resolve()): void => {
     useMocks({
-        get: { '/api/projects/:team_id/project_secret_api_keys': () => ({ results: keys }) },
+        get: {
+            '/api/projects/:team_id/project_secret_api_keys': async () => {
+                await keysLoad
+                return { results: keys }
+            },
+        },
         post: {
             '/api/projects/:team_id/project_secret_api_keys': async ({ request }) => {
                 const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
+                if (!scopes.every((scope) => /^[a-z_]+:(read|write)$/.test(scope))) {
+                    return [400, { attr: 'scopes', detail: 'Invalid scope.' }]
+                }
                 const key = { ...createKeys(1)[0], id: 'created', label, scopes }
                 keys.push(key)
                 return [201, key]
@@ -295,12 +304,16 @@ describe('<ProjectSecretAPIKeys />', () => {
                 project_id: MOCK_DEFAULT_TEAM.id + (inChildEnvironment ? 1 : 0),
                 effective_membership_level: level,
             })
-            useKeyEndpoint(createKeys(keyCount))
+            let releaseKeys = (): void => {}
+            const keysLoad = new Promise<void>((resolve) => (releaseKeys = resolve))
+            useKeyEndpoint(createKeys(keyCount), keysLoad)
             router.actions.push(path, { preset })
             logic.mount()
             if (visitBeforeKeysLoad) {
                 router.actions.push(visitBeforeKeysLoad, { preset })
             }
+            releaseKeys()
+            // Rendered after the keys answer, as when the person comes back to the key page.
             render(<ProjectSecretAPIKeys />)
             await screen.findByText(keyCount ? 'Key 0' : 'No project secret API keys')
 
