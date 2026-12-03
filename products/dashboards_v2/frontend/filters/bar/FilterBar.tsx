@@ -142,7 +142,8 @@ export function FilterBar({
     )
     const addMenu = (
         <AddFilterMenu
-            filters={filters}
+            // A preset's filter isn't on the board, so an editor can still add one on its field.
+            filters={filters.filter((filter) => !isPresetFilter(filter.id))}
             kinds={kinds}
             onAdd={
                 onAdd &&

@@ -1,6 +1,7 @@
 import type { z } from 'zod'
 
 import type { DashboardFilter, SavedFilter } from '../dashboard/document/dashboardTypes'
+import { parseOnce } from '../schema/parseOnce'
 
 export type AddFilterOption<Config = unknown> = {
     label: string
@@ -56,7 +57,9 @@ export function findFilterOn<T extends Omit<SavedFilter, 'id'>>(
 /** One string per field a filter narrows, the same for every filter on that field. */
 export function filterField(filter: Omit<SavedFilter, 'id'>, kinds: FilterSpec[]): string {
     const spec = findFilterKind(kinds, filter.type)
-    return `${filter.type}:${spec?.fieldOf ? spec.fieldOf(filter.config) : JSON.stringify(filter.config)}`
+    // A saved document can hold a config its kind rejects, which the filter bar shows as invalid rather than crashing.
+    const parsed = spec?.fieldOf ? parseOnce(spec.configSchema, filter.config) : undefined
+    return `${filter.type}:${spec?.fieldOf && parsed?.success ? spec.fieldOf(parsed.data) : JSON.stringify(filter.config)}`
 }
 
 export function findFilterKind<T extends FilterSpec>(kinds: T[], type: string): T | undefined {

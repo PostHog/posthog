@@ -354,9 +354,10 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         if (!rawFilters) {
             return undefined
         }
+        // Only the board's own filters get defaults: a preset's filter stays unset until the viewer picks the preset.
         const picked = withDefaultValues(
             withLockedValues(rawFilters.values, boardFilters ?? [], canLockFilters),
-            savedFilters ?? [],
+            boardFilters ?? [],
             rawFilters.kinds
         )
         return { ...rawFilters, values: validFilterValues(picked, savedFilters ?? [], rawFilters.kinds) }

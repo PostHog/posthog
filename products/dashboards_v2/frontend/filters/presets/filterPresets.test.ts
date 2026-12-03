@@ -31,6 +31,14 @@ describe('filter presets', () => {
         expect(appliedPreset([mobile], filters, { ...values, browser: ['Chrome'] }, kinds)).toBeUndefined()
     })
 
+    it('still adds preset filters when the board holds a filter whose saved config is invalid', () => {
+        const broken: SavedFilter = { id: 'broken', type: 'select', config: null }
+        expect(presetFilters([mobile], [broken], kinds).map((filter) => filter.id)).toEqual([
+            'preset:select:$device_type',
+            'preset:select:$host',
+        ])
+    })
+
     it('keeps the same id for a preset filter when the host reorders its presets', () => {
         const other: FilterPreset = {
             key: 'other',
