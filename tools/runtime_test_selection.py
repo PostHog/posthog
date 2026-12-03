@@ -392,6 +392,10 @@ class RuntimeSelector:
         reaches_importers = bool(change.changed_containers) or any(
             unit.startswith(f"{change.path}::") for unit in selection.import_time_functions
         )
+        if self.global_policy == "full":
+            for container in sorted(change.changed_containers):
+                if self.test_map.unit_id(change.path, container) in self.test_map.global_unit_ids:
+                    selection.reasons.append(f"global:{change.path}::{container}")
         if change.changed_containers:
             selection.module_level_changes.extend(
                 f"{change.path}::{container}" for container in sorted(change.changed_containers)

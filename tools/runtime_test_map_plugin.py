@@ -58,25 +58,27 @@ class RuntimeTestMapRecorder:
         self.repo_prefix = f"{REPO_ROOT}/"
         self.own_files = {os.path.normpath(__file__), str(REPO_ROOT / "tools" / "runtime_test_map.py")}
         self.unit_ids: dict[str, int] = {}
-        self.code_units: dict[CodeType, int | None] = {}
+        self.code_units: dict[tuple[str, str], int | None] = {}
         self.path_units: dict[tuple[str, str], int | None] = {}
         self.global_units: set[int] = set()
         self.units_by_test_file: dict[str, set[int]] = {}
         self.target: set[int] = self.global_units
         self.tool_id: int | None = None
         self.active = False
+        self.dropped_events = 0
 
-    def start(self) -> None:
+    def start(self) -> bool:
         monitoring = sys.monitoring
         self.tool_id = next((tool for tool in CANDIDATE_TOOL_IDS if monitoring.get_tool(tool) is None), None)
         if self.tool_id is None:
-            raise pytest.UsageError("runtime_test_map: no free sys.monitoring tool id")
+            return False
         monitoring.use_tool_id(self.tool_id, "runtime_test_map")
         monitoring.register_callback(self.tool_id, monitoring.events.PY_START, self.on_py_start)
         monitoring.set_events(self.tool_id, monitoring.events.PY_START)
         self.active = True
         # An audit hook cannot be removed, so on_audit checks `active` instead.
         sys.addaudithook(self.on_audit)
+        return True
 
     def stop(self) -> None:
         self.active = False
@@ -88,35 +90,35 @@ class RuntimeTestMapRecorder:
         self.tool_id = None
 
     def on_py_start(self, code: CodeType, instruction_offset: int) -> object:
-        unit = self.code_units.get(code, UNRESOLVED)
+        key = (code.co_filename, code.co_qualname)
+        unit = self.code_units.get(key, UNRESOLVED)
         if unit == UNRESOLVED:
             unit = self.resolve_code(code)
-            self.code_units[code] = unit
+            self.code_units[key] = unit
         if unit is not None:
             self.target.add(unit)
         return sys.monitoring.DISABLE
 
     def on_audit(self, event: str, args: tuple[object, ...]) -> None:
-        if not self.active:
+        if not self.active or (event != "open" and event not in LISTING_EVENTS):
             return
-        if event == "open":
-            kind = READ_UNIT
-        elif event in LISTING_EVENTS:
+        try:
+            self.record_audit(event, args, sys._getframe(1).f_code.co_filename)
+        except Exception:
+            self.dropped_events += 1
+
+    def record_audit(self, event: str, args: tuple[object, ...], caller: str) -> None:
+        kind = READ_UNIT
+        if event in LISTING_EVENTS:
             # The import system and pytest's collection list every directory they search; only listings
             # by the code under test count, or every added file would request a full run.
-            caller = sys._getframe(1).f_code.co_filename
             if caller == IMPORT_MACHINERY or any(part in caller for part in COLLECTION_PATH_PARTS):
                 return
             kind = LISTDIR_UNIT
-        else:
-            return
         raw = args[0] if args else None
         if raw is None or isinstance(raw, int):
             return
-        try:
-            path = os.fsdecode(raw)  # type: ignore[arg-type]
-        except TypeError:
-            return
+        path = os.fsdecode(raw)  # type: ignore[arg-type]
         key = (path, kind)
         unit = self.path_units.get(key, UNRESOLVED)
         if unit == UNRESOLVED:
@@ -133,7 +135,7 @@ class RuntimeTestMapRecorder:
         return self.unit_id(f"{filename[len(self.repo_prefix) :]}::{unit_name(code.co_qualname)}")
 
     def resolve_path(self, path: str, kind: str) -> int | None:
-        filename = os.path.normpath(os.path.join(os.getcwd(), path))
+        filename = os.path.normpath(path if os.path.isabs(path) else os.path.join(os.getcwd(), path))
         if not self.is_repository_path(filename) or (kind == READ_UNIT and filename.endswith(PYTHON_SUFFIXES)):
             return None
         return self.unit_id(f"{filename[len(self.repo_prefix) :]}::{kind}")
@@ -165,6 +167,14 @@ class RuntimeTestMapRecorder:
             self.target = self.global_units
 
     @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_teardown(
+        self, item: pytest.Item, nextitem: pytest.Item | None
+    ) -> Generator[None, object, object]:
+        if nextitem is None:
+            self.record_into(self.global_units)
+        return (yield)
+
+    @pytest.hookimpl(wrapper=True)
     def pytest_fixture_setup(
         self, fixturedef: FixtureDef[object], request: SubRequest
     ) -> Generator[None, object, object]:
@@ -181,14 +191,19 @@ class RuntimeTestMapRecorder:
         self.stop()
         if not self.units_by_test_file:
             return
-        self.output_dir.mkdir(parents=True, exist_ok=True)
         path = self.output_dir / f"record-{os.getpid()}-{uuid.uuid4().hex[:8]}.json.gz"
-        write_record(
-            path,
-            units=sorted(self.unit_ids, key=self.unit_ids.__getitem__),
-            global_units=self.global_units,
-            units_by_test_file=self.units_by_test_file,
-        )
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            write_record(
+                path,
+                units=sorted(self.unit_ids, key=self.unit_ids.__getitem__),
+                global_units=self.global_units,
+                units_by_test_file=self.units_by_test_file,
+            )
+        except Exception as error:
+            sys.stderr.write(f"runtime test map: could not write {path}: {error}\n")
+        if self.dropped_events:
+            sys.stderr.write(f"runtime test map: dropped {self.dropped_events} file events that raised\n")
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -196,5 +211,7 @@ def pytest_configure(config: pytest.Config) -> None:
     if not output_dir:
         return
     recorder = RuntimeTestMapRecorder(Path(output_dir).resolve())
-    recorder.start()
+    if not recorder.start():
+        sys.stderr.write("runtime test map: no free sys.monitoring tool id, so this process records nothing\n")
+        return
     config.pluginmanager.register(recorder, "runtime_test_map_recorder")
