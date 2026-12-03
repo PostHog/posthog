@@ -70,6 +70,7 @@ sequenceDiagram
     hog->>PH: Get the tool catalog
     hog->>hog: Look for tools in manifests, .env key names and templates
     hog->>PH: Record the scan, with telemetry on
+    hog->>PH: Get the connect links for up to 6 sources
 
     Note over You,PH: 9. products, 10. mcp, 11. connected
     hog->>hog: Check whether your agent has PostHog's MCP server
@@ -135,6 +136,7 @@ sequenceDiagram
     hog->>PH: Get the tool catalog
     hog->>hog: Look for tools in manifests, .env key names and templates
     hog->>PH: Record the scan, with telemetry on
+    hog->>PH: Get the connect links for up to 6 sources
 
     Note over You,PH: 9. products, 10. mcp, 11. connected
     hog->>hog: Check whether the agent has PostHog's MCP server

@@ -59,7 +59,17 @@ function joinBlocks(blocks: readonly (readonly string[])[]): string[] {
 }
 
 function contextLines(out: Output, result: SetupResult): string[][] {
-    const { token, apiHost, events, products = [], skills = [], sources = [], agentsMd = [], mcp } = result.context
+    const {
+        token,
+        apiHost,
+        events,
+        products = [],
+        skills = [],
+        sources = [],
+        sourcesIndexUrl,
+        agentsMd = [],
+        mcp,
+    } = result.context
     const finished = result.status === 'connected' && products.length > 0
 
     return [
@@ -68,6 +78,7 @@ function contextLines(out: Output, result: SetupResult): string[][] {
         finished && sources.length > 0
             ? [
                   out.style('Tools in this app whose data PostHog can import. Open a link to connect one:', 'bold'),
+                  ...(sourcesIndexUrl ? [`  All of them: ${escapeControls(sourcesIndexUrl)}`] : []),
                   ...sources.map(({ label, url }) => `  ${label}: ${escapeControls(url)}`),
               ]
             : [],

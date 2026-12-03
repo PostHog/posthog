@@ -108,6 +108,9 @@ interface World {
     // What PostHog serves as its tool catalog, or null for a catalog no host can serve.
     toolCatalog: unknown
     scanStatus: number
+    // The site PostHog's connect links point at, the request's host when undefined, or null for a
+    // PostHog without connect links, as an older self-hosted one.
+    connectLinkOrigin?: string | null
 }
 
 // One machine across several hog runs: files and the keychain carry over, and PostHog answers the
@@ -182,6 +185,20 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                             scope: LOGIN_SCOPES.join(' '),
                             scoped_teams: [42],
                             scoped_organizations: [],
+                        },
+                    }
+                }
+                const connectLink =
+                    /\/api\/projects\/42\/external_data_sources\/connect_link\/\?source_type=(\w+)(&return_to=index)?$/.exec(
+                        url
+                    )
+                if (connectLink && state.connectLinkOrigin !== null) {
+                    const page = `${state.connectLinkOrigin ?? origin}/project/42/data-warehouse/connect`
+                    return {
+                        status: 200,
+                        body: {
+                            connect_url: `${page}/${connectLink[1]}?utm_source=api${connectLink[2] ?? ''}`,
+                            index_url: `${page}?utm_source=api`,
                         },
                     }
                 }
@@ -558,13 +575,14 @@ describe('hog setup', () => {
         expect(finished.exitCode).toBe(EXIT_SUCCESS)
         expect(finished.stdout).toContain('PostHog is set up')
         expect(finished.stdout).toContain("Connect PostHog's MCP server to your agent with hog mcp add --agent <name>")
+        // Telemetry is off here, so PostHog gets neither the scan nor the kinds setup found, and the
+        // links go to the new-source page.
         expect(finished.stdout).toContain(
             'Tools in this app whose data PostHog can import. Open a link to connect one:\n  Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe'
         )
-        // Telemetry is off here, and the scan goes to PostHog only while it is on.
-        expect(finished.requests.map((request) => request.url)).not.toContainEqual(
-            'https://us.posthog.com/api/projects/42/wizard/discovery/'
-        )
+        const urls = finished.requests.map((request) => request.url)
+        expect(urls).not.toContainEqual('https://us.posthog.com/api/projects/42/wizard/discovery/')
+        expect(urls.filter((url) => url.includes('/connect_link/'))).toEqual([])
     })
 
     test.each<[string, Record<string, string>, unknown, number, unknown, unknown[], string | null]>([
@@ -584,14 +602,14 @@ describe('hog setup', () => {
                     label: 'Stripe',
                     mode: 'in-cli',
                     signal: 'found `stripe` in package.json',
-                    url: 'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe',
+                    url: 'https://us.posthog.com/project/42/data-warehouse/connect/Stripe?utm_source=api&return_to=index',
                 },
                 {
                     kind: 'Supabase',
                     label: 'Supabase',
                     mode: 'in-cli',
                     signal: 'found `@supabase/supabase-js` in package.json',
-                    url: 'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Supabase',
+                    url: 'https://us.posthog.com/project/42/data-warehouse/connect/Supabase?utm_source=api&return_to=index',
                 },
             ],
             // The scan reports every tool it found, also a source another one supersedes.
@@ -609,7 +627,24 @@ describe('hog setup', () => {
                     signals: [{ source: 'npm', name: '@supabase/supabase-js', file: 'package.json' }],
                 },
             ],
-            'PostHog can import data from tools this app uses, so you can analyze it next to your events. Open a link to connect one:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe\n- Supabase: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Supabase\n\nIf you want, I can also:',
+            'PostHog can import data from tools this app uses, so you can analyze it next to your events. Connect them in https://us.posthog.com/project/42/data-warehouse/connect?utm_source=api\nOr open a link to connect them individually:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/connect/Stripe?utm_source=api&return_to=index\n- Supabase: https://us.posthog.com/project/42/data-warehouse/connect/Supabase?utm_source=api&return_to=index\n\nIf you want, I can also:',
+        ],
+        [
+            'links the new-source page when PostHog refuses the scan, so the connect page would list nothing',
+            { '/work/package.json': '{"dependencies": {"stripe": "1"}}' },
+            FIXTURE_CATALOG,
+            403,
+            [
+                {
+                    kind: 'Stripe',
+                    label: 'Stripe',
+                    mode: 'in-cli',
+                    signal: 'found `stripe` in package.json',
+                    url: 'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe',
+                },
+            ],
+            [{ kind: 'Stripe', signals: [{ source: 'npm', name: 'stripe', file: 'package.json' }] }],
+            'PostHog can import data from a tool this app uses, so you can analyze it next to your events. Open a link to connect it:\n- Stripe: https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe',
         ],
         [
             'links nothing for an app without a source, and finishes when PostHog refuses its scan',
@@ -682,10 +717,10 @@ describe('hog setup', () => {
         }
         if (block) {
             expect(result.next.message).toContain(block)
-            expect(result.next.instructions).toContain('`hog api call external-data-sources-create -`')
+            expect(result.next.instructions).toContain('`hog api call data-warehouse-source-connect-link`')
         } else {
             expect(result.next.message).not.toContain('Open a link')
-            expect(result.next.instructions).not.toContain('external-data-sources-create')
+            expect(result.next.instructions).not.toContain('data-warehouse-source-connect-link')
         }
     })
 
@@ -702,6 +737,19 @@ describe('hog setup', () => {
         expect(finished.requests.filter((request) => /^https:\/\/(us|eu)\.posthog\.com\//.test(request.url))).toEqual(
             []
         )
+    })
+
+    test('the sources step links the new-source page when PostHog links another site', async () => {
+        const machine = world({ '/work/package.json': '{"dependencies": {"stripe": "1"}}' })
+        machine.connectLinkOrigin = 'https://connect.example.com'
+        await reachReview(machine)
+
+        const finished = await machine.run(['setup', '--reviewed'], { telemetry: true })
+
+        expect((finished.json() as any).context.sources[0].url).toBe(
+            'https://us.posthog.com/project/42/data-warehouse/new-source?kind=Stripe'
+        )
+        expect(finished.stdout).not.toContain('example.com')
     })
 
     test.each<[string, Record<string, string>, boolean, { path: string } | null]>([

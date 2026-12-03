@@ -93,6 +93,8 @@ export interface SetupContext {
     skills?: SkillInfo[]
     // Set at the sources step. Undefined when PostHog's tool catalog couldn't load.
     sources?: SourceInfo[]
+    // PostHog's page that lists every source the scan found, to connect them one after another.
+    sourcesIndexUrl?: string
     mcp?: McpContext
     warnings: string[]
 }
