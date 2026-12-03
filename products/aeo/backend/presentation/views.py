@@ -27,6 +27,8 @@ from posthog.permissions import (
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOBrandDetailSustainedRateThrottle,
+    AEOHeadToHeadPromptsBurstRateThrottle,
+    AEOHeadToHeadPromptsSustainedRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOLastRunSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
@@ -1294,22 +1296,6 @@ class AEOPromptSetOverviewQuerySerializer(AEOCheckScopeQuerySerializer):
     )
 
 
-class AEOPromptSetHeadToHeadPromptsQuerySerializer(AEOPromptSetOverviewQuerySerializer):
-    brand = serializers.CharField(
-        max_length=BRAND_DOMAIN_MAX_LENGTH,
-        help_text="Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.",
-    )
-    topic = serializers.CharField(
-        allow_blank=True,
-        max_length=PROMPT_TOPIC_MAX_LENGTH,
-        help_text="The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.",
-    )
-
-    # Required here, so 'null' is a topic's name and not an unset filter.
-    def validate_topic(self, value: str | None) -> str | None:
-        return value
-
-
 class AEOPromptSetSearchDetailQuerySerializer(AEOPromptSetOverviewQuerySerializer):
     search = serializers.CharField(
         max_length=1000,
@@ -1326,6 +1312,22 @@ class AEOPromptSetReportQuerySerializer(AEOPromptSetOverviewQuerySerializer):
             "prompts archived by a reset don't count."
         ),
     )
+
+
+class AEOPromptSetHeadToHeadPromptsQuerySerializer(AEOPromptSetReportQuerySerializer):
+    brand = serializers.CharField(
+        max_length=BRAND_DOMAIN_MAX_LENGTH,
+        help_text="Registrable domain of a competitor in the rankings' 'brands', for example 'example.com'.",
+    )
+    topic = serializers.CharField(
+        allow_blank=True,
+        max_length=PROMPT_TOPIC_MAX_LENGTH,
+        help_text="The topic whose prompts to list, as in the competitor's 'head_to_head.topics'. Empty for prompts with no topic.",
+    )
+
+    # Required here, so 'null' is a topic's name and not an unset filter.
+    def validate_topic(self, value: str | None) -> str | None:
+        return value
 
 
 class AEOPromptSetTopicBrandPromptsQuerySerializer(AEOPromptSetReportQuerySerializer):
@@ -2293,8 +2295,8 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             "Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's "
             "timezone whose answers name both the project's brand and one competitor, each with how many of those "
             "shared answers name the project first. It is the detail behind one topic of a competitor's "
-            "'head_to_head' in the rankings: pass that ranking's 'date_from', 'date_to', 'branded' and 'engine' "
-            "values, the topic in 'topic' and the competitor's domain in 'brand'."
+            "'head_to_head' in the rankings: pass that ranking's 'date_from', 'date_to', 'branded', 'engine' and "
+            "'current_prompts' values, the topic in 'topic' and the competitor's domain in 'brand'."
         ),
         responses={
             200: OpenApiResponse(response=AEOPromptSetHeadToHeadPromptsSerializer),
@@ -2302,7 +2304,12 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         },
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEOHeadToHeadPromptsBurstRateThrottle, AEOHeadToHeadPromptsSustainedRateThrottle],
+    )
     def head_to_head_prompts(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         query = request.validated_query_data
         with date_range_errors():
@@ -2316,6 +2323,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                     date_to=query["date_to"],
                     branded=BrandedSegment(query["branded"]),
                     engine=query["engine"],
+                    current_prompts=query["current_prompts"],
                 )
             except BrandNotFoundError:
                 raise NotFound("That brand is not a competitor in the brand catalog.")

@@ -1055,6 +1055,19 @@ class AEOTopicBrandPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
+# An AEO head-to-head drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and competitor is a new cache entry. Opening a topic is a click per request, so it gets the topic brand
+# drill-down's rates in a bucket of its own.
+class AEOHeadToHeadPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_head_to_head_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOHeadToHeadPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_head_to_head_prompts_sustained"
+    rate = "600/hour"
+
+
 # The batch session-context endpoint computes experiment context for up to 20 recordings per
 # call, in up to several per-day ClickHouse scan sets — heavier than most ClickHouse endpoints
 # — and its primary caller is the session-authenticated replay/experiment UI, which the

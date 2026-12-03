@@ -32,7 +32,9 @@ from products.aeo.backend.window import CheckWindow
 # One row per answer that names both the project and a competitor, with both first mention offsets and both
 # places by first mention among the brands passed in. Every own brand stands for the project, so its offset
 # is the earliest of theirs. Both brand reads stay inside
-# `aeo_check_brand_window_idx`, and the checks inside `aeo_check_window_cover_idx`.
+# `aeo_check_brand_window_idx`, and the checks inside `aeo_check_window_cover_idx`. Postgres materializes `own` and
+# `rival` because they are read more than once, so each joins the scoped checks itself: a narrow topic or engine
+# then ranks only its own answers, not the whole window's.
 _SHARED_ANSWERS_SQL = f"""
     WITH answered AS MATERIALIZED (
         SELECT check_row.id, check_row.prompt_id, check_row.prompt_topic
@@ -45,6 +47,7 @@ _SHARED_ANSWERS_SQL = f"""
     own AS (
         SELECT check_brand.citation_check_id AS id, min(check_brand.first_position) AS position
         FROM posthog_aeo_check_brand AS check_brand
+        JOIN answered ON answered.id = check_brand.citation_check_id
         WHERE check_brand.team_id = %(team_id)s AND check_brand.created_at >= %(since)s
             AND check_brand.created_at < %(until)s AND check_brand.brand_id = ANY(%(own_ids)s::uuid[])
             AND check_brand.first_position IS NOT NULL
@@ -53,6 +56,7 @@ _SHARED_ANSWERS_SQL = f"""
     rival AS (
         SELECT check_brand.citation_check_id AS id, check_brand.brand_id, check_brand.first_position AS position
         FROM posthog_aeo_check_brand AS check_brand
+        JOIN answered ON answered.id = check_brand.citation_check_id
         WHERE check_brand.team_id = %(team_id)s AND check_brand.created_at >= %(since)s
             AND check_brand.created_at < %(until)s AND check_brand.brand_id = ANY(%(rival_ids)s::uuid[])
             AND check_brand.first_position IS NOT NULL

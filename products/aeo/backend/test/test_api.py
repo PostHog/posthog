@@ -25,6 +25,7 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal
 from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
+    AEOHeadToHeadPromptsBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEORankingsBurstRateThrottle,
@@ -2190,6 +2191,45 @@ class TestAEOPromptAPI(APIBaseTest):
         for brand_domain in ("example.com", "rival.io"):
             response = self.client.get(f"{self.url}head_to_head_prompts/", {"brand": brand_domain, "topic": "Pricing"})
             assert response.status_code == 404, brand_domain
+
+    @parameterized.expand(
+        [
+            ("every_prompt", {}, ["pricing tools?", "cheap tools?", "example or acme?"]),
+            ("current_prompts", {"current_prompts": "true"}, ["pricing tools?", "example or acme?"]),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_head_to_head_prompts_keep_the_rankings_current_prompts_filter(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        ids = self._record_head_to_head_answers()
+        with team_scope(self.team.pk):
+            AEOPrompt.objects.filter(id=ids["cheap tools?"]).update(archived_at=timezone.now())
+
+        body = self.client.get(
+            f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": "Pricing", **query}
+        ).json()
+
+        assert [row["prompt"] for row in body["prompts"]] == expected
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_head_to_head_prompts_are_throttled_for_the_session_authenticated_ui(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        self._record_head_to_head_answers()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOHeadToHeadPromptsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": f"nonce {index}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @parameterized.expand(
         [
