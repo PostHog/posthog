@@ -34,6 +34,8 @@ from products.error_tracking.backend.logic.issue_tags.enabled import (
     enabled_issue_tag_definitions,
     readable_issue_tag_keys,
 )
+from products.error_tracking.backend.logic.issue_tags.flag import ISSUE_TAGS_FLAG
+from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
 from products.error_tracking.backend.logic.issue_tags.runner import IssueTaggingSkipReason, TaggerRun, run_issue_taggers
 from products.error_tracking.backend.logic.issue_tags.sync import sync_issue_tag_to_clickhouse
 from products.error_tracking.backend.logic.issue_tags.taggers.rule import RuleTagger
@@ -77,6 +79,15 @@ BIG_UNHANDLED_ORDER_WITH_TRACE: dict[str, object] = {
         }
     ],
 }
+
+JEV_TAG = IssueTagDefinition(
+    key="cause_in_trace",
+    label="Cause in trace",
+    description="",
+    question_version=1,
+    enabled_flag=ISSUE_TAGS_FLAG,
+    taggers=(JevTaggerConfig(instructions="Is the cause in the trace?", yes_at=0.7, no_at=0.3),),
+)
 
 
 def _program(source: str) -> list[Any]:
@@ -136,6 +147,7 @@ class _IssueTagRuleTest(BaseTest):
         )
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (JEV_TAG,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestIssueTagRules(_IssueTagRuleTest):
     @parameterized.expand(
@@ -376,6 +388,7 @@ class TestIssueTagRules(_IssueTagRuleTest):
         )
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (JEV_TAG,))
 class TestIssueTagRowsInHogQL(ClickhouseTestMixin, _IssueTagRuleTest):
     @parameterized.expand(
         [

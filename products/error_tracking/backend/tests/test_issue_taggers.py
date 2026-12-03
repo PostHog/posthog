@@ -147,16 +147,21 @@ class TestJevTagger(SimpleTestCase):
         )
         assert list(answers) == ["blocks_checkout"]
 
+    def test_does_not_apply_and_reads_no_database_with_the_jev_flag_off(self) -> None:
+        with patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG)):
+            assert not JevTagger().applies(team_id=1)
+
     def _context(self) -> TagContext:
         return TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=EVENT_PROPERTIES)
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (BLOCKS_CHECKOUT,))
 @patch.object(team_flags, "feature_enabled_or_false", new=_flags_on(ISSUE_TAGS_FLAG, JEV_ISSUE_TAGS_FLAG))
 class TestRunIssueTaggers(BaseTest):
-    def test_stores_the_jev_answer_to_cause_in_trace(self) -> None:
+    def test_stores_the_jev_answer_to_a_tag(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
 
-        with patch(DECIDE, return_value=_decision({"cause_in_trace": NoulAnswer(probability=0.9)})) as decide:
+        with patch(DECIDE, return_value=_decision({"blocks_checkout": NoulAnswer(probability=0.9)})) as decide:
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
 
         assert result == (TaggerRun(source=Source.JEV),)
@@ -165,7 +170,7 @@ class TestRunIssueTaggers(BaseTest):
         )
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue)
         assert (tag.key, tag.value, tag.probability, tag.source, tag.model) == (
-            "cause_in_trace",
+            "blocks_checkout",
             True,
             0.9,
             Source.JEV,
@@ -235,7 +240,7 @@ class TestRunIssueTaggers(BaseTest):
 
         def merge_then_answer(_: object) -> DecisionResult:
             ErrorTrackingIssue.objects.filter(id=issue.id).delete()
-            return _decision({"cause_in_trace": NoulAnswer(probability=0.9)})
+            return _decision({"blocks_checkout": NoulAnswer(probability=0.9)})
 
         with patch(DECIDE, side_effect=merge_then_answer):
             result = run_issue_taggers(self.team.id, issue.id, lambda team: EVENT_PROPERTIES)
@@ -243,6 +248,7 @@ class TestRunIssueTaggers(BaseTest):
         assert result == IssueTaggingSkipReason.ISSUE_MISSING
 
 
+@patch.object(registry, "ISSUE_TAG_DEFINITIONS", (BLOCKS_CHECKOUT,))
 @patch.object(team_flags, "feature_enabled_or_false", new=lambda *args, **kwargs: True)
 class TestTagIssueCreatedActivity(BaseTest):
     @parameterized.expand(
