@@ -869,17 +869,6 @@ export class CyclotronV2Worker {
                 }
             },
 
-            async stillOwned(): Promise<boolean> {
-                if (ownershipLost) {
-                    return false
-                }
-                if (await ownsJobNow()) {
-                    return true
-                }
-                ownershipLost = true
-                return false
-            },
-
             async bulkCreateAndCheckIn(
                 input: CyclotronV2BulkCreateAndCheckInInput
             ): Promise<{ newJobIds: string[]; cancelRequested?: boolean }> {

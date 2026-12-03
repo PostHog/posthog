@@ -7,7 +7,8 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
-import { getExperimentVariants, getVariantColor } from 'scenes/experiments/utils'
+
+import { getExperimentVariants, getVariantColor } from 'products/experiments/frontend/utils'
 
 import { type HealthSplitRow, formatHealthPercentage } from './healthCheckValues'
 

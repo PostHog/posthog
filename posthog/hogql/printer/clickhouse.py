@@ -10,7 +10,7 @@ from django.conf import settings as django_settings
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, Constant, StringType
-from posthog.hogql.constants import HogQLDialect, cap_flag_call_memory_settings
+from posthog.hogql.constants import HogQLDialect, HogQLGlobalSettings, cap_flag_call_memory_settings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.models import (
@@ -58,7 +58,8 @@ from posthog.hogql.restricted_properties import (
 from posthog.hogql.type_system import infer_tuple_access_constant_type, parse_sql_runtime_type
 from posthog.hogql.visitor import GetFieldsTraverser, clone_expr
 
-from posthog.clickhouse.client.escape import substitute_params
+from posthog.clickhouse.client.connection import MAX_QUERY_SIZE_BYTES
+from posthog.clickhouse.client.escape import placeholder_keys, substitute_params, substituted_size
 from posthog.clickhouse.events_json import TEMPORARY_PROPERTIES_COLUMN
 from posthog.exchange_rate_constants import EXCHANGE_RATE_DECIMAL_PRECISION, EXCHANGE_RATE_DICTIONARY_NAME
 from posthog.uuidt import UUIDT
@@ -201,6 +202,33 @@ _JSON_KEY_PATH_FUNCTIONS = frozenset(
 _JSON_FUNCTIONS_WITH_TRAILING_TYPE = frozenset({"JSONExtract", "JSONExtractKeysAndValues"})
 
 
+# The channel dictionary has no row for an empty domain, so a NULL key always misses. The `if` skips the lookups
+# for a NULL key, because ClickHouse evaluates an `if` branch only for the rows that take it. Most sessions have no
+# UTM source or medium, so this skips most lookups.
+def _channel_source_lookup(channel_dict: str, attribute: str, key: str) -> str:
+    exact = f"dictGetOrNull('{channel_dict}', '{attribute}', (coalesce({key}, ''), 'source'))"
+    subdomain = f"dictGetOrNull('{channel_dict}', '{attribute}', (cutToFirstSignificantSubdomain(coalesce({key}, '')), 'source'))"
+    return f"if(isNull({key}), NULL, coalesce({exact}, {subdomain}))"
+
+
+def _channel_medium_lookup(channel_dict: str, attribute: str, key: str) -> str:
+    return f"if(isNull({key}), NULL, dictGetOrNull('{channel_dict}', '{attribute}', (coalesce({key}, ''), 'medium')))"
+
+
+# Some expansions print an argument more than once: comparisons of nullable sides, the channel lookups and
+# convertCurrency. Each level of nesting multiplies the printed SQL, so a small query can make the printer build gigabytes.
+# Every visit checks its printed size and the running total of its siblings' sizes, which stops the growth one level or
+# one sibling past this budget. ClickHouse rejects a query over MAX_QUERY_SIZE_BYTES. The budget is twice that because
+# a placeholder prints longer than most of its values.
+MAX_PRINTED_SQL_LENGTH = 2 * MAX_QUERY_SIZE_BYTES
+PRINTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use fewer expressions, or nest them less deeply."
+
+# A placeholder can repeat many times, so a small query can inline to gigabytes. ClickHouse rejects a query over
+# MAX_QUERY_SIZE_BYTES, so a valid query never inlines to more than this.
+MAX_SUBSTITUTED_SQL_BYTES = 2 * MAX_QUERY_SIZE_BYTES
+SUBSTITUTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use shorter values, or repeat them less."
+
+
 def _group_type_index_of_blob(column_name: str) -> int | None:
     group_column_match = re.fullmatch(r"group(\d+)_properties", column_name)
     return int(group_column_match.group(1)) if group_column_match else None
@@ -210,6 +238,18 @@ class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
     _unmasked_blob_type: ast.FieldType | None = None
+
+    def __init__(
+        self,
+        context: HogQLContext,
+        stack: list[AST] | None = None,
+        settings: HogQLGlobalSettings | None = None,
+        pretty: bool = False,
+    ) -> None:
+        super().__init__(context, stack, settings, pretty)
+        # One entry per node being printed: the printed length of its children so far.
+        self._printed_children_lengths: list[int] = []
+        self._live_printed_length = 0
 
     def visit_cte(self, node: ast.CTE):
         if node.materialized is False:
@@ -477,17 +517,13 @@ class ClickHousePrinter(BasePrinter):
             channel_dict = get_channel_definition_dict()
             return f"coalesce(dictGetOrNull('{channel_dict}', 'domain_type', (coalesce({args[0]}, ''), 'source')), dictGetOrNull('{channel_dict}', 'domain_type', (cutToFirstSignificantSubdomain(coalesce({args[0]}, '')), 'source')))"
         elif node.name == "lookupPaidSourceType":
-            channel_dict = get_channel_definition_dict()
-            return f"coalesce(dictGetOrNull('{channel_dict}', 'type_if_paid', (coalesce({args[0]}, ''), 'source')) , dictGetOrNull('{channel_dict}', 'type_if_paid', (cutToFirstSignificantSubdomain(coalesce({args[0]}, '')), 'source')))"
+            return _channel_source_lookup(get_channel_definition_dict(), "type_if_paid", args[0])
         elif node.name == "lookupPaidMediumType":
-            channel_dict = get_channel_definition_dict()
-            return f"dictGetOrNull('{channel_dict}', 'type_if_paid', (coalesce({args[0]}, ''), 'medium'))"
+            return _channel_medium_lookup(get_channel_definition_dict(), "type_if_paid", args[0])
         elif node.name == "lookupOrganicSourceType":
-            channel_dict = get_channel_definition_dict()
-            return f"coalesce(dictGetOrNull('{channel_dict}', 'type_if_organic', (coalesce({args[0]}, ''), 'source')), dictGetOrNull('{channel_dict}', 'type_if_organic', (cutToFirstSignificantSubdomain(coalesce({args[0]}, '')), 'source')))"
+            return _channel_source_lookup(get_channel_definition_dict(), "type_if_organic", args[0])
         elif node.name == "lookupOrganicMediumType":
-            channel_dict = get_channel_definition_dict()
-            return f"dictGetOrNull('{channel_dict}', 'type_if_organic', (coalesce({args[0]}, ''), 'medium'))"
+            return _channel_medium_lookup(get_channel_definition_dict(), "type_if_organic", args[0])
         elif node.name == "convertCurrency":
             # convertCurrency(from_currency, to_currency, amount, timestamp?)
             from_currency, to_currency, amount, *_rest = args
@@ -514,10 +550,36 @@ class ClickHousePrinter(BasePrinter):
         args_part = f"({', '.join(args)})"
         return f"{relevant_clickhouse_name}{params_part}{args_part}"
 
+    @contextmanager
+    def _printed_frame(self) -> Iterator[None]:
+        self._printed_children_lengths.append(0)
+        try:
+            yield
+        finally:
+            self._live_printed_length -= self._printed_children_lengths.pop()
+
+    def _check_printed_length(self, printed_length: int) -> None:
+        # Every open node holds its finished children's strings until it joins them, so the budget covers all of them
+        # together. Otherwise a deep chain of siblings, each just under the budget, would use gigabytes.
+        if self._printed_children_lengths:
+            self._printed_children_lengths[-1] += printed_length
+            self._live_printed_length += printed_length
+        if max(printed_length, self._live_printed_length) > MAX_PRINTED_SQL_LENGTH:
+            raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
+
     def visit(self, node: AST | None):
         if node is None:
             return ""
-        response = super().visit(node)
+        with self._printed_frame():
+            response = super().visit(node)
+        # A join prints to a JoinExprResponse, and the select query that holds it is checked.
+        if isinstance(response, str):
+            # isascii() is constant time on CPython, so only non-ASCII output pays for the encode.
+            self._check_printed_length(len(response) if response.isascii() else len(response.encode("utf-8")))
+            # No open frame means this is the outermost visit. Not an empty stack: a caller that prints one
+            # expression passes the query as the stack.
+            if not self._printed_children_lengths:
+                self._check_substituted_size(response)
 
         if len(self.stack) == 0 and self.settings:
             if not isinstance(node, ast.SelectQuery) and not isinstance(node, ast.SelectSetQuery):
@@ -750,19 +812,6 @@ class ClickHousePrinter(BasePrinter):
             return flags
         placeholder = self.context.add_sensitive_value(restricted_flags)
         return f"mapFilter((key, value) -> not(has({placeholder}, key)), {flags})"
-
-    def _serialize_to_json_string_call(self, node: ast.Call) -> str | None:
-        if node.name != "toJSONString" or len(node.args) != 1:
-            return None
-        arg = node.args[0]
-        arg_type = resolve_field_type(arg)
-        if not isinstance(arg_type, ast.FieldType):
-            return None
-        field_sql = super().visit_field_type(arg_type)
-        serialized = self._serialize_events_json_field(arg_type, field_sql)
-        if serialized is None:
-            return None
-        return self._maybe_apply_json_drop_keys(arg_type, serialized)
 
     def visit_property_access(self, node: ast.PropertyAccess) -> str:
         first_key = node.keys[0] if node.keys else None
@@ -1172,9 +1221,6 @@ class ClickHousePrinter(BasePrinter):
             if not isinstance(first_type, (ast.StringType, ast.UnknownType)):
                 # OrZero parsers require String inputs even when a projection exposes another scalar type.
                 node = dataclasses.replace(node, args=[ast.Call(name="toString", args=[node.args[0]]), *node.args[1:]])
-        serialized = self._serialize_to_json_string_call(node)
-        if serialized is not None:
-            return serialized
 
         # Property-group call optimizations (isNull/isNotNull/JSONHas over a property-group key) now run in ClickHouse
         # property resolution, which rewrites them to the keys-index `has(group, key)` form before printing.
@@ -1491,8 +1537,14 @@ class ClickHousePrinter(BasePrinter):
         return [self.visit(column) for column, _ in self._prepare_select_columns(columns)]
 
     def select_column_names(self, query: ast.SelectQuery) -> list[str]:
+        # The columns print one by one outside any node, so one frame makes the budget cover all of them together.
+        with self._printed_frame():
+            return self._select_column_names(query)
+
+    def _select_column_names(self, query: ast.SelectQuery) -> list[str]:
         # ClickHouse names an unaliased expression after the SQL it receives, with bound values inlined.
         names: list[str] = []
+        names_size = 0
         for column, _ in self._prepare_select_columns(query.select):
             if isinstance(column, ast.Alias) and not column.hidden:
                 names.append(column.alias)
@@ -1505,8 +1557,16 @@ class ClickHousePrinter(BasePrinter):
             )
             if re.search(r"%\([^)]*_sensitive\)s", rendered):
                 raise QueryError("An expression that reads sensitive source data needs an explicit alias")
-            names.append(substitute_params(rendered, self.context.values))
+            names_size = self._check_substituted_size(rendered, names_size)
+            values = {key: self.context.values[key] for key in placeholder_keys(rendered) if key in self.context.values}
+            names.append(substitute_params(rendered, values))
         return names
+
+    def _check_substituted_size(self, printed: str, size_so_far: int = 0) -> int:
+        size = size_so_far + substituted_size(printed, self.context.values)
+        if size > MAX_SUBSTITUTED_SQL_BYTES:
+            raise QueryError(SUBSTITUTED_SQL_TOO_LARGE_ERROR)
+        return size
 
     def _get_extra_select_clauses(
         self,

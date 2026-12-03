@@ -7203,6 +7203,7 @@ export type ExperimentExposureHealthFindingActionKind =
     | 'adjust_distribution'
     | 'use_first_seen_variant'
     | 'move_start_date'
+    | 'show_setup_code'
 
 /** A problem that a health check found in the exposure answer. Same shape as the experiment's `health.findings`. */
 export interface ExperimentExposureHealthFinding {

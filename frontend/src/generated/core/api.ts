@@ -98,9 +98,11 @@ import type {
     PatchedProductIntroSeenApi,
     PatchedProjectBackwardCompatApi,
     PatchedProjectSecretAPIKeyApi,
+    PatchedServiceAccountAPIKeyWriteApi,
     PatchedServiceAccountWriteApi,
     PatchedUserApi,
     PatchedWorkloadTrustPolicyApi,
+    PersonalAPIKeyRollApi,
     ProductEnablementApi,
     ProductEnablementResultApi,
     ProjectApi,
@@ -109,6 +111,7 @@ import type {
     ProjectSecretAPIKeyApi,
     ProjectSecretApiKeysListParams,
     PropertyDefinitionsListParams,
+    PropertyDefinitionsRetrieveParams,
     PropertyUsageMetricsRequestApi,
     PropertyUsageMetricsResponseApi,
     RenameTagRequestApi,
@@ -117,6 +120,9 @@ import type {
     SCIMTokenResponseApi,
     SearchIntentRequestApi,
     SearchIntentResponseApi,
+    ServiceAccountAPIKeyApi,
+    ServiceAccountAPIKeyCreateApi,
+    ServiceAccountAPIKeyCreatedApi,
     ServiceAccountApi,
     ServiceAccountWriteApi,
     ServiceAccountsListParams,
@@ -1608,6 +1614,93 @@ export const serviceAccountsPartialUpdate = async (
     })
 }
 
+export const getServiceAccountsApiKeysListUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysList = async (
+    organizationId: string,
+    id: string,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi[]> => {
+    return apiMutator<ServiceAccountAPIKeyApi[]>(getServiceAccountsApiKeysListUrl(organizationId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getServiceAccountsApiKeysCreateUrl = (organizationId: string, id: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/`
+}
+
+export const serviceAccountsApiKeysCreate = async (
+    organizationId: string,
+    id: string,
+    serviceAccountAPIKeyCreateApi: ServiceAccountAPIKeyCreateApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysCreateUrl(organizationId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(serviceAccountAPIKeyCreateApi),
+    })
+}
+
+export const getServiceAccountsApiKeysPartialUpdateUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysPartialUpdate = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    patchedServiceAccountAPIKeyWriteApi?: PatchedServiceAccountAPIKeyWriteApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyApi> => {
+    return apiMutator<ServiceAccountAPIKeyApi>(getServiceAccountsApiKeysPartialUpdateUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedServiceAccountAPIKeyWriteApi),
+    })
+}
+
+export const getServiceAccountsApiKeysDestroyUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/`
+}
+
+export const serviceAccountsApiKeysDestroy = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getServiceAccountsApiKeysDestroyUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getServiceAccountsApiKeysRollUrl = (organizationId: string, id: string, keyId: string) => {
+    return `/api/organizations/${organizationId}/service_accounts/${id}/api_keys/${keyId}/roll/`
+}
+
+export const serviceAccountsApiKeysRoll = async (
+    organizationId: string,
+    id: string,
+    keyId: string,
+    personalAPIKeyRollApi?: PersonalAPIKeyRollApi,
+    options?: RequestInit
+): Promise<ServiceAccountAPIKeyCreatedApi> => {
+    return apiMutator<ServiceAccountAPIKeyCreatedApi>(getServiceAccountsApiKeysRollUrl(organizationId, id, keyId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(personalAPIKeyRollApi),
+    })
+}
+
 export const getDashboardsSharingListUrl = (projectId: string, dashboardId: number) => {
     return `/api/projects/${projectId}/dashboards/${dashboardId}/sharing/`
 }
@@ -2707,16 +2800,33 @@ export const propertyDefinitionsList = async (
     })
 }
 
-export const getPropertyDefinitionsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/property_definitions/${id}/`
+export const getPropertyDefinitionsRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: PropertyDefinitionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/property_definitions/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/property_definitions/${id}/`
 }
 
 export const propertyDefinitionsRetrieve = async (
     projectId: string,
     id: string,
+    params?: PropertyDefinitionsRetrieveParams,
     options?: RequestInit
 ): Promise<EnterprisePropertyDefinitionApi> => {
-    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id), {
+    return apiMutator<EnterprisePropertyDefinitionApi>(getPropertyDefinitionsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

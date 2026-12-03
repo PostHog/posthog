@@ -190,6 +190,14 @@
         },
         { "path": "Pulse", "category": "Unreleased", "iconType": "pulse", "type": null, "intents": ["pulse"] },
         {
+            "path": "Replay vision",
+            "category": "Product engineering",
+            "iconType": null,
+            "type": "replay_vision",
+            "intents": ["replay_vision"]
+        },
+        { "path": "Code review", "category": "Unreleased", "iconType": null, "type": null, "intents": ["review_hog"] },
+        {
             "path": "Session replay",
             "category": "Product engineering",
             "iconType": "session_replay",
@@ -203,14 +211,6 @@
             "type": null,
             "intents": ["heatmaps"]
         },
-        {
-            "path": "Replay vision",
-            "category": "Product engineering",
-            "iconType": null,
-            "type": "replay_vision",
-            "intents": ["replay_vision"]
-        },
-        { "path": "Code review", "category": "Unreleased", "iconType": null, "type": null, "intents": ["review_hog"] },
         { "path": "Skills", "category": "Tools", "iconType": "skill", "type": "llm_skills", "intents": ["skills"] },
         {
             "path": "Apps",

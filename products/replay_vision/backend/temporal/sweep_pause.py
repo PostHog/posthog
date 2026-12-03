@@ -5,6 +5,10 @@ from products.replay_vision.backend.models.replay_scanner import (
     SweepPauseReason,
     skipped_window_watermarks,
 )
+from products.replay_vision.backend.models.replay_scanner_sweep_state import (
+    ReplayScannerSweepState,
+    update_sweep_state_if_scanners_match,
+)
 from products.replay_vision.backend.temporal.metrics import record_sweep_outcome
 
 # A credit-limit pause must not bill what was recorded while the scanner could not pay, so the first sweep after
@@ -16,8 +20,10 @@ _SKIPS_PAUSED_WINDOW = frozenset({SweepPauseReason.CREDIT_LIMIT})
 def pause_sweep(scanner: ReplayScanner, reason: SweepPauseReason, until: dt.datetime) -> None:
     """Have the reconciler remove the scanner's schedule until `until`, or until the scanner is saved."""
     # Matched on `updated_at`, so an edit saved since this tick loaded the scanner keeps the sweep running.
-    paused = ReplayScanner.objects.filter(pk=scanner.pk, updated_at=scanner.updated_at).update(
-        sweep_paused_until=until, sweep_pause_reason=reason
+    paused = update_sweep_state_if_scanners_match(
+        ReplayScanner.objects.filter(pk=scanner.pk, updated_at=scanner.updated_at),
+        sweep_paused_until=until,
+        sweep_pause_reason=reason,
     )
     if paused:
         record_sweep_outcome(f"paused_{reason}")
@@ -35,7 +41,6 @@ def resume_after_pause(scanner: ReplayScanner) -> None:
     updates: dict[str, object] = {"sweep_pause_reason": ""}
     if state.sweep_pause_reason in _SKIPS_PAUSED_WINDOW:
         updates |= skipped_window_watermarks()
-    ReplayScanner.objects.filter(pk=scanner.pk).update(**updates)
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(**updates)
     for field, value in updates.items():
-        setattr(scanner, field, value)
         setattr(state, field, value)

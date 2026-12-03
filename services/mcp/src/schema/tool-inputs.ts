@@ -1740,7 +1740,9 @@ export const UpdateFeatureFlagFiltersSchema = FeatureFlagUpdateFilters.extend({
         .describe(FeatureFlagUpdateFilters.shape.groups.description!),
 }).describe(
     'Full release-condition object. It replaces the stored filters, so read the flag first and send every ' +
-        'condition you want to keep. The tool description covers condition_id and group targeting.'
+        'condition you want to keep. The tool description covers condition_id and group targeting. If a save ' +
+        "is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow " +
+        '`cohorts-set-realtime`.'
 )
 
 // Rules stay opaque: the server's v2 validator is the only schema, and its field errors name the path to fix.

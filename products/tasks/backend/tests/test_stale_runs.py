@@ -1,4 +1,3 @@
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -18,14 +17,7 @@ from posthog.models import Organization, Team
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.contracts import SweptRunRow
 from products.tasks.backend.models import Task, TaskRun
-from products.tasks.backend.stale_runs import (
-    StaleRule,
-    StaleRunCount,
-    SweepMode,
-    collect_stale_live_runs,
-    stale_rules,
-    sweep_mode,
-)
+from products.tasks.backend.stale_runs import StaleRule, StaleRunCount, collect_stale_live_runs, stale_rules
 from products.tasks.backend.task_profiles import USER
 
 NOW = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
@@ -196,55 +188,33 @@ class TestCollectStaleLiveRuns(TestCase):
 
     @parameterized.expand(
         [
-            ("enforced_quiet_cloud_run", {USER.key: "enforce"}, {}, USER.key),
-            ("shadow_mode", {USER.key: "shadow"}, {}, None),
-            ("profile_not_in_the_payload", {"other": "enforce"}, {}, None),
-            ("no_payload", None, {}, None),
-            ("payload_sent_as_json", json.dumps({USER.key: "enforce"}), {}, USER.key),
-            ("mode_that_does_not_exist", {USER.key: "enforced"}, {}, None),
-            ("payload_that_is_not_a_mapping", ["enforce"], {}, None),
-            ("run_that_showed_life", {USER.key: "enforce"}, {"quiet_for": timedelta(seconds=5)}, None),
-            ("run_whose_workflow_just_started", {USER.key: "enforce"}, {"no_write_for": timedelta(seconds=5)}, None),
-            ("run_still_setting_up", {USER.key: "enforce"}, {"agent_status": None}, None),
-            (
-                "run_whose_agent_is_starting",
-                {USER.key: "enforce"},
-                {"agent_status": TaskRun.AgentStatus.STARTING},
-                None,
-            ),
-            (
-                "run_stuck_in_setup",
-                {USER.key: "enforce"},
-                {"agent_status": None, "quiet_for": timedelta(hours=3)},
-                USER.key,
-            ),
-            ("queued_run", {USER.key: "enforce"}, {"status": TaskRun.Status.QUEUED}, None),
-            ("local_run", {USER.key: "enforce"}, {"environment": LOCAL}, None),
+            ("quiet_cloud_run", {}, USER.key),
+            ("run_that_showed_life", {"quiet_for": timedelta(seconds=5)}, None),
+            ("run_whose_workflow_just_started", {"no_write_for": timedelta(seconds=5)}, None),
+            ("run_still_setting_up", {"agent_status": None}, None),
+            ("run_whose_agent_is_starting", {"agent_status": TaskRun.AgentStatus.STARTING}, None),
+            ("run_stuck_in_setup", {"agent_status": None, "quiet_for": timedelta(hours=3)}, USER.key),
+            ("queued_run", {"status": TaskRun.Status.QUEUED}, None),
+            ("local_run", {"environment": LOCAL}, None),
             (
                 "warm_run_waiting_for_its_first_message_whose_workflow_is_gone",
-                {USER.key: "enforce"},
                 {"awaits_first_message": True},
                 USER.key,
             ),
-            ("task_without_a_profile", {USER.key: "enforce"}, {"profile": None}, None),
-            ("task_without_a_profile_when_none_is_enforced", {"none": "enforce"}, {"profile": None}, "none"),
+            ("task_without_a_profile", {"profile": None}, "none"),
             (
                 "run_that_heartbeats_but_wrote_nothing_for_a_day",
-                {USER.key: "enforce"},
                 {"quiet_for": timedelta(seconds=5), "no_write_for": timedelta(hours=25)},
                 USER.key,
             ),
         ]
     )
-    def test_sweep_ends_only_quiet_cloud_runs_of_enforced_profiles(
-        self, _name: str, payload: object, run_overrides: dict, swept_profile: str | None
-    ) -> None:
+    def test_sweep_ends_only_quiet_cloud_runs(self, _name: str, run_overrides: dict, swept_profile: str | None) -> None:
         run = self._run(
             **{"profile": USER.key, "quiet_for": timedelta(hours=1), "idle_timeout_seconds": 600, **run_overrides}
         )
 
-        with patch("products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload", return_value=payload):
-            rows = tasks_facade.sweep_stale_live_task_runs()
+        rows = tasks_facade.sweep_stale_live_task_runs()
 
         run.refresh_from_db()
         assert (run.status == TaskRun.Status.FAILED) is (swept_profile is not None)
@@ -266,11 +236,7 @@ class TestCollectStaleLiveRuns(TestCase):
         runs = [self._run(profile=USER.key, quiet_for=timedelta(hours=1), idle_timeout_seconds=600) for _ in range(2)]
         self.describe_workflow.side_effect = lambda **_: _raise_or_return(workflow)
 
-        with patch(
-            "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-            return_value={USER.key: "enforce"},
-        ):
-            tasks_facade.sweep_stale_live_task_runs()
+        tasks_facade.sweep_stale_live_task_runs()
 
         statuses = set(TaskRun.objects.filter(id__in=[run.id for run in runs]).values_list("status", flat=True))
         assert statuses == {TaskRun.Status.FAILED if ended else TaskRun.Status.IN_PROGRESS}
@@ -280,11 +246,7 @@ class TestCollectStaleLiveRuns(TestCase):
         self.describe_workflow.side_effect = None
         self.describe_workflow.return_value = SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)
 
-        with patch(
-            "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-            return_value={USER.key: "enforce"},
-        ):
-            tasks_facade.sweep_stale_live_task_runs()
+        tasks_facade.sweep_stale_live_task_runs()
 
         run.refresh_from_db()
         assert run.status == TaskRun.Status.IN_PROGRESS
@@ -302,11 +264,7 @@ class TestCollectStaleLiveRuns(TestCase):
         self.describe_workflow.side_effect = None
         self.describe_workflow.return_value = SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)
 
-        with patch(
-            "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-            return_value={USER.key: "enforce"},
-        ):
-            tasks_facade.sweep_stale_live_task_runs()
+        tasks_facade.sweep_stale_live_task_runs()
 
         run.refresh_from_db()
         assert run.status == TaskRun.Status.FAILED
@@ -314,13 +272,7 @@ class TestCollectStaleLiveRuns(TestCase):
     def test_sweep_ends_at_most_its_cap_of_runs_in_one_pass(self) -> None:
         runs = [self._run(profile=USER.key, quiet_for=timedelta(hours=1), idle_timeout_seconds=600) for _ in range(3)]
 
-        with (
-            patch("products.tasks.backend.stale_runs.MAX_SWEEPS_PER_PASS", 2),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={USER.key: "enforce"},
-            ),
-        ):
+        with patch("products.tasks.backend.stale_runs.MAX_SWEEPS_PER_PASS", 2):
             rows = tasks_facade.sweep_stale_live_task_runs()
 
         ended = TaskRun.objects.filter(id__in=[run.id for run in runs], status=TaskRun.Status.FAILED).count()
@@ -338,73 +290,12 @@ class TestCollectStaleLiveRuns(TestCase):
                 raise OperationalError("connection lost")
             return end_run(run_id, *args, **kwargs)
 
-        with (
-            patch("products.tasks.backend.facade.api.claim_and_fail_stale_run", side_effect=end_all_but_the_second),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={USER.key: "enforce"},
-            ),
-        ):
+        with patch("products.tasks.backend.facade.api.claim_and_fail_stale_run", side_effect=end_all_but_the_second):
             rows = tasks_facade.sweep_stale_live_task_runs()
 
         ended = TaskRun.objects.filter(id__in=[run.id for run in runs], status=TaskRun.Status.FAILED).count()
         assert ended == 2
         assert rows == [SweptRunRow(profile=USER.key, count=2)]
-
-    def test_sweep_leaves_runs_for_the_next_pass_once_its_flag_budget_is_spent(self) -> None:
-        run = self._run(profile=USER.key, quiet_for=timedelta(hours=1), idle_timeout_seconds=600)
-
-        with (
-            patch("products.tasks.backend.stale_runs.SWEEP_MODE_LOOKUP_BUDGET_SECONDS", -1),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={USER.key: "enforce"},
-            ),
-        ):
-            rows = tasks_facade.sweep_stale_live_task_runs()
-
-        run.refresh_from_db()
-        assert run.status == TaskRun.Status.IN_PROGRESS
-        assert rows == []
-
-    def test_sweep_leaves_runs_alone_when_the_flag_lookup_fails(self) -> None:
-        run = self._run(profile=USER.key, quiet_for=timedelta(hours=1), idle_timeout_seconds=600)
-
-        with patch(
-            "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-            side_effect=RuntimeError("flags are down"),
-        ):
-            rows = tasks_facade.sweep_stale_live_task_runs()
-
-        run.refresh_from_db()
-        assert run.status == TaskRun.Status.IN_PROGRESS
-        assert rows == []
-
-    @parameterized.expand(
-        [
-            ("resolved_mode", {USER.key: "enforce"}, SweepMode.ENFORCE),
-            ("failed_lookup", RuntimeError("flags are down"), SweepMode.OFF),
-        ]
-    )
-    def test_sweep_mode_is_kept_between_lookups(self, _name: str, first_answer: object, kept: SweepMode) -> None:
-        with patch(
-            "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-            side_effect=[first_answer, {USER.key: "shadow"}],
-        ):
-            modes = [sweep_mode(USER.key, self.team), sweep_mode(USER.key, self.team)]
-
-        assert modes == [kept, kept]
-
-    @parameterized.expand([("read", "get"), ("write", "set")])
-    def test_sweep_mode_is_resolved_when_the_cache_fails(self, _name: str, cache_call: str) -> None:
-        with (
-            patch(f"products.tasks.backend.stale_runs.cache.{cache_call}", side_effect=ConnectionError("cache down")),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={USER.key: "enforce"},
-            ),
-        ):
-            assert sweep_mode(USER.key, self.team) == SweepMode.ENFORCE
 
     @parameterized.expand([("heartbeats", "last_heartbeat_at"), ("is_written", "updated_at")])
     def test_a_run_that_shows_life_after_the_scan_is_not_swept(self, _name: str, sign_of_life: str) -> None:

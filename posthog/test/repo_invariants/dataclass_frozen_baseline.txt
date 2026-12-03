@@ -68,7 +68,7 @@
 1 posthog/temporal/ingestion_acceptance_test/test_cases_discovery.py
 1 posthog/temporal/mcp_analytics/intent_clustering/coordinator.py
 1 posthog/temporal/mcp_analytics/intent_clustering/team_discovery.py
-1 posthog/temporal/session_replay/rasterize_recording/activities/stuck_counter.py
+1 products/session_replay/backend/temporal/rasterize_recording/activities/stuck_counter.py
 1 posthog/temporal/tests/common/test_logger.py
 1 products/data_modeling/backend/temporal/tests/test_log_routing.py
 1 posthog/test/test_journeys.py
@@ -103,8 +103,6 @@
 1 products/dashboards/backend/widgets/list_widget.py
 1 products/data_modeling/backend/logic/cohort_scheduling.py
 1 products/data_modeling/backend/logic/gitsync/model_parser.py
-1 products/data_modeling/backend/logic/schedule_reconcile.py
-1 products/data_modeling/backend/logic/tier_membership.py
 1 products/data_modeling/backend/models/datawarehouse_managed_viewset.py
 1 products/data_warehouse/backend/logic/data_load/create_table.py
 1 products/data_warehouse/backend/logic/webhook_consumer/config.py

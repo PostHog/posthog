@@ -1,8 +1,9 @@
 import RE2 from 're2'
 
 import { exec, execAsync, execSync } from '../execute'
+import { newHogCallable, newHogClosure } from '../objects'
 import { Operation as op } from '../operation'
-import { BytecodeEntry } from '../types'
+import { BytecodeEntry, VMState } from '../types'
 import { HogVMException, UncaughtHogVMException } from '../utils'
 
 export function delay(ms: number): Promise<void> {
@@ -2244,6 +2245,170 @@ describe('hogvm execute', () => {
         )
     })
 
+    test.each<[string, string]>([
+        [
+            'single try block',
+            '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]',
+        ],
+        [
+            'nested try blocks',
+            '["_H", 1, 52, "helper", 0, 0, 49, 50, 29, 50, 7, 32, "ok", 38, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "inner", 38, 35, 39, 2, 35, 49, 35, 35, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "outer", 38, 35, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]',
+        ],
+    ])('returning from inside %s unwinds stale try frames on saved bytecode', (_name, rawBytecode) => {
+        expect(() => execSync(JSON.parse(rawBytecode))).toThrow(new UncaughtHogVMException('Error', 'real error', null))
+    })
+
+    test.each<[string, string, string]>([
+        [
+            'callee returning inside try',
+            '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "helper-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]',
+            'caller error',
+        ],
+        [
+            'callee without try',
+            '["_H", 1, 52, "helper", 0, 0, 3, 32, "ok", 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]',
+            'caller error',
+        ],
+        [
+            'nested callee returning inside try',
+            '["_H", 1, 52, "inner", 0, 0, 24, 50, 7, 32, "inner", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "inner-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "outer", 0, 1, 35, 50, 15, 55, 0, 54, 0, 35, 32, "outer error", 2, "Error", 1, 49, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 1, true, 0, 36, 1, 54, 0, 38, 35, 57]',
+            'outer error',
+        ],
+    ])('preserves enclosing caller try block after %s', (_name, rawBytecode, expectedMessage) => {
+        expect(execSync(JSON.parse(rawBytecode))).toEqual(expectedMessage)
+    })
+
+    test('async suspend and resume in a sibling function at the same depth surfaces thrown errors', () => {
+        const siblingSendAfterTryReturnBytecode = JSON.parse(
+            '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "send", 1, 0, 36, 36, 0, 2, "asyncFetch", 1, 33, 400, 36, 1, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 1, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 1, 32, "status", 45, 38, 35, 53, 0, 36, 0, 54, 0, 36, 2, 36, 1, 54, 1, 38, 35, 35, 35]'
+        )
+        const options = { asyncFunctions: { asyncFetch: async () => null } }
+        const suspended = exec(siblingSendAfterTryReturnBytecode, options)
+        expect(suspended.finished).toBe(false)
+        expect(suspended.asyncFunctionName).toBe('asyncFetch')
+
+        const roundTripped = JSON.parse(JSON.stringify(suspended.state!))
+        roundTripped.stack.push({ status: 403 })
+        const resumed = exec(roundTripped, options)
+        expect(resumed.finished).toBe(false)
+        expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
+    })
+
+    test('resuming a pre-fix VM state discards stale throwStack entries from returned frames', () => {
+        const preFixHelperWithThreeLocalsSnapshot = JSON.parse(
+            '{"bytecodes":{"root":{"bytecode":["_H",1,52,"helper",0,0,33,33,1,33,2,33,3,50,7,32,"ok",38,51,39,14,36,3,32,"type",45,32,"caught",38,39,2,35,49,35,35,31,38,35,35,35,53,0,36,0,54,0,36,1,2,"asyncFetch",1,33,400,36,2,32,"status",45,14,40,14,32,"Request failed: ",36,2,32,"status",45,2,"concat",2,2,"Error",1,49,36,2,32,"status",45,38,35,35,35]}},"stack":[{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"helper","chunk":"root","argCount":0,"upvalueCount":0,"ip":7},"upvalues":[]},"ok"],"upvalues":[],"callStack":[{"ip":51,"chunk":"root","stackStart":0,"argCount":0,"closure":{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"","chunk":"root","argCount":0,"upvalueCount":0,"ip":1},"upvalues":[]}}],"throwStack":[{"callStackLen":2,"stackLen":4,"catchIp":21}],"declaredFunctions":{},"ops":12,"asyncSteps":1,"syncDuration":0,"maxMemUsed":486}'
+        )
+        preFixHelperWithThreeLocalsSnapshot.stack.push({ status: 403 })
+
+        const resumed = exec(preFixHelperWithThreeLocalsSnapshot, { asyncFunctions: { asyncFetch: async () => null } })
+        expect(resumed.finished).toBe(false)
+        expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
+    })
+
+    test('resuming suspended state preserves active try frames at the current call depth', () => {
+        const activeTryAroundAsyncFetchBytecode = JSON.parse(
+            '["_H", 1, 52, "run", 0, 0, 62, 50, 37, 32, "https://api.example.com", 2, "asyncFetch", 1, 33, 400, 36, 0, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 0, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 32, "ok", 38, 35, 51, 39, 22, 36, 0, 32, "type", 45, 32, "caught: ", 36, 0, 32, "message", 45, 2, "concat", 2, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 38, 35]'
+        )
+        const options = { asyncFunctions: { asyncFetch: async () => null } }
+        const suspended = exec(activeTryAroundAsyncFetchBytecode, options)
+        expect(suspended.finished).toBe(false)
+        expect(suspended.asyncFunctionName).toBe('asyncFetch')
+
+        const roundTripped = JSON.parse(JSON.stringify(suspended.state!))
+        roundTripped.stack.push({ status: 403 })
+        const resumed = exec(roundTripped, options)
+        expect(resumed.finished).toBe(true)
+        expect(resumed.error).toBeUndefined()
+        expect(resumed.result).toEqual('caught: Request failed: 403')
+    })
+
+    test('subsequent repl submission after top-level return inside try surfaces thrown errors', () => {
+        const firstSubmissionBytecode = JSON.parse(
+            '["_H", 1, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35]'
+        )
+        const first = exec(firstSubmissionBytecode, { repl: true })
+        expect(first.finished).toBe(true)
+        expect(first.result).toEqual('ok')
+
+        const nextIp = firstSubmissionBytecode.length
+        const nextBytecode = [
+            ...firstSubmissionBytecode,
+            op.STRING,
+            'second error',
+            op.CALL_GLOBAL,
+            'Error',
+            1,
+            op.THROW,
+        ]
+        const secondState: VMState = {
+            ...first.state!,
+            bytecodes: { root: { bytecode: nextBytecode } },
+            callStack: [
+                {
+                    ip: nextIp,
+                    chunk: 'root',
+                    stackStart: 0,
+                    argCount: 0,
+                    closure: newHogClosure(
+                        newHogCallable('local', {
+                            name: '',
+                            argCount: 0,
+                            upvalueCount: 0,
+                            ip: nextIp,
+                            chunk: 'root',
+                        })
+                    ),
+                },
+            ],
+        }
+
+        const second = exec(secondState, { repl: true })
+        expect(second.finished).toBe(false)
+        expect(second.error).toEqual(new UncaughtHogVMException('Error', 'second error', null))
+    })
+
+    test('implicit return at end of imported chunk unwinds stale try frames', () => {
+        const bytecodes: Record<string, BytecodeEntry> = {
+            root: {
+                bytecode: [
+                    '_H',
+                    1,
+                    op.STRING,
+                    'helper',
+                    op.CALL_GLOBAL,
+                    'import',
+                    1,
+                    op.POP,
+                    op.STRING,
+                    'real error',
+                    op.CALL_GLOBAL,
+                    'Error',
+                    1,
+                    op.THROW,
+                ],
+            },
+            helper: {
+                bytecode: [
+                    '_H',
+                    1,
+                    op.STRING,
+                    'local',
+                    op.TRY,
+                    5,
+                    op.STRING,
+                    'ok',
+                    op.JUMP,
+                    4,
+                    op.POP,
+                    op.STRING,
+                    'caught',
+                    op.RETURN,
+                ],
+            },
+        }
+        expect(() => execSync({ bytecodes })).toThrow(new UncaughtHogVMException('Error', 'real error', null))
+    })
+
     test('returns serialized state', () => {
         const bytecode = [
             '_h',
@@ -2435,6 +2600,77 @@ describe('hogvm execute', () => {
                 maxMemUsed: 526,
             },
         })
+    })
+
+    test.each([
+        ['a property name', 'push', 'Invalid upvalue in VM state'],
+        ['a negative index', -1, 'Invalid upvalue in VM state'],
+        ['an index past the stack', 0, 'Invalid upvalue location: 0'],
+    ])('refuses a VM state whose open upvalue location is %s', (_, location, error) => {
+        const bytecode = ['_H', 1, op.GET_UPVALUE, 0, op.RETURN]
+        const closure = {
+            __hogClosure__: true,
+            callable: { __hogCallable__: 'local', name: '', argCount: 0, upvalueCount: 1, ip: 2, chunk: 'root' },
+            upvalues: [1],
+        }
+        const state: any = {
+            bytecodes: { root: { bytecode } },
+            stack: [],
+            upvalues: [{ __hogUpValue__: true, id: 1, location, closed: false, value: null }],
+            callStack: [{ ip: 2, chunk: 'root', stackStart: 0, argCount: 0, closure }],
+            throwStack: [],
+            declaredFunctions: {},
+            ops: 0,
+            asyncSteps: 0,
+            syncDuration: 0,
+            maxMemUsed: 0,
+        }
+
+        const run = (): void => {
+            const result = exec(state)
+            if (result.error) {
+                throw result.error
+            }
+        }
+        expect(run).toThrow(error)
+    })
+
+    test.each([
+        ['a frame stackStart', { callStack: [{ stackStart: '' }] }],
+        ['a frame ip', { callStack: [{ ip: 'length' }] }],
+        ['a throw frame stackLen', { throwStack: [{ callStackLen: 0, stackLen: 'splice', catchIp: 0 }] }],
+        [
+            'an upvalue id',
+            { upvalues: [{ __hogUpValue__: true, id: '__proto__', location: 0, closed: true, value: 1 }] },
+        ],
+    ])('refuses a VM state with a non-integer %s', (_, override: Record<string, any>) => {
+        const frame = {
+            ip: 2,
+            chunk: 'root',
+            stackStart: 0,
+            argCount: 0,
+            closure: {
+                __hogClosure__: true,
+                callable: { __hogCallable__: 'local', name: '', argCount: 0, upvalueCount: 0, ip: 2, chunk: 'root' },
+                upvalues: [],
+            },
+        }
+        const state: any = {
+            bytecodes: { root: { bytecode: ['_H', 1, op.GET_LOCAL, '', op.RETURN] } },
+            stack: [],
+            upvalues: [],
+            callStack: [frame],
+            throwStack: [],
+            declaredFunctions: {},
+            ops: 0,
+            asyncSteps: 0,
+            syncDuration: 0,
+            maxMemUsed: 0,
+            ...override,
+            ...(override.callStack ? { callStack: [{ ...frame, ...override.callStack[0] }] } : {}),
+        }
+
+        expect(() => exec(state)).toThrow('Invalid call frame in VM state')
     })
 
     test('can serialize/unserialize upvalues', () => {

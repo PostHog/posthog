@@ -86,6 +86,8 @@ class SeriesValuesBlocker(StrEnum):
     MULTIPLE_SERIES = "multiple_series"
     ALL_TIME_RANGE = "all_time_range"
     BREAKDOWN = "breakdown"
+    COMPARE = "compare"
+    TOTAL_VALUE = "total_value"
     OTHER_AGGREGATE = "other_aggregate"
     OTHER_INTERVAL = "other_interval"
     SAMPLING = "sampling"

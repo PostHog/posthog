@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 import { INSIGHT_ALERT_FIRING_EVENT_ID } from 'lib/constants'
 
-import { CyclotronJobFiltersType, PropertyFilterType, PropertyOperator } from '~/types'
+import { CyclotronJobFiltersType, HogFunctionType, PropertyFilterType, PropertyOperator } from '~/types'
 
 import {
     type AlertPagerDutyRegion,
@@ -113,3 +113,14 @@ export type PendingAlertNotification =
           severity: AlertPagerDutySeverity
           region: AlertPagerDutyRegion
       }
+
+export function hogFunctionStringInput(hogFunction: HogFunctionType, name: string): string | undefined {
+    const value = hogFunction.inputs?.[name]?.value
+    return typeof value === 'string' ? value : undefined
+}
+
+// The API can return an input without its value, so grouping by URL alone would split a destination.
+export function listedDestinationKey(hogFunctionId: string, destinationIds: string[][]): string | undefined {
+    const listedIds = destinationIds.find((ids) => ids.includes(hogFunctionId))
+    return listedIds ? `destination:${listedIds.join(',')}` : undefined
+}
