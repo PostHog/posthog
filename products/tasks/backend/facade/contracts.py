@@ -1281,3 +1281,46 @@ class RunModelSelection:
     model: str | None = None
     reasoning_effort: str | None = None
     initial_permission_mode: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SandboxRepositoryCloneSpec:
+    """Per-repository checkout specification stamped into server-owned ``TaskRun.state``."""
+
+    repository: str
+    shallow: bool = True
+    blobless: bool = False
+    commit_sha: str | None = None
+    branch: str | None = None
+
+
+SandboxStateEntryValue = bool | dict[str, str] | list[dict[str, str | bool | None]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class SandboxRunExecutionState:
+    """Typed server-owned sandbox execution settings stored in ``TaskRun.state``."""
+
+    internal_sandbox_env: dict[str, str] = field(default_factory=dict)
+    repository_clone_specs: tuple[SandboxRepositoryCloneSpec, ...] = ()
+    overlap_clone_boot_enabled: bool | None = None
+    fail_on_any_clone_failure: bool = False
+
+    def to_state_entries(self) -> dict[str, SandboxStateEntryValue]:
+        entries: dict[str, SandboxStateEntryValue] = {"fail_on_any_clone_failure": self.fail_on_any_clone_failure}
+        if self.internal_sandbox_env:
+            entries["internal_sandbox_env"] = dict(self.internal_sandbox_env)
+        if self.repository_clone_specs:
+            entries["repository_clone_specs"] = [
+                {
+                    "repository": spec.repository,
+                    "shallow": spec.shallow,
+                    "blobless": spec.blobless,
+                    "commit_sha": spec.commit_sha,
+                    "branch": spec.branch,
+                }
+                for spec in self.repository_clone_specs
+            ]
+        if self.overlap_clone_boot_enabled is not None:
+            entries["overlap_clone_boot_enabled"] = self.overlap_clone_boot_enabled
+        return entries
