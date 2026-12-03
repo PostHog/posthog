@@ -8,7 +8,6 @@ from posthog.dataclasses import frozen
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
-    from products.error_tracking.backend.logic.auto_resolve import SweepProgress
     from products.error_tracking.backend.temporal.auto_resolve.activities import (
         list_auto_resolve_teams,
         resolve_quiet_issues,
@@ -39,17 +38,12 @@ class ErrorTrackingAutoResolveWorkflow(PostHogWorkflow):
         )
 
         async def process_team(team_id: int) -> None:
-            as_of = workflow.now()
-            progress = SweepProgress()
-            while True:
-                progress = await workflow.execute_activity(
-                    resolve_quiet_issues,
-                    args=[team_id, inputs.dry_run, as_of, progress],
-                    start_to_close_timeout=timedelta(minutes=10),
-                    retry_policy=RETRY,
-                )
-                if progress.after_id is None:
-                    return
+            await workflow.execute_activity(
+                resolve_quiet_issues,
+                args=[team_id, inputs.dry_run],
+                start_to_close_timeout=timedelta(minutes=10),
+                retry_policy=RETRY,
+            )
 
         failed = 0
         for start in range(0, len(team_ids), TEAM_CONCURRENCY):

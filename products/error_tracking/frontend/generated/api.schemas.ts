@@ -2693,7 +2693,7 @@ export interface ErrorTrackingSettingsApi {
     /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
     ai_issue_summaries_enabled?: boolean
     /**
-     * Days without a new exception before an active issue resolves automatically. Exceptions before you turn on auto-resolve count. Null turns it off.
+     * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
      * @minimum 1
      * @maximum 365
      * @nullable
@@ -2733,7 +2733,7 @@ export interface PatchedErrorTrackingSettingsApi {
     /** Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds. */
     ai_issue_summaries_enabled?: boolean
     /**
-     * Days without a new exception before an active issue resolves automatically. Exceptions before you turn on auto-resolve count. Null turns it off.
+     * Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.
      * @minimum 1
      * @maximum 365
      * @nullable
