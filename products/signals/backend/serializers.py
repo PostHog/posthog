@@ -64,6 +64,13 @@ from products.signals.backend.enums import (
 )
 from products.signals.backend.filter_expression import FilterValidationError
 from products.signals.backend.hybrid_search import SearchMode
+from products.signals.backend.report_auto_close import (
+    AUTO_CLOSE_DEFAULT_ON_FROM,
+    AUTO_CLOSE_OFF,
+    DEFAULT_INACTIVITY_DAYS,
+    SUPPORTED_INACTIVITY_DAYS,
+    auto_close_after_days,
+)
 from products.signals.backend.report_check_monitoring_timing import (
     MonitoringCheckTiming,
     MonitoringCheckTimingState as MonitoringCheckTimingPhase,
@@ -883,6 +890,13 @@ class SourceFilterPreviewResponseSerializer(FilterExpressionErrorSerializer):
     excluded = SourceFilterPreviewRecordSerializer(
         many=True, help_text="The newest records that the filter excludes, at most 10."
     )
+    skipped_table_count = serializers.IntegerField(
+        help_text=(
+            "Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 "
+            "tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read "
+            "every table, and 0 unless `status` is `ok`."
+        )
+    )
 
 
 class SourceFilterValidateResponseSerializer(FilterExpressionErrorSerializer):
@@ -1080,6 +1094,22 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "project that anomaly_scoring_available reports as not covered."
         ),
     )
+    auto_close_inactive_reports_after_days = serializers.IntegerField(
+        required=False,
+        min_value=AUTO_CLOSE_OFF,
+        help_text=(
+            "Days without activity after which PostHog closes an inbox report. "
+            f"{AUTO_CLOSE_OFF} keeps inactive reports open. Accepted values: {AUTO_CLOSE_OFF}, "
+            f"{', '.join(str(days) for days in SUPPORTED_INACTIVITY_DAYS)}. A report counts as "
+            "active when a signal joined it, an agent or a person added to its work log, a person opened "
+            "it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed "
+            "list with the reason `inactive`, and its open pull requests that PostHog opened are closed "
+            "with a comment, except pull requests from work a person claimed. The report can be "
+            "restored. A later signal about the same issue starts a new report. Reports written by a "
+            f"person are never closed this way. {DEFAULT_INACTIVITY_DAYS} by default for projects created on or after "
+            f"{AUTO_CLOSE_DEFAULT_ON_FROM.date().isoformat()}, {AUTO_CLOSE_OFF} by default for older projects."
+        ),
+    )
     anomaly_scoring_available = serializers.SerializerMethodField(
         help_text=(
             "Whether the anomaly scoring rollout covers this project. PostHog decides which projects it "
@@ -1104,6 +1134,9 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
         for field in STEERING_FIELDS.values():
             representation[field] = representation[field] or ""
         representation["default_autostart_priority"] = effective_autostart_priority(instance).value
+        representation["auto_close_inactive_reports_after_days"] = auto_close_after_days(
+            instance.auto_close_inactive_reports_after_days, instance.team.created_at
+        )
         return representation
 
     def update(self, instance: SignalTeamConfig, validated_data: dict[str, Any]) -> SignalTeamConfig:
@@ -1138,6 +1171,14 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
                 "Give the PostHog GitHub App access to it in your GitHub installation settings, then try again."
             )
         return repositories
+
+    def validate_auto_close_inactive_reports_after_days(self, value: int) -> int:
+        if value != AUTO_CLOSE_OFF and value not in SUPPORTED_INACTIVITY_DAYS:
+            supported = ", ".join(str(days) for days in SUPPORTED_INACTIVITY_DAYS)
+            raise serializers.ValidationError(
+                f"Use {AUTO_CLOSE_OFF} to keep inactive reports open, or one of these numbers of days: {supported}."
+            )
+        return value
 
     def validate_pull_request_label(self, value: str | None) -> str | None:
         # One stored shape for "use the default", so a team that clears the box does not get a
@@ -1196,6 +1237,7 @@ class SignalTeamConfigSerializer(serializers.ModelSerializer):
             "pull_request_label",
             "implementation_repositories",
             "anomaly_scoring_enabled",
+            "auto_close_inactive_reports_after_days",
             "anomaly_scoring_available",
             "reports_generated_today",
             "daily_report_limit_reached",
@@ -3048,8 +3090,9 @@ class SignalReportSerializer(serializers.ModelSerializer):
     suppression_source = serializers.SerializerMethodField(
         help_text=(
             "Who or what suppressed the report. Null unless status is suppressed. `dismissed`: a person or "
-            "agent dismissed it, it was merged into another report, or its pull request closed without "
-            "merging; dismissal_reason says which when one was given. `safety_judge`: the safety judge "
+            "agent dismissed it, it was merged into another report, its pull request closed without "
+            "merging, or PostHog closed it for inactivity; dismissal_reason says which when one was given. "
+            "`safety_judge`: the safety judge "
             "marked it unsafe. `not_actionable`: the actionability judge marked it not actionable. "
             "`system`: suppressed by the pipeline for another reason. Every value except `dismissed` is "
             "a verdict nobody has reviewed, listed by the `held_back` inbox view."

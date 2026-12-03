@@ -74,6 +74,12 @@ type Story = StoryObj<typeof ErrorsListHost>
 
 export const Rows: Story = {}
 
+export const PartialLastDay: Story = {
+    parameters: {
+        msw: { mocks: { get: { [ERRORS_URL]: { ...PAGE, lastBucketPartial: true } } } },
+    },
+}
+
 export const FirstSeenAndNewCountFailed: Story = {
     parameters: {
         msw: {

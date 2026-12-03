@@ -15,7 +15,15 @@ import {
 import { useDashboard } from '../../dashboard/core/dashboardContext'
 import type { DashboardEdit } from '../../dashboard/edits/dashboardEdits'
 
-export function AddTileMenu({ gridId, label }: { gridId: string; label?: string }): JSX.Element {
+export function AddTileMenu({
+    gridId,
+    label,
+    variant = label ? 'outline' : 'default',
+}: {
+    gridId: string
+    label?: string
+    variant?: 'primary' | 'outline' | 'default'
+}): JSX.Element {
     const { panels, onEdit } = useDashboard()
     const addTile = (panel: Extract<DashboardEdit, { edit: 'addTile' }>['panel']): void => {
         onEdit({ edit: 'addTile', grid: gridId, panel })
@@ -28,7 +36,7 @@ export function AddTileMenu({ gridId, label }: { gridId: string; label?: string 
                 render={
                     <Button
                         size={label ? 'sm' : 'icon-xs'}
-                        variant={label ? 'outline' : 'default'}
+                        variant={variant}
                         tooltip={label ? undefined : 'Add'}
                         aria-label="Add"
                         data-attr="dashboard-v2-add"

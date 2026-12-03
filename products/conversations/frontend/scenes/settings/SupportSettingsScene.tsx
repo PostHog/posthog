@@ -5,6 +5,7 @@ import { Settings } from 'scenes/settings/Settings'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { useTodayPeopleTitle } from '~/layout/today/todayPeopleRows'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { ScenesTabs } from '../../components/ScenesTabs'
@@ -17,14 +18,13 @@ export const scene: SceneExport = {
 }
 
 export function SupportSettingsScene(): JSX.Element {
+    const supportTitle = useTodayPeopleTitle('support')
     return (
         <SceneContent>
             <SceneTitleSection
-                name="Support"
+                name={supportTitle?.name ?? 'Support'}
                 description="Receive customer questions over web, email, Slack, and Microsoft Teams. Triage, assign, and automate responses."
-                resourceType={{
-                    type: 'conversation',
-                }}
+                resourceType={supportTitle?.resourceType ?? { type: 'conversation' }}
             />
             <ScenesTabs />
             <Settings

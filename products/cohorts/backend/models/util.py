@@ -1327,15 +1327,20 @@ def sort_cohorts_topologically(cohort_ids: set[int], seen_cohorts_cache: dict[in
     seen = set()
 
     # build graph (adjacency list)
-    def traverse(cohort):
+    def traverse(cohort: Cohort) -> None:
         # add parent
         dependency_graph[cohort.id] = []
         for prop in cohort.properties.flat:
             if prop.type == "cohort" and not isinstance(prop.value, list):
+                # Legacy and malformed filters can hold non-numeric values like "all"; skip them so one bad cohort can't fail the sort.
+                try:
+                    child_id = int(prop.value)
+                except (ValueError, TypeError):
+                    continue
                 # add child
-                dependency_graph[cohort.id].append(int(prop.value))
+                dependency_graph[cohort.id].append(child_id)
 
-                neighbor_cohort = seen_cohorts_cache.get(int(prop.value))
+                neighbor_cohort = seen_cohorts_cache.get(child_id)
                 if not neighbor_cohort:
                     continue
 

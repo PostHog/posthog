@@ -12,7 +12,8 @@ export type InjectedBlockKind =
   | "posthog-context"
   | "custom-instructions"
   | "onboarding-brief"
-  | "slack-thread";
+  | "slack-thread"
+  | "slack-channel-instructions";
 
 export interface InjectedBlock {
   kind: InjectedBlockKind;
@@ -27,6 +28,7 @@ export interface InjectedBlockSplit {
 
 interface InjectedBlockSpec {
   kind: InjectedBlockKind;
+  tags: readonly string[];
   pattern: RegExp;
   keepTags: boolean;
   guard?: (inner: string) => boolean;
@@ -39,6 +41,7 @@ function spec(
 ): InjectedBlockSpec {
   return {
     kind,
+    tags,
     pattern: new RegExp(
       `<(${tags.join("|")})\\b([^>]*)>([\\s\\S]*?)</\\1>`,
       "g",
@@ -62,7 +65,11 @@ const INJECTED_BLOCK_SPECS: readonly InjectedBlockSpec[] = [
   }),
   spec("onboarding-brief", ["onboarding_brief"]),
   spec("slack-thread", ["slack_thread_context"]),
+  spec("slack-channel-instructions", ["slack_channel_instructions"]),
 ];
+
+export const INJECTED_BLOCK_TAGS: readonly string[] =
+  INJECTED_BLOCK_SPECS.flatMap(({ tags }) => tags);
 
 function parseAttrs(raw: string): Record<string, string> {
   const attrs: Record<string, string> = {};

@@ -13,6 +13,7 @@ from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models import User
 from posthog.models.user_integration import ReauthorizationRequired
+from posthog.oauth_provenance import is_sandbox_origin_request
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.slack_app.backend.facade.api import (
@@ -39,6 +40,7 @@ from products.slack_app.backend.facade.enums import (
     SlackUntaggedMode,
 )
 from products.slack_app.backend.facade.types import (
+    MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH,
     MAX_CHANNELS_TO_JOIN,
     ChannelCatalogBusy,
     SlackPersonalSettingsChange,
@@ -456,6 +458,10 @@ class SlackAppChannelSettingsSerializer(serializers.Serializer):
         allow_null=True,
         help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.",
     )
+    task_instructions = serializers.CharField(
+        allow_null=True,
+        help_text="Instructions that the agent gets with every task started in this channel. Null when none are set.",
+    )
     updated_by_name = serializers.CharField(
         allow_null=True,
         help_text="First name of the person who last changed this channel's settings. Null when unknown.",
@@ -499,6 +505,13 @@ class SlackAppChannelSettingsUpdateSerializer(serializers.Serializer):
         choices=SlackChannelQuestionMode.choices,
         allow_null=True,
         help_text="What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.",
+    )
+    task_instructions = serializers.CharField(
+        allow_null=True,
+        allow_blank=True,
+        default=None,
+        max_length=MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH,
+        help_text="Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them.",
     )
 
 
@@ -668,6 +681,8 @@ class SlackAppSettingsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 default_integration_id=data["default_integration_id"],
                 default_repository=data["default_repository"],
                 untagged_question_mode=SlackChannelQuestionMode(mode) if mode else None,
+                task_instructions=data["task_instructions"],
+                from_agent_task=is_sandbox_origin_request(request),
             )
         except SlackSetupNotFound as error:
             raise NotFound() from error

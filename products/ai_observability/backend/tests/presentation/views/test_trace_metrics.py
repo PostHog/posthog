@@ -48,6 +48,7 @@ class TestTraceMetricsViewSet(ClickhouseTestMixin, APIBaseTest):
             "previousDateTo",
             "bucketSize",
             "bucketStarts",
+            "lastBucketPartial",
             "tiles",
         }
         assert body["bucketSize"] == "hour"

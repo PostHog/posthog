@@ -24,6 +24,7 @@ from hogli_commands.test_runner import (
     _resolve_to_repo_relative,
     _run_changed,
     _run_grouped,
+    _run_watch,
     _warn_if_dev_stack_is_down,
     detect_test_type,
 )
@@ -156,6 +157,20 @@ class TestDetectTestType:
         config = detect_test_type(path)
         assert config.test_type == "vitest"
         assert config.command == ["pnpm", "--dir", "services/mcp", "exec", "vitest", "run", *args]
+
+    @parameterized.expand(
+        [
+            ("hog/src/core/paths.test.ts", ["./src/core/paths.test.ts"]),
+            ("hog/release/release.test.ts", ["./release/release.test.ts"]),
+            ("hog/src/core/paths.test.ts::resolves", ["./src/core/paths.test.ts", "-t", "resolves"]),
+            ("hog/src", ["./src"]),
+            ("hog", []),
+        ]
+    )
+    def test_bun_package_routes_to_its_bun_test_script(self, path: str, args: list[str]) -> None:
+        config = detect_test_type(path)
+        assert config.test_type == "bun"
+        assert config.command == ["pnpm", "--filter=hog", "run", "unit", *args]
 
     def test_desktop_node_id_adds_test_name_filter(self) -> None:
         config = detect_test_type("products/desktop/packages/core/src/archive/archiveListView.test.ts::renders rows")
@@ -341,17 +356,14 @@ class TestDetectTestType:
         assert config.test_type == "playwright"
         assert config.command == ["pnpm", "exec", "playwright", "test", "playwright/e2e"]
 
-    # -- Product directory (Turbo) tests --
+    # -- Product directory tests --
 
-    def test_product_root_uses_turbo(self) -> None:
-        config = detect_test_type("products/alerts")
-        assert config.test_type == "turbo"
-        assert config.command == ["pnpm", "turbo", "run", "backend:test", "--filter=@posthog/products-alerts"]
-
-    def test_product_root_trailing_slash_uses_turbo(self) -> None:
-        config = detect_test_type("products/alerts/")
-        assert config.test_type == "turbo"
-        assert config.command == ["pnpm", "turbo", "run", "backend:test", "--filter=@posthog/products-alerts"]
+    @parameterized.expand([("products/alerts",), ("products/alerts/",)])
+    def test_product_root_runs_the_ci_command_from_the_product_folder(self, dir_path: str) -> None:
+        config = detect_test_type(dir_path)
+        assert config.test_type == "product"
+        assert config.command == ["pytest", "-c", "../../pytest.ini", "--rootdir", "../..", "-v", "--tb=short", "."]
+        assert config.cwd == _get_repo_root() / "products" / "alerts"
 
     def test_product_subdirectory_uses_pytest(self) -> None:
         config = detect_test_type("products/error_tracking/backend/test")
@@ -596,18 +608,29 @@ class TestRunGrouped:
                 "frontend/src/scenes/dashboard/Dashboard.test.tsx",
                 "services/stripe-mock/tests/test_endpoints.py",
                 "services/stripe-mock/tests/test_pagination.py",
+                "hog/src/core/paths.test.ts",
+                "hog/release/release.test.ts",
             ]
         )
         _run_grouped(detected, [])
-        assert mock_run.call_count == 3
-        runs = [(call[0][0], call[1]["cwd"]) for call in mock_run.call_args_list]
+        assert mock_run.call_count == 4
+        runs = [(call[0][0], call[1].get("cwd")) for call in mock_run.call_args_list]
         python_cmd = next(c for c, _ in runs if c[0] == "pytest")
-        jest_cmd = next(c for c, _ in runs if c[0] == "pnpm")
+        jest_cmd = next(c for c, _ in runs if "jest" in c)
         uv_cmd, uv_cwd = next((c, cwd) for c, cwd in runs if c[0] == "uv")
+        bun_cmd = next(c for c, _ in runs if "--filter=hog" in c)
         assert python_cmd[-1] == "posthog/api/test/test_user.py"
         assert "frontend/src/scenes/dashboard/Dashboard.test.tsx" in jest_cmd
         assert uv_cmd[-2:] == ["tests/test_endpoints.py", "tests/test_pagination.py"]
         assert uv_cwd == REPO_ROOT / "services/stripe-mock"
+        assert bun_cmd == [
+            "pnpm",
+            "--filter=hog",
+            "run",
+            "unit",
+            "./src/core/paths.test.ts",
+            "./release/release.test.ts",
+        ]
 
     @patch("hogli_commands.test_runner._run")
     def test_passes_extra_args(self, mock_run) -> None:
@@ -634,6 +657,78 @@ class TestRunGrouped:
         assert "frontend/src/scenes/dashboard/Dashboard.test.tsx" in frontend_cmd
         assert "frontend/src/lib/utils.test.ts" in frontend_cmd
         assert "nodejs/tests/cdp/cdp-api.test.ts" in nodejs_cmd
+
+
+class TestProductFolderRun:
+    @patch("hogli_commands.test_runner._run")
+    def test_product_with_python_and_typescript_tests_runs_both(self, mock_run: MagicMock, monkeypatch) -> None:
+        monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
+
+        result = runner.invoke(cli, ["test", "products/alerts", "-k", "test_funnel"])
+
+        assert result.exit_code == 0, result.output
+        pytest_call, jest_call = mock_run.call_args_list
+        assert pytest_call.args[0][:3] == ["pytest", "-c", "../../pytest.ini"]
+        assert pytest_call.args[0][-2:] == ["-k", "test_funnel"]
+        assert pytest_call.kwargs["cwd"] == REPO_ROOT / "products" / "alerts"
+        assert jest_call.args[0][:4] == ["pnpm", "--filter=@posthog/frontend", "exec", "jest"]
+        jest_files = jest_call.args[0][4:]
+        assert jest_files and all(f.startswith("products/alerts/") and ".test.ts" in f for f in jest_files)
+
+    @patch("hogli_commands.test_runner._run")
+    def test_product_with_only_typescript_tests_runs_jest_alone(self, mock_run: MagicMock) -> None:
+        result = runner.invoke(cli, ["test", "products/persons"])
+
+        assert result.exit_code == 0, result.output
+        (jest_call,) = mock_run.call_args_list
+        assert jest_call.args[0][:4] == ["pnpm", "--filter=@posthog/frontend", "exec", "jest"]
+
+    @patch("hogli_commands.test_runner._run", side_effect=[SystemExit(1), None])
+    def test_failing_pytest_still_runs_jest_and_fails_the_command(self, mock_run: MagicMock, monkeypatch) -> None:
+        monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
+
+        result = runner.invoke(cli, ["test", "products/alerts"])
+
+        assert result.exit_code == 1
+        assert [call.args[0][0] for call in mock_run.call_args_list] == ["pytest", "pnpm"]
+
+    @patch("hogli_commands.test_runner._run")
+    def test_product_with_go_tests_runs_each_go_package_once(self, mock_run: MagicMock, monkeypatch) -> None:
+        monkeypatch.delenv("POSTHOG_TASK_RUN_ID", raising=False)
+
+        result = runner.invoke(cli, ["test", "products/tasks"])
+
+        assert result.exit_code == 0, result.output
+        assert mock_run.call_args_list[0].args[0][0] == "pytest"
+        go_calls = [call for call in mock_run.call_args_list if call.args[0][0] == "go"]
+        go_commands = [tuple(call.args[0]) for call in go_calls]
+        assert ("go", "test", "./internal/app/...") in go_commands
+        assert len(go_commands) == len(set(go_commands))
+        assert {call.kwargs["cwd"] for call in go_calls} == {REPO_ROOT / "products/tasks/services/egress-proxy"}
+
+    @parameterized.expand([("run", [], "pytest"), ("watch", ["--watch"], "nodemon")])
+    @patch("hogli_commands.test_runner._run")
+    def test_product_setup_script_runs_before_the_tests(
+        self, _name: str, flags: list[str], test_runner: str, mock_run: MagicMock
+    ) -> None:
+        with patch.dict("os.environ", clear=False) as environ:
+            environ.pop("POSTHOG_TASK_RUN_ID", None)
+            result = runner.invoke(cli, ["test", "products/canvas", *flags])
+
+        assert result.exit_code == 0, result.output
+        setup_call, test_call = mock_run.call_args_list[:2]
+        assert setup_call.args[0] == ["pnpm", "run", "prebackend:test"]
+        assert setup_call.kwargs["cwd"] == REPO_ROOT / "products" / "canvas"
+        assert test_call.args[0][0] == test_runner
+
+    @patch("hogli_commands.test_runner._run")
+    def test_watch_runs_from_the_product_folder_and_watches_the_repo(self, mock_run: MagicMock) -> None:
+        _run_watch("products/alerts", [])
+
+        command = mock_run.call_args[0][0]
+        assert mock_run.call_args[1]["cwd"] == REPO_ROOT / "products" / "alerts"
+        assert command[:3] == ["nodemon", "-w", str(REPO_ROOT / "posthog")]
+        assert "pytest -c ../../pytest.ini --rootdir ../.. -v --tb=short ." in command[-1]
 
 
 class TestCliPassthrough:
@@ -672,6 +767,7 @@ class TestScopedRunHints:
         "command, extra_args, env, expected",
         [
             (["pytest", "-s", "a.py"], [], {"POSTHOG_TASK_RUN_ID": "run-1"}, ["pytest", "-q", "a.py"]),
+            (["pytest", "-v", "."], [], {"POSTHOG_TASK_RUN_ID": "run-1"}, ["pytest", "-q", "."]),
             (["pytest", "-s", "a.py"], [], {}, ["pytest", "-s", "a.py"]),
             (
                 ["pytest", "-s", "a.py"],
