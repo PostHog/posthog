@@ -30,18 +30,17 @@ For someone new, define each term in one short line where it first comes up, not
 
 A clear request goes straight to creation, for example "only show the new greeting to 50% of iOS users".
 The one exception is a kill switch on a live feature. Always ask whether its flag starts on or off.
-Recommend on, with the key the person named, or else a key named for the feature with no purpose suffix, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code.
-Give it a flag name that says it's a kill switch, such as "Kill switch: file preview panel".
+Recommend on, with the key the person named or the feature's name with no purpose suffix, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code.
 The other way is a `disable-` flag that starts off and hides the feature when turned on.
 Mention flag loading in the question: until flags load, the app reads the flag as off and hides the feature, unless the code passes a default of on. A `disable-` flag keeps the feature showing if flags fail to load.
+Give the flag a name that says it's a kill switch, such as "Kill switch: file preview panel".
 
 Ask only when the request leaves open something that changes the flag:
 
-- Is the feature new, or already live for some people? A new feature's flag starts off. An already-live feature's flag starts on for the people who have it today.
+- Is the feature new, or already live for some people?
 - Who should get it first?
 
-Give every question the answer you recommend and a short reason, so the person can just accept it.
-For example: "I'd start with 10% of users, so a problem reaches few people."
+Give every question the answer you recommend and a short reason, so the person can just accept it, for example "I'd start with 10% of users, so a problem reaches few people".
 If the person said they are away, or asked for a draft without questions, decide with the defaults and list the open points in the report.
 
 ## Step 2: Pick the flag type
@@ -67,7 +66,7 @@ Check the key is free with `feature-flag-get-definition-by-key`. `found: false` 
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
 Follow [references/best-practices.md](references/best-practices.md) for the key name and the conditions.
 Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
-It ignores the rollout percentage, so apply it to the count yourself, for example "1,200 people match, so about 120 get it at 10%".
+It ignores the rollout percentage, so multiply the count by it, for example "1,200 people match, so about 120 get it at 10%".
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
 When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check". When they asked for everyone, set that and mention the 5 to 10% practice in the report.
 A flag that's off serves nobody, whatever its rollout, so turning it on is the launch, and the person decides when.
