@@ -56,8 +56,7 @@ export async function findRelease(
     return existing && { ...existing, id: existing.id.toLowerCase() }
 }
 
-// Every failure keeps its HTTP status for telemetry. The CLI adds the hint for a 403, which names the
-// command's scopes.
+// The CLI adds the hint for a 403, because only the command knows which scopes it needs.
 function releaseFailure(code: string, context: string, cause: unknown): HogError {
     if (cause instanceof ApiFailure && (cause.status === 401 || cause.status === 403)) {
         return new HogError(
