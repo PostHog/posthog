@@ -373,6 +373,8 @@ describe('tasksLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(historyLogic.values.history.map((t) => t.id)).toEqual(['task-2'])
+            // A stale count would reserve a skeleton row the next time the preview loads.
+            expect(historyLogic.values.lastPreviewRowCount).toBe(1)
             historyLogic.unmount()
         })
     })
