@@ -12621,6 +12621,11 @@
             "fallbacks": [],
             "query": [
                 {
+                    "param": "ai_handoff",
+                    "key": "ai_handoff",
+                    "csv": false
+                },
+                {
                     "param": "ai_triage_result",
                     "key": "ai_triage_result",
                     "csv": false

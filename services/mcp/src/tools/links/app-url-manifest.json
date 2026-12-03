@@ -1779,6 +1779,11 @@
         "params": [],
         "scope": "project"
     },
+    "supportAiHandoffs": {
+        "template": "/support/handoffs",
+        "params": [],
+        "scope": "project"
+    },
     "supportDashboard": {
         "template": "/support",
         "params": [],

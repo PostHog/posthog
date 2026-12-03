@@ -101,6 +101,8 @@ const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
 const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
 const aeoImage = suite('cd-aeo-image.yml')
+const mcpImage = suite('cd-mcp-image.yml')
+const agentProxyImage = suite('cd-agent-proxy-image.yml')
 const storybook = suite('ci-storybook.yml')
 const PINNED_WORKFLOWS = [DEPOT_BACKEND, 'ci-frontend.yml']
 
@@ -620,6 +622,138 @@ const EXPECTATIONS: Expectation[] = [
             results: {
                 posthog_llm_analytics_build: 'success',
                 deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        mcpImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['build', 'deploy', 'ordered_image_alias'] }
+        )
+    ),
+    mcpImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['build', 'deploy'], skipped: ['ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-mcp-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { build: { push: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'failure',
+                deploy: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    mcpImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'success',
+                deploy: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        agentProxyImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['build', 'deploy', 'ordered_image_alias'] }
+        )
+    ),
+    agentProxyImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['build', 'deploy'], skipped: ['ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { build: { push: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'failure',
+                deploy: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    agentProxyImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'success',
+                deploy: 'failure',
                 ordered_image_alias: 'success',
             },
         }
@@ -1656,7 +1790,7 @@ describe('CI workflow run plans', () => {
             plan.jobs['calculate-running-time']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
         ).toBe(runs)
         const cleanup = plan.jobs['calculate-running-time']?.steps.find(
-            (step) => step.name === 'Clear stale backend coverage warning'
+            (step) => step.name === 'Clear stale backend coverage and test time warnings'
         )
         expect(cleanup?.runs ?? false).toBe(runs)
     })

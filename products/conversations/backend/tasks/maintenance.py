@@ -36,6 +36,7 @@ from products.conversations.backend.models import (
 from products.conversations.backend.models.constants import Status
 from products.conversations.backend.models.ticket import TICKET_HARD_DELETE_AFTER, Ticket
 from products.conversations.backend.services.attachments import CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE
+from products.conversations.backend.services.widget_attachments import sweep_abandoned_widget_uploads
 
 logger = structlog.get_logger(__name__)
 
@@ -343,3 +344,11 @@ def purge_deleted_tickets() -> None:
             break
 
     logger.info("purge_deleted_tickets_completed", purged=purged, failed=len(failed_ids))
+
+
+@shared_task(
+    name="products.conversations.backend.tasks.sweep_abandoned_widget_uploads",
+    ignore_result=True,
+)
+def sweep_abandoned_widget_uploads_task() -> None:
+    sweep_abandoned_widget_uploads()

@@ -7,13 +7,12 @@ team's Slack credentials directly.
 """
 
 import asyncio
+from collections import defaultdict
 from datetime import datetime
 from typing import Any, Protocol, cast
 from uuid import UUID
 
 from django.conf import settings
-from django.contrib.postgres.aggregates import ArrayAgg
-from django.contrib.postgres.fields import ArrayField
 from django.db import transaction
 from django.db.models import CharField, Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.db.models.functions import Cast, Lower
@@ -87,7 +86,6 @@ class _EmailThreadWithFacadePrefetch(Protocol):
     facade_first_message_sender_email: str | None
     facade_first_message_sender_name: str | None
     facade_first_message_sent_at: datetime | None
-    facade_sender_emails: list[str] | None
     facade_last_message_direction: str | None
     facade_last_message_sender_email: str | None
     facade_last_message_sender_name: str | None
@@ -1043,7 +1041,9 @@ def _email_message_summary(
     )
 
 
-def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSummary:
+def _account_email_thread_summary(
+    thread: EmailThread, sender_names_by_email: dict[str, str]
+) -> AccountEmailThreadSummary:
     prefetched_thread = cast(_EmailThreadWithFacadePrefetch, thread)
     participants = [
         _email_thread_participant_summary(participant) for participant in prefetched_thread.facade_participants
@@ -1063,7 +1063,6 @@ def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSumm
         prefetched_thread.facade_last_message_direction,
         participant_by_email,
     )
-    sender_emails = set(prefetched_thread.facade_sender_emails or [])
     return AccountEmailThreadSummary(
         id=str(thread.id),
         subject=thread.subject,
@@ -1074,7 +1073,14 @@ def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSumm
         last_message=last_message,
         message_count=thread.message_count,
         participants=participants,
-        senders=[participant for participant in participants if participant.email.lower() in sender_emails],
+        senders=[
+            participant_by_email.get(email)
+            # Gmail ingestion never stores the mailbox owner as a participant.
+            or EmailThreadParticipantSummary(
+                email=email, display_name=name, kind=EmailThreadParticipantKind.INTERNAL, person_id=None
+            )
+            for email, name in sorted(sender_names_by_email.items())
+        ],
     )
 
 
@@ -1092,14 +1098,6 @@ def list_account_email_threads(
     latest_message = (
         EmailThreadMessage.objects.for_team(team_id).filter(thread_id=OuterRef("pk")).order_by("-sent_at", "-id")
     )
-    sender_emails = (
-        EmailThreadMessage.objects.for_team(team_id)
-        .filter(thread_id=OuterRef("pk"))
-        .order_by()
-        .values("thread_id")
-        .annotate(emails=ArrayAgg(Lower("sender_email"), distinct=True))
-        .values("emails")
-    )
     threads = (
         EmailThread.objects.for_team(team_id)
         .filter(account_links__team_id=team_id, account_links__account_id=account_id)
@@ -1108,7 +1106,6 @@ def list_account_email_threads(
             facade_first_message_sender_email=Subquery(first_message.values("sender_email")[:1]),
             facade_first_message_sender_name=Subquery(first_message.values("sender_name")[:1]),
             facade_first_message_sent_at=Subquery(first_message.values("sent_at")[:1]),
-            facade_sender_emails=Subquery(sender_emails, output_field=ArrayField(CharField())),
             facade_last_message_direction=Subquery(latest_message.values("direction")[:1]),
             facade_last_message_sender_email=Subquery(latest_message.values("sender_email")[:1]),
             facade_last_message_sender_name=Subquery(latest_message.values("sender_name")[:1]),
@@ -1118,7 +1115,26 @@ def list_account_email_threads(
         .order_by(F("last_message_at").desc(nulls_last=True), "-id")
     )
     count = threads.count()
-    return [_account_email_thread_summary(thread) for thread in threads[offset : offset + limit]], count
+    page = list(threads[offset : offset + limit])
+    sender_names_by_thread = _list_email_thread_sender_names(team_id, [thread.id for thread in page])
+    return [_account_email_thread_summary(thread, sender_names_by_thread[thread.id]) for thread in page], count
+
+
+def _list_email_thread_sender_names(team_id: int, thread_ids: list[UUID]) -> defaultdict[UUID, dict[str, str]]:
+    sender_names_by_thread: defaultdict[UUID, dict[str, str]] = defaultdict(dict)
+    senders = (
+        EmailThreadMessage.objects.for_team(team_id)
+        .filter(thread_id__in=thread_ids)
+        .annotate(normalized_sender_email=Lower("sender_email"))
+        .order_by()
+        .values_list("thread_id", "normalized_sender_email", "sender_name")
+        .distinct()
+    )
+    for thread_id, sender_email, sender_name in senders:
+        sender_names = sender_names_by_thread[thread_id]
+        if sender_name or sender_email not in sender_names:
+            sender_names[sender_email] = sender_name or sender_email
+    return sender_names_by_thread
 
 
 def _email_thread_addresses(value: object) -> list[EmailThreadAddress]:
