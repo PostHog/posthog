@@ -109,7 +109,7 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
     }),
     listeners(({ props, values, cache }) => {
         const recordPick = (provider: PreviousProvider): void => {
-            // pinned: analytics event name, counted per org in the switched orgs by previous email provider insight
+            // pinned: analytics event name and properties, which insights read
             posthog.capture('email previous provider selected', {
                 provider,
                 surface: 'email_domain_ready',
