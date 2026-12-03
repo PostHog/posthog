@@ -1,0 +1,20 @@
+# A standalone uv project, not a member of the root workspace. The adapter runs on the standard library alone, before
+# any environment sync.
+[project]
+name = "postmono-posthog"
+version = "0.0.0"
+description = "PostHog's adapter for PostMono: evidence producers' file envelope and the discovery that builds the model"
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+test = ["pytest==9.1.1"]
+
+[tool.uv]
+exclude-newer = "7 days"
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
