@@ -851,6 +851,7 @@ class ExclusiveMembershipError(exceptions.ValidationError):
             message = f"{organization_name} only allows people who aren't members of any other organization. Leave your other organizations, then try again."
         else:
             message = f"{organization_name} doesn't let its members join or create other organizations. Ask an admin of {organization_name} for help."
+        self.message = message
         super().__init__(message, code="exclusive_membership")
 
 

@@ -121,7 +121,7 @@ from posthog.middleware import (
 from posthog.models import OrganizationInvite, Team, User, UserScenePersonalisation
 from posthog.models.oauth import OAuthGrant, find_oauth_refresh_token, has_live_third_party_oauth_access
 from posthog.models.onboarding_delegation import cancel_pending_delegation, clear_delegation_state
-from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization import Organization, OrganizationMembership, exclusive_membership_conflict
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_integration import OrganizationIntegration
 from posthog.models.organization_notification_lock import notification_locks_for_users
@@ -170,7 +170,7 @@ from posthog.tasks.email import (
     send_two_factor_auth_enabled_email,
 )
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_safe_cache, safe_cache_set
+from posthog.utils import get_can_create_org, get_safe_cache, safe_cache_set
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
@@ -299,6 +299,9 @@ class UserSerializer(serializers.ModelSerializer):
     )
     is_2fa_enabled = serializers.SerializerMethodField()
     has_social_auth = serializers.SerializerMethodField()
+    can_create_organization = serializers.SerializerMethodField(
+        help_text="Whether this user can create a new organization. Null unless the user is the requesting user."
+    )
     has_sso_enforcement = serializers.SerializerMethodField()
     pending_invites = serializers.SerializerMethodField()
     team = TeamBasicSerializer(read_only=True)
@@ -435,6 +438,7 @@ class UserSerializer(serializers.ModelSerializer):
             "onboarding_delegated_to_organization_id",
             "onboarding_delegation_accepted_at",
             "is_organization_first_user",
+            "can_create_organization",
             "active_realtime_notification_types",
             "pending_invites",
             "requires_credential_review",
@@ -468,6 +472,7 @@ class UserSerializer(serializers.ModelSerializer):
             "onboarding_delegated_to_organization_id",
             "onboarding_delegation_accepted_at",
             "is_organization_first_user",
+            "can_create_organization",
             "active_realtime_notification_types",
             "pending_invites",
             "requires_credential_review",
@@ -636,6 +641,12 @@ class UserSerializer(serializers.ModelSerializer):
         # pay extra queries on staff retrievals or leak per-user data across users.
         request = self.context.get("request")
         return bool(request and request.user.id == instance.id)
+
+    @tracer.start_as_current_span("user_serializer.can_create_organization")
+    def get_can_create_organization(self, instance: User) -> bool | None:
+        if not self._is_self_request(instance):
+            return None
+        return get_can_create_org(instance) and exclusive_membership_conflict(instance.id, None) is None
 
     @tracer.start_as_current_span("user_serializer.is_organization_first_user")
     def get_is_organization_first_user(self, instance: User) -> bool | None:
