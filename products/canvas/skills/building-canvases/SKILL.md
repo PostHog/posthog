@@ -1,8 +1,11 @@
 ---
 name: building-canvases
+metadata:
+  audience: customer
+  feature_flag: today-rail-nav
 description: >
   Create or edit a PostHog freeform canvas — a sandboxed browser application (data board, document,
-  form, small tool, graphics experiment) stored in PostHog and rendered by the desktop/web app. Use
+  form, small tool, graphics experiment) stored in PostHog and rendered by the PostHog app. Use
   when a task asks to build, generate, update, or fix a standalone canvas app, or when a freeform
   canvas id is given as the publish target. For grid/home canvases, widget placements, or reusable
   components, use composing-grid-canvases instead. Covers resolving or creating the target canvas,
@@ -70,18 +73,18 @@ user-visible requirement you cannot infer.
 ## Blocks
 
 A canvas can contain premade blocks: numbers, goals, trends, top lists, funnels, retention, saved insights, live event feeds, SQL tables, filters, compare and refresh controls, and callouts.
-They are React components in `src/blocks/` that people drag into the canvas in the desktop app, so they are part of your source.
+They are React components in `src/blocks/` that people drag into the canvas in the canvas editor, so they are part of your source.
 Read [references/blocks.md](references/blocks.md) before you change a canvas that has `src/blocks/runtime.tsx`.
 
 ## Params
 
-Expose the values a person may want to change as params. They can then change them in the desktop editor without a new task.
+Expose the values a person may want to change as params. They can then change them in the canvas editor without a new task.
 Params are optional, but add them to each panel, card, or tool that has values worth changing: titles, copy, events, properties, thresholds, limits, colors.
 Params need React components. A plain HTML canvas has no params.
 
 ### How the editor uses `editable()`
 
-In the desktop editor, a person can select any element of the canvas: a heading, a paragraph, a section. They can move, duplicate, or delete it, and double-click text to change it. This works with no `editable()` call.
+In the canvas editor, a person can select any element of the canvas: a heading, a paragraph, a section. They can move, duplicate, or delete it, and double-click text to change it. This works with no `editable()` call.
 
 `editable()` makes a component one block. The editor then treats the block as one unit:
 
@@ -135,8 +138,9 @@ To add a local image:
    returned `form_fields` entry and put the file part last.
 3. Call `posthog:media-image-upload-complete` with the returned id and use its permanent `url` as
    the image `src`.
-4. Add the URL's exact origin to `project.capabilities.network.origins`. Canvas validation checks
-   this declaration, and the published artifact uses it in its Content Security Policy.
+
+A published canvas loads images from the PostHog media library without any declaration. It can't
+load anything from other sites, so don't add an origin to `project.capabilities.network.origins`.
 
 Canvas media URLs are public and do not require authentication. Never upload secrets, credentials,
 customer data, or sensitive screenshots. Images must be under 4 MB and decode as PNG, JPEG, GIF,

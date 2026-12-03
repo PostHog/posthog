@@ -62,15 +62,17 @@ function recordableBodyOffset(value: unknown): number | undefined {
  * no properties rather than throwing — analytics must never break a tool call.
  */
 /**
- * Why a skill read returned 404, stamped on the errored `$mcp_tool_call`.
+ * Why a skill read missed, stamped on the errored `$mcp_tool_call`: a skill-store 404, or a
+ * `learn` name that does not exist (`unknown`) or that the served-skills filter hides (`not_served`).
  *
  * Every miss looks the same in the data today, so an agent sent to the store for
  * a built-in PostHog skill is indistinguishable from an agent that mistyped a
  * name. A breakdown by this property separates the two, which is how the next
  * catalog the store does not hold gets noticed.
  */
-export function skillLookupMissProperties(kind: SkillLookupMissKind): Record<string, unknown> {
-    return { $mcp_skill_lookup_miss_kind: kind }
+export function skillLookupMissProperties(kind: SkillLookupMissKind, skillName?: string): Record<string, unknown> {
+    const recordedName = recordableSkillName(skillName)
+    return { $mcp_skill_lookup_miss_kind: kind, ...(recordedName ? { $mcp_skill_name: recordedName } : {}) }
 }
 
 export function skillAnalyticsProperties(toolName: string | undefined, args: unknown): Record<string, unknown> {

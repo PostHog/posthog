@@ -19,7 +19,13 @@ class TestSquadcastSource:
 
     def test_only_date_windowed_endpoints_support_incremental(self) -> None:
         schemas = {s.name: s for s in self.source.get_schemas(self.config, team_id=1)}
-        windowed = {"incidents": "created_at", "postmortems": "created_at", "audit_logs": "timestamp"}
+        windowed = {
+            "incidents": "created_at",
+            "postmortems": "created_at",
+            "audit_logs": "timestamp",
+            "incident_notes": "incident_created_at",
+            "incident_additional_responders": "incident_created_at",
+        }
 
         for name, field in windowed.items():
             assert schemas[name].supports_incremental is True, name

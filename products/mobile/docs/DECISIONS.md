@@ -18,7 +18,7 @@ Choices the build contract left open, with the reason for each.
   up to the repo root, which excludes `products/mobile`.
 - **Typed routes off.** They need `expo start` to generate types before `tsc` passes. Expo removed
   the generated-type entries from `tsconfig.json#include` on first start for the same reason.
-- **EAS** uses Node 24.13.0, the repo's version.
+- **EAS** builds with the same Node version as `.node-version`.
 - **Charts.** `victory-native` 42.0.1 on `@shopify/react-native-skia` 2.14.0, the Skia version Expo SDK 58 pins.
   It is the only candidate with line and bar charts and scrubbing on the UI thread (`useChartPressState`).
   The runner-up, `react-native-gifted-charts`, was rejected because it scrubs on the JS thread.
@@ -299,7 +299,7 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 
 - **EAS uploads only `products/mobile`.** `scripts/eas-build.sh` sets `EAS_NO_VCS=1` and an absolute `EAS_PROJECT_ROOT`. With git, EAS archives the whole repository and installs the root pnpm workspace, which excludes this app. eas-cli 24 still asks git for the root when only `EAS_NO_VCS` is set, so both variables are needed. `.easignore` replaces `.gitignore` for the archive and keeps local `ios/` and `android/` folders out, so EAS always runs prebuild.
 - **Each build profile names its EAS environment** (`development`, `preview`, `production`), and the update scripts pass the same `--environment`. Expo SDK 55 and later require `--environment` for `eas update`, and it keeps `EXPO_PUBLIC_*` values equal between a build and its updates.
-- **`pnpm` is pinned in `eas.json`** (`10.29.3`, the `packageManager` version), next to `node`.
+- **`pnpm` is pinned in `eas.json`** at the `packageManager` version, next to `node`.
 - **Shared OTA publishing needs a repository workflow.** The channel and environment requirements are in [OTA.md](OTA.md).
 - **Submissions only from production builds on `master`.** Preview builds use ad hoc signing, which App Store Connect does not take, so TestFlight gets production builds. The Mobile Build workflow uses `--auto-submit` with `--no-wait`, so EAS submits the build it just made, not the previous one.
 - **eas-cli 24.8.0 is pinned in CI** instead of `latest`, so a new release does not change a release build without a review.

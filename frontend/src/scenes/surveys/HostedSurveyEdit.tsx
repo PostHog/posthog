@@ -12,7 +12,6 @@ import {
     LemonButton,
     LemonCheckbox,
     LemonCollapse,
-    LemonDialog,
     LemonDropdown,
     LemonInput,
     LemonSwitch,
@@ -46,6 +45,7 @@ import { CopySurveyLink, getSurveyUrl } from './CopySurveyLink'
 import { HostedSurveyCanvas } from './hosted-canvas/HostedSurveyCanvas'
 import { getHostedSurveyPageKind } from './hosted-canvas/hostedSurveyPageKind'
 import { HostedSurveySettingsPanel } from './hosted-canvas/HostedSurveySettingsPanel'
+import { openConvertToInAppDialog } from './surveyDialogs'
 import { surveyLogic } from './surveyLogic'
 import { SurveyResponsesCollection } from './SurveyResponsesCollection'
 import { AddQuestionButton } from './wizard/AddQuestionButton'
@@ -92,14 +92,14 @@ function HostedSurveyQuestionRail({
     }
 
     return (
-        <nav className="flex min-w-0 flex-col gap-3 rounded border bg-surface-primary p-3">
+        <nav className="flex min-h-0 min-w-0 flex-col gap-3 rounded border bg-surface-primary p-3">
             <div className="flex items-center justify-between gap-2 border-b pb-2">
                 <div>
                     <h3 className="mb-0 text-sm font-semibold uppercase tracking-wide text-secondary">Flow</h3>
                     <p className="mb-0 text-xs text-muted">{survey.questions.length} question steps</p>
                 </div>
             </div>
-            <div className="flex flex-col gap-2">
+            <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1">
                 {survey.appearance?.displayIntroScreen ? (
                     <HostedSurveyRailScreen
                         title="Intro"
@@ -523,25 +523,10 @@ export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
     }
 
     const convertToInAppSurvey = (): void => {
-        LemonDialog.open({
-            title: 'Convert to in-app survey?',
-            description: (
-                <p className="py-2">
-                    This keeps the questions and style, then switches the editor back to the in-app survey setup where
-                    display conditions and placement are available.
-                </p>
-            ),
-            primaryButton: {
-                children: 'Convert',
-                onClick: () => {
-                    setSurveyValue('type', SurveyType.Popover)
-                    setSurveyValue('enable_iframe_embedding', false)
-                    setSelectedPageIndex(0)
-                },
-            },
-            secondaryButton: {
-                children: 'Cancel',
-            },
+        openConvertToInAppDialog(survey, () => {
+            setSurveyValue('type', SurveyType.Popover)
+            setSurveyValue('enable_iframe_embedding', false)
+            setSelectedPageIndex(0)
         })
     }
 
@@ -559,7 +544,7 @@ export function HostedSurveyEdit({ id }: { id: string }): JSX.Element {
                     onConvertToInApp={convertToInAppSurvey}
                 />
                 <SurveyPublicContentNotice />
-                <div className="grid min-h-[640px] grid-cols-1 gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
+                <div className="HostedSurveyEditorGrid grid min-h-[640px] grid-cols-1 gap-4 xl:grid-cols-[300px_minmax(0,1fr)]">
                     <HostedSurveyQuestionRail
                         id={id}
                         survey={survey}

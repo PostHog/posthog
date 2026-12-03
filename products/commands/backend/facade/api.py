@@ -48,6 +48,7 @@ def _enqueue(request: CommentCommandRequest) -> None:
         verb=request.verb,
         argument=request.argument,
         ambiguous=request.ambiguous,
+        app_slug=request.app_slug,
     )
 
 

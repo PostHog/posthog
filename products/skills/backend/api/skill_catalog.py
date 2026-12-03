@@ -8,6 +8,9 @@ from django.http import QueryDict
 from posthog.models import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 
 from ..models.skills import LLMSkill
 from .skill_services import get_active_skill_queryset, skill_names_owned_by
@@ -59,3 +62,17 @@ def list_queryset(
     order_by = query_params.get("order_by", "-created_at")
     queryset = queryset.order_by(order_by if order_by in ALLOWED_LIST_ORDERINGS else "-created_at", "-id")
     return queryset
+
+
+def readable_ordinary_skills(team: Team, user_access_control: UserAccessControl) -> QuerySet[LLMSkill]:
+    return filter_queryset(
+        LLMSkill.objects.filter(team=team, deleted=False, is_latest=True, category=""),
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        subject=Subject(user_id=user_access_control.user.id),
+    )
+
+
+def skills_named(team: Team, user_access_control: UserAccessControl, names: list[str]) -> list[dict[str, str]]:
+    queryset = readable_ordinary_skills(team, user_access_control).filter(name__in=names)
+    rows = queryset.order_by("name").values_list("name", "description")
+    return [{"name": name, "description": description} for name, description in rows]

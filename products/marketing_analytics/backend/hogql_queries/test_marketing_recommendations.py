@@ -1289,8 +1289,9 @@ class TestMarketingRecommendations(SimpleTestCase):
                     ),
                 },
             ),
+            ("lone_campaign_has_no_benchmark", "task tracker", {}),
             (
-                "rank_without_a_brand_leak",
+                "rank_below_another_performance_max_campaign",
                 "task tracker",
                 {
                     "scale_campaign": (
@@ -1299,6 +1300,24 @@ class TestMarketingRecommendations(SimpleTestCase):
                         ["Campaigns", "Asset groups"],
                     ),
                 },
+                10,
+                None,
+                3000,
+            ),
+            (
+                "rank_beside_a_performance_max_campaign_without_conversions",
+                "task tracker",
+                {
+                    "scale_campaign": (
+                        "Raise the target CPA or improve its asset groups",
+                        ["PMax"],
+                        ["Campaigns", "Asset groups"],
+                    ),
+                },
+                10,
+                None,
+                1000,
+                0,
             ),
             (
                 "rank_below_the_account_cpa",
@@ -1321,9 +1340,24 @@ class TestMarketingRecommendations(SimpleTestCase):
                 {},
                 10,
                 None,
+                3000,
+                20,
                 SpendChange(
                     days=30, previous_cost=500, previous_conversions=36, current_cost=1000, current_conversions=40
                 ),
+            ),
+            (
+                "rank_at_the_minimum_conversions",
+                "task tracker",
+                {
+                    "scale_campaign": (
+                        "Raise the target CPA or improve its asset groups",
+                        ["PMax"],
+                        ["Campaigns", "Asset groups"],
+                    ),
+                },
+                5,
+                5000,
             ),
         ]
     )
@@ -1334,6 +1368,8 @@ class TestMarketingRecommendations(SimpleTestCase):
         expected: dict[str, tuple[str, list[str], list[str]]],
         conversions: float = 10,
         search_cost: float | None = None,
+        peer_cost: float | None = None,
+        peer_conversions: float = 20,
         spend_change: SpendChange | None = None,
     ) -> None:
         pmax = _campaign(
@@ -1346,6 +1382,19 @@ class TestMarketingRecommendations(SimpleTestCase):
             spend_change=spend_change,
         )
         search = () if search_cost is None else (_campaign(cost=search_cost),)
+        peer = (
+            ()
+            if peer_cost is None
+            else (
+                _campaign(
+                    id="pmax2",
+                    name="PMax 2",
+                    channel_type="PERFORMANCE_MAX",
+                    cost=peer_cost,
+                    conversions=peer_conversions,
+                ),
+            )
+        )
         terms = (
             _term(top_term, "pmax", cost=300, conversions=conversions / 5),
             _term("project planning software", "pmax", cost=700, conversions=conversions * 4 / 5),
@@ -1353,7 +1402,7 @@ class TestMarketingRecommendations(SimpleTestCase):
 
         recs = [
             rec
-            for rec in recommend(_inputs((pmax, *search), terms))
+            for rec in recommend(_inputs((pmax, *search, *peer), terms))
             if rec.level == "campaign" and rec.identity.campaign_id == "pmax"
         ]
 
