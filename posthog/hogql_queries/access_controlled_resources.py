@@ -298,6 +298,7 @@ def queried_access_controlled_resources(
     later path to it adds nothing, and views that reference each other end."""
 
     # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.schema.metalytics import metalytics_access_scopes  # noqa: PLC0415
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
     from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
@@ -360,6 +361,11 @@ def queried_access_controlled_resources(
 
         for name in table_names:
             scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
+
+        # A view is readable only with the object it is about, so the reader's rules on every such resource decide
+        # the rows of `system.metalytics`.
+        if "system.metalytics" in table_names:
+            scopes |= metalytics_access_scopes()
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.

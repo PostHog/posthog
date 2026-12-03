@@ -43,6 +43,7 @@ from posthog.hogql.database.postgres_table import PostgresTable, build_function_
 from posthog.hogql.database.schema.activity_log_visibility import CANVASES_TABLE, activity_visibility_predicates
 from posthog.hogql.database.schema.information_schema import information_schema_node
 from posthog.hogql.database.schema.integrations import integrations
+from posthog.hogql.database.schema.metalytics import metalytics
 from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.errors import ResolutionError
@@ -5833,6 +5834,7 @@ class SystemTables(TableNode):
         "ingestion_warnings": TableNode(name="ingestion_warnings", table=IngestionWarningsTable()),
         "integrations": TableNode(name="integrations", table=integrations),
         "message_categories": TableNode(name="message_categories", table=message_categories),
+        "metalytics": TableNode(name="metalytics", table=metalytics),
         "message_recipient_preferences": TableNode(
             name="message_recipient_preferences", table=message_recipient_preferences
         ),

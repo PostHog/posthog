@@ -126,10 +126,9 @@ export const metalyticsLogic = kea<metalyticsLogicType>([
                         return null
                     }
                     const query = hogql`
-                        SELECT SUM(count) AS count, COUNT(DISTINCT app_source_id) AS unique_users
-                        FROM app_metrics
-                        WHERE app_source = 'metalytics'
-                        AND instance_id = ${values.instanceId}`
+                        SELECT SUM(views) AS views, COUNT(DISTINCT user_id) AS unique_users
+                        FROM system.metalytics
+                        WHERE instance_id = ${values.instanceId}`
 
                     const currentScene = sceneLogic.findMounted()?.values.activeSceneId ?? 'Metalytics'
                     const response = await api.queryHogQL(
@@ -154,10 +153,9 @@ export const metalyticsLogic = kea<metalyticsLogicType>([
                         return []
                     }
                     const query = hogql`
-                        SELECT DISTINCT app_source_id
-                        FROM app_metrics
-                        WHERE app_source = 'metalytics'
-                        AND instance_id = ${values.instanceId}
+                        SELECT DISTINCT toString(user_id)
+                        FROM system.metalytics
+                        WHERE instance_id = ${values.instanceId}
                         AND timestamp >= NOW() - INTERVAL 30 DAY
                         ORDER BY timestamp DESC`
 
