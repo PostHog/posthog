@@ -195,6 +195,26 @@ class TestSessionRecordingsSharingAccessControl(APIBaseTest, ClickhouseTestMixin
 
     @parameterized.expand(
         [
+            ("viewer", status.HTTP_403_FORBIDDEN, False),
+            ("editor", status.HTTP_200_OK, True),
+        ]
+    )
+    @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
+    def test_refreshing_a_never_shared_recording_needs_editor_access_before_its_row_exists(
+        self, access_level: str, expected_status: int, row_created: bool
+    ) -> None:
+        self._grant_recording_access(access_level)
+        self.client.force_login(self.member_user)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/session_recordings/{self.session_id}/sharing/refresh"
+        )
+
+        assert response.status_code == expected_status, response.json()
+        assert SessionRecording.objects.filter(team=self.team, session_id=self.session_id).exists() is row_created
+
+    @parameterized.expand(
+        [
             ("viewer", None, status.HTTP_403_FORBIDDEN),
             ("editor", None, status.HTTP_200_OK),
             # A recording with a row is judged by its own rule, which overrides project-wide editor access.

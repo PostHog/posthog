@@ -673,10 +673,11 @@ class SharingConfigurationViewSet(
         context = self.get_serializer_context()
         instance = self._get_sharing_configuration(context)
 
-        if context.get("recording_session_id"):
-            session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
-
         check_can_access_sharing_configuration(self, request, instance)
+
+        if context.get("recording_session_id"):
+            # Only after the access check: rotating the token locks the recording's row, which may not exist yet.
+            session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
 
         # Create new sharing configuration and expire the old one
         new_instance = instance.rotate_access_token()
@@ -1391,6 +1392,8 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
             recording_data = session_replay_api.shared_recording_data(
                 resource.team_id, str(resource.recording_id), serializer_context=context, create_missing=False
             )
+            if recording_data is None:
+                raise NotFound()
             exported_data.update({"recording": recording_data})
         elif isinstance(resource, SharingConfiguration) and resource.notebook and not resource.notebook.deleted:
             asset_title = resource.notebook.title or "Notebook"
