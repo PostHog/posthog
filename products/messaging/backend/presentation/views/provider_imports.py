@@ -270,7 +270,11 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
 
     def get_throttles(self) -> list[BaseThrottle]:
         if self.action == "domain_setup_check":
-            return [EmailImportDomainCheckBurstRateThrottle(), EmailImportDomainCheckSustainedRateThrottle()]
+            return [
+                *super().get_throttles(),
+                EmailImportDomainCheckBurstRateThrottle(),
+                EmailImportDomainCheckSustainedRateThrottle(),
+            ]
         return super().get_throttles()
 
     def throttled(self, request: Request, wait: float | None) -> None:

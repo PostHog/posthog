@@ -34,10 +34,12 @@ export function ImportedDomainsDnsActions(): JSX.Element | null {
 
     return (
         <div className="ml-6 flex flex-col gap-2 text-xs" data-attr="imported-domains-dns">
-            <span className="text-secondary">
-                Publish each domain's records at your DNS host. Keep your old provider's records until nothing sends
-                through it.
-            </span>
+            {importedDomainRecords.length > 0 ? (
+                <span className="text-secondary">
+                    Publish each domain's records at your DNS host. Keep your old provider's records until nothing sends
+                    through it.
+                </span>
+            ) : null}
             <div className="flex flex-wrap gap-2">
                 <LemonButton
                     size="small"

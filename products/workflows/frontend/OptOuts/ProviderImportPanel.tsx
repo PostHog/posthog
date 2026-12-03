@@ -21,8 +21,8 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
+import { ImportedDomainDnsRecords } from './ImportedDomainDnsRecords'
 import { DOMAIN_SETUP_STEP } from './importedDomainRecords'
-import { ImportedDomainRecords } from './ImportedDomainRecords'
 import { ImportedDomainsDnsActions } from './ImportedDomainsDnsActions'
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
@@ -215,7 +215,7 @@ function ImportRunResult({
                         step.key === DOMAIN_SETUP_STEP
                             ? importedDomainSenders.find(({ domain }) => domain === item.label)
                             : undefined
-                    return sender ? <ImportedDomainRecords integrationId={sender.integrationId} /> : null
+                    return sender ? <ImportedDomainDnsRecords integrationId={sender.integrationId} /> : null
                 }}
             />
             {run.finished_at && (

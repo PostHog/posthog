@@ -39,7 +39,7 @@ function domainStatusTag(status: EmailDomainStatusApi | undefined): JSX.Element 
 }
 
 /** One imported domain's verification status and the DNS records it still needs, shown under its row in the import result. */
-export function ImportedDomainRecords({ integrationId }: { integrationId: number }): JSX.Element {
+export function ImportedDomainDnsRecords({ integrationId }: { integrationId: number }): JSX.Element {
     const { importedDomainStatuses } = useValues(providerImportLogic)
 
     if (importedDomainStatuses === null) {
