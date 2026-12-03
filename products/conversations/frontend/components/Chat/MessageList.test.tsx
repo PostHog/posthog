@@ -3,7 +3,8 @@ import '@testing-library/jest-dom'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import type { ChatMessage } from '../../types'
-import { MessageList, type TimelineExtra } from './MessageList'
+import { MessageList } from './MessageList'
+import type { TimelineExtra } from './messageTimeline'
 
 // The real Message pulls in the tiptap-backed Editor exports for markdown and rich content; the
 // behavior under test is MessageList's own scroll handling, which only needs a stand-in row.
