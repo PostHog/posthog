@@ -1,7 +1,7 @@
 import { getAuthIdentity } from "@posthog/core/auth/authIdentity";
 import {
   buildPriorityFilterParam,
-  buildSignalReportListOrdering,
+  buildSignalReportListSortParams,
   buildSuggestedReviewerFilterParam,
   INBOX_REPORTS_TAB_STATUS_FILTER,
 } from "@posthog/core/inbox/reportFiltering";
@@ -63,7 +63,7 @@ export function useInboxActivityPreview(): InboxActivityPreview {
           : prFilter === "without_pr"
             ? false
             : undefined,
-      ordering: buildSignalReportListOrdering(sortField, sortDirection),
+      ...buildSignalReportListSortParams(sortField, sortDirection),
       source_product:
         sourceProductFilter.length > 0
           ? sourceProductFilter.join(",")

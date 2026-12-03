@@ -30,9 +30,17 @@ function ServicesGrid(): JSX.Element {
 }
 
 export function LogsServicesV2(): JSX.Element {
-    const { sortedServices, services, totalServices, servicesDataLoading, searchTerm, dateFrom, viewMode } =
-        useValues(logsServicesLogic)
-    const { setDateFrom, setSearchTerm, setViewMode } = useActions(logsServicesLogic)
+    const {
+        sortedServices,
+        services,
+        totalServices,
+        servicesDataLoading,
+        searchTerm,
+        dateFrom,
+        viewMode,
+        sparklineByService,
+    } = useValues(logsServicesLogic)
+    const { setDateFrom, setSearchTerm, setViewMode, ensureSparklines } = useActions(logsServicesLogic)
     const showGrid = useFeatureFlag('LOGS_SERVICES_VIEW_GRID')
 
     return (
@@ -79,6 +87,8 @@ export function LogsServicesV2(): JSX.Element {
                         loading={servicesDataLoading}
                         searchTerm={searchTerm}
                         dateFrom={dateFrom}
+                        sparklineByService={sparklineByService}
+                        onVisibleServicesChange={ensureSparklines}
                     />
                 )}
             </div>

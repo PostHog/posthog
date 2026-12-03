@@ -12,6 +12,7 @@ import { Hub, Team } from '~/types'
 
 import { HOG_FILTERS_EXAMPLES } from '../_tests/examples'
 import { createHogExecutionGlobals, createHogFunction, insertIntegration } from '../_tests/fixtures'
+import { template as slackDmTeamMemberTemplate } from '../templates/_destinations/posthog_workflows/posthog-slack-dm-team-member.template'
 import { compileHog } from '../templates/compiler'
 import { HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { deadlineAfter } from '../utils/deadline'
@@ -21,7 +22,13 @@ import { replaceIntegrationInputsWithRefs, signIntegrationRef } from '../utils/i
 import { buildHogFunctionInvocations } from '../utils/invocation-utils'
 import { LIQUID_RENDER_LIMIT_MS, LiquidRenderBudget } from '../utils/liquid'
 import { NATIVE_PUSH_TEMPLATE_ID } from '../utils/push-subscription-utils'
-import { HogInputsService, formatHogInput, formatLiquidInput, getAppIdentifierForPush } from './hog-inputs.service'
+import {
+    HogInputsService,
+    formatHogInput,
+    formatLiquidInput,
+    getAppIdentifierForPush,
+    isLiquidRenderTimeout,
+} from './hog-inputs.service'
 import { serializeInvocation } from './job-queue/job-queue-kafka'
 import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { sanitizeInvocationForPersistence } from './job-queue/shared'
@@ -193,6 +200,20 @@ describe('Hog Inputs', () => {
         it.each([
             ['an unsupported filter', '{{ event.event | where_exp: "i", "i" }}', 'contract', 'contract', undefined],
             ['a syntax error', '{% if %}', 'contract', 'contract', undefined],
+            [
+                'a parse error whose text mentions limit exceeded',
+                '{% if event.properties.error == "rate limit exceeded" %}',
+                'contract',
+                'contract',
+                undefined,
+            ],
+            [
+                'an unclosed tag whose text mentions output limit exceeded',
+                '{{ "output limit exceeded" ',
+                'contract',
+                'contract',
+                undefined,
+            ],
             // The same template renders for a well-formed URL, so this failure belongs to the event.
             [
                 'a malformed URL meeting url_decode',
@@ -224,6 +245,7 @@ describe('Hog Inputs', () => {
                     thrown = error
                 }
                 expect(thrown).toBeInstanceOf(Error)
+                expect(thrown instanceof HogConfigurationError).toBe(kind === 'contract')
                 expect(thrown.message).toBe(thrown.cause.message)
                 expect(thrown.cause).toMatchObject({ kind })
                 expect(await renderFailures(reason)).toBe(before + 1)
@@ -307,6 +329,72 @@ describe('Hog Inputs', () => {
         it('should template out hog inputs', async () => {
             const inputs = await hogInputsService.buildInputs(hogFunction, globals)
             expect(inputs.hog_templated).toMatchInlineSnapshot(`"event: "test""`)
+        })
+
+        it.each<[string, Partial<HogFunctionType>]>([
+            [
+                'stored in encrypted_inputs',
+                {
+                    inputs: {},
+                    encrypted_inputs: { token: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                    inputs_schema: [],
+                },
+            ],
+            [
+                'merged into inputs with a secret schema entry',
+                {
+                    inputs: { token: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                    encrypted_inputs: undefined,
+                    inputs_schema: [{ key: 'token', type: 'string', secret: true, required: false }],
+                },
+            ],
+        ])(
+            'keeps the template text of a broken secret liquid input (%s) out of the error',
+            async (_case, overrides) => {
+                const withSecret = createHogFunction({
+                    ...hogFunction,
+                    ...overrides,
+                })
+
+                const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
+
+                expect(error).toBeInstanceOf(HogConfigurationError)
+                expect(error.message).toBe('Liquid template in secret input token could not be rendered')
+                expect(error.cause.message).not.toContain('hunter2')
+            }
+        )
+
+        it('does not classify a non-timeout limit failure on a secret named like the timeout message as a retryable timeout', async () => {
+            const withSecret = createHogFunction({
+                ...hogFunction,
+                inputs: {
+                    'template render limit': {
+                        value: '{% assign big = (1..1500000) %}{{ big | size }}',
+                        templating: 'liquid',
+                    },
+                } as any,
+                encrypted_inputs: undefined,
+                inputs_schema: [{ key: 'template render limit', type: 'string', secret: true, required: false }],
+            })
+
+            const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
+
+            expect(error).toBeInstanceOf(Error)
+            expect(error.message).toBe('Liquid template in secret input template render limit could not be rendered')
+            expect(isLiquidRenderTimeout(error)).toBe(false)
+        })
+
+        it('reports the parse error of a public liquid input named like an object property', async () => {
+            const withPublicInput = createHogFunction({
+                ...hogFunction,
+                inputs: { constructor: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                encrypted_inputs: {} as any,
+                inputs_schema: [],
+            })
+
+            const error = await hogInputsService.buildInputs(withPublicInput, globals).catch((e) => e)
+
+            expect(error.message).toContain('tag "hunter2" not found')
         })
 
         const passedDeadline = (): AbortController => {
@@ -843,6 +931,24 @@ describe('Hog Inputs', () => {
             expect(hogInputsService.acceptedAccessTokenPlaceholders(integrationId2)).toContain(inputs.auth.access_token)
         })
 
+        it('gives the Slack team member step only the integration id, also after a queued job resolves it', async () => {
+            hogFunction = createHogFunction({
+                ...hogFunction,
+                template_id: slackDmTeamMemberTemplate.id,
+                inputs: { slack_workspace: { value: integrationId1 } },
+                inputs_schema: [{ key: 'slack_workspace', type: 'integration', required: true }],
+            })
+
+            const built = await hogInputsService.buildInputs(hogFunction, globals)
+            const persisted = replaceIntegrationInputsWithRefs(built, (key, id) =>
+                signIntegrationRef(hub.encryptedFields, team.id, key, id)
+            )
+            const resolved = await hogInputsService.resolveIntegrationRefs(hogFunction, persisted)
+
+            expect(built.slack_workspace).toEqual({ $integration_id: integrationId1 })
+            expect(resolved.slack_workspace).toEqual({ $integration_id: integrationId1 })
+        })
+
         it('should coerce string results to booleans for boolean schema fields', async () => {
             hogFunction.inputs = {
                 is_enabled: {
@@ -1123,6 +1229,18 @@ describe('Hog Inputs', () => {
             const inputs = await hogInputsService.buildInputs(hogFunction, globals)
             const raw = `Logs & "Traces" <beta>`
             expect(inputs).toMatchObject({ title: `Try ${raw}`, body: raw, data: { url: `myapp://${raw}` } })
+        })
+
+        it('renders liquid in a Slack team member message without html escaping', async () => {
+            globals.event.properties.url = 'https://example.com/?a=1&b=2'
+            hogFunction.template_id = 'template-posthog-slack-dm-team-member'
+            hogFunction.inputs = {
+                text: { templating: 'liquid', value: 'Open {{ event.properties.url }}' },
+            }
+            hogFunction.inputs_schema = [{ key: 'text', type: 'string', required: true }]
+
+            const inputs = await hogInputsService.buildInputs(hogFunction, globals)
+            expect(inputs.text).toEqual('Open https://example.com/?a=1&b=2')
         })
 
         it('drops the editor design from a liquid email instead of rendering it', async () => {
