@@ -606,7 +606,7 @@ select        = "crosses-package and dst.tier == 'product' and src.history != tr
 endpoint      = "origin"
 uses_at_import = true
 offered       = true
-allow         = "(surface.exported and surface.package == dst.package) or (edge.role == 'patch-target' and surface.package == src.package) or (src.settings == true and edge.kind == 'dotted-path') or (src.wiring == 'registration' and surface.wiring == 'location') or (surface.permanent == true and src.tier == 'core' and 'test' not in edge.context)"
+allow         = "(surface.exported and surface.package == dst.package) or (edge.role == 'patch-target' and 'test' in edge.context and surface.package == src.package) or (src.settings == true and edge.kind == 'dotted-path') or (src.wiring == 'registration' and surface.wiring == 'location') or (surface.permanent == true and src.tier == 'core' and 'test' not in edge.context)"
 on_unresolved = "finding"
 identity      = ["dst.symbol", "src.module", "edge.kind"]
 growth_key    = ["dst.symbol", "src.module", "edge.kind"]
@@ -635,7 +635,7 @@ select        = "src.tier == 'core' and crosses-package and dst.tier == 'product
 endpoint      = "origin"
 uses_at_import = true
 offered       = false
-allow         = "(surface.exported and surface.package == dst.package) or (edge.role == 'patch-target' and surface.package == src.package) or (src.settings == true and edge.kind == 'dotted-path') or (src.wiring == 'registration' and surface.wiring == 'location') or (surface.permanent == true and 'test' not in edge.context)"
+allow         = "(surface.exported and surface.package == dst.package) or (edge.role == 'patch-target' and 'test' in edge.context and surface.package == src.package) or (src.settings == true and edge.kind == 'dotted-path') or (src.wiring == 'registration' and surface.wiring == 'location') or (surface.permanent == true and 'test' not in edge.context)"
 on_unresolved = "finding"
 identity      = ["dst.symbol", "src.module", "edge.kind"]
 growth_key    = ["dst.symbol", "edge.kind", "src.package", "src.testcode"]
