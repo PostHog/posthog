@@ -30,7 +30,7 @@ from posthog.schema import HogQLQueryModifiers, SessionsV2JoinMode, WebAnalytics
 from posthog.hogql import ast
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.property import get_property_key, get_property_type, property_to_expr
-from posthog.hogql.transforms.preaggregated_table_transformation import is_integer_timezone
+from posthog.hogql.utils import is_integer_timezone
 
 from posthog import redis
 from posthog.clickhouse.query_tagging import clear_tag, get_query_tag_value, tag_queries

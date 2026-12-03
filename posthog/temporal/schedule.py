@@ -19,6 +19,7 @@ from temporalio.client import (
     ScheduleRange,
     ScheduleSpec,
 )
+from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.cloud_utils import is_cloud
 from posthog.scheduling.jitter import deterministic_offset
@@ -62,8 +63,6 @@ from posthog.temporal.salesforce_enrichment.conversations_slack_workflow import 
 from posthog.temporal.salesforce_enrichment.stripe_workflow import StripeEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.usage_workflow import UsageEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.workflow import SalesforceEnrichmentInputs
-from posthog.temporal.session_replay.enforce_max_replay_retention.types import EnforceMaxReplayRetentionInput
-from posthog.temporal.session_replay.replay_count_metrics.types import ReplayCountMetricsInput
 from posthog.temporal.sync_events_retention.types import SyncEventsRetentionInput
 from posthog.temporal.usage_report.types import RunUsageReportsInputs
 from posthog.temporal.warehouse_sources_queue_partition_management.schedule import (
@@ -89,6 +88,18 @@ async def _delete_retired_schedules(client: Client, schedule_ids: list[str]) -> 
             await a_delete_schedule(client, schedule_id)
 
 
+async def _terminate_running_workflows(client: Client, workflow_type: str, reason: str) -> None:
+    async for execution in client.list_workflows(
+        query=f'WorkflowType = "{workflow_type}" AND ExecutionStatus = "Running"'
+    ):
+        try:
+            await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(reason=reason)
+        except RPCError as e:
+            # The run can close between the listing and the terminate call.
+            if e.status != RPCStatusCode.NOT_FOUND:
+                raise
+
+
 async def cleanup_sync_vectors_schedule(client: Client):
     await _delete_retired_schedules(client, ["ai-sync-vectors-schedule"])
 
@@ -107,12 +118,9 @@ async def cleanup_purge_deleted_recording_metadata_schedule(client: Client) -> N
     await _delete_retired_schedules(client, ["purge-deleted-recording-metadata-schedule"])
     # The old schedule set no execution timeout, and no worker serves the workflow any more, so a run
     # still open would retry its next task forever.
-    async for execution in client.list_workflows(
-        query='WorkflowType = "purge-deleted-recording-metadata" AND ExecutionStatus = "Running"'
-    ):
-        await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(
-            reason="the purge moved to the replay_metadata_purge Dagster job"
-        )
+    await _terminate_running_workflows(
+        client, "purge-deleted-recording-metadata", reason="the purge moved to the replay_metadata_purge Dagster job"
+    )
 
 
 async def create_run_quota_limiting_schedule(client: Client):
@@ -284,42 +292,6 @@ async def create_salesforce_conversations_slack_enrichment_schedule(client: Clie
             client,
             "salesforce-conversations-slack-enrichment-schedule",
             salesforce_conversations_slack_enrichment_schedule,
-            trigger_immediately=False,
-        )
-
-
-async def create_enforce_max_replay_retention_schedule(client: Client):
-    """Create or update the schedule for the enforce max replay retention workflow.
-
-    This schedule runs daily at 1 AM UTC.
-    """
-    enforce_max_replay_retention_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "enforce-max-replay-retention",
-            EnforceMaxReplayRetentionInput(dry_run=False),
-            id="enforce-max-replay-retention-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=1,
-            ),
-        ),
-        spec=ScheduleSpec(
-            calendars=[
-                ScheduleCalendarSpec(
-                    comment="Daily at 1 AM UTC",
-                    hour=[ScheduleRange(start=1, end=1)],
-                )
-            ]
-        ),
-    )
-
-    if await a_schedule_exists(client, "enforce-max-replay-retention-schedule"):
-        await a_update_schedule(client, "enforce-max-replay-retention-schedule", enforce_max_replay_retention_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "enforce-max-replay-retention-schedule",
-            enforce_max_replay_retention_schedule,
             trigger_immediately=False,
         )
 
@@ -511,36 +483,9 @@ async def create_ducklake_compaction_schedule(client: Client):
         )
 
 
-async def create_replay_count_metrics_schedule(client: Client) -> None:
-    """Create or update the schedule for the replay count metrics workflow.
-
-    This schedule runs hourly at minute zero to preserve adjacent one-hour metric windows.
-    """
-    replay_count_metrics_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "replay-count-metrics",
-            ReplayCountMetricsInput(),
-            id="replay-count-metrics-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-            ),
-        ),
-        spec=ScheduleSpec(
-            # nosemgrep: schedule-must-avoid-minute-zero -- the metric query reads a rolling hour with no cursor, so shifting the schedule skips data
-            intervals=[ScheduleIntervalSpec(every=timedelta(hours=1))],
-        ),
-    )
-
-    if await a_schedule_exists(client, "replay-count-metrics-schedule"):
-        await a_update_schedule(client, "replay-count-metrics-schedule", replay_count_metrics_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "replay-count-metrics-schedule",
-            replay_count_metrics_schedule,
-            trigger_immediately=False,
-        )
+async def cleanup_replay_count_metrics_schedule(client: Client) -> None:
+    await _delete_retired_schedules(client, ["replay-count-metrics-schedule"])
+    await _terminate_running_workflows(client, "replay-count-metrics", reason="replay count metrics are retired")
 
 
 async def cleanup_cohort_calculation_schedules(client: Client):
@@ -737,43 +682,6 @@ async def create_reconcile_organization_active_state_schedule(client: Client):
         )
 
 
-async def create_count_all_playlists_schedule(client: Client):
-    """Create or update the schedule for the playlist counting workflow.
-
-    This schedule runs hourly at minute 30, matching the previous Celery schedule.
-    Uses SKIP overlap policy to prevent overlapping runs.
-    """
-    count_all_playlists_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "count-all-playlists",
-            None,
-            id="count-all-playlists-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-            ),
-        ),
-        spec=ScheduleSpec(
-            intervals=[
-                ScheduleIntervalSpec(every=timedelta(hours=1), offset=timedelta(minutes=30)),
-            ],
-        ),
-        policy=SchedulePolicy(
-            overlap=ScheduleOverlapPolicy.SKIP,
-        ),
-    )
-
-    if await a_schedule_exists(client, "count-all-playlists-schedule"):
-        await a_update_schedule(client, "count-all-playlists-schedule", count_all_playlists_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "count-all-playlists-schedule",
-            count_all_playlists_schedule,
-            trigger_immediately=False,
-        )
-
-
 async def create_error_tracking_recommendations_refresh_schedule(client: Client):
     """Hourly background refresh of error tracking recommendations.
 
@@ -816,11 +724,9 @@ async def create_error_tracking_recommendations_refresh_schedule(client: Client)
 schedules = [
     cleanup_sync_vectors_schedule,
     create_run_quota_limiting_schedule,
-    create_count_all_playlists_schedule,
     create_error_tracking_recommendations_refresh_schedule,
-    create_enforce_max_replay_retention_schedule,
     create_sync_events_retention_schedule,
-    create_replay_count_metrics_schedule,
+    cleanup_replay_count_metrics_schedule,
     create_weekly_digest_schedule,
     create_intent_clustering_coordinator_schedule,
     create_eval_reports_schedule,

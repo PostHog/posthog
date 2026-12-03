@@ -8,9 +8,10 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 
-from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem
+from ..facade.contracts import SeasonalChecklist, SeasonalChecklistItem, SeasonalProgress
 from ..facade.enums import SeasonalItemRule
-from .seasonal_campaigns import active_campaign, resolve_action, resolve_choices
+from .seasonal_campaigns import Campaign, active_campaign, resolve_action, resolve_choices
+from .seasonal_progress import EMPTY, Progress, get_progress, reset_progress, set_progress
 from .seasonal_rules import HIDDEN, RULES, Facts, Rule, RuleResult, evaluate, select
 
 
@@ -85,6 +86,7 @@ def seasonal_checklist(
     picked = select(candidates)
     if picked is None:
         return None
+    progress = get_progress(team=team, user_id=user.pk, campaign=campaign.key) if project_owner_access else EMPTY
     return SeasonalChecklist(
         campaign=campaign.key,
         title=campaign.title,
@@ -98,4 +100,34 @@ def seasonal_checklist(
         snow=campaign.snow,
         lights=campaign.lights,
         items=[item for item, _ in picked],
+        completed_keys=progress.completed_keys,
+        dismissed=progress.dismissed,
     )
+
+
+def save_progress(
+    team: Team, user: User, now: datetime, *, campaign: str, completed_keys: list[str], dismissed: bool
+) -> SeasonalProgress | None:
+    active = active_campaign(now)
+    if active is None or active.key != campaign:
+        return None
+    saved = set_progress(
+        team=team,
+        user_id=user.pk,
+        campaign=campaign,
+        progress=Progress(completed_keys=_known_keys(active, completed_keys), dismissed=dismissed),
+    )
+    return SeasonalProgress(campaign=campaign, completed_keys=saved.completed_keys, dismissed=saved.dismissed)
+
+
+def clear_progress(team: Team, user: User, now: datetime) -> bool:
+    active = active_campaign(now)
+    if active is None:
+        return False
+    reset_progress(team=team, user_id=user.pk, campaign=active.key)
+    return True
+
+
+def _known_keys(campaign: Campaign, keys: list[str]) -> list[str]:
+    known = {item.key for item in campaign.items}
+    return list(dict.fromkeys(key for key in keys if key in known))

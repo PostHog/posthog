@@ -1106,12 +1106,12 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         })
     })
 
-    it.each<{ frameName: string; inputBindings: WidgetStatusApi['input_bindings'] }>([
-        { frameName: 'insight_df', inputBindings: {} },
-        { frameName: 'widget_input', inputBindings: { widget_input: { source: 'insight_df' } } },
+    it.each<{ frameName: string; inputBindings: WidgetStatusApi['input_bindings']; live: boolean }>([
+        { frameName: 'insight_df', inputBindings: {}, live: false },
+        { frameName: 'widget_input', inputBindings: { widget_input: { source: 'insight_df' } }, live: true },
     ])(
         'prepares $frameName before refreshing widget data and ignores repeated clicks',
-        async ({ frameName, inputBindings }) => {
+        async ({ frameName, inputBindings, live }) => {
             let content: JSONContent = {
                 type: 'doc',
                 content: [{ type: NotebookNodeType.Query, attrs: { nodeId: 'insight', returnVariable: 'insight_df' } }],
@@ -1144,6 +1144,9 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             logic.mount()
             await expectLogic(logic).toFinishAllListeners()
 
+            if (live) {
+                logic.actions.streamFrame(true)
+            }
             logic.actions.runDataDependencies()
             logic.actions.runDataDependencies()
             expect(logic.values.dataRefreshInFlight).toBe(true)
@@ -1154,7 +1157,8 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             finishPreparation()
             await expectLogic(logic).toFinishAllListeners()
             expect(props.persistNotebook).toHaveBeenCalledTimes(1)
-            expect(notebooksWidgetStatus).toHaveBeenCalledTimes(2)
+            expect(logic.values.updatedFrames).toEqual(live ? { [frameName]: 1 } : {})
+            expect(notebooksWidgetStatus).toHaveBeenCalledTimes(live ? 1 : 2)
             expect(logic.values.runtimeError).toBeNull()
             expect(logic.values.dataRefreshInFlight).toBe(false)
         }

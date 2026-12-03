@@ -30,6 +30,7 @@ from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from pydantic import JsonValue
 
 from posthog.caching.insight_result import InsightResult
+from posthog.constants import UserType
 from posthog.helpers.full_text_search import to_search_results
 from posthog.models.user import User
 from posthog.models.user_home_settings import UserHomeSettings
@@ -1192,6 +1193,7 @@ def _to_template_creator(user: User | None) -> contracts.DashboardTemplateCreato
     if user is None:
         return None
     return contracts.DashboardTemplateCreator(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
@@ -1567,6 +1569,11 @@ def update_widget(
 # `dashboard-v2` boards. Each is one row that holds the whole version 2 document.
 
 
+def hidden_board_ids(team_id: int, access: contracts.BoardListAccess) -> list[str]:
+    """Row ids of the team's boards, deleted ones included, that `access` keeps from the viewer."""
+    return v2_boards.hidden_board_ids(team_id, access)
+
+
 def list_boards(
     team_id: int, page: PageRequest, access: contracts.BoardListAccess | None
 ) -> Page[contracts.BoardSummary]:
@@ -1621,3 +1628,16 @@ def restore_board(
 def delete_board(team_id: int, uid: str, user_id: int) -> None:
     """Soft-delete a native board, which frees its uid. Raises `BoardReadOnly` for any other board."""
     v2_boards.delete_board(team_id, uid, user_id)
+
+
+def get_deleted_board(team_id: int, uid: str) -> contracts.BoardDetail:
+    """Read the most recently deleted board with this uid. Raises `BoardNotFound` when there is none."""
+    return v2_boards.get_deleted_board(team_id, uid)
+
+
+def undelete_board(team_id: int, uid: str, board_id: UUID, user_id: int) -> contracts.BoardDetail:
+    """Bring back the deleted board `board_id`, the row the caller's permissions were checked on.
+
+    Raises `BoardNotFound` when it is no longer deleted, and `BoardUidTaken` when a live board already holds the uid.
+    """
+    return v2_boards.undelete_board(team_id, uid, board_id, user_id)

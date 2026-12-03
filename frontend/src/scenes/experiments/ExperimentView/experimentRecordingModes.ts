@@ -4,13 +4,12 @@ import type {
     ExperimentMetricUnselectableCode,
     ExperimentReplayMetricFilterMode,
 } from 'products/experiments/frontend/components/ExperimentView/experimentRecordingsDeepLink'
-
 import {
     getFunnelDropoffReason,
     getMetricSessionFilters,
     getMetricSourceEventNames,
     getMetricUnlinkableCode,
-} from '../utils'
+} from 'products/experiments/frontend/utils'
 
 /**
  * The reason a results row cannot filter recordings by this metric, worded for each surface. The

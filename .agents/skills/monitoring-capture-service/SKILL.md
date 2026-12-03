@@ -100,7 +100,7 @@ Names with their facet labels. Paths are where the code emits them (`rust/` pref
 - `capture_v1_events_restricted{action}` — `redirect_to_topic`, `force_overflow`, `skip_person_processing`, `redirect_to_dlq`.
 - Size and timing: `capture_v1_payload_size_bytes{stage,encoding}`, `capture_v1_event_batch_size`, `capture_v1_clock_skew_seconds`, `capture_v1_serialize_duration_seconds{batch_size}`, `capture_v1_body_read_timeout_total{path}`.
 - Loss counters that stay absent until they fire: `capture_v1_serialize_failed_total`, `capture_v1_serialize_panic_total`, `capture_v1_decompression_errors_total{encoding}`.
-- `capture_v1_gateway_provenance{reason}` on capture-ai: live `verified`; the code also emits `forged`, `stale`, `stripped`, `dropped_unparseable` (`capture/src/v1/analytics/process.rs`). The OTel path has `capture_ai_otel_gateway_provenance{reason}` (live `unsigned`).
+- `capture_v1_gateway_provenance{reason}` on capture-ai: live `verified`; v1 also emits `stale`, and the legacy `/i/v0/ai` endpoint also emits `forged` and `stripped` (`capture/src/v1/analytics/process.rs`, `capture/src/ai_endpoint.rs`). v1 leaves forgery to ingestion: `ingestion_v1_gateway_provenance_total{outcome}` counts `stripped_forged`. The OTel path has `capture_ai_otel_gateway_provenance{reason}` (live `unsigned`).
 - Django's v1 client reports `capture_v1_internal_*` (submitted, results, failures) from the Django and Temporal worker namespaces, not from capture.
 
 **Billing quota** (`common/limiters/src/redis.rs`, `capture/src/quota_limiters.rs`, `capture/src/v1/quota_limiter_shim.rs`)

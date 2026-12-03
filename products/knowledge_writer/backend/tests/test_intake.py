@@ -48,6 +48,7 @@ from products.knowledge_writer.backend.logic.docs_pages import (
     PRE_COMMIT_CONFIG_PATH,
     SOURCE_DIFF_ATTACHMENT_NAME,
     WRITER_QUOTES_PATH,
+    dense_block_problems,
 )
 from products.knowledge_writer.backend.logic.grounding import GroundingReply, LineSupport, ground_draft
 from products.knowledge_writer.backend.logic.launch import (
@@ -2600,6 +2601,114 @@ def test_a_run_on_a_stale_pull_request_takes_only_its_pages(
         assert manifest["patches"] == {
             DOCS_PAGE_PATH: "@@ -1 +1 @@\n-Retention lasts 60 days.\n+Retention lasts 90 days.\n"
         }
+
+
+DENSE_LIST_ITEM = "2. Works in v1.0.0 of the Node SDK, v2.0.0 of the Go SDK and v3.0.0 of the Ruby SDK."
+DENSE_PAGE = (
+    f"Flags that:\n\n1. Use cohorts.\n{DENSE_LIST_ITEM}\n3. Use groups.\n\n"
+    "Browsers need v1.0.0, v1.1.0 or v1.2.0 of the client library when you evaluate flags locally.\n\n"
+    "Servers need v2.0.0, v2.1.0 or v2.2.0 of the client library when you evaluate flags locally.\n"
+)
+DENSE_PAGE_MODIFIED = [{"filename": "page.mdx", "status": "modified"}]
+DENSE_PAGE_RENAMED = [{"filename": "page.mdx", "status": "removed"}, {"filename": "renamed.mdx", "status": "added"}]
+FIFTY_WORDS = " ".join(["word"] * 50)
+REPEATED_LIST_ITEM = "- Runs every 24 hours from v7.1.0, hourly from v8.2.0 and live from v9.3.0 onward."
+REPEATED_ITEM_PAGE = f"Exports:\n\n{REPEATED_LIST_ITEM}\n\nImports:\n\n{REPEATED_LIST_ITEM}\n"
+REPEATED_ITEM_PAGE_MODIFIED = [{"filename": "repeated.mdx", "status": "modified"}]
+SYNCED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Syncs every")
+BACKFILLED_LIST_ITEM = REPEATED_LIST_ITEM.replace("Runs every", "Backfills every")
+SHORT_SERVERS_PARAGRAPH = "Servers need v2.0.0 or v2.1.0 of the client library when you evaluate flags locally."
+PAGE_COPY = f"{DENSE_PAGE}\n{SHORT_SERVERS_PARAGRAPH}\n"
+PAGE_COPY_MODIFIED = [{"filename": "copy.mdx", "status": "modified"}]
+
+
+@pytest.mark.parametrize(
+    "changed_files, head_text, expected_problem_lines",
+    [
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace(" and v3.0.0 of the Ruby SDK", ", v3.0.0 of the Ruby SDK and v4.0.0 of the PHP SDK"),
+            ["page.mdx line 4"],
+        ),
+        (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace("Works in", "Runs in"), []),
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace("Works in", "Runs in").replace("3. Use groups.", "3. Use groups and cohorts."),
+            [],
+        ),
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace(
+                DENSE_LIST_ITEM,
+                "2. Work in these SDK versions:\n\n   | SDK | Version |\n   | --- | --- |\n   | Node | 1.0.0 |\n"
+                "   | Go | 2.0.0 |\n   | Ruby | 3.0.0 |\n   | PHP | 4.0.0 |",
+            ),
+            [],
+        ),
+        (
+            DENSE_PAGE_MODIFIED,
+            DENSE_PAGE.replace(
+                DENSE_LIST_ITEM,
+                "2. Works in v1.0.0 of the Node SDK and v2.0.0 of the Go SDK.\n\n"
+                "   Also v3.0.0 of the Ruby SDK, v4.0.0 of the PHP SDK and v5.0.0 of the Rust SDK.",
+            ),
+            ["page.mdx line 6"],
+        ),
+        (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace(" need ", " require "), []),
+        (DENSE_PAGE_MODIFIED, DENSE_PAGE.replace("locally.\n\nServers", "locally.\nServers"), ["page.mdx line 7"]),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{' '.join(['word'] * 81)}", ["page.mdx line 11"]),
+        (DENSE_PAGE_MODIFIED, f"---\ntitle: Works in v1.0.0, v2.0.0 and v3.0.0\n---\n\n{DENSE_PAGE}", []),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n{DENSE_LIST_ITEM}\n", []),
+        (DENSE_PAGE_MODIFIED, f"{DENSE_PAGE}\n> {FIFTY_WORDS}\n>\n> {FIFTY_WORDS}\n", []),
+        (
+            DENSE_PAGE_MODIFIED,
+            f"{DENSE_PAGE}\nNeeds [1.2.3](https://example.com/tag/r%401.2.3) or [1.3.0](https://example.com/tag/r%401.3.0).\n",
+            [],
+        ),
+        (DENSE_PAGE_RENAMED, DENSE_PAGE, []),
+        (
+            DENSE_PAGE_MODIFIED,
+            f"{DENSE_PAGE}\n~~~\nnpm i a@1.0.0 b@2.0.0 c@3.0.0\n~~~\n\n"
+            "````mdx\n```bash\nnpm i a@1.0.0 b@2.0.0 c@3.0.0\n```\nPin a@1.0.0, b@2.0.0 and c@3.0.0.\n````\n",
+            [],
+        ),
+        (REPEATED_ITEM_PAGE_MODIFIED, REPEATED_ITEM_PAGE.replace("Runs every", "Syncs every"), []),
+        (
+            REPEATED_ITEM_PAGE_MODIFIED,
+            f"Exports:\n\n{REPEATED_LIST_ITEM}\n\nImports:\n\n{SYNCED_LIST_ITEM}\n\nBackfills:\n\n{BACKFILLED_LIST_ITEM}\n",
+            ["repeated.mdx line 7", "repeated.mdx line 11"],
+        ),
+        ([*REPEATED_ITEM_PAGE_MODIFIED, *DENSE_PAGE_MODIFIED], f"{DENSE_PAGE}\n{SYNCED_LIST_ITEM}\n", []),
+        (
+            [*REPEATED_ITEM_PAGE_MODIFIED, *DENSE_PAGE_MODIFIED],
+            f"{DENSE_PAGE}\n{SYNCED_LIST_ITEM}\n\n{BACKFILLED_LIST_ITEM}\n",
+            ["page.mdx line 11", "page.mdx line 13"],
+        ),
+        ([*PAGE_COPY_MODIFIED, *DENSE_PAGE_MODIFIED], DENSE_PAGE.replace("Works in", "Runs in"), []),
+        (
+            [*PAGE_COPY_MODIFIED, *DENSE_PAGE_MODIFIED],
+            DENSE_PAGE.replace(
+                "Servers need v2.0.0, v2.1.0 or v2.2.0 of the client library when you evaluate flags locally.",
+                f"{SHORT_SERVERS_PARAGRAPH} Also v2.2.0.",
+            ),
+            ["page.mdx line 9"],
+        ),
+    ],
+)
+def test_the_sandbox_check_flags_only_blocks_the_change_makes_dense(
+    changed_files: list[dict], head_text: str, expected_problem_lines: list[str]
+) -> None:
+    problems = dense_block_problems(
+        changed_files,
+        {"page.mdx": DENSE_PAGE, "repeated.mdx": REPEATED_ITEM_PAGE, "copy.mdx": PAGE_COPY},
+        {
+            "repeated.mdx": f"Exports:\n\n{SYNCED_LIST_ITEM}\n\nImports:\n",
+            "copy.mdx": PAGE_COPY,
+            changed_files[-1]["filename"]: head_text,
+        },
+    )
+
+    assert [problem.partition(":")[0] for problem in problems] == expected_problem_lines
 
 
 def _fake_uvx_folder(tmp_path_factory: pytest.TempPathFactory) -> Path:

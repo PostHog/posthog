@@ -6,7 +6,7 @@ from posthog.hogql import ast
 
 from products.engineering_analytics.backend.facade.contracts import WorkflowHealthRunScope, WorkflowRunDetail
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
-from products.engineering_analytics.backend.logic.queries._run_detail import RUN_DETAIL_COLUMNS, to_run_detail
+from products.engineering_analytics.backend.logic.queries._run_detail import RUN_DETAIL_SELECT, to_run_detail
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     branch_filter_clause,
     date_to_filter_clause,
@@ -15,11 +15,8 @@ from products.engineering_analytics.backend.logic.queries._workflow_filters impo
 
 _LIMIT = 200
 
-_SELECT = f"""
-    SELECT
-        {RUN_DETAIL_COLUMNS}
-    FROM __RUNS_SOURCE__ AS r
-    WHERE repo_owner = {{repo_owner}} AND repo_name = {{repo_name}} AND workflow_name = {{workflow_name}}
+_SELECT = f"""{RUN_DETAIL_SELECT}
+    AND repo_owner = {{repo_owner}} AND repo_name = {{repo_name}} AND workflow_name = {{workflow_name}}
         AND run_started_at >= {{date_from}} __DATE_TO__ __BRANCH__ __RUN_SCOPE__
     ORDER BY run_started_at DESC, run_attempt DESC
     LIMIT {_LIMIT}

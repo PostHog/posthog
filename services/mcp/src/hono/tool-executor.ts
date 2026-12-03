@@ -125,8 +125,9 @@ interface ExecMetricState {
      * a normal result, so the canonical event still records the failure.
      */
     innerFailure: { error: unknown } | undefined
-    /** Which kind of skill lookup missed, when the dispatcher rewrote a 404. */
+    /** Which kind of skill lookup missed, when the dispatcher rewrote a 404 or `learn` refused a name. */
     skillLookupMissKind: SkillLookupMissKind | undefined
+    missedSkillName: string | undefined
     resultEmpty: boolean
 }
 
@@ -823,6 +824,7 @@ export class ToolExecutor {
             commandMeta: undefined,
             innerFailure: undefined,
             skillLookupMissKind: undefined,
+            missedSkillName: undefined,
             resultEmpty: false,
         }
         // Exec shortens a result before its guidance is known, so it reserves room for the notice a result
@@ -969,7 +971,7 @@ export class ToolExecutor {
                     ...execInputShape,
                     ...(failureShape ?? execSkillShape),
                     ...(execMetrics.skillLookupMissKind
-                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind)
+                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind, execMetrics.missedSkillName)
                         : {}),
                     input_tokens: estimateTokens(validation.data),
                     output_tokens:
@@ -1008,6 +1010,9 @@ export class ToolExecutor {
                     ...execShape,
                     ...execInputShape,
                     ...errorAnalyticsProperties(classification, error),
+                    ...(execMetrics.skillLookupMissKind
+                        ? skillLookupMissProperties(execMetrics.skillLookupMissKind, execMetrics.missedSkillName)
+                        : {}),
                     ...execMetrics.commandMeta,
                     ...guidanceAnalyticsProperties(guidance),
                 },
@@ -1056,12 +1061,15 @@ export class ToolExecutor {
     }
 
     private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
-        const catalog = this.skillCatalogService?.getCatalog()
-        if (!catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
+        const service = this.skillCatalogService
+        const catalog = service?.getCatalog()
+        if (!service || !catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
             return catalog
         }
         const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
-        return catalog.filter((name) => isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }))
+        return catalog.filter((name) =>
+            isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }, service.getServedSkills())
+        )
     }
 
     /**
@@ -1170,7 +1178,20 @@ export class ToolExecutor {
                 mcpClientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
                 toolResultTokenLimit: state.clientProfile.capabilities.toolResultTokenLimit,
                 guidanceBytes,
-                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(state, this.servedSkillCatalog(state)),
+                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(
+                    state,
+                    this.servedSkillCatalog(state),
+                    (skill) => {
+                        if (execMetrics.skillLookupMissKind) {
+                            return
+                        }
+                        // The full catalog tells a skill the served-skills filter hides from one that does not exist.
+                        execMetrics.skillLookupMissKind = this.skillCatalogService?.getCatalog()?.has(skill)
+                            ? 'not_served'
+                            : 'unknown'
+                        execMetrics.missedSkillName = skill
+                    }
+                ),
                 flagGatedTools: state.flagGatedTools,
                 ...(state.heldTools ? { heldTools: state.heldTools } : {}),
                 builtInSkillHint: this.builtInSkillHint(state),

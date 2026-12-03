@@ -31,6 +31,7 @@ from products.experiments.backend.models.experiment import (
     ExperimentMetricsRecalculation,
     ExperimentToSavedMetric,
 )
+from products.experiments.backend.recalculation.kill_switch import team_recalculation_paused
 from products.experiments.backend.recalculation.runs import active_recalculation_filter, get_active_recalculation
 from products.experiments.backend.temporal.timeseries.utils import recalculation_hour_filter
 from products.feature_flags.backend.facade.config import ConfigFormatError
@@ -70,6 +71,7 @@ SKIP_EXPOSURE_BACKOFF: Final = "exposure_backoff"
 SKIP_DISPATCH_UNCERTAIN: Final = "dispatch_uncertain"
 SKIP_START_WINDOW_ELAPSED: Final = "start_window_elapsed"
 SKIP_RECALCULATION_PAUSED: Final = "recalculation_paused"
+SKIP_START_FAILED: Final = "start_failed"
 
 NEVER_SCHEDULED = datetime.min.replace(tzinfo=UTC)
 
@@ -165,13 +167,14 @@ def find_scheduled_recalculation_candidates() -> ScheduledRecalculationSelection
         .order_by("id")
     )
 
-    # Cache per team: the flag is evaluated locally, but a team with many experiments would
-    # otherwise repeat the same lookup once per row.
+    # Cache per team: both flags are evaluated locally, but a team with many experiments would
+    # otherwise repeat the same lookups once per row.
     enabled_teams: dict[int, bool] = {}
     enabled_ids: list[int] = []
     for experiment_id, team_id, organization_id in rows:
         if team_id not in enabled_teams:
-            enabled_teams[team_id] = team_has_scheduled_recalculation_enabled(team_id, str(organization_id))
+            scheduled = team_has_scheduled_recalculation_enabled(team_id, str(organization_id))
+            enabled_teams[team_id] = scheduled and not team_recalculation_paused(team_id)
         if enabled_teams[team_id]:
             enabled_ids.append(experiment_id)
 
