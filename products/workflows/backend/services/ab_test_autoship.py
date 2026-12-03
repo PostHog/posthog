@@ -8,8 +8,9 @@ from django.core.cache import cache
 import structlog
 from rest_framework.exceptions import APIException
 
-from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse
+from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse, ProductKey
 
+from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.dataclasses import frozen
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team, User
@@ -93,7 +94,8 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
             if cache.get(_refused_key(experiment_id)):
                 continue
             try:
-                result = _autoship(flow, experiment_id, holdout, now)
+                with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.AB_TEST_AUTOSHIP, team_id=flow.team_id):
+                    result = _autoship(flow, experiment_id, holdout, now)
             except Exception:
                 logger.exception(
                     "workflow_ab_test_autoship_failed",

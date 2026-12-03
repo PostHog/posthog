@@ -16,6 +16,7 @@ from rest_framework.exceptions import APIException, PermissionDenied
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentStatsBaseValidated, ExperimentVariantResultBayesian
 
+from posthog.clickhouse.query_tagging import Feature, get_query_tags
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.user import User
 
@@ -195,8 +196,11 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             )
             assert response.status_code == 200, response.json()
 
+        features = set()
+
         def runner(*, query: Any, team: Any) -> MagicMock:
             def run(execution_mode: ExecutionMode) -> CachedExperimentQueryResponse:
+                features.add(get_query_tags().feature)
                 if query.metric.name == "primary":
                     return _response(not (stale and execution_mode == ExecutionMode.CALCULATE_BLOCKING_ALWAYS))
                 return _response(guardrail == "worse", sparse=guardrail == "sparse")
@@ -209,6 +213,8 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         ):
             autoship_workflow_ab_tests(timezone.now())
 
+        # Untagged queries lose their attribution in ClickHouse.
+        assert features <= {Feature.AB_TEST_AUTOSHIP}
         experiment = self.client.get(f"/api/projects/{self.team.id}/experiments/{experiment_id}/").json()
         assert experiment["conclusion"] == expected_conclusion
         variants = experiment["feature_flag"]["filters"]["multivariate"]["variants"]
