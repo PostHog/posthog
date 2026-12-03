@@ -78,7 +78,9 @@ class TestTemplateMadeDuringAFirstSend(BaseTest):
             patch.object(transactional_email, "_lock_team_keys", side_effect=lock_then_an_import_makes_the_template),
             pytest.raises(transactional_email.TemplateNotTransactional),
         ):
-            transactional_email._code_email_workflow_id(self.team.id, "receipt", sensitive=None)
+            transactional_email._code_email_workflow_id(
+                self.team.id, "receipt", sensitive=None, to="customer@example.com"
+            )
 
         assert not TransactionalEmailKey.objects.for_team(self.team.id, canonical=True).filter(key="receipt").exists()
         assert not HogFlow.objects.filter(team=self.team, name="receipt").exists()

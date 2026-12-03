@@ -16,6 +16,8 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from posthog import rate_limit
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import ProjectSecretAPIKey
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
@@ -190,6 +192,37 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     def _archive(self, hog_flow_id: Any) -> None:
         HogFlow.objects.filter(team=self.team, id=hog_flow_id).update(status="archived")
+
+    @parameterized.expand([("known_key", "password-reset", True), ("new_key", "welcome", False)])
+    def test_a_code_batch_from_an_unverified_domain_shows_in_the_log_only_under_a_workflow_that_exists(
+        self, mock_post, _flag, _capture, _name, key, logged
+    ):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        rows: list[dict[str, Any]] = []
+        recipients = [*self._recipients(2), {"to": "{{ person.email }}"}]
+
+        with patch.object(
+            KafkaProducerForTests,
+            "produce",
+            lambda _producer, topic, value, **_kwargs: (
+                rows.append(json.loads(value)) if topic == KAFKA_EMAIL_STATUS else None
+            ),
+        ):
+            response = self._batch("code", recipients, template_key=key, **{"from": "security@example.org"})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == "sender_not_verified"
+        mock_post.assert_not_called()
+        assert sorted((row["recipient"], row["status"], row["reason"], row["function_id"]) for row in rows) == (
+            [
+                (recipient, row_status, reason, str(self.hog_flow_id))
+                for recipient in ("user0@example.com", "user1@example.com")
+                for row_status, reason in (("failed", "sender_not_verified"), ("queued", ""))
+            ]
+            if logged
+            else []
+        )
+        assert len({row["message_id"] for row in rows}) == (2 if logged else 0)
 
     @parameterized.expand([("template",), ("code",)])
     def test_each_recipient_is_forwarded_as_a_single_send_to_it_would_be(self, mock_post, _flag, capture, form):
