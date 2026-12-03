@@ -5354,31 +5354,29 @@ describe('CDP API', () => {
             )
         })
 
-        it.each([
-            ['answers', 'never', ['queued', 'failed']],
-            ['answers only at the refusal', 'once', ['queued', 'failed']],
-            ['fails', 'always', []],
-        ] as const)(
-            'logs a keyed send to a workflow that is not active only when its claim lookup %s',
-            async (_lookup, fails, loggedStatuses) => {
-                const other = await insertHogFlow(transactionalFlow('api', 'draft'))
-                const lookup = jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys')
-                if (fails === 'once') {
-                    lookup.mockRejectedValueOnce(new Error('connection refused'))
-                } else if (fails === 'always') {
-                    lookup.mockRejectedValue(new Error('connection refused'))
-                }
+        it('logs a keyed retry refused by a disabled workflow apart from the send its key already holds', async () => {
+            const flow = await insertHogFlow(transactionalFlow('api', 'active'))
+            const auth = { Authorization: `Bearer ${mintToken(team.id, flow.id)}` }
+            const keyed = { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
+            const accepted = await send(flow.id, auth, keyed)
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
+                [flow.id],
+                'disable-workflow'
+            )
 
-                const res = await send(
-                    other.id,
-                    { Authorization: `Bearer ${mintToken(team.id, other.id)}` },
-                    { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
-                )
+            const retry = await send(flow.id, auth, keyed)
 
-                expect(res.body).toEqual({ error: 'not_sendable' })
-                expect(emailStatusRows().map(({ status }) => status)).toEqual(loggedStatuses)
-            }
-        )
+            expect(accepted.status).toEqual(202)
+            expect(retry.body).toEqual({ error: 'not_sendable' })
+            const rows = emailStatusRows()
+            expect(rows.filter((row) => row.message_id === accepted.body.invocation_id)).toEqual([])
+            expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
+                { status: 'queued', reason: '' },
+                { status: 'failed', reason: 'transactional_email_paused' },
+            ])
+        })
 
         it.each([
             ['transactional_email', body],
@@ -5629,23 +5627,6 @@ describe('CDP API', () => {
                 expect(emailStatusRows()).toHaveLength(4)
             })
 
-            it('refuses a suppressed recipient and queues the rest without a refusal row when the claim lookup fails', async () => {
-                const { suppressed } = await refusableRecipients()
-                const sendable = recipient('ada@example.com')
-                jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
-                    new Error('connection refused')
-                )
-
-                const res = await sendBatch(TEMPLATE, { variables: body.variables, recipients: [sendable, suppressed] })
-
-                expect(res.body.results).toEqual([
-                    { status: 202, body: queuedAs(runIdOf(sendable)) },
-                    { status: 422, body: { error: 'recipient_suppressed', invocation_id: runIdOf(suppressed) } },
-                ])
-                expect(intakeRunsOf(intakeRecords()).map(({ id }) => id)).toEqual([runIdOf(sendable)])
-                expect(emailStatusRows().filter((row) => row.status === 'failed')).toEqual([])
-            })
-
             it('refuses the recipients whose lookups answered and publishes the rest when the suppression read does not answer in time', async () => {
                 const { suppressed, unreachable } = await refusableRecipients()
                 const sendable = recipient(`ada-${new UUIDT().toString()}@example.com`)
@@ -5737,23 +5718,6 @@ describe('CDP API', () => {
                             `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
                             [hogFlow.id],
                             'disable-workflow'
-                        )
-                    },
-                ],
-                [
-                    'the workflow is disabled and its claim lookup fails',
-                    400,
-                    'not_sendable',
-                    null,
-                    async () => {
-                        await hub.postgres.query(
-                            PostgresUse.COMMON_WRITE,
-                            `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
-                            [hogFlow.id],
-                            'disable-workflow'
-                        )
-                        jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
-                            new Error('connection refused')
                         )
                     },
                 ],

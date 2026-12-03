@@ -88,13 +88,13 @@ describe('RunIntake', () => {
         it.each([
             ['hangs past its budget', () => new Promise(() => {})],
             ['fails', () => Promise.reject(new Error('connection refused'))],
-        ])('reads every claim as an unconfirmed absence when the read %s', async (_name, findIdempotencyKeys) => {
+        ])('reads every claim as absent when the read %s', async (_name, findIdempotencyKeys) => {
             jest.useFakeTimers()
             const recalled = intakeOver(findIdempotencyKeys).recallAllWithin(claims, 'transactional-email', 250)
 
             await jest.advanceTimersByTimeAsync(250)
 
-            expect(await recalled).toEqual(claims.map(() => ({ status: 'absent', unconfirmed: true })))
+            expect(await recalled).toEqual(claims.map(() => ({ status: 'absent' })))
         })
     })
 })

@@ -7,7 +7,7 @@ import { UUID, UUIDT } from '~/common/utils/utils'
 import { Team } from '~/types'
 
 import { PublishSettlement } from '../../intake/intake-producer'
-import { Claim, Produced, Recalled, Run, RunIntake, keyedRunId } from '../../intake/run-intake'
+import { Claim, Produced, Run, RunIntake, keyedRunId } from '../../intake/run-intake'
 import { HogFlow } from '../../schema/hogflow'
 import {
     CyclotronJobInvocation,
@@ -158,7 +158,13 @@ const LOGGED_REFUSALS: Record<TransactionalSendRefusal, RefusedSendReason | null
     sandbox_sender_unavailable: null,
 }
 
-const confirmedAbsent = (recalled: Recalled): boolean => recalled.status === 'absent' && !recalled.unconfirmed
+const OWN_MESSAGE_REFUSALS: ReadonlySet<RefusedSendReason> = new Set([
+    'transactional_email_paused',
+    'sandbox_recipient_not_member',
+])
+
+const refusedMessageId = (reason: RefusedSendReason, runId: string): string =>
+    OWN_MESSAGE_REFUSALS.has(reason) ? new UUIDT().toString() : runId
 
 // The intake consumer counts the queued email and writes its status once it inserts the run, so a retry counts once.
 const producedResult = (
@@ -382,16 +388,17 @@ export class TransactionalSends {
             : await this.refusalWithinBudget(team.id, hogFlow, recipients, senderKind)
         if (refusal) {
             const reason = LOGGED_REFUSALS[refusal]
-            if (reason && (!claim || (await this.unclaimed(claim)))) {
+            if (reason) {
+                const messageId = refusedMessageId(reason, invocation.id)
                 this.deps.emailStatus.queueRefusedSend({
                     teamId: team.id,
-                    messageId: invocation.id,
+                    messageId,
                     recipient: to,
                     functionId: hogFlow.id,
                     reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
                 })
-                void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, invocation.id))
+                void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageId))
             }
             return { outcome: refusal }
         }
@@ -453,12 +460,24 @@ export class TransactionalSends {
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
-            await this.recordRefusedBatch(team, hogFlow, requests, senderKind, checks.refusal)
+            this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal)
             return { refused: checks.refusal }
         }
 
         stages.start('build')
-        const runs = this.batchRuns(team, hogFlow, requests, senderKind)
+        const runs = requests.map((request) => {
+            const invocation = this.buildInvocation(team, hogFlow, request, request.send, senderKind)
+            const fingerprint = transactionalEmailFingerprint(
+                this.deps.encryptedFields,
+                hogFlow.id,
+                request,
+                request.send,
+                null,
+                this.deps.sealedFingerprintSigner
+            )
+            invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
+            return { invocation, fingerprint }
+        })
         stages.start('idempotency')
         const recalled = await this.deps.runIntake.recallAllWithin(
             runs.map(({ invocation, fingerprint }) => ({ runId: invocation.id, fingerprint: fingerprint.current })),
@@ -506,12 +525,7 @@ export class TransactionalSends {
         if (produced === 'deadline_exceeded') {
             return { refused: 'deadline_exceeded' }
         }
-        this.recordRefusedRecipients(
-            hogFlow,
-            requests,
-            runs,
-            results.map((result, i) => (confirmedAbsent(recalled[i]) ? result : null))
-        )
+        this.recordRefusedRecipients(hogFlow, requests, runs, results)
         let published = 0
         return {
             results: results.map(
@@ -522,52 +536,29 @@ export class TransactionalSends {
         }
     }
 
-    private batchRuns(
-        team: Team,
+    private recordRefusedBatch(
+        teamId: number,
         hogFlow: HogFlow,
         requests: KeyedTransactionalEmailRequest[],
-        senderKind: SenderKind | undefined
-    ) {
-        return requests.map((request) => {
-            const invocation = this.buildInvocation(team, hogFlow, request, request.send, senderKind)
-            const fingerprint = transactionalEmailFingerprint(
-                this.deps.encryptedFields,
-                hogFlow.id,
-                request,
-                request.send,
-                null,
-                this.deps.sealedFingerprintSigner
-            )
-            invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
-            return { invocation, fingerprint }
-        })
-    }
-
-    private async unclaimed(claim: Claim): Promise<boolean> {
-        return confirmedAbsent(await this.deps.runIntake.recallWithin(claim, 'transactional-email'))
-    }
-
-    private async recordRefusedBatch(
-        team: Team,
-        hogFlow: HogFlow,
-        requests: KeyedTransactionalEmailRequest[],
-        senderKind: SenderKind | undefined,
         refusal: TransactionalSendRefusal
-    ): Promise<void> {
-        if (!LOGGED_REFUSALS[refusal]) {
+    ): void {
+        const reason = LOGGED_REFUSALS[refusal]
+        if (!reason || !requests.length) {
             return
         }
-        const runs = this.batchRuns(team, hogFlow, requests, senderKind)
-        const recalled = await this.deps.runIntake.recallAllWithin(
-            runs.map(({ invocation, fingerprint }) => ({ runId: invocation.id, fingerprint: fingerprint.current })),
-            'transactional-email'
-        )
-        this.recordRefusedRecipients(
-            hogFlow,
-            requests,
-            runs,
-            recalled.map((found) => (confirmedAbsent(found) ? { outcome: refusal } : null))
-        )
+        const messageIds = requests.map((request) => {
+            const messageId = new UUIDT().toString()
+            this.deps.emailStatus.queueRefusedSend({
+                teamId,
+                messageId,
+                recipient: request.to,
+                functionId: hogFlow.id,
+                reason,
+                messageCreatedAt: undefined,
+            })
+            return messageId
+        })
+        void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageIds[0]))
     }
 
     private recordRefusedRecipients(
@@ -583,7 +574,7 @@ export class TransactionalSends {
                 const { invocation } = runs[i]
                 this.deps.emailStatus.queueRefusedSend({
                     teamId: invocation.teamId,
-                    messageId: invocation.id,
+                    messageId: refusedMessageId(reason, invocation.id),
                     recipient: requests[i].to,
                     functionId: hogFlow.id,
                     reason,
