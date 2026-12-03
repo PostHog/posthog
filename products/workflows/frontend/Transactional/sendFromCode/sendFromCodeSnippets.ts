@@ -29,6 +29,9 @@ const WELCOME_EXAMPLE = {
     idempotencyKey: 'welcome-jane-distinct-id',
 }
 
+const API_IDEMPOTENCY_KEY_MAX_LENGTH = 255
+const EXAMPLE_SEND_SUFFIX = '-send-001'
+
 function sendExample(templateKey: string | undefined): typeof WELCOME_EXAMPLE {
     return templateKey
         ? {
@@ -36,7 +39,7 @@ function sendExample(templateKey: string | undefined): typeof WELCOME_EXAMPLE {
               templateKey,
               subject: 'Your subject',
               html: '<p>Your content</p>',
-              idempotencyKey: 'unique-send-id-123',
+              idempotencyKey: `${templateKey.slice(0, API_IDEMPOTENCY_KEY_MAX_LENGTH - EXAMPLE_SEND_SUFFIX.length)}${EXAMPLE_SEND_SUFFIX}`,
           }
         : WELCOME_EXAMPLE
 }

@@ -101,14 +101,19 @@ describe('sendFromCodeSnippet', () => {
     })
 
     test.each<SendFromCodeSdk>(['node', 'python', 'curl'])(
-        'sends the longest template key the API takes from %s, with an idempotency key it accepts',
+        'sends the longest template key the API takes from %s, with an idempotency key the API accepts and no other email shares',
         (sdk) => {
             const templateKey = 'k'.repeat(256)
 
             const sent = sentParams(sdk, sendFromCodeSnippet(sdk, { ...input(null), templateKey }).code)
+            const other = sentParams(
+                sdk,
+                sendFromCodeSnippet(sdk, { ...input(null), templateKey: 'password-reset' }).code
+            )
 
             expect(sent.templateKey).toEqual(templateKey)
-            expect(sent.idempotencyKey).toEqual(expect.stringMatching(/^.{1,255}$/))
+            expect(sent.idempotencyKey).toEqual(expect.stringMatching(/^[!-~]{1,255}$/))
+            expect(sent.idempotencyKey).not.toEqual(other.idempotencyKey)
         }
     )
 
