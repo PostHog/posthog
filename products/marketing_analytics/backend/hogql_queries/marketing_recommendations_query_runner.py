@@ -49,6 +49,7 @@ from posthog.models import User
 
 from products.marketing_analytics.backend.hogql_queries.access_control import MarketingAnalyticsAccessMixin
 from products.marketing_analytics.backend.hogql_queries.constants import INTEGRATION_PRIMARY_SOURCE
+from products.marketing_analytics.backend.hogql_queries.conversion_goal_conditions import conversion_goal_condition
 from products.marketing_analytics.backend.hogql_queries.conversion_goal_processor import goal_sums_a_property
 from products.marketing_analytics.backend.hogql_queries.marketing_analytics_table_query_runner import (
     MarketingAnalyticsTableQueryRunner,
@@ -65,6 +66,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     AdGroupAds,
     CampaignAssets,
     CampaignStats,
+    CampaignVisits,
     ExcludedSearch,
     FlaggedAd,
     Keyword,
@@ -84,6 +86,10 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     dedupe_account_agnostic_rules,
     hidden_search_spend,
     recommend,
+)
+from products.marketing_analytics.backend.hogql_queries.utils import (
+    convert_team_conversion_goals_to_objects,
+    test_account_conditions,
 )
 from products.marketing_analytics.backend.recommendation_access import can_resolve
 from products.marketing_analytics.backend.recommendation_resolutions import resolutions_by_key
@@ -107,6 +113,8 @@ class BelowAverageKeywords:
 
 
 ROW_LIMIT = 50000
+# A customer who converted earlier than this is missed, which only undercounts, and the scan stays bounded.
+CUSTOMER_LOOKBACK_DAYS = 365
 # Steps name a few flagged ads per campaign. The rest only add rows, and some carry no finding worth naming.
 FLAGGED_ADS_PER_CAMPAIGN = 20
 PLAIN_AD_TEXT_FIELDS = (
@@ -261,6 +269,13 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 "filter_test_accounts": config.filter_test_accounts,
                 "test_account_filters": self.team.test_account_filters,
             }
+        if self._customer_goals:
+            config = self.team.marketing_analytics_config
+            payload["customer_goals"] = {
+                "goals": self._customer_goals,
+                "filter_test_accounts": config.filter_test_accounts,
+                "test_account_filters": self.team.test_account_filters,
+            }
         return payload
 
     def _is_transient_result(self, cached: GenericCachedQueryResponse) -> bool:
@@ -268,6 +283,53 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         return any(
             gap.kind == MarketingAnalyticsRecommendationsDataGapKind.POSTHOG_CONVERSIONS_NOT_READY
             for gap in getattr(cached, "dataGaps", None) or []
+        )
+
+    @cached_property
+    def _customer_goals(self) -> list[dict[str, object]]:
+        return [
+            goal
+            for goal in self.team.marketing_analytics_config.conversion_goals or []
+            if goal.get("counts_as_customer")
+        ]
+
+    @cached_property
+    def _customer_visits(self) -> tuple[CampaignVisits, ...] | None:
+        conditions = [
+            condition
+            for goal in convert_team_conversion_goals_to_objects(self._customer_goals, self.team.pk)
+            if (condition := conversion_goal_condition(goal, self.team)) is not None
+        ]
+        if not conditions:
+            return None
+        test_accounts = test_account_conditions(self.team, self.team.marketing_analytics_config.filter_test_accounts)
+        date_from = self.query_date_range.date_from()
+        rows = self._select(
+            """
+            SELECT visit.campaign, count(), countIf(customer.is_customer = 1 AND customer.since < visit.first_seen)
+            FROM (
+                SELECT person_id, `$session_id` AS session, min(timestamp) AS first_seen,
+                    lower(trim(any(toString(properties.utm_campaign)))) AS campaign
+                FROM {table}
+                WHERE event = '$pageview' AND timestamp >= {date_from} AND timestamp <= {date_to}
+                    AND notEmpty(toString(properties.gclid)) AND notEmpty(`$session_id`) AND {test_accounts}
+                GROUP BY person_id, session
+            ) AS visit
+            LEFT JOIN (
+                SELECT person_id, min(timestamp) AS since, 1 AS is_customer
+                FROM {table}
+                WHERE {customer} AND timestamp >= {lookback} AND timestamp <= {date_to} AND {test_accounts}
+                GROUP BY person_id
+            ) AS customer ON customer.person_id = visit.person_id
+            GROUP BY visit.campaign
+            """,
+            "events",
+            customer=ast.Or(exprs=conditions) if len(conditions) > 1 else conditions[0],
+            lookback=ast.Constant(value=date_from - timedelta(days=CUSTOMER_LOOKBACK_DAYS)),
+            test_accounts=ast.And(exprs=test_accounts) if test_accounts else ast.Constant(value=True),
+        )
+        return tuple(
+            CampaignVisits(campaign=row[0], visits=int(row[1]), customer_visits=int(row[2])) for row in rows if row[0]
         )
 
     @cached_property
@@ -453,6 +515,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         campaign_assets=campaign_assets,
                         active_keywords=active_keywords,
                         negative_keywords=negative_keywords,
+                        customer_visits=self._customer_visits,
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )

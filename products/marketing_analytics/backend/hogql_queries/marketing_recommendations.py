@@ -133,6 +133,7 @@ ADS_NEGATIVE_KEYWORDS_URL = "https://ads.google.com/aw/keywords/negative"
 ADS_SEARCH_TERMS_URL = "https://ads.google.com/aw/keywords/searchterms"
 ADS_CONVERSIONS_URL = "https://ads.google.com/aw/conversions"
 ADS_AUTO_APPLY_URL = "https://ads.google.com/aw/recommendations/autoapply"
+ADS_AUDIENCE_MANAGER_URL = "https://ads.google.com/aw/audiences/management"
 SEARCH_CONSOLE_PERFORMANCE_URL = "https://search.google.com/search-console/performance/search-analytics"
 SEARCH_CONSOLE_URL = "https://search.google.com/search-console"
 MARKETING_ANALYTICS_DOCS_URL = "https://posthog.com/docs/web-analytics/marketing-analytics"
@@ -164,6 +165,9 @@ MARGINAL_CPA_MULTIPLE = 1.5
 CONVERSION_LAG_DAYS = 7
 # Below this many Google Ads sessions, a missing utm_term can be a few visits from links shared without it.
 MIN_KEYWORD_TRACKING_SESSIONS = 30
+# Below this many visits from existing customers, the share can be a few people who clicked an ad to log in.
+MIN_EXISTING_CUSTOMER_VISITS = 30
+EXISTING_CUSTOMER_MIN_SHARE = 0.05
 # Performance Max and Display clicks have no keyword, so even a configured account leaves some sessions without it.
 MAX_KEYWORD_TRACKING_SHARE = 0.05
 KEYWORD_PARAMETER = "utm_term={keyword}"
@@ -246,6 +250,14 @@ class LinkedAssets:
 class CampaignAssets:
     campaign_id: str
     assets: LinkedAssets
+
+
+@frozen
+class CampaignVisits:
+    # Lowercased utm_campaign of Google Ads visits, matched to a campaign name.
+    campaign: str
+    visits: int
+    customer_visits: int
 
 
 @frozen
@@ -429,6 +441,8 @@ class RecommendationInputs:
     account_assets: LinkedAssets | None = None
     campaign_assets: tuple[CampaignAssets, ...] = ()
     active_keywords: tuple[ActiveKeyword, ...] = ()
+    # None when no goal counts as customer, so PostHog cannot tell who is one.
+    customer_visits: tuple[CampaignVisits, ...] | None = None
     negative_keywords: tuple[NegativeKeyword, ...] = ()
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
@@ -988,7 +1002,57 @@ class _Recommender:
             recommendations.append(self._conversion_mismatch(overcounted))
         if self.inputs.auto_applied_types and any(campaign.cost > 0 for campaign in self.campaigns.values()):
             recommendations.append(self._auto_apply())
+        if existing := self._existing_customers():
+            recommendations.append(existing)
         return recommendations
+
+    def _existing_customers(self) -> MarketingAnalyticsRecommendation | None:
+        by_name = {campaign.name.strip().lower(): campaign for campaign in self.campaigns.values()}
+        matched = [
+            (campaign, row)
+            for row in self.inputs.customer_visits or ()
+            if row.visits and (campaign := by_name.get(row.campaign))
+        ]
+        visits = sum(row.visits for _, row in matched)
+        customers = sum(row.customer_visits for _, row in matched)
+        if customers < MIN_EXISTING_CUSTOMER_VISITS or customers < EXISTING_CUSTOMER_MIN_SHARE * visits:
+            return None
+        brand = [(campaign, row) for campaign, row in matched if self._is_brand_campaign(campaign, self.brand_spend)]
+        brand_visits = sum(row.visits for _, row in brand)
+        brand_note = (
+            f" On brand campaigns it is {sum(row.customer_visits for _, row in brand) / brand_visits:.0%}."
+            if brand_visits
+            else ""
+        )
+        # Spend follows visits within a campaign, so each campaign's customer share of visits is its share of cost.
+        saving = sum(campaign.cost * row.customer_visits / row.visits for campaign, row in matched)
+        return self._recommendation(
+            MarketingAnalyticsRecommendationRule.EXISTING_CUSTOMERS,
+            "account",
+            self.inputs.account_name,
+            "Exclude existing customers from your ads",
+            f"{customers / visits:.0%} of Google Ads visits in the selected dates came from people who were already "
+            f"customers ({customers:,} of {visits:,}).{brand_note} PostHog counts someone as a customer once they "
+            "complete a goal set to count as customer.",
+            saving * self.per_month,
+            "save",
+            "estimated",
+            recommendation_identity(MarketingAnalyticsRecommendationRule.EXISTING_CUSTOMERS, self.inputs.customer_id),
+            steps=(
+                Step(
+                    text="Open Audience manager in Google Ads and add a customer list with your customers' emails.",
+                    url=ADS_AUDIENCE_MANAGER_URL,
+                    linkText="Audience manager",
+                ),
+                Step(
+                    text="In each campaign customers click, starting with brand campaigns, open Audiences, add the "
+                    "list as an exclusion, and save."
+                ),
+                Step(
+                    text="Update the list when customers sign up, or connect your CRM so Google Ads keeps it current."
+                ),
+            ),
+        )
 
     def _auto_apply(self) -> MarketingAnalyticsRecommendation:
         types = sorted(self.inputs.auto_applied_types, key=lambda name: name not in AUTO_APPLY_SPEND_LABELS)

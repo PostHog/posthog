@@ -35,6 +35,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     ad_assets: 'Sitelinks and callouts',
     review_ad_group: 'High cost per conversion in an ad group',
     blocked_keywords: 'Keywords blocked by negatives',
+    existing_customers: 'Existing customers clicking ads',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -66,6 +67,8 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
         'Search ad groups with at least 1% of spend whose cost per Google Ads conversion is 2 times or more their target CPA or, without one, the rest of their campaign.',
     blocked_keywords:
         'Active Search campaigns with enabled keywords that a negative keyword in the same campaign or ad group blocks for searches of their own text.',
+    existing_customers:
+        'Google Ads accounts where 5% or more of visits from ads come from people who already completed a goal set to count as customer.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -106,6 +109,7 @@ const RULE_CATEGORIES: Record<
     ad_assets: 'fix',
     review_ad_group: 'waste',
     blocked_keywords: 'fix',
+    existing_customers: 'waste',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {

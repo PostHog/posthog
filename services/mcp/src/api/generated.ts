@@ -65081,6 +65081,7 @@ export namespace Schemas {
       AdAssets: 'ad_assets',
       ReviewAdGroup: 'review_ad_group',
       BlockedKeywords: 'blocked_keywords',
+      ExistingCustomers: 'existing_customers',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -115095,6 +115096,7 @@ export namespace Schemas {
      * * `ad_assets` - Ad Assets
      * * `review_ad_group` - Review Ad Group
      * * `blocked_keywords` - Blocked Keywords
+     * * `existing_customers` - Existing Customers
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -115118,6 +115120,7 @@ export namespace Schemas {
       AdAssets: 'ad_assets',
       ReviewAdGroup: 'review_ad_group',
       BlockedKeywords: 'blocked_keywords',
+      ExistingCustomers: 'existing_customers',
     } as const;
 
     /**
@@ -115150,7 +115153,8 @@ export namespace Schemas {
        * * `auto_apply` - Auto Apply
        * * `ad_assets` - Ad Assets
        * * `review_ad_group` - Review Ad Group
-       * * `blocked_keywords` - Blocked Keywords */
+       * * `blocked_keywords` - Blocked Keywords
+       * * `existing_customers` - Existing Customers */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *

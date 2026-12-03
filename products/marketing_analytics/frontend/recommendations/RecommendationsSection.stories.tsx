@@ -284,6 +284,29 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         impactDirection: 'gain',
     }),
     recommendation({
+        rule: 'existing_customers',
+        level: 'account',
+        subject: 'Acme Ads',
+        action: 'Exclude existing customers from your ads',
+        reason: '11% of Google Ads visits in the selected dates came from people who were already customers (640 of 5,800). On brand campaigns it is 24%. PostHog counts someone as a customer once they complete a goal set to count as customer.',
+        impact: 520,
+        impactDirection: 'save',
+        impactType: 'estimated',
+        steps: [
+            {
+                text: "Open Audience manager in Google Ads and add a customer list with your customers' emails.",
+                url: 'https://ads.google.com/aw/audiences/management',
+                linkText: 'Audience manager',
+            },
+            {
+                text: 'In each campaign customers click, starting with brand campaigns, open Audiences, add the list as an exclusion, and save.',
+            },
+            {
+                text: 'Update the list when customers sign up, or connect your CRM so Google Ads keeps it current.',
+            },
+        ],
+    }),
+    recommendation({
         rule: 'blocked_keywords',
         level: 'campaign',
         subject: 'Search - Generic',

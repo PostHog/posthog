@@ -2788,6 +2788,7 @@ export interface UtmAuditResponseApi {
  * * `ad_assets` - Ad Assets
  * * `review_ad_group` - Review Ad Group
  * * `blocked_keywords` - Blocked Keywords
+ * * `existing_customers` - Existing Customers
  */
 export type RecommendationRuleEnumApi = (typeof RecommendationRuleEnumApi)[keyof typeof RecommendationRuleEnumApi]
 
@@ -2810,6 +2811,7 @@ export const RecommendationRuleEnumApi = {
     AdAssets: 'ad_assets',
     ReviewAdGroup: 'review_ad_group',
     BlockedKeywords: 'blocked_keywords',
+    ExistingCustomers: 'existing_customers',
 } as const
 
 /**
@@ -2842,7 +2844,8 @@ export interface RecommendationIdentityApi {
      * * `auto_apply` - Auto Apply
      * * `ad_assets` - Ad Assets
      * * `review_ad_group` - Review Ad Group
-     * * `blocked_keywords` - Blocked Keywords */
+     * * `blocked_keywords` - Blocked Keywords
+     * * `existing_customers` - Existing Customers */
     rule: RecommendationRuleEnumApi
     /** The ad platform the ids belong to.
      *

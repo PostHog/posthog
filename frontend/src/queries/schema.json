@@ -41095,7 +41095,8 @@
                 "auto_apply",
                 "ad_assets",
                 "review_ad_group",
-                "blocked_keywords"
+                "blocked_keywords",
+                "existing_customers"
             ],
             "type": "string"
         },

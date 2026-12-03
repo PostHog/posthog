@@ -15,6 +15,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     AdGroupAds,
     CampaignAssets,
     CampaignStats,
+    CampaignVisits,
     ExcludedSearch,
     FlaggedAd,
     Keyword,
@@ -2176,6 +2177,66 @@ class TestMarketingRecommendations(SimpleTestCase):
         )
 
         assert [rec for rec in recommend(inputs) if rec.rule == "blocked_keywords"] == []
+
+    @parameterized.expand(
+        [
+            (
+                "customers_click_a_campaign",
+                (CampaignVisits(campaign="search", visits=100, customer_visits=30),),
+                (),
+                "30% of Google Ads visits in the selected dates came from people who were already customers (30 of "
+                "100). PostHog",
+                300.0,
+            ),
+            (
+                "brand_campaign_share",
+                (CampaignVisits(campaign="search", visits=100, customer_visits=40),),
+                (_term("example login", "c1", 1000, 10),),
+                "40% of Google Ads visits in the selected dates came from people who were already customers (40 of "
+                "100). On brand campaigns it is 40%. PostHog",
+                400.0,
+            ),
+            (
+                "under_five_percent",
+                (CampaignVisits(campaign="search", visits=1000, customer_visits=40),),
+                (),
+                None,
+                None,
+            ),
+            (
+                "too_few_customer_visits",
+                (CampaignVisits(campaign="search", visits=50, customer_visits=20),),
+                (),
+                None,
+                None,
+            ),
+            (
+                "campaign_not_in_the_account",
+                (CampaignVisits(campaign="other", visits=100, customer_visits=30),),
+                (),
+                None,
+                None,
+            ),
+            ("no_goal_counts_as_customer", None, (), None, None),
+        ]
+    )
+    def test_existing_customers_flags_ad_visits_from_customers(
+        self,
+        _name: str,
+        visits: tuple[CampaignVisits, ...] | None,
+        terms: tuple[SearchTermStats, ...],
+        expected: str | None,
+        impact: float | None,
+    ) -> None:
+        inputs = replace(_inputs((_campaign(),), terms), customer_visits=visits)
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "existing_customers"]
+
+        assert [(rec.reason.split(" counts someone")[0], rec.impact) for rec in rows] == (
+            [(expected, impact)] if expected else []
+        )
+        for rec in rows:
+            validate_identity(rec.identity)
 
 
 class TestHiddenSearchSpend(SimpleTestCase):
