@@ -243,6 +243,7 @@ MIDDLEWARE = [
     "posthog.session.middleware.UserAuthSessionActivityMiddleware",
     "posthog.session.middleware.SessionRiskMiddleware",
     "posthog.middleware.ActivityLoggingMiddleware",
+    "posthog.session.dbsc.middleware.DeviceBoundSessionMiddleware",
     "posthog.middleware.user_logging_context_middleware",
     "django_otp.middleware.OTPMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
