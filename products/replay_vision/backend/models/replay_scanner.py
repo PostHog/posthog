@@ -297,9 +297,7 @@ class ReplayScanner(Taggable, ModelActivityMixin, UUIDModel):
         ),
     )
 
-    # Admission budget cache: the spend aggregates snapshotted at the last refresh, plus credits
-    # admitted since. The fast admission path is one conditional UPDATE on these columns; the
-    # aggregates re-run under the row lock only when the cache is stale. See create_observation.
+    # A copy of the scanner's ReplayVisionAdmissionBudget row, kept for pods on the previous release that still admit against it.
     admission_budget_used = models.IntegerField(
         null=True,
         blank=True,

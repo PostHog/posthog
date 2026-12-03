@@ -5,6 +5,7 @@ import type { HogVersionInfo } from '@/updates/check'
 
 import type { WrittenFile } from './agents-md'
 import type { Product, ProductId } from './products'
+import type { SourceMode } from './sources/catalog'
 import type { StepId } from './state'
 
 // The options of `hog setup`. Each one is an answer, so it counts as soon as it is given.
@@ -64,6 +65,16 @@ export interface McpContext {
     foreign: { path: string } | null
 }
 
+// A tool the folder uses whose data PostHog can import into the data warehouse. `url` opens PostHog's
+// new-source page for it. `signal` says what in the code gave it away, and never holds a `.env` value.
+export interface SourceInfo {
+    kind: string
+    label: string
+    mode: SourceMode
+    signal: string
+    url: string
+}
+
 export interface SetupContext {
     folder: string
     configPath: string | null
@@ -80,6 +91,10 @@ export interface SetupContext {
     enabled?: string[]
     // PostHog skills that could help in later sessions, at the products step. Agents get the names only.
     skills?: SkillInfo[]
+    // Set at the sources step. Undefined when PostHog's tool catalog couldn't load.
+    sources?: SourceInfo[]
+    // PostHog's page that lists every source the scan found, to connect them one after another.
+    sourcesIndexUrl?: string
     mcp?: McpContext
     warnings: string[]
 }

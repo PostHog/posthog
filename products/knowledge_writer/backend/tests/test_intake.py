@@ -61,10 +61,12 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     AUTHOR_NOT_OPTED_IN,
     DRAFT_EVENT,
     GITHUB_REST_PULL_REQUEST_FILES_LIMIT,
+    HERO_IMAGE_URL,
     LINK_BACK_START,
     OPEN_PULL_REQUEST_FILES,
     OPEN_PULL_REQUESTS_OFF,
     REVIEWS_PER_PAGE,
+    STALE_AFTER,
     WriterPullRequestFailed,
     link_back_block,
     open_pull_request_for_run,
@@ -1246,6 +1248,9 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch
     body = create_pull_request.call_args.kwargs["body"]
     assert create_pull_request.call_args.kwargs["draft"] is expected_draft
+    assert body.startswith(f'<img src="{HERO_IMAGE_URL}"')
+    assert "3. Approve and merge." in body
+    assert f"it closes itself after {STALE_AFTER.days} days without an approval." in body
     assert LINK_BACK_START in body
     assert COMMIT_URL in body
     flaggable = (
