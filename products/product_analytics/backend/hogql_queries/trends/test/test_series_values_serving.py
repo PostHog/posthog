@@ -8,7 +8,7 @@ from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, f
 from unittest.mock import patch
 
 from django.db import OperationalError
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
@@ -35,6 +35,7 @@ from products.product_analytics.backend.facade.contracts import SeriesValuesBloc
 from products.product_analytics.backend.hogql_queries.trends.series_values_rewrite import precomputed_series_values
 from products.product_analytics.backend.hogql_queries.trends.series_values_serving import (
     SERIES_VALUES_SERVE_FLAG,
+    _outcome,
     calculate_with_series_values,
 )
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
@@ -369,3 +370,23 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
             result, outcome = calculate_with_series_values(self.team, query, calculate)
 
         assert (outcome.mode, outcome.reason, result) == ("shadow", Blocker.SERVE_FAILED, live)
+
+
+class TestSeriesValuesStoredOutcome(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("served", "served", "served", None),
+            ("partly_served", "served:not_settled", "served", Blocker.NOT_SETTLED),
+            ("on_events_with_a_reason", "not_ready", "shadow", Blocker.NOT_READY),
+            ("on_events_without_a_reason", "", "shadow", None),
+            ("nothing_stored", None, "live", Blocker.UNKNOWN_OUTCOME),
+            ("a_reason_this_version_does_not_know", "served:made_up", "live", Blocker.UNKNOWN_OUTCOME),
+            ("not_text", 3, "live", Blocker.UNKNOWN_OUTCOME),
+        ]
+    )
+    def test_a_stored_outcome_reads_back_or_is_unknown(
+        self, _name: str, stored: object, mode: str, reason: Blocker | None
+    ) -> None:
+        outcome = _outcome(stored, "shadow")
+
+        assert (outcome.mode, outcome.reason) == (mode, reason)

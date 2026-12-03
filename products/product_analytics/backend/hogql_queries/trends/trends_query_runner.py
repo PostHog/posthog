@@ -20,6 +20,7 @@ from posthog.schema import (
     BreakdownItem,
     BreakdownType,
     CachedTrendsQueryResponse,
+    CacheMissResponse,
     ChartDisplayType,
     Compare,
     CompareFilter,
@@ -62,7 +63,8 @@ from posthog.caching.insights_api import (
 )
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.dataclasses import frozen
-from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
+from posthog.event_usage import AnalyticsProps
+from posthog.hogql_queries.query_runner import AnalyticsQueryRunner, ExecutionMode
 from posthog.hogql_queries.utils.breakdowns import (
     BREAKDOWN_NULL_DISPLAY,
     BREAKDOWN_NULL_STRING_LABEL,
@@ -89,6 +91,7 @@ from posthog.hogql_queries.validation.validation import QueryValidationRule
 from posthog.models import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
+from posthog.query_cache import QueryCache
 from posthog.utils import multisort
 
 from products.actions.backend.facade import api as actions_facade
@@ -243,7 +246,7 @@ SERIES_VALUES_OUTCOME_PROPERTY = "series_values_outcome"
 @frozen(frozen=False)
 class SeriesValuesProvenance:
     outcome: Callable[[], str]
-    cached_outcome: object = None
+    cached_outcome: str | None = None
 
 
 series_values_provenance: ContextVar[SeriesValuesProvenance | None] = ContextVar(
@@ -335,8 +338,14 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
             return properties
         return {**properties, SERIES_VALUES_OUTCOME_PROPERTY: provenance.outcome()}
 
-    def handle_cache_and_async_logic(self, *args: Any, **kwargs: Any) -> Any:
-        response = super().handle_cache_and_async_logic(*args, **kwargs)
+    def handle_cache_and_async_logic(
+        self,
+        execution_mode: ExecutionMode,
+        cache_manager: QueryCache,
+        user: Optional[User] = None,
+        analytics_props: Optional[AnalyticsProps] = None,
+    ) -> Optional[CachedTrendsQueryResponse | CacheMissResponse]:
+        response = super().handle_cache_and_async_logic(execution_mode, cache_manager, user, analytics_props)
         provenance = series_values_provenance.get()
         if provenance is not None:
             provenance.cached_outcome = (self._cached_computed_run or {}).get(SERIES_VALUES_OUTCOME_PROPERTY)
