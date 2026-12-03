@@ -118,6 +118,19 @@ function invalidMetricsReading(values: HealthCheckValues | undefined): HealthRea
     return reading("Metrics whose query doesn't compile", `${formatCount(invalidCount)} of ${formatCount(metricCount)}`)
 }
 
+function confidenceLevelReading(values: HealthCheckValues | undefined): HealthReading | null {
+    const level = numberValue(values, 'confidence_level_percentage')
+    const method = values?.stats_method
+    if (level === null) {
+        return null
+    }
+    const levelText = formatHealthPercentage(level)
+    return reading(
+        'Confidence level',
+        typeof method === 'string' ? `${levelText}, ${capitalizeFirstLetter(method)}` : levelText
+    )
+}
+
 function textReading(label: string, values: HealthCheckValues | undefined, key: string): HealthReading | null {
     const value = values?.[key]
     return reading(label, typeof value === 'string' ? value : null)
@@ -199,6 +212,8 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
     const calculatedAt = values?.calculated_at
 
     const uncheckedMetrics = numberValue(values, 'unchecked_metric_count')
+    const secondaryMetrics = numberValue(values, 'secondary_metric_count')
+    const significantSecondaryMetrics = numberValue(values, 'significant_secondary_metric_count')
 
     return [
         exposedReading(values, units),
@@ -239,7 +254,24 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
             'Primary metrics',
             primaryMetrics === null || waitingMetrics !== null ? null : formatCount(primaryMetrics)
         ),
-        numberReading('Secondary metrics', values, 'secondary_metric_count', formatCount),
+        confidenceLevelReading(values),
+        reading(
+            'Significant secondary metrics',
+            secondaryMetrics === null || significantSecondaryMetrics === null
+                ? null
+                : `${formatCount(significantSecondaryMetrics)} of ${formatCount(secondaryMetrics)}`
+        ),
+        // With the significant secondary metrics, the line above already shows the secondary metric count.
+        reading(
+            'Secondary metrics',
+            secondaryMetrics === null || significantSecondaryMetrics !== null ? null : formatCount(secondaryMetrics)
+        ),
+        numberReading(
+            'Level needed to rule out chance',
+            values,
+            'adjusted_confidence_level_percentage',
+            formatHealthPercentage
+        ),
         calculatedMetricsReading(values),
         numberReading('Metrics whose calculation failed', values, 'failed_metric_count', formatCount),
         invalidMetricsReading(values),

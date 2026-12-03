@@ -16,6 +16,7 @@ from products.experiments.backend.facade.contracts import (
     ExperimentHealthCheckKey,
     ExperimentHealthFinding,
     ExperimentHealthReaderAccess,
+    ExperimentHealthValueKey,
 )
 from products.experiments.backend.health.checks.result_ready import WAITS_FOR_DAYS
 from products.experiments.backend.health.checks.secondary_significance import (
@@ -23,6 +24,7 @@ from products.experiments.backend.health.checks.secondary_significance import (
     SECONDARY_METRICS_UNREADABLE,
     WITHIN_CHANCE,
     secondary_significance,
+    secondary_significance_values,
 )
 from products.experiments.backend.health.context import HealthContext, PrimaryMetric, SecondaryMetric, SecondaryMetrics
 from products.experiments.backend.health.secondary_metrics import load_secondary_metrics
@@ -138,13 +140,13 @@ class TestSecondarySignificance(TestCase):
         finding = secondary_significance(BORDERLINE_STEPS)
 
         assert isinstance(finding, ExperimentHealthFinding)
-        self.assertEqual(finding.title, "3 of 6 secondary metrics are significant, and the primary metric isn't")
+        self.assertEqual(finding.title, "3 secondary metrics are significant, and this could be chance")
         self.assertEqual(
             finding.detail,
-            '"Step 3", "Step 4" and "Step 5" show as significant, and the primary metric "Purchase" doesn\'t. Even '
-            "when the variants make no difference, each secondary metric has about a 1 in 10 chance of showing as "
-            "significant. With 6 secondary metrics, up to 47% of the time at least one shows as significant by chance "
-            "alone.",
+            '"Step 3", "Step 4" and "Step 5" show as significant, but the primary metric "Purchase" doesn\'t. Every '
+            "metric you track is another chance for a random difference to look real. With the Bayesian method at a "
+            "95% confidence level, about 1 in 10 metrics shows as significant by chance. With 6 secondary metrics, "
+            "it's common for at least one to do so. These results aren't strong enough to rule that out.",
         )
         self.assertEqual(
             finding.evidence,
@@ -152,11 +154,21 @@ class TestSecondarySignificance(TestCase):
                 "significant_metric_count": 3,
                 "secondary_metric_count": 6,
                 "comparison_count": 6,
-                "chance_percentage": 46.9,
                 "confidence_level": 95,
+                "adjusted_confidence_level": 99.2,
             },
         )
         self.assertEqual(finding.actions, ())
+        self.assertEqual(
+            secondary_significance_values(BORDERLINE_STEPS),
+            {
+                ExperimentHealthValueKey.SECONDARY_METRIC_COUNT: 6,
+                ExperimentHealthValueKey.SIGNIFICANT_SECONDARY_METRIC_COUNT: 3,
+                ExperimentHealthValueKey.STATS_METHOD: "bayesian",
+                ExperimentHealthValueKey.CONFIDENCE_LEVEL_PERCENTAGE: 95,
+                ExperimentHealthValueKey.ADJUSTED_CONFIDENCE_LEVEL_PERCENTAGE: 99.2,
+            },
+        )
 
     def test_counts_significant_metrics_that_share_a_name(self) -> None:
         assert BORDERLINE_STEPS.secondary_metrics is not None
@@ -170,7 +182,7 @@ class TestSecondarySignificance(TestCase):
         finding = secondary_significance(replace(BORDERLINE_STEPS, secondary_metrics=unnamed))
 
         assert isinstance(finding, ExperimentHealthFinding)
-        self.assertEqual(finding.title, "3 of 6 secondary metrics are significant, and the primary metric isn't")
+        self.assertEqual(finding.title, "3 secondary metrics are significant, and this could be chance")
         self.assertEqual(finding.evidence["significant_metric_count"], 3)
 
     @parameterized.expand(
@@ -178,14 +190,14 @@ class TestSecondarySignificance(TestCase):
             (
                 "two_variants",
                 _context([[0.985, 0.5], [0.5, 0.5]]),
-                "each comparison of a variant with the control has about a 1 in 10 chance of showing as significant. "
-                "With 4 comparisons, up to 34% of the time",
+                "about 1 in 10 results shows as significant by chance. With 2 secondary metrics and 2 test variants, "
+                "it's common for at least one to do so. This result isn't strong enough",
             ),
             (
                 "frequentist",
                 _context([[0.03], [0.5]], method="frequentist"),
-                "each secondary metric has about a 1 in 20 chance of showing as significant. With 2 secondary "
-                "metrics, up to 10% of the time",
+                "With the Frequentist method at a 95% confidence level, about 1 in 20 metrics shows as significant by "
+                "chance. With 2 secondary metrics, it's possible for at least one to do so.",
             ),
         ]
     )

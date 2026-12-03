@@ -1164,9 +1164,9 @@ class EnterpriseExperimentsViewSet(
         metric shows a variant as significant in either direction, and none of those results
         would stay significant at the confidence level divided by the number of comparisons.
         `evidence` holds `significant_metric_count`, `secondary_metric_count`, `comparison_count`
-        (secondary metrics times variants), `confidence_level` and `chance_percentage`: how often
-        that many comparisons show at least one significant result when no variant changes
-        anything. It needs a current result for every secondary metric.
+        (secondary metrics times variants), `confidence_level` and `adjusted_confidence_level`: the
+        confidence level divided across those comparisons, which no significant result passed. It
+        needs a current result for every secondary metric.
 
         A running experiment with `only_count_matured_users` on gets the info
         `metrics_not_matured` while it is younger than the conversion or retention window of

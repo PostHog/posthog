@@ -4,7 +4,7 @@ them. Pure functions, no I/O.
 
 The results test each secondary metric and variant against the control without a correction for the number of
 comparisons, so the more comparisons an experiment makes, the more often one of them turns significant when no variant
-changes anything. The finding states how often. It speaks only when no significant result would stay significant at
+changes anything. The finding states how often one does. It speaks only when no significant result would stay significant at
 the level divided by the number of comparisons, because a result past that level is unlikely to be chance, and telling
 its reader otherwise would be wrong. A significant increase and a significant decrease count the same way, so the goal
 of a metric doesn't change the outcome.
@@ -47,6 +47,8 @@ NEEDS_SECONDARY_METRIC = "Runs once the experiment has a secondary metric"
 SECONDARY_METRICS_UNREADABLE = "Couldn't read the results of the secondary metrics"
 # A missing result is a metric that the check hasn't read, not a metric without a significant result.
 NEEDS_SECONDARY_METRIC_RESULTS = "Runs once every secondary metric has results"
+# From this chance of at least one significant result when no variant changes anything, the text calls one common.
+COMMON_CHANCE = 0.25
 
 
 @frozen
@@ -56,12 +58,35 @@ class _Readout:
     secondary: SecondaryMetrics
     secondary_results: tuple[MetricResultStats, ...]
 
+    @property
+    def compared(self) -> list[tuple[int, VariantStats]]:
+        """Each analyzed variant of a secondary metric, with the position of its metric. Two metrics can share a name,
+        such as the default title of two metrics on one event, so the position tells them apart."""
+        return [
+            (index, variant)
+            for index, result in enumerate(self.secondary_results)
+            for variant in result.variants
+            if variant.significant is not None
+        ]
+
+    @property
+    def adjusted_bar(self) -> float:
+        return (1 - self.secondary.confidence_level) / max(len(self.compared), 1)
+
 
 def secondary_significance_values(ctx: HealthContext) -> CheckValues:
     readout = _readout(ctx)
     if isinstance(readout, CheckSkip):
         return {}
-    return {ExperimentHealthValueKey.SECONDARY_METRIC_COUNT: len(readout.secondary.metrics)}
+    secondary = readout.secondary
+    significant_metrics = {index for index, variant in readout.compared if variant.significant}
+    return {
+        ExperimentHealthValueKey.SECONDARY_METRIC_COUNT: len(secondary.metrics),
+        ExperimentHealthValueKey.SIGNIFICANT_SECONDARY_METRIC_COUNT: len(significant_metrics),
+        ExperimentHealthValueKey.STATS_METHOD: secondary.method,
+        ExperimentHealthValueKey.CONFIDENCE_LEVEL_PERCENTAGE: _percentage(secondary.confidence_level),
+        ExperimentHealthValueKey.ADJUSTED_CONFIDENCE_LEVEL_PERCENTAGE: _percentage(1 - readout.adjusted_bar),
+    }
 
 
 def _readout(ctx: HealthContext) -> _Readout | CheckSkip:
@@ -104,57 +129,53 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
     primary_variants = readout.primary_result.variants
     if not primary_variants or any(variant.significant is not False for variant in primary_variants):
         return None
-    secondary = readout.secondary
-    compared = [
-        (index, variant)
-        for index, result in enumerate(readout.secondary_results)
-        for variant in result.variants
-        if variant.significant is not None
-    ]
+    compared = readout.compared
     significant = [(index, variant) for index, variant in compared if variant.significant]
     if not significant:
         return None
-    comparisons = len(compared)
-    adjusted_bar = (1 - secondary.confidence_level) / comparisons
-    if any(_beyond(variant, adjusted_bar) for _, variant in significant):
+    if any(_beyond(variant, readout.adjusted_bar) for _, variant in significant):
         return None
-    # Two metrics can share a name, such as the default title of two metrics on one event, so this counts positions.
+    secondary = readout.secondary
     significant_names = [secondary.metrics[index].name for index in dict.fromkeys(index for index, _ in significant)]
     chance_per_comparison = _chance_per_comparison(secondary)
-    chance = 1 - (1 - chance_per_comparison) ** comparisons
+    chance = 1 - (1 - chance_per_comparison) ** len(compared)
     metric_count = len(secondary.metrics)
-    level = 100 * secondary.confidence_level
-    verb = "is" if len(significant_names) == 1 else "are"
-    shows = "shows" if len(significant_names) == 1 else "show"
-    one_in = round(1 / chance_per_comparison)
-    # With several test variants, each metric makes one comparison per variant, so the counts speak of comparisons.
-    several_variants = any(len(result.variants) > 1 for result in readout.secondary_results)
-    each = "each comparison of a variant with the control" if several_variants else "each secondary metric"
-    counted = _comparisons(comparisons) if several_variants else _secondary_metrics(metric_count)
+    # With several test variants, each metric makes one comparison per variant, so the text counts results.
+    test_variant_count = max(len(result.variants) for result in readout.secondary_results)
+    several_variants = test_variant_count > 1
+    counted = _plural(metric_count, "secondary metric")
+    if several_variants:
+        counted += f" and {_plural(test_variant_count, 'test variant')}"
+    one_significant = len(significant_names) == 1
     return ExperimentHealthFinding(
         code=ExperimentHealthFindingCode.SECONDARY_SIGNIFICANCE,
         subcode=WITHIN_CHANCE,
         severity=ExperimentHealthFindingSeverity.INFO,
         title=(
-            f"{len(significant_names)} of {metric_count} secondary metrics {verb} significant, and the primary metric "
-            "isn't"
+            f"{_plural(len(significant_names), 'secondary metric')} {'is' if one_significant else 'are'} significant, "
+            "and this could be chance"
         ),
         detail=" ".join(
             [
-                f"{_names(significant_names)} {shows} as significant, and the primary metric "
-                f'"{readout.primary.name}" doesn\'t.',
-                f"Even when the variants make no difference, {each} has about a 1 in {one_in} chance of showing as "
-                "significant.",
-                f"With {counted}, up to {100 * chance:.0f}% of the time at least one shows as significant by chance "
-                "alone.",
+                f"{_names(significant_names)} {'shows' if one_significant else 'show'} as significant, but the "
+                f'primary metric "{readout.primary.name}" doesn\'t.',
+                "Every metric you track is another chance for a random difference to look real.",
+                f"With the {secondary.method.capitalize()} method at a {_percentage(secondary.confidence_level):g}% "
+                f"confidence level, about 1 in {round(1 / chance_per_comparison)} "
+                f"{'results' if several_variants else 'metrics'} shows as significant by chance.",
+                f"With {counted}, it's {'common' if chance >= COMMON_CHANCE else 'possible'} for at least one to "
+                "do so.",
+                "This result isn't strong enough to rule that out."
+                if len(significant) == 1
+                else "These results aren't strong enough to rule that out.",
             ]
         ),
         evidence={
             "significant_metric_count": len(significant_names),
             "secondary_metric_count": metric_count,
-            "comparison_count": comparisons,
-            "chance_percentage": round(100 * chance, 1),
-            "confidence_level": level,
+            "comparison_count": len(compared),
+            "confidence_level": _percentage(secondary.confidence_level),
+            "adjusted_confidence_level": _percentage(1 - readout.adjusted_bar),
         },
         actions=(),
         diagnostic_ref="C4",
@@ -189,9 +210,9 @@ def _names(names: list[str]) -> str:
     return f"{', '.join(quoted[:-1])} and {quoted[-1]}"
 
 
-def _comparisons(count: int) -> str:
-    return f"{count} comparison" if count == 1 else f"{count} comparisons"
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
-def _secondary_metrics(count: int) -> str:
-    return f"{count} secondary metric" if count == 1 else f"{count} secondary metrics"
+def _percentage(level: float) -> float:
+    return round(100 * level, 1)

@@ -2715,6 +2715,10 @@ export const ExperimentHealthCheckStatusEnumApi = {
  * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
  * * `primary_metric_count` - Primary metrics of the experiment
  * * `secondary_metric_count` - Secondary metrics of the experiment
+ * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+ * * `stats_method` - The statistics method of the results: bayesian or frequentist
+ * * `confidence_level_percentage` - The confidence level of the results
+ * * `adjusted_confidence_level_percentage` - The confidence level divided across the comparisons that the secondary metrics make, which a significant result has to pass to rule out chance
  * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
  * * `metric_count` - Metrics that the calculation computes
  * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -2793,6 +2797,10 @@ export const ExperimentHealthValueKeyEnumApi = {
     OnlyCountMaturedUsers: 'only_count_matured_users',
     PrimaryMetricCount: 'primary_metric_count',
     SecondaryMetricCount: 'secondary_metric_count',
+    SignificantSecondaryMetricCount: 'significant_secondary_metric_count',
+    StatsMethod: 'stats_method',
+    ConfidenceLevelPercentage: 'confidence_level_percentage',
+    AdjustedConfidenceLevelPercentage: 'adjusted_confidence_level_percentage',
     WaitingMetricCount: 'waiting_metric_count',
     MetricCount: 'metric_count',
     CompletedMetricCount: 'completed_metric_count',
@@ -2893,6 +2901,10 @@ export interface ExperimentHealthRuleMinimumApi {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
+     * * `adjusted_confidence_level_percentage` - The confidence level divided across the comparisons that the secondary metrics make, which a significant result has to pass to rule out chance
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -2974,6 +2986,10 @@ export interface ExperimentHealthCheckRuleApi {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
+     * * `adjusted_confidence_level_percentage` - The confidence level divided across the comparisons that the secondary metrics make, which a significant result has to pass to rule out chance
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
