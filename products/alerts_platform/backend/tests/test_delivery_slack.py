@@ -316,7 +316,7 @@ class TestSlackTransport(APIBaseTest):
 
     def test_a_workspace_another_team_owns_is_refused(self) -> None:
         # An unscoped lookup finds the integration by id alone and sends into it.
-        with pytest.raises(DeliveryError):
+        with pytest.raises(DestinationMisconfigured):
             self._send(team_id=self.team.id + 1)
 
     @parameterized.expand(
