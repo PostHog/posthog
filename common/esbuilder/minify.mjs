@@ -37,8 +37,7 @@ export async function minifySeparately(files, { inputDir, outdir, target }) {
             target,
             sourcemap: 'external',
             write: false,
-            // The bundling build already warned about the source. Here every file is compiled output, so a
-            // warning would point at third-party code that the bundling build treats as a dependency.
+            // The bundling build already warned about the source, and these inputs are its compiled output.
             logLevel: 'error',
         })
         const textByPath = new Map(outputFiles.map((file) => [file.path, file.text]))

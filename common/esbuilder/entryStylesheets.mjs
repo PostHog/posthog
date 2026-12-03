@@ -2,10 +2,8 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 
 /**
- * With `splitting`, esbuild writes a stylesheet for every lazy entry point, and only the root entries'
- * stylesheets are served. So split bundles load one-rule stubs, and a CSS-only build makes the root
- * stylesheets from the stubs' file order. That gives the same CSS only while no stylesheet `@import`s
- * another, which `mergeEntryStylesheets` checks. No esbuild import here, so jsdom tests can load it.
+ * Split bundles load one-rule stubs, and a CSS-only build makes the root entries' stylesheets from the stubs'
+ * file order: the same CSS while no stylesheet `@import`s another, which `mergeEntryStylesheets` checks.
  */
 
 export const ENTRY_STYLESHEET_NAMESPACE = 'entry-stylesheet'

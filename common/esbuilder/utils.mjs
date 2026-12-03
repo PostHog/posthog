@@ -331,8 +331,7 @@ export const commonConfig = {
             },
         },
         sassPlugin({
-            // The plugin otherwise keeps one cache per build, and every production bundle compiles the same
-            // stylesheets. Watch mode keeps the default, one cache per long-lived context.
+            // One cache for every production bundle instead of one per build. Watch mode keeps the default.
             cache: isDev ? true : new Map(),
             transform(source, resolveDir, filePath) {
                 return transformStylesheet(source, filePath)
@@ -680,7 +679,6 @@ export async function buildOrWatch(config) {
 
         try {
             const buildResult = heavy && !isDev ? await runExclusiveHeavy(rebuildAndRelease) : await rebuildAndRelease()
-            // Outside the heavy lock, so the next heavy bundle uses the cores this mostly single-threaded build leaves idle.
             if (stubStylesheets) {
                 await buildEntryStylesheets({
                     absWorkingDir,

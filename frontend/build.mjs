@@ -138,7 +138,6 @@ await buildInParallel(
             entryPoints: ['src/render-query/index.tsx'],
             format: 'iife',
             outfile: path.resolve(__dirname, 'dist', 'render-query.js'),
-            // Bundles most of the app, so its build graph is as large as the split builds'.
             heavy: true,
             ...appBundle,
         },
@@ -171,8 +170,7 @@ await buildInParallel(
                     console.error('Could not get entrypoint for bundle "PostHog App."')
                     throw new Error('Could not get entrypoint for bundle "PostHog App."')
                 }
-                // Outside the heavy-build lock, so the per-chunk minify uses the cores that the next bundle's
-                // single-threaded link step leaves idle. minifySeparately works in batches to bound its memory.
+                // Outside the heavy-build lock, so the minify uses the cores the next bundle's link step leaves idle.
                 const stable = isDev ? null : await finishAppBuild(buildResponse)
                 writeIndexHtml(chunks, entrypoints, stable)
             }
