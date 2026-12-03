@@ -8,8 +8,9 @@ import { dayjs } from 'lib/dayjs'
 import { useTimeFilter } from '../../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
+import { useAppearance } from '../../core/appearance'
 import { PanelHostContext } from '../../core/panelHostContext'
-import { type TimeSeriesData, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
+import { type TimeSeriesData, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
 type BaseConfig = Pick<TimeSeriesLineChartConfig, 'xAxis' | 'yAxis' | 'legend' | 'tooltip'>
 
@@ -91,11 +92,10 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
 } {
     const theme = useResolvedChartTheme()
     const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
-    const assignedColors = useRef(new Map<string, string>())
-    const data = useMemo(
-        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
-        [frames, theme.colors]
-    )
+    // A chart outside a dashboard keeps its own slots, so its colors hold across refreshes.
+    const ownSlots = useRef(new Map<string, number>())
+    const slots = useAppearance().slots ?? ownSlots.current
+    const data = useMemo(() => timeSeriesFromFrames(frames, theme.colors, slots), [frames, theme.colors, slots])
     const baseConfig = useMemo(
         (): BaseConfig => ({
             xAxis: { allDays: data.labels, timezone },
@@ -112,4 +112,23 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
         onDateRangeZoom,
         zoomClassName: clsx('ChartPanel__zoom-wrapper', onDateRangeZoom && 'TileGrid__zoomable'),
     }
+}
+
+/**
+ * Colors categories from the dashboard's shared series slots, so a breakdown value such as `Chrome` matches its color in
+ * the time-series charts. A row category's key carries its frame and row, which the slot key leaves out.
+ */
+export function useSharedCategoryColors<T extends { key: string; color?: string }>(categories: T[]): T[] {
+    const theme = useResolvedChartTheme()
+    const ownSlots = useRef(new Map<string, number>())
+    const slots = useAppearance().slots ?? ownSlots.current
+    return useMemo(() => {
+        const slotKey = (key: string): string => key.replace(/^\d+:/, '').replace(/#\d+$/, '')
+        const colors = stableSeriesColors(
+            categories.map((category) => slotKey(category.key)),
+            theme.colors,
+            slots
+        )
+        return categories.map((category) => ({ ...category, color: colors.get(slotKey(category.key)) }))
+    }, [categories, theme.colors, slots])
 }
