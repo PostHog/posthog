@@ -126925,6 +126925,11 @@ export namespace Schemas {
       report_id: string;
     }
 
+    export interface SignalReportErrorTrackingIssueResponse {
+      /** Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report references the issue when its signals came from the issue, when a scout cited the issue as evidence, or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list means no report references the issue. */
+      report_ids: string[];
+    }
+
     /**
      * * `positive` - positive
      * * `negative` - negative
@@ -159768,6 +159773,13 @@ export namespace Schemas {
       /** Member's email address. */
       email: string;
     }};
+
+    export type SignalsReportsForErrorTrackingIssueParams = {
+    /**
+     * Id of an error tracking issue in this project.
+     */
+    issue_id: string;
+    };
 
     export type SignalsReportsForMeRetrieveParams = {
     /**
