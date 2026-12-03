@@ -500,7 +500,9 @@ def _start_snapshot(
         # The same answer as no recording, so a caller probing URL targets cannot learn which recordings exist.
         return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
     now = timezone.now()
-    expires_at = min(now + SNAPSHOT_WINDOW, moment.recording_started_at + SHORTEST_RECORDING_RETENTION)
+    # The exporter rounds an expiry up to the next UTC midnight, which can add up to a day.
+    last_safe_expiry = moment.recording_started_at + SHORTEST_RECORDING_RETENTION - timedelta(days=1)
+    expires_at = min(now + SNAPSHOT_WINDOW, last_safe_expiry)
     asset = create_export_asset_async(
         team=team,
         created_by=user,

@@ -289,23 +289,31 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("recent_recording", 0, SnapshotStatus.READY),
-            ("recording_near_the_end_of_retention", 27, SnapshotStatus.UNAVAILABLE),
+            ("recent_recording", 0, SnapshotStatus.READY, True),
+            ("recording_near_the_end_of_retention", 27, SnapshotStatus.UNAVAILABLE, False),
         ]
     )
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
     def test_a_snapshot_expires_with_its_recording(
-        self, _name: str, rendered_days_later: int, status_three_days_on: SnapshotStatus, _async_connect: AsyncMock
+        self,
+        _name: str,
+        rendered_days_later: int,
+        status: SnapshotStatus,
+        asset_readable: bool,
+        _async_connect: AsyncMock,
     ) -> None:
         survey = self._survey(None)
         rendered_at = timezone.now() + timedelta(days=rendered_days_later)
         with time_machine.travel(rendered_at, tick=False):
             self._rendered_snapshot(survey, READ_STYLE)
 
-        with time_machine.travel(rendered_at + timedelta(days=3), tick=False):
+        # The docs recording started a day before the class's frozen now, so its 30-day retention ends 2 days after
+        # the late render.
+        with time_machine.travel(rendered_at + timedelta(days=2, minutes=1), tick=False):
             snapshot = get_site_snapshot(self.team, survey, SnapshotDevice.DESKTOP, self.user)
+            readable = ExportedAsset.objects.exists()
 
-        assert snapshot.status == status_three_days_on
+        assert (snapshot.status, readable) == (status, asset_readable)
 
     @patch("products.exports.backend.facade.api.async_connect", new_callable=AsyncMock)
     def test_a_target_page_replaces_the_fallback_once_visited(self, _async_connect: AsyncMock) -> None:
