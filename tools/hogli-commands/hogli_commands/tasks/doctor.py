@@ -463,23 +463,21 @@ def check_funnel(env: Env, name: FunnelCheck, fix: str, restart_fix: str) -> Che
     if code is None:
         return CheckResult(name, CheckStatus.ERROR, f"{shown} not answering", fix)
     if code == 502:
-        return CheckResult(name, CheckStatus.ERROR, f"{shown} 502: {spec.service} down", restart_fix)
+        return CheckResult(name, CheckStatus.ERROR, f"{shown}: {spec.service} down", restart_fix)
     if code in spec.ungated:
-        return CheckResult(name, CheckStatus.ERROR, f"{shown} {code} without a token: ungated", fix)
+        return CheckResult(name, CheckStatus.ERROR, f"{shown}: open without a token", fix)
     if code != spec.expected:
-        return CheckResult(name, CheckStatus.ERROR, f"{shown} {code}, expected {spec.expected}", fix)
+        return CheckResult(name, CheckStatus.ERROR, f"{shown}: unexpected answer (HTTP {code})", fix)
     if not spec.upstream:
-        return CheckResult(name, CheckStatus.OK, f"{shown} gated ({code})")
+        return CheckResult(name, CheckStatus.OK, f"{shown} ok")
     upstream = _funnel_status(name, spec, url, authorized=True)
     if upstream is None:
-        return CheckResult(name, CheckStatus.ERROR, f"{shown} not answering with a token", fix)
+        return CheckResult(name, CheckStatus.ERROR, f"{shown}: {spec.service} not answering", fix)
     if upstream >= 500:
-        return CheckResult(
-            name, CheckStatus.ERROR, f"{shown} {upstream} with a token: {spec.service} down", restart_fix
-        )
+        return CheckResult(name, CheckStatus.ERROR, f"{shown}: {spec.service} down", restart_fix)
     if upstream == spec.expected:
-        return CheckResult(name, CheckStatus.ERROR, f"{shown} {upstream} with a token: gate blocks it", fix)
-    return CheckResult(name, CheckStatus.OK, f"{shown} gated ({code}), {upstream} with a token")
+        return CheckResult(name, CheckStatus.ERROR, f"{shown}: blocks sandbox tokens", fix)
+    return CheckResult(name, CheckStatus.OK, f"{shown} ok")
 
 
 def _funnel_status(name: FunnelCheck, spec: FunnelProbe, url: str, *, authorized: bool) -> int | None:
