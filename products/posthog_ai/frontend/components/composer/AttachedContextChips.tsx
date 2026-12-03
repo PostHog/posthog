@@ -7,6 +7,8 @@ import { LemonButton, LemonTag, Tooltip } from '@posthog/lemon-ui'
 import { EmailPreviewThumbnail } from 'lib/components/EmailPreviewThumbnail/EmailPreviewThumbnail'
 import { IconAction, IconEvent } from 'lib/lemon-ui/icons'
 
+import type { ContextChip } from '~/layout/ai/chatContextChips'
+
 import { chatContextLogic } from '../../logics/chatContextLogic'
 
 function iconForType(type: string): JSX.Element {
@@ -62,6 +64,7 @@ function AttachmentPreview({ label, html, onRemove }: AttachmentPreviewProps): J
 export interface AttachedContextChipsProps {
     leading?: ReactNode
     taskId?: string
+    seedChips?: ContextChip[]
 }
 
 /**
@@ -70,10 +73,15 @@ export interface AttachedContextChipsProps {
  * `dismissible: false`. An item with `previewHtml` shows as a thumbnail in a row above the chips.
  * Renders nothing when there is neither context nor a `leading` slot.
  */
-export function AttachedContextChips({ leading, taskId }: AttachedContextChipsProps): JSX.Element | null {
+export function AttachedContextChips({
+    leading,
+    taskId,
+    seedChips = [],
+}: AttachedContextChipsProps): JSX.Element | null {
     const logic = chatContextLogic({ taskId })
-    const { chips, attachments } = useValues(logic)
+    const { chips: chatChips, attachments } = useValues(logic)
     const { removeChip } = useActions(logic)
+    const chips = [...chatChips, ...seedChips]
 
     if (chips.length === 0 && attachments.length === 0 && !leading) {
         return null

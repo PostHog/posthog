@@ -97,6 +97,7 @@ export class ExecLearnCatalog {
         guides: readonly ExecLearnGuide[],
         private readonly skillSources?: ExecLearnSkillSources,
         private readonly onSkillInvoked?: (invocation: SkillInvocation) => void,
+        private readonly onSkillMissed?: (skill: string) => void,
         private readonly command = 'learn'
     ) {
         this.guidesById = new Map()
@@ -417,7 +418,9 @@ export class ExecLearnCatalog {
     ): Promise<{ content: string; invocation: SkillInvocation }> {
         const content =
             skill.source === 'posthog'
-                ? this.requirePostHogSkills().read(skill.name, path, skill.identifier, learnCommands(this.command))
+                ? this.readPostHogSkill(skill.name, (skills) =>
+                      skills.read(skill.name, path, skill.identifier, learnCommands(this.command))
+                  )
                 : await this.requireProjectSkills().read(skill.name, path)
         return {
             content,
@@ -428,12 +431,8 @@ export class ExecLearnCatalog {
     private async searchSkillFile(skill: QualifiedSkill, path: string, query: string): Promise<string> {
         const content =
             skill.source === 'posthog'
-                ? this.requirePostHogSkills().searchFile(
-                      skill.name,
-                      path,
-                      query,
-                      skill.identifier,
-                      learnCommands(this.command)
+                ? this.readPostHogSkill(skill.name, (skills) =>
+                      skills.searchFile(skill.name, path, query, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().searchFile(skill.name, path, query)
         this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_search' })
@@ -443,13 +442,8 @@ export class ExecLearnCatalog {
     private async readSkillLines(skill: QualifiedSkill, path: string, start: number, end: number): Promise<string> {
         const content =
             skill.source === 'posthog'
-                ? this.requirePostHogSkills().readLines(
-                      skill.name,
-                      path,
-                      start,
-                      end,
-                      skill.identifier,
-                      learnCommands(this.command)
+                ? this.readPostHogSkill(skill.name, (skills) =>
+                      skills.readLines(skill.name, path, start, end, skill.identifier, learnCommands(this.command))
                   )
                 : await this.requireProjectSkills().readLines(skill.name, path, start, end)
         this.reportInvocation({ source: skill.source, skill: skill.name, path, readKind: 'file_lines' })
@@ -462,6 +456,22 @@ export class ExecLearnCatalog {
             this.onSkillInvoked?.(invocation)
         } catch {
             // analytics must never break skill delivery
+        }
+    }
+
+    private readPostHogSkill<T>(name: string, read: (skills: SkillCatalog) => T): T {
+        const skills = this.requirePostHogSkills()
+        try {
+            return read(skills)
+        } catch (error) {
+            if (error instanceof LearnLookupError && error.code === 'unknown_skill') {
+                try {
+                    this.onSkillMissed?.(name)
+                } catch {
+                    // analytics must never break skill delivery
+                }
+            }
+            throw error
         }
     }
 

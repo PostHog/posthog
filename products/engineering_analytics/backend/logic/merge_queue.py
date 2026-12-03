@@ -6,8 +6,11 @@ its runs are associated with that throwaway PR, not the one being landed.
 
 Two branch shapes are recognized, and both name the source PR:
 
-- Trunk: ``trunk-merge/pr-<number>/<uuid>``, with a ``-bisection`` suffix on a bisection probe.
+- Trunk: ``trunk-merge/pr-<number>/<uuid>``.
 - GitHub's native queue: ``gh-readonly-queue/<base-branch>/pr-<number>-<sha>``.
+
+Each gate branch is one attempt. A Trunk bisection probe (``trunk-merge/pr-<number>/<new uuid>-bisection``)
+is an attempt of its own, because its branch shares no id with the batch it re-tests (SPEC §6).
 
 Contributors control branch names, so the shape alone is not proof. Anyone can open a PR from a
 branch named ``trunk-merge/pr-123/anything``. Every use that drops or re-keys a row therefore also
@@ -18,8 +21,21 @@ a new shape here.
 """
 
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
+
+from posthog.hogql import ast
 
 from posthog.dataclasses import frozen
+
+from products.engineering_analytics.backend.logic.queries._workflow_filters import (
+    DECISIVE_FAILURE_CONCLUSIONS_SQL,
+    run_pending_expr,
+    run_started_floor_constant,
+    run_windowed_job_created_floor_constant,
+)
+
+if TYPE_CHECKING:
+    from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 
 # ``[0-9]`` and not ``\d``, so the pattern has no backslash to escape inside a HogQL string literal.
 _SOURCE_PR_PATTERN = "^(?:trunk-merge/|gh-readonly-queue/[^/]+/)pr-([0-9]+)[/-]"
@@ -34,7 +50,7 @@ GATE_RUN_LOOKBACK = timedelta(days=7)
 
 @frozen
 class GateAttempt:
-    """One merge-queue attempt for a pull request, with bisection probes folded into their parent."""
+    """One merge-queue attempt for a pull request: one gate branch."""
 
     attempt: str
     started_at: datetime
@@ -97,34 +113,62 @@ def merge_queue_branch_expr(branch_column: str, *, queue_actor_column: str) -> s
     return f"{source_pr_number_expr(branch_column, queue_actor_column=queue_actor_column)} > 0"
 
 
-def gate_attempt_expr(branch_column: str) -> str:
-    """HogQL: the gate branch without Trunk's ``-bisection`` suffix, so a bisection probe groups with
-    the attempt it investigates."""
-    return f"replaceRegexpOne({branch_column}, '-bisection$', '')"
+def gate_run_failed_expr(run_alias: str, *, has_failed_job: str) -> str:
+    """HogQL predicate: the gate run failed, so the queue removed its pull request.
+
+    ``has_failed_job`` is the caller's predicate that a job of the run, not a re-run copy, concluded
+    with a decisive failure. The queue removes the pull request on the first failed required job and
+    cancels the rest of the gate run, so the run concludes ``cancelled`` and only the job records the
+    failure. A job failure in a run that succeeded did not block the merge, as with a job that
+    continues on error. A cancelled run with no failed job is not a failure, because the queue also
+    cancels a gate run when a pull request ahead of it fails.
+    """
+    conclusion = f"ifNull({run_alias}.conclusion, '')"
+    run_failed = f"{run_alias}.status = 'completed' AND {conclusion} IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})"
+    return f"(({run_failed}) OR ({conclusion} != 'success' AND {has_failed_job}))"
 
 
 def gate_attempts_sql(
+    curated: "CuratedGitHubSource",
     *,
-    runs_source: str,
-    pull_requests_source: str,
+    gate_from: datetime,
     pull_request_filter: str,
-    decisive_failure_conclusions_sql: str,
+    placeholders: dict[str, ast.Expr],
 ) -> str:
     """One row per merge-queue attempt. Runs that started after the merge are excluded before grouping.
 
-    The query needs a ``gate_from`` placeholder.
+    Registers ``{gate_from}`` and the scan floors in ``placeholders``. Without a synced jobs table,
+    only the run conclusion can mark an attempt failed.
     """
+    placeholders["gate_from"] = ast.Constant(value=gate_from)
+    placeholders["run_started_floor"] = run_started_floor_constant(gate_from)
+    jobs_source = curated.jobs_source(created_floor=True, since=gate_from)
+    if jobs_source is None:
+        failed_jobs_join = ""
+        has_failed_job = "false"
+    else:
+        placeholders["job_created_floor"] = run_windowed_job_created_floor_constant(gate_from)
+        failed_jobs_join = f"""
+        LEFT JOIN (
+            SELECT j.ci_engine AS ci_engine, j.run_id AS run_id, 1 AS has_failed_job
+            FROM {jobs_source} AS j
+            WHERE NOT j.is_rerun_copy AND j.conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})
+            GROUP BY j.ci_engine, j.run_id
+        ) AS fj ON fj.run_id = r.id AND fj.ci_engine = r.ci_engine"""
+        # A missed outer-join row lands NULL or 0 depending on ``join_use_nulls``.
+        has_failed_job = "ifNull(fj.has_failed_job, 0) = 1"
+    failed = gate_run_failed_expr("r", has_failed_job=has_failed_job)
     return f"""
         SELECT
             r.pr_number AS pr_number,
-            {gate_attempt_expr("r.head_branch")} AS attempt,
+            r.head_branch AS attempt,
             min(r.run_started_at) AS started_at,
             max(r.updated_at) AS completed_at,
-            countIf((r.status != 'completed' AND NOT r.stopped_reporting) OR r.updated_at IS NULL) AS unfinished,
-            max(r.status = 'completed' AND r.conclusion IN ({decisive_failure_conclusions_sql})) AS failed,
+            countIf({run_pending_expr("r.status", "r.stopped_reporting")} OR r.updated_at IS NULL) AS unfinished,
+            max({failed}) AS failed,
             any(pr.merged_at) AS merged_at
-        FROM {runs_source} AS r
-        INNER JOIN {pull_requests_source} AS pr ON pr.number = r.pr_number
+        FROM {curated.run_source(started_floor=True, since=gate_from)} AS r
+        INNER JOIN {curated.pr_source()} AS pr ON pr.number = r.pr_number{failed_jobs_join}
         WHERE r.is_merge_queue
             AND r.run_started_at >= {{gate_from}}
             AND (pr.merged_at IS NULL OR r.run_started_at <= pr.merged_at)

@@ -4219,6 +4219,27 @@ export interface TaskRunCommandResponseApi {
 }
 
 /**
+ * * `posthog_code` - PostHog Desktop credits
+ * * `ai_credits` - PostHog AI credits
+ */
+export type ComputeBillingMeterEnumApi = (typeof ComputeBillingMeterEnumApi)[keyof typeof ComputeBillingMeterEnumApi]
+
+export const ComputeBillingMeterEnumApi = {
+    PosthogCode: 'posthog_code',
+    AiCredits: 'ai_credits',
+} as const
+
+export interface TaskRunComputeUsageResponseApi {
+    /** Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. Zero when billing_meter is null. */
+    compute_cost_usd: number
+    /** Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is PostHog AI credits. Null when no meter bills compute for the task's origin.
+     *
+     * * `posthog_code` - PostHog Desktop credits
+     * * `ai_credits` - PostHog AI credits */
+    billing_meter: ComputeBillingMeterEnumApi | null
+}
+
+/**
  * Response containing a JWT token for direct sandbox connection
  */
 export interface ConnectionTokenResponseApi {
@@ -4890,6 +4911,17 @@ export interface TaskPullRequestTitlesApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -4933,6 +4965,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */

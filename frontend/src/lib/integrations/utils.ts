@@ -4,6 +4,7 @@ import { IntegrationKind } from '~/types'
 
 import IconApple from 'public/services/apple_search_ads.png'
 import IconAwsS3 from 'public/services/aws-s3.png'
+import IconAws from 'public/services/aws.png'
 import IconAzureBlob from 'public/services/azure-blob-storage.png'
 import IconBingAds from 'public/services/bing-ads.svg'
 import IconClickUp from 'public/services/clickup.svg'
@@ -17,6 +18,7 @@ import IconGoogleCloudStorage from 'public/services/google-cloud-storage.png'
 import IconGoogleCloud from 'public/services/google-cloud.png'
 import IconGoogleSearchConsole from 'public/services/google-search-console.svg'
 import IconGoogleSheets from 'public/services/google-sheets.svg'
+import IconGoogleAdMob from 'public/services/google_admob.png'
 import IconGoogleAnalytics from 'public/services/google_analytics.png'
 import IconGoogleCalendar from 'public/services/google_calendar.png'
 import IconHelpScout from 'public/services/helpscout.png'
@@ -97,6 +99,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     'google-pubsub': IconGoogleCloud,
     'google-cloud-storage': IconGoogleCloudStorage,
     'google-cloud-service-account': IconGoogleCloud,
+    'google-admob': IconGoogleAdMob,
     'google-ads': IconGoogleAds,
     'google-analytics': IconGoogleAnalytics,
     'google-calendar': IconGoogleCalendar,
@@ -134,6 +137,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     'apple-ads': IconApple,
     postgresql: IconPostgres,
     'aws-s3': IconAwsS3,
+    'aws-warehouse-sources': IconAws,
     'aws-redshift': IconRedshift,
     's3-compatible': IconS3Compatible,
     snowflake: IconSnowflake,
@@ -151,6 +155,8 @@ export const getIntegrationNameFromKind = (kind: string): string => {
             return 'Google Cloud Pub/Sub'
         case 'google-cloud-storage':
             return 'Google Cloud Storage'
+        case 'google-admob':
+            return 'Google AdMob'
         case 'google-ads':
             return 'Google Ads'
         case 'google-analytics':
@@ -195,6 +201,8 @@ export const getIntegrationNameFromKind = (kind: string): string => {
             return 'PostgreSQL'
         case 'aws-s3':
             return 'AWS S3'
+        case 'aws-warehouse-sources':
+            return 'AWS role'
         // Named after the batch export destination users already see, not the `aws-` kind prefix.
         case 'aws-redshift':
             return 'Redshift'

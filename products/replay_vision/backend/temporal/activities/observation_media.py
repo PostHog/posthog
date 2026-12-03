@@ -73,13 +73,14 @@ def _first_citation_video_s(model_output: dict[str, Any] | None, clock: VideoClo
 def _clamp_to_video(picked_s: float, duration_s: float) -> float:
     if duration_s <= 2 * _EDGE_MARGIN_S:
         return duration_s / 2
-    return min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S)
+    return float(min(max(picked_s, _EDGE_MARGIN_S), duration_s - _EDGE_MARGIN_S))
 
 
 def _pick_video_time_s(
     inputs: ObservationMediaInputs, model_output: dict[str, Any] | None, clock: VideoClock | None, duration_s: float
 ) -> float:
-    picked = float(inputs.thumbnail_video_s) if inputs.thumbnail_video_s is not None else None
+    # Not cast to float here: the model can return an integer too large for one, and the clamp below bounds it.
+    picked: float | None = inputs.thumbnail_video_s
     if picked is None:
         picked = _first_citation_video_s(model_output, clock)
     if picked is None and inputs.signal_video_times:

@@ -61,6 +61,7 @@ def scopes_not_covered(held_scopes: Iterable[str], required_scopes: Iterable[str
 LEGACY_SCOPE_FALLBACKS: dict[str, str] = {
     # Notes moved from `account:*` to `account_note:*`, so keys and tokens issued before the split keep working.
     "account_note": "account",
+    "feature_request": "customer_analytics",
     "inbox": "task",
     # Permanent: `hog_flow:write` stays a supported way to set recipient preferences. Keep it on low use.
     "messaging_preference": "hog_flow",

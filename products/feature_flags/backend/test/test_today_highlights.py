@@ -12,7 +12,7 @@ from parameterized import parameterized
 from products.feature_flags.backend import today_highlights
 from products.feature_flags.backend.facade.today_highlights import HIGHLIGHT_SOURCES
 from products.feature_flags.backend.facade.usage import CreatedFlag, FlagCalls, FlagCallSummary
-from products.today.backend.facade.contracts import HighlightContext
+from products.highlights.backend.facade.contracts import HighlightContext
 
 MONDAY = date(2026, 10, 12)
 TUESDAY = date(2026, 10, 13)

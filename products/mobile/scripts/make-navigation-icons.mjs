@@ -25,15 +25,8 @@ const icons = {
 }
 const destination = new URL('src/ui/icons/native/', root)
 mkdirSync(destination, { recursive: true })
-for (const [name, [component, size, stroke]] of Object.entries(icons)) {
-    const source = readFileSync(new URL(`src/ui/icons/${component}.tsx`, root), 'utf8')
-    const shapes = source.match(/<(?:Path|Rect|Circle)\b[^>]*?\/>/g)
-    if (!shapes?.length) throw new Error(`No SVG geometry in ${component}`)
-    const geometry = shapes
-        .join('')
-        .replace(/<(Path|Rect|Circle)/g, (_, tag) => `<${tag.toLowerCase()}`)
-        .replace(/=\{([\d.]+)\}/g, '="$1"')
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="${stroke ? 'none' : 'black'}" stroke="${stroke ? 'black' : 'none'}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${geometry}</svg>`
+
+function writeIcon(name, size, svg) {
     for (const scale of [1, 2, 3]) {
         const suffix = scale === 1 ? '' : `@${scale}x`
         execFileSync(
@@ -48,5 +41,32 @@ for (const [name, [component, size, stroke]] of Object.entries(icons)) {
             ],
             { input: svg }
         )
+    }
+}
+
+for (const [name, [component, size, stroke]] of Object.entries(icons)) {
+    const source = readFileSync(new URL(`src/ui/icons/${component}.tsx`, root), 'utf8')
+    const shapes = source.match(/<(?:Path|Rect|Circle)\b[^>]*?\/>/g)
+    if (!shapes?.length) throw new Error(`No SVG geometry in ${component}`)
+    const geometry = shapes
+        .join('')
+        .replace(/<(Path|Rect|Circle)/g, (_, tag) => `<${tag.toLowerCase()}`)
+        .replace(/=\{([\d.]+)\}/g, '="$1"')
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="${size}" height="${size}" fill="${stroke ? 'none' : 'black'}" stroke="${stroke ? 'black' : 'none'}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${geometry}</svg>`
+    writeIcon(name, size, svg)
+    if (name === 'inbox') {
+        const themes = {
+            light: { ink: '#1F1F1C', blue: '#1D4AFF' },
+            dark: { ink: '#F4F4F2', blue: '#6B8AFF' },
+        }
+        for (const [scheme, { ink, blue }] of Object.entries(themes)) {
+            const unread = svg
+                .replace('stroke="black"', `stroke="${ink}"`)
+                .replace(
+                    geometry,
+                    `<defs><mask id="glyph"><rect width="24" height="24" fill="white" stroke="none"/><circle cx="20" cy="4" r="5" fill="black" stroke="none"/></mask></defs><g mask="url(#glyph)">${geometry}</g><circle cx="20" cy="4" r="4" fill="${blue}" stroke="none"/>`
+                )
+            writeIcon(`inbox-unread-${scheme}`, size, unread)
+        }
     }
 }

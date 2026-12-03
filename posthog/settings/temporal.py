@@ -367,6 +367,13 @@ DATA_WAREHOUSE_IMPORT_SHUTDOWN_GRACE_SECONDS: float = get_from_env(
 DATA_WAREHOUSE_APPEND_ROLLBACK_ENABLED: bool = get_from_env(
     "DATA_WAREHOUSE_APPEND_ROLLBACK_ENABLED", False, type_cast=str_to_bool
 )
+DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES: int = get_from_env(
+    "DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES", 7, type_cast=int
+)
+if DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES <= 0:
+    raise ImproperlyConfigured(
+        "DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES must be a positive integer, or no materialization can query ClickHouse"
+    )
 MAX_AI_TASK_QUEUE = _set_temporal_task_queue("max-ai-task-queue")
 BATCH_EXPORTS_TASK_QUEUE = _set_temporal_task_queue("batch-exports-task-queue")
 DATA_MODELING_TASK_QUEUE = _set_temporal_task_queue("data-modeling-task-queue")
@@ -400,6 +407,11 @@ EXPERIMENTS_RECALCULATION_PRECOMPUTE_TASK_QUEUE = _set_temporal_task_queue(
 EXPERIMENTS_RECALCULATION_BUILD_TASK_QUEUE = _set_temporal_task_queue("experiments-recalculation-build-task-queue")
 EXPERIMENTS_RECALCULATION_DIRECT_HEAVY_TASK_QUEUE = _set_temporal_task_queue(
     "experiments-recalculation-direct-heavy-task-queue"
+)
+# Each activity on this queue holds a worker slot until its scheduled recalculation run closes, so the worker's slot
+# count caps how many scheduled runs are in flight.
+EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE = _set_temporal_task_queue(
+    "experiments-scheduled-recalculation-task-queue"
 )
 HEALTH_CHECK_TASK_QUEUE = _set_temporal_task_queue("health-check-task-queue")
 DUCKLAKE_TASK_QUEUE = _set_temporal_task_queue("ducklake-task-queue")
@@ -493,14 +505,30 @@ if ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES must be a positive integer, or no platform logs check starts"
     )
-# The platform's metrics batches allowed to run at once, across every team. A batch runs its Snuffle
-# queries one after another, so this bounds the concurrent metrics alert queries.
+# The platform's metrics batches allowed to run at once, across every team. A batch holds an
+# evaluation worker slot while it runs, so this keeps metrics inside its share of the evaluation fleet.
 ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES: int = get_from_env(
     "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES", 5, type_cast=int
 )
 if ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES must be a positive integer, or no platform metrics check starts"
+    )
+# The platform's metrics alert queries allowed to run at once, across every team.
+ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES: int = get_from_env(
+    "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES", 5, type_cast=int
+)
+if ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES must be a positive integer, or no platform metrics check starts"
+    )
+# The queries one metrics batch runs at once. Each is a thread inside the batch's activity.
+ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH: int = get_from_env(
+    "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH", 16, type_cast=int
+)
+if ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH must be a positive integer, or no platform metrics check starts"
     )
 # The platform's traces batches allowed to run at once, across every team. A batch runs its
 # `trace_spans` queries one after another, so this bounds the concurrent traces alert queries.
@@ -547,7 +575,6 @@ ERROR_TRACKING_TASK_QUEUE = _set_temporal_task_queue("error-tracking-task-queue"
 ERROR_TRACKING_LIFECYCLE_TASK_QUEUE = _set_temporal_task_queue("error-tracking-lifecycle-task-queue")
 EVENT_SCREENSHOTS_TASK_QUEUE = _set_temporal_task_queue("event-screenshots-task-queue")
 WEB_ANALYTICS_TASK_QUEUE = _set_temporal_task_queue("web-analytics-task-queue")
-LOGS_ALERTING_TASK_QUEUE = _set_temporal_task_queue("logs-alerting-task-queue")
 # Polled by the temporal-worker-self-driving fleet. The default matches it, so a deploy without the
 # env var still registers the autoresearch coordinator schedule on the queue that fleet polls.
 AUTORESEARCH_TASK_QUEUE = _set_temporal_task_queue(os.getenv("AUTORESEARCH_TASK_QUEUE", "self-driving-task-queue"))

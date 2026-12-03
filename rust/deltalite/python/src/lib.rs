@@ -14,7 +14,7 @@ use arrow_schema::SchemaRef;
 use deltalake::writer::RecordBatchWriter;
 use deltalite_core::errors::Error;
 use deltalite_core::handle::TableHandle;
-use deltalite_core::history::{HistoryUpsertOptions, LateRows};
+use deltalite_core::history::{HistoryUpsertOptions, KeyBucket, LateRows};
 use deltalite_core::limits::{Budget, ProcessLimits};
 use deltalite_core::probecache::ProbeCache;
 use deltalite_core::schema::import_column;
@@ -279,6 +279,8 @@ pub struct HistoryUpsertStats {
     #[pyo3(get)]
     pub rows_order_mismatch: usize,
     #[pyo3(get)]
+    pub rows_unchanged: usize,
+    #[pyo3(get)]
     pub versions_opened: usize,
     #[pyo3(get)]
     pub versions_closed: usize,
@@ -359,6 +361,7 @@ impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
             versions_split: s.versions_split,
             rows_redelivered: s.rows_redelivered,
             rows_order_mismatch: s.rows_order_mismatch,
+            rows_unchanged: s.rows_unchanged,
             versions_opened: s.versions_opened,
             versions_closed: s.versions_closed,
             chain_rows_closed: s.chain_rows_closed,
@@ -378,6 +381,76 @@ impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
             initial_open_ms: s.initial_open_ms,
             ingest_ms: s.ingest_ms,
             relax_ms: s.relax_ms,
+            maintenance_ms: s.maintenance_ms,
+        }
+    }
+}
+
+#[pyclass(module = "deltalite", skip_from_py_object)]
+#[derive(Clone, Debug, Default)]
+pub struct CloseMissingKeysStats {
+    #[pyo3(get)]
+    pub version: i64,
+    #[pyo3(get)]
+    pub committed: bool,
+    #[pyo3(get)]
+    pub source_keys: usize,
+    #[pyo3(get)]
+    pub rows_closed: usize,
+    #[pyo3(get)]
+    pub rows_copied: usize,
+    #[pyo3(get)]
+    pub files_probed: usize,
+    #[pyo3(get)]
+    pub files_removed: usize,
+    #[pyo3(get)]
+    pub files_added: usize,
+    #[pyo3(get)]
+    pub bytes_read: u64,
+    #[pyo3(get)]
+    pub bytes_written: u64,
+    #[pyo3(get)]
+    pub probe_ms: u64,
+    #[pyo3(get)]
+    pub rewrite_ms: u64,
+    #[pyo3(get)]
+    pub commit_ms: u64,
+    #[pyo3(get)]
+    pub maintenance_ms: u64,
+}
+
+#[pymethods]
+impl CloseMissingKeysStats {
+    fn __repr__(&self) -> String {
+        format!(
+            "CloseMissingKeysStats(version={}, committed={}, source_keys={}, rows_closed={}, \
+             files_added={}, files_removed={})",
+            self.version,
+            self.committed,
+            self.source_keys,
+            self.rows_closed,
+            self.files_added,
+            self.files_removed
+        )
+    }
+}
+
+impl From<deltalite_core::history::CloseMissingKeysStats> for CloseMissingKeysStats {
+    fn from(s: deltalite_core::history::CloseMissingKeysStats) -> Self {
+        Self {
+            version: s.version,
+            committed: s.committed,
+            source_keys: s.source_keys,
+            rows_closed: s.rows_closed,
+            rows_copied: s.rows_copied,
+            files_probed: s.files_probed,
+            files_removed: s.files_removed,
+            files_added: s.files_added,
+            bytes_read: s.bytes_read,
+            bytes_written: s.bytes_written,
+            probe_ms: s.probe_ms,
+            rewrite_ms: s.rewrite_ms,
+            commit_ms: s.commit_ms,
             maintenance_ms: s.maintenance_ms,
         }
     }
@@ -710,6 +783,7 @@ impl DeltaLiteTable {
         read_ahead_row_groups = false,
         late_rows = "drop",
         dedupe_column = None,
+        skip_unchanged = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn history_upsert(
@@ -741,6 +815,7 @@ impl DeltaLiteTable {
         read_ahead_row_groups: bool,
         late_rows: &str,
         dedupe_column: Option<String>,
+        skip_unchanged: Option<Vec<String>>,
     ) -> PyResult<HistoryUpsertStats> {
         let _ = max_parallel_partitions;
         let order_columns = column_names(order_column, "order_column")?;
@@ -759,6 +834,7 @@ impl DeltaLiteTable {
             tie_break_column,
             late_rows,
             dedupe_column,
+            skip_unchanged,
             commit_metadata: commit_metadata.map(|m| {
                 m.into_iter()
                     .map(|(k, v)| (k, Value::String(v)))
@@ -789,6 +865,114 @@ impl DeltaLiteTable {
         let mut stats: HistoryUpsertStats = stats.into();
         stats.ingest_ms = ingest_ms;
         Ok(stats)
+    }
+
+    #[pyo3(signature = (
+        source_keys,
+        key_columns,
+        valid_from_column,
+        valid_to_column,
+        partition_column,
+        current_partition,
+        close_at,
+        *,
+        bucket = None,
+        n_buckets = None,
+        commit_metadata = None,
+        max_parallel_files = 4,
+        max_buffered_bytes = 67108864,
+        max_fetch_bytes = 134217728,
+        probe_concurrency = 8,
+        read_batch_size = 8192,
+        target_file_size = None,
+        max_row_group_bytes = None,
+        max_source_bytes = None,
+        multipart_threshold = None,
+        multipart_part_size = None,
+        multipart_concurrency = None,
+        range_get_part_size = None,
+        range_get_concurrency = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn close_missing_keys(
+        &mut self,
+        py: Python<'_>,
+        source_keys: &Bound<'_, PyAny>,
+        key_columns: Vec<String>,
+        valid_from_column: String,
+        valid_to_column: String,
+        partition_column: String,
+        current_partition: String,
+        close_at: &Bound<'_, PyAny>,
+        bucket: Option<u32>,
+        n_buckets: Option<u32>,
+        commit_metadata: Option<HashMap<String, String>>,
+        max_parallel_files: usize,
+        max_buffered_bytes: usize,
+        max_fetch_bytes: usize,
+        probe_concurrency: usize,
+        read_batch_size: usize,
+        target_file_size: Option<usize>,
+        max_row_group_bytes: Option<usize>,
+        max_source_bytes: Option<usize>,
+        multipart_threshold: Option<usize>,
+        multipart_part_size: Option<usize>,
+        multipart_concurrency: Option<usize>,
+        range_get_part_size: Option<usize>,
+        range_get_concurrency: Option<usize>,
+    ) -> PyResult<CloseMissingKeysStats> {
+        let bucket = match (bucket, n_buckets) {
+            (None, None) => None,
+            (Some(bucket), Some(n_buckets)) => Some(KeyBucket { bucket, n_buckets }),
+            _ => {
+                return Err(DeltaLiteError::new_err(
+                    "bucket and n_buckets must be given together",
+                ))
+            }
+        };
+        let (_, batches) = read_pyarrow(source_keys)?;
+        let close_at = py
+            .import("pyarrow")?
+            .call_method1("array", (vec![close_at.clone()],))?;
+        let close_at = arrow_array::make_array(ArrayData::from_pyarrow_bound(&close_at)?);
+
+        let opts = HistoryUpsertOptions {
+            key_columns,
+            valid_from_column,
+            valid_to_column,
+            partition_column,
+            current_partition,
+            commit_metadata: commit_metadata.map(|m| {
+                m.into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect::<HashMap<String, Value>>()
+            }),
+            probe_concurrency,
+            max_parallel_files,
+            max_buffered_bytes,
+            max_fetch_bytes,
+            read_batch_size,
+            target_file_size,
+            max_row_group_bytes,
+            max_source_bytes,
+            limits: ProcessLimits::global().clone(),
+            ..Default::default()
+        };
+        let multipart = MultipartConfig::resolve(
+            multipart_threshold,
+            multipart_part_size,
+            multipart_concurrency,
+            range_get_part_size,
+            range_get_concurrency,
+        );
+        let handle = &mut self.handle;
+        let stats = py
+            .detach(|| {
+                runtime()
+                    .block_on(handle.close_missing_keys(batches, close_at, bucket, opts, multipart))
+            })
+            .map_err(to_py_err)?;
+        Ok(stats.into())
     }
 
     /// A null-safe bucket id in `0..n` (`pyarrow.UInt32Array`) for every row of `data`,
@@ -1054,6 +1238,7 @@ fn deltalite(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(limits_snapshot, m)?)?;
     m.add_class::<UpsertStats>()?;
     m.add_class::<HistoryUpsertStats>()?;
+    m.add_class::<CloseMissingKeysStats>()?;
     m.add("DeltaLiteError", m.py().get_type::<DeltaLiteError>())?;
     m.add(
         "DeltaLiteCommitConflictError",

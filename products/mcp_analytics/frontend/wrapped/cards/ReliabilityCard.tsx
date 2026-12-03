@@ -16,8 +16,10 @@ export function ReliabilityCard({ card }: { card: MCPWrappedReliabilityCardApi }
             theme={RELIABILITY_THEMES[reliabilityTier(card.success_rate)]}
         >
             <div className="MCPWrapped__pop flex flex-wrap items-baseline gap-x-2">
-                <span className="text-6xl font-bold leading-none tabular-nums">{formatPercent(card.success_rate)}</span>
-                <span className="text-2xl font-bold">error-free</span>
+                <span className="text-6xl font-semibold leading-none tabular-nums">
+                    {formatPercent(card.success_rate)}
+                </span>
+                <span className="text-2xl font-semibold">error-free</span>
             </div>
             <p className="MCPWrapped__rise m-0 text-base">
                 <strong className="block">{reliabilityLine(card.success_rate)}</strong>

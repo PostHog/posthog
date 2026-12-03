@@ -135,8 +135,8 @@ async fn setup_analytics_router_with_restriction(
         None,             // ai_byte_rate_limiter
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
-        true,             // capture_v1_legacy_property_splice
         None,             // ai_gateway_signing_secret
+        false,            // capture_v1_gateway_provenance_in_options
         None,             // ingestion_warning_emitter
     );
 
@@ -545,8 +545,8 @@ async fn setup_analytics_router_with_redirect_to_topic(
         None,             // ai_byte_rate_limiter
         None,             // replay_overflow_limiter
         8,                // capture_v1_scatter_gather_min_batch
-        true,             // capture_v1_legacy_property_splice
         None,             // ai_gateway_signing_secret
+        false,            // capture_v1_gateway_provenance_in_options
         None,             // ingestion_warning_emitter
     );
 

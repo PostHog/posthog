@@ -2,6 +2,9 @@ from typing import Any
 
 from posthog.test.base import APIBaseTest
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+
 from parameterized import parameterized
 
 from posthog.models.user_home_settings import UserHomeSettings
@@ -60,3 +63,13 @@ class TestHomeDashboardInsights(APIBaseTest):
             else None,
             (expected, FILTERS, VARIABLES) if expected else None,
         )
+
+    def test_reading_the_home_dashboard_costs_the_same_queries_for_any_number_of_tiles(self) -> None:
+        def queries_for(short_ids: list[str]) -> int:
+            self.team.primary_dashboard = self._dashboard(f"Main {len(short_ids)}", short_ids)
+            self.team.save()
+            with CaptureQueriesContext(connection) as captured:
+                home_dashboard_insights(team=self.team, user=self.user, limit=len(short_ids))
+            return len(captured.captured_queries)
+
+        assert queries_for(["s1", "s2"]) == queries_for([f"m{index}" for index in range(8)])

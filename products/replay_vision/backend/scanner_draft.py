@@ -28,7 +28,7 @@ from django.db import connections
 from django.db.models import Q
 
 import structlog
-from google.genai.types import FinishReason, GenerateContentConfig, GenerateContentResponse, ThinkingConfig
+from google.genai.types import GenerateContentResponse, ThinkingConfig
 from pydantic import BaseModel, Field
 
 from posthog.schema import RecordingsQuery
@@ -51,13 +51,23 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.gemini_client import gemini_text_models
+from products.replay_vision.backend.core.scanners.stored_config import (
+    ClassifierConfig,
+    parse_experiment_config,
+    parse_scanner_config,
+)
+from products.replay_vision.backend.gemini_client import (
+    REASONING_TEXT_MODEL,
+    StructuredOutputError,
+    gemini_text_models,
+    json_output_config,
+    parse_json_output,
+)
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerModel,
     ScannerType,
     apply_experiment_targeting,
-    config_experiment_scope,
 )
 from products.replay_vision.backend.queries.action_volume import recent_action_sessions
 from products.replay_vision.backend.queries.event_volume import recent_event_sessions
@@ -79,7 +89,7 @@ from ee.hogai.utils.untrusted import as_untrusted_data
 logger = structlog.get_logger(__name__)
 
 # Interactive request path, but drafting a whole scanner well needs more model than the tag helper.
-_DRAFT_MODEL = "gemini-3.8-flash"
+_DRAFT_MODEL = REASONING_TEXT_MODEL
 _MODEL_CALL_TIMEOUT_MS = 90_000
 # A slower failure already cost most of a draft's wait, so a retry would double it.
 _MAX_RETRYABLE_FAILURE_S = 10
@@ -386,13 +396,13 @@ def _existing_scanners(team: Team, user_access_control: UserAccessControl) -> li
         qs = user_access_control.filter_queryset_by_access_level(qs)
         rows = qs.order_by("-created_at").values_list("name", "scanner_type", "description", "scanner_config")
         for name, scanner_type, description, config in rows[:_MAX_EXISTING_SCANNERS]:
-            prompt = str(config.get("prompt", "")) if isinstance(config, dict) else ""
-            gist = (description or prompt).strip()[:_SCANNER_GIST_CHARS]
+            stored = parse_scanner_config(scanner_type, config)
+            gist = (description or stored.prompt).strip()[:_SCANNER_GIST_CHARS]
             tags: tuple[str, ...] = ()
-            if scanner_type == ScannerType.CLASSIFIER and isinstance(config, dict):
+            if isinstance(stored, ClassifierConfig):
                 # Sibling vocabularies keep a drafted classifier's tags stylistically consistent
                 # and let the model avoid re-covering a dimension that's already scanned.
-                tags = tuple(str(t) for t in config.get("tags", []))[:_MAX_DRAFT_TAGS]
+                tags = stored.tags[:_MAX_DRAFT_TAGS]
             out.append(_ExistingScanner(name=name, scanner_type=scanner_type, gist=gist, tags=tags))
     except Exception:
         logger.warning("replay_vision.scanner_draft.existing_scanners_failed", team_id=team.id, exc_info=True)
@@ -1542,14 +1552,6 @@ def _finalize(
     )
 
 
-def _hit_output_cap(response: GenerateContentResponse) -> bool:
-    """Whether the model stopped because it ran out of output budget, leaving the JSON unfinished."""
-    for candidate in response.candidates or []:
-        if candidate.finish_reason == FinishReason.MAX_TOKENS:
-            return True
-    return False
-
-
 def _generate(
     *,
     user_content: str,
@@ -1564,10 +1566,9 @@ def _generate(
         # A missing gateway config raises at construction. Wrap it so the API returns
         # the friendly 503 instead of a 500.
         raise DraftError("model_client_unavailable") from e
-    config = GenerateContentConfig(
+    config = json_output_config(
+        _LlmDraft,
         system_instruction=_SYSTEM_PROMPT,
-        response_mime_type="application/json",
-        response_json_schema=_LlmDraft.model_json_schema(),
         max_output_tokens=_MAX_OUTPUT_TOKENS,
         thinking_config=ThinkingConfig(thinking_budget=thinking_budget) if thinking_budget is not None else None,
     )
@@ -1603,17 +1604,12 @@ def _generate(
             logger.exception("replay_vision.scanner_draft.generate_failed", team_id=team_id)
             raise DraftError("model_call_failed") from e
 
-    if _hit_output_cap(response):
-        # Truncated JSON parses as invalid, but the cause is our budget rather than the model
-        # writing nonsense — keep the two apart so a recurrence is recognizable.
-        logger.warning("replay_vision.scanner_draft.output_truncated", team_id=team_id)
-        raise DraftError("output_truncated")
-    if not response.text:
-        raise DraftError("empty_response")
     try:
-        return _LlmDraft.model_validate_json(response.text)
-    except Exception as e:
-        raise DraftError("invalid_response") from e
+        return parse_json_output(response, _LlmDraft)
+    except StructuredOutputError as e:
+        if e.reason == "output_truncated":
+            logger.warning("replay_vision.scanner_draft.output_truncated", team_id=team_id)
+        raise DraftError(e.reason) from e
 
 
 def _normalized_config(parsed: _LlmDraft) -> dict[str, Any]:
@@ -1899,7 +1895,7 @@ def draft_scanner_from_goal(
             # Targeting survives the page fallback: the goal named the experiment, so a population
             # that ignores it answers a different question, and unlike an event filter it cannot be
             # the dead part — the exposure read is resolved from the experiment itself.
-            experiment_targeting=config_experiment_scope(draft.scanner_config),
+            experiment_targeting=parse_experiment_config(draft.scanner_config).experiment_scope(),
             monthly_credit_budget=monthly_credit_budget,
             credits_per_observation=observation_credits_for_model(draft.model or ScannerModel.GEMINI_3_FLASH_PREVIEW),
         )
@@ -1912,7 +1908,8 @@ def draft_scanner_from_goal(
                 team=team,
                 user=user,
                 query=apply_experiment_targeting(
-                    RecordingsQuery.model_validate(query), config_experiment_scope(draft.scanner_config)
+                    RecordingsQuery.model_validate(query),
+                    parse_experiment_config(draft.scanner_config).experiment_scope(),
                 ),
             )
 

@@ -216,7 +216,7 @@ function useLiveInboxItems(
     const savedItems = useMemo(
         () =>
             firstPage
-                ? inboxFromReports(firstPage.results).map((item) => ({
+                ? inboxFromReports(firstPage.results).map(({ description: _description, ...item }) => ({
                       ...item,
                       read: readStates[item.reportId] !== false,
                   }))

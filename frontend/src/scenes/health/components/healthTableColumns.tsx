@@ -4,9 +4,7 @@ import { LemonButton, LemonTag } from '@posthog/lemon-ui'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonTableColumn } from 'lib/lemon-ui/LemonTable'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { buildHealthIssuePrompt, severityToTagType } from '../healthUtils'
 import type { HealthIssue } from '../types'
@@ -54,12 +52,7 @@ export function issueActionsColumn(
                             type="tertiary"
                             icon={<IconSparkles />}
                             tooltip="Ask PostHog AI about this issue"
-                            onClick={() =>
-                                sidePanelStateLogic.actions.openSidePanel(
-                                    SidePanelTab.Max,
-                                    `!${buildHealthIssuePrompt(issue)}`
-                                )
-                            }
+                            onClick={() => void openAiPrompt(`${buildHealthIssuePrompt(issue)}`)}
                         />
                     )}
                     <HealthIssueActions

@@ -213,6 +213,95 @@ export const ManagedViewsetsUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Plan the query without running it and report the tables it reads, their stored size and the compute cost of that size, before the monthly free tier. The size counts each table once, so a query that reads a table more than once can scan more. Callers without access to every project of the organization get the tables with unknown sizes.
+ * @summary Estimate a managed warehouse query
+ */
+export const managedWarehouseConsoleEstimateCreateBodyQueryMax = 100000
+
+export const managedWarehouseConsoleEstimateCreateBodySendRawQueryDefault = false
+
+export const ManagedWarehouseConsoleEstimateCreateBody = /* @__PURE__ */ zod.object({
+    query: zod
+        .string()
+        .max(managedWarehouseConsoleEstimateCreateBodyQueryMax)
+        .describe('The SQL editor query to estimate, HogQL or raw Trino SQL.'),
+    send_raw_query: zod
+        .boolean()
+        .default(managedWarehouseConsoleEstimateCreateBodySendRawQueryDefault)
+        .describe('True when the query is raw Trino SQL. False when it is HogQL.'),
+    variables: zod
+        .record(zod.string(), zod.unknown())
+        .nullish()
+        .describe(
+            'SQL editor variables by id, in the shape a HogQL query takes. They fill the {variables} placeholders.'
+        ),
+    filters: zod
+        .record(zod.string(), zod.unknown())
+        .nullish()
+        .describe('HogQL filters, in the shape a HogQL query takes. They fill the {filters} placeholders.'),
+})
+
+/**
+ * Create the project's Trino login for the mode, or give an existing one a new password. The password is in this response only.
+ * @summary Create or rotate a managed warehouse project login
+ */
+
+export const ManagedWarehouseConsoleLoginsCreateBody = /* @__PURE__ */ zod.object({
+    team_id: zod.number().min(1).describe('Project the login is limited to.'),
+    mode: zod
+        .enum(['reader', 'user'])
+        .describe('\* `reader` - Read only\n\* `user` - Read and write')
+        .describe(
+            "reader can only read the project's data. user can also write to it.\n\n\* `reader` - Read only\n\* `user` - Read and write"
+        ),
+})
+
+/**
+ * Disable a login so it can no longer connect, or enable it again.
+ * @summary Switch a managed warehouse login on or off
+ */
+export const ManagedWarehouseConsoleLoginsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    disabled: zod.boolean().optional().describe('True switches the login off. False switches it back on.'),
+})
+
+/**
+ * Ask Trino to cancel a running query. Organization admins may cancel any query. Other members may cancel queries of their own SQL editor principal.
+ * @summary Cancel a managed warehouse query
+ */
+export const ManagedWarehouseConsoleQueriesCancelCreateBody = /* @__PURE__ */ zod.object({
+    principal: zod
+        .string()
+        .optional()
+        .describe(
+            'The principal the caller saw on the query. Members who are not organization admins may only cancel queries of their own SQL editor principal.'
+        ),
+})
+
+/**
+ * Change the per-query scan cap or monthly budget. Fields left out stay as they are.
+ * @summary Update managed warehouse spend settings
+ */
+export const managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMin = 1073741824
+export const managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMax = 2147483647
+
+export const managedWarehouseConsoleSettingsPartialUpdateBodyMonthlyBudgetUsdRegExp = new RegExp(
+    '^-?\\d{0,10}(?:\\.\\d{0,2})?$'
+)
+
+export const ManagedWarehouseConsoleSettingsPartialUpdateBody = /* @__PURE__ */ zod.object({
+    max_scan_bytes_per_query: zod
+        .number()
+        .min(managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMin)
+        .max(managedWarehouseConsoleSettingsPartialUpdateBodyMaxScanBytesPerQueryMax)
+        .nullish()
+        .describe('Largest number of bytes a single SQL editor query may scan, at least 1 GiB. Null removes the cap.'),
+    monthly_budget_usd: zod
+        .stringFormat('decimal', managedWarehouseConsoleSettingsPartialUpdateBodyMonthlyBudgetUsdRegExp)
+        .nullish()
+        .describe('Monthly budget in USD, more than 0. Null removes the budget.'),
+})
+
+/**
  * Create, Read, Update and Delete Query Tab State.
  */
 export const QueryTabStateCreateBody = /* @__PURE__ */ zod.object({
@@ -1007,6 +1096,35 @@ export const WarehouseSavedQueriesMaterializeCreateBody = /* @__PURE__ */ zod
     .describe('Body of the `materialize` action: which cadence to enable materialization at.')
 
 /**
+ * Rename this model and update the models that read it and the joins that name it, in one change.
+ *
+ * Every reference to the old name becomes the new name, and keeps its `models.` prefix if it had one.
+ * The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
+ * when any of them is blocked.
+ */
+export const WarehouseSavedQueriesRenameCreateBody = /* @__PURE__ */ zod
+    .object({
+        name: zod.string().describe("The model's new name."),
+        plan_token: zod
+            .string()
+            .describe(
+                'The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made.'
+            ),
+    })
+    .describe('Body of the `rename` action.')
+
+/**
+ * Show what renaming this model changes in the models that read it and the joins that name it.
+ *
+ * Changes nothing.
+ */
+export const WarehouseSavedQueriesRenamePlanCreateBody = /* @__PURE__ */ zod
+    .object({
+        name: zod.string().describe("The model's new name."),
+    })
+    .describe('Body of the `rename_plan` action.')
+
+/**
  * Resume materialization suspended after repeated failures.
  *
  * Scheduled runs skip a suspended model and everything downstream of it, so it cannot succeed
@@ -1330,6 +1448,12 @@ export const WarehouseTablesCreateBody = /* @__PURE__ */ zod
                 id: zod.number(),
                 uuid: zod.uuid(),
                 distinct_id: zod.string().max(warehouseTablesCreateBodyCredentialCreatedByOneDistinctIdMax).nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod.string().max(warehouseTablesCreateBodyCredentialCreatedByOneFirstNameMax).optional(),
                 last_name: zod.string().max(warehouseTablesCreateBodyCredentialCreatedByOneLastNameMax).optional(),
                 email: zod.email().max(warehouseTablesCreateBodyCredentialCreatedByOneEmailMax),
@@ -1426,6 +1550,12 @@ export const WarehouseTablesUpdateBody = /* @__PURE__ */ zod
                 id: zod.number(),
                 uuid: zod.uuid(),
                 distinct_id: zod.string().max(warehouseTablesUpdateBodyCredentialCreatedByOneDistinctIdMax).nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod.string().max(warehouseTablesUpdateBodyCredentialCreatedByOneFirstNameMax).optional(),
                 last_name: zod.string().max(warehouseTablesUpdateBodyCredentialCreatedByOneLastNameMax).optional(),
                 email: zod.email().max(warehouseTablesUpdateBodyCredentialCreatedByOneEmailMax),
@@ -1529,6 +1659,12 @@ export const WarehouseTablesPartialUpdateBody = /* @__PURE__ */ zod
                         .string()
                         .max(warehouseTablesPartialUpdateBodyCredentialCreatedByOneDistinctIdMax)
                         .nullish(),
+                    type: zod
+                        .enum(['human', 'service_account'])
+                        .describe('\* `human` - Human\n\* `service_account` - Service account')
+                        .describe(
+                            'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                        ),
                     first_name: zod
                         .string()
                         .max(warehouseTablesPartialUpdateBodyCredentialCreatedByOneFirstNameMax)
@@ -1685,6 +1821,12 @@ export const WarehouseTablesUpdateSchemaCreateBody = /* @__PURE__ */ zod
                     .string()
                     .max(warehouseTablesUpdateSchemaCreateBodyCredentialCreatedByOneDistinctIdMax)
                     .nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod
                     .string()
                     .max(warehouseTablesUpdateSchemaCreateBodyCredentialCreatedByOneFirstNameMax)
@@ -1772,9 +1914,6 @@ export const WarehouseTablesCreateFromFileCreateBody = /* @__PURE__ */ zod.objec
  * is always derived from the caller's own team, so a client-supplied
  * `upload_id` can only resolve inside that team's folder, and the table carries no credential (reads
  * fall back to the node role, never a user-supplied key).
- *
- * For a team with object storage sources, the table also gets a file upload source. Its first
- * sync imports the file and turns the same table row into a managed table.
  * @summary Create a warehouse table and FileUpload source from an uploaded file
  */
 export const warehouseTablesCreateFromUploadCreateBodyNotebookCellRegExp = new RegExp(
@@ -1799,108 +1938,6 @@ export const WarehouseTablesCreateFromUploadCreateBody = /* @__PURE__ */ zod.obj
     filename: zod.string().describe('Sanitized filename returned by upload_file.'),
     table_name: zod.string().describe('Name the resulting table is queried by in HogQL.'),
 })
-
-/**
- * Create, Read, Update and Delete Warehouse Tables.
- */
-export const warehouseTablesFileCreateBodyNameMax = 128
-
-export const warehouseTablesFileCreateBodyUrlPatternMax = 500
-
-export const warehouseTablesFileCreateBodyCredentialCreatedByOneDistinctIdMax = 200
-
-export const warehouseTablesFileCreateBodyCredentialCreatedByOneFirstNameMax = 150
-
-export const warehouseTablesFileCreateBodyCredentialCreatedByOneLastNameMax = 150
-
-export const warehouseTablesFileCreateBodyCredentialCreatedByOneEmailMax = 254
-
-export const warehouseTablesFileCreateBodyCredentialAccessKeyMax = 500
-
-export const warehouseTablesFileCreateBodyCredentialAccessSecretMax = 500
-
-export const WarehouseTablesFileCreateBody = /* @__PURE__ */ zod
-    .object({
-        deleted: zod.boolean().nullish().describe('Whether the table is soft-deleted and hidden from queries.'),
-        name: zod
-            .string()
-            .max(warehouseTablesFileCreateBodyNameMax)
-            .describe(
-                'Name the table is queried by in HogQL. Must be unique within the project, and must start with a letter or underscore and contain only letters, numbers, and underscores.'
-            ),
-        format: zod
-            .enum(['CSV', 'CSVWithNames', 'Parquet', 'JSONEachRow', 'Delta', 'DeltaS3Wrapper'])
-            .describe(
-                '\* `CSV` - CSV\n\* `CSVWithNames` - CSVWithNames\n\* `Parquet` - Parquet\n\* `JSONEachRow` - JSON\n\* `Delta` - Delta\n\* `DeltaS3Wrapper` - DeltaS3Wrapper'
-            )
-            .describe(
-                'File format of the objects the pattern matches. Every matched file must share this format.\n\n\* `CSV` - CSV\n\* `CSVWithNames` - CSVWithNames\n\* `Parquet` - Parquet\n\* `JSONEachRow` - JSON\n\* `Delta` - Delta\n\* `DeltaS3Wrapper` - DeltaS3Wrapper'
-            ),
-        url_pattern: zod
-            .string()
-            .max(warehouseTablesFileCreateBodyUrlPatternMax)
-            .describe(
-                "HTTPS URL of the files to read, with `\*` matching any part of a path segment (e.g. `https:\/\/your-bucket.s3.amazonaws.com\/orders\/\*.parquet`). All matched files are read as one table. Must point at a bucket you control, not at PostHog's own storage."
-            ),
-        credential: zod.object({
-            id: zod.uuid(),
-            created_by: zod.object({
-                id: zod.number(),
-                uuid: zod.uuid(),
-                distinct_id: zod
-                    .string()
-                    .max(warehouseTablesFileCreateBodyCredentialCreatedByOneDistinctIdMax)
-                    .nullish(),
-                first_name: zod
-                    .string()
-                    .max(warehouseTablesFileCreateBodyCredentialCreatedByOneFirstNameMax)
-                    .optional(),
-                last_name: zod.string().max(warehouseTablesFileCreateBodyCredentialCreatedByOneLastNameMax).optional(),
-                email: zod.email().max(warehouseTablesFileCreateBodyCredentialCreatedByOneEmailMax),
-                is_email_verified: zod.boolean().nullish(),
-                hedgehog_config: zod.record(zod.string(), zod.unknown()).nullable(),
-                role_at_organization: zod
-                    .union([
-                        zod
-                            .enum([
-                                'engineering',
-                                'data',
-                                'product',
-                                'founder',
-                                'leadership',
-                                'marketing',
-                                'sales',
-                                'student',
-                                'other',
-                            ])
-                            .describe(
-                                '\* `engineering` - Engineering\n\* `data` - Data\n\* `product` - Product Management\n\* `founder` - Founder\n\* `leadership` - Leadership\n\* `marketing` - Marketing\n\* `sales` - Sales \/ Success\n\* `student` - Student\n\* `other` - Other'
-                            ),
-                        zod.enum(['']),
-                        zod.null(),
-                    ])
-                    .optional(),
-            }),
-            created_at: zod.iso.datetime({ offset: true }),
-            access_key: zod
-                .string()
-                .max(warehouseTablesFileCreateBodyCredentialAccessKeyMax)
-                .describe(
-                    'Access key ID for the bucket the files live in (an AWS access key ID, a Google Cloud HMAC key, or the equivalent for another S3-compatible store).'
-                ),
-            access_secret: zod
-                .string()
-                .max(warehouseTablesFileCreateBodyCredentialAccessSecretMax)
-                .describe('Secret for the access key. Stored encrypted and never returned by the API.'),
-        }),
-        options: zod
-            .record(zod.string(), zod.unknown())
-            .optional()
-            .describe(
-                'Per-format read options. The only one read today is `csv_allow_double_quotes` (boolean), for CSV files that quote fields with doubled quotes.'
-            ),
-    })
-    .describe('Mixin for serializers to add user access control fields')
 
 /**
  * Store an uploaded file for a new warehouse table and FileUpload source.
