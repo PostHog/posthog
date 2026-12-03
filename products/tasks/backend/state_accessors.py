@@ -10,8 +10,12 @@ TASK_OWNERSHIP_VERSION_STATE_KEY = "task_ownership_version"
 
 class OwnershipVersion:
     @staticmethod
+    def raw(state: Mapping[str, Any] | None) -> object:
+        return (state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
+
+    @staticmethod
     def read(state: Mapping[str, Any] | None) -> str | None:
-        value = (state or {}).get(TASK_OWNERSHIP_VERSION_STATE_KEY)
+        value = OwnershipVersion.raw(state)
         return value if isinstance(value, str) else None
 
     @staticmethod

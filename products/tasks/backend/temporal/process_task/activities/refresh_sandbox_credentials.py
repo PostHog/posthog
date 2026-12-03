@@ -143,7 +143,7 @@ def refresh_sandbox_credentials(input: RefreshSandboxCredentialsInput) -> Refres
             task = retry_on_db_connection_drop(
                 lambda: Task.objects.select_related("created_by", "github_user_integration").get(id=ctx.task_id)
             )
-            context_ownership_version = OwnershipVersion.read(ctx.state)
+            context_ownership_version = OwnershipVersion.raw(ctx.state)
             if context_ownership_version != task.ownership_version:
                 logger.info(
                     "sandbox_credentials_refresh_stopped_ownership_changed",

@@ -586,7 +586,7 @@ def _load_task(ctx: TaskProcessingContext) -> Task:
         task = Task.objects.select_related("created_by", "github_user_integration", "team").get(id=ctx.task_id)
     except Task.DoesNotExist as e:
         raise TaskNotFoundError(f"Task {ctx.task_id} not found", {"task_id": ctx.task_id}, cause=e)
-    context_ownership_version = OwnershipVersion.read(ctx.state)
+    context_ownership_version = OwnershipVersion.raw(ctx.state)
     if context_ownership_version != task.ownership_version:
         raise TaskInvalidStateError(
             f"TaskRun {ctx.run_id} belongs to a previous task owner",

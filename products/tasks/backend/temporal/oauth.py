@@ -304,7 +304,7 @@ def create_oauth_access_token_for_run(
             .select_related("created_by", "team")
             .get(id=task.id, team_id=task.team_id)
         )
-        run_ownership_version = OwnershipVersion.read(state)
+        run_ownership_version = OwnershipVersion.raw(state)
         if run_ownership_version != locked_task.ownership_version:
             raise TaskInvalidStateError(
                 f"Task run for {task.id} belongs to a previous task owner",

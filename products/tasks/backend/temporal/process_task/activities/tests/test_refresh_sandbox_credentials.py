@@ -80,9 +80,19 @@ class TestRefreshSandboxCredentialsActivity:
         assert event_name == "sandbox_credentials_refreshed"
         assert track_event.call_args.kwargs["properties"]["refreshed_kinds"] == ["github"]
 
-    def test_stops_refreshing_after_task_handoff(self, activity_environment, task_context, test_task, sandbox):
-        test_task.state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"}
+    @pytest.mark.parametrize(
+        "task_state,run_state",
+        [
+            pytest.param({TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"}, None, id="run_from_before_the_handoff"),
+            pytest.param({}, {TASK_OWNERSHIP_VERSION_STATE_KEY: 7}, id="run_with_a_malformed_version"),
+        ],
+    )
+    def test_stops_refreshing_when_ownership_does_not_match(
+        self, activity_environment, task_context, test_task, sandbox, task_state, run_state
+    ):
+        test_task.state = task_state
         test_task.save(update_fields=["state", "updated_at"])
+        context = dataclasses.replace(task_context, state=run_state)
 
         with patch(
             "products.tasks.backend.temporal.process_task.activities.refresh_sandbox_credentials.get_sandbox_class_for_sandbox_id",
@@ -90,7 +100,7 @@ class TestRefreshSandboxCredentialsActivity:
         ) as get_sandbox:
             output = async_to_sync(activity_environment.run)(
                 refresh_sandbox_credentials,
-                RefreshSandboxCredentialsInput(context=task_context, sandbox_id="sandbox-abc"),
+                RefreshSandboxCredentialsInput(context=context, sandbox_id="sandbox-abc"),
             )
 
         assert output.refreshed_kinds == []
