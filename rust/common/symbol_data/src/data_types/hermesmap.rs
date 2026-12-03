@@ -12,8 +12,8 @@ impl SymbolData for HermesMap {
         })
     }
 
-    fn into_bytes(self) -> Vec<u8> {
-        self.sourcemap.into_bytes()
+    fn into_bytes(self) -> Result<Vec<u8>, crate::error::Error> {
+        Ok(self.sourcemap.into_bytes())
     }
 
     fn data_type() -> crate::symbol_data::SymbolDataType {

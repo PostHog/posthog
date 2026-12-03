@@ -287,6 +287,104 @@ class TestGetRows:
         assert resumed.paths == []
         assert resumed.rows == []
 
+    def test_page_content_fans_out_over_canvas_pages_only(self) -> None:
+        result = _driver().run(
+            "page_content",
+            [
+                _response([{"id": "doc1"}]),  # docs
+                _response(
+                    [
+                        {"id": "canvas-1", "contentType": "canvas"},
+                        {"id": "canvas-2", "contentType": "embed"},
+                        {"id": "canvas-3"},
+                    ]
+                ),  # pages for doc1
+                ScriptedResponse(
+                    json={
+                        "items": [{"id": "cl-1", "type": "line", "itemContent": {"content": "Intro"}}],
+                        "nextPageToken": "t-2",
+                    }
+                ),
+                _response([{"id": "cl-2", "type": "line", "itemContent": {"content": "Body"}}]),
+                ScriptedResponse(status=410, json={"statusCode": 410}),  # canvas-3 deleted meanwhile
+            ],
+        )
+
+        assert result.raised is None
+        # The embed page has no content elements, so it is never requested.
+        assert result.paths == [
+            "/apis/v1/docs",
+            "/apis/v1/docs/doc1/pages",
+            "/apis/v1/docs/doc1/pages/canvas-1/content",
+            "/apis/v1/docs/doc1/pages/canvas-1/content",
+            "/apis/v1/docs/doc1/pages/canvas-3/content",
+        ]
+        assert result.params("pageToken")[2:] == [None, "t-2", None]
+        assert result.requests[2].param("limit") == "500"
+        assert [(r["id"], r["_doc_id"], r["_page_id"]) for r in result.rows] == [
+            ("cl-1", "doc1", "canvas-1"),
+            ("cl-2", "doc1", "canvas-1"),
+        ]
+        assert all("_pages_id" not in r and "_pages__doc_id" not in r for r in result.rows)
+
+    def test_pack_formula_analytics_fans_out_over_pack_analytics(self) -> None:
+        metrics = [{"date": "2026-01-01", "formulaInvocations": 12, "errors": 1}]
+        result = _driver().run(
+            "pack_formula_analytics",
+            [
+                _response([{"pack": {"id": 1003}, "metrics": []}, {"pack": {"id": 1004}, "metrics": []}]),
+                ScriptedResponse(status=403, json={"statusCode": 403}),  # pack 1003 not readable
+                _response(
+                    [
+                        {"formula": {"name": "SquareRoot", "type": "formula"}, "metrics": metrics},
+                        {"formula": {"name": "SquareRoot", "type": "action"}, "metrics": []},
+                    ]
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/apis/v1/analytics/packs",
+            "/apis/v1/analytics/packs/1003/formulas",
+            "/apis/v1/analytics/packs/1004/formulas",
+        ]
+        assert [(r["_pack_id"], r["formula_name"], r["formula_type"]) for r in result.rows] == [
+            (1004, "SquareRoot", "formula"),
+            (1004, "SquareRoot", "action"),
+        ]
+        assert result.rows[0]["metrics"] == metrics
+        assert all("_pack_analytics_pack_id" not in r for r in result.rows)
+
+    def test_packs_walk_pages_until_no_token(self) -> None:
+        result = _driver().run(
+            "packs",
+            [
+                ScriptedResponse(json={"items": [{"id": 1003, "name": "Geometry"}], "nextPageToken": "t-2"}),
+                _response([{"id": 1004, "name": "Weather"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/apis/v1/packs"] * 2
+        assert result.params("pageToken") == [None, "t-2"]
+        assert [r["id"] for r in result.rows] == [1003, 1004]
+
+    def test_categories_read_one_page(self) -> None:
+        # A stray token must not start a second request: the endpoint documents no paging.
+        result = _driver().run(
+            "categories",
+            [
+                ScriptedResponse(
+                    json={"items": [{"name": "Project Management"}, {"name": "Sales"}], "nextPageToken": "x"}
+                )
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/apis/v1/categories"]
+        assert [r["name"] for r in result.rows] == ["Project Management", "Sales"]
+
     def test_table_without_id_fails_fast_in_rows(self) -> None:
         result = _driver().run("rows", [_response([{"id": "doc1"}]), _response([{"name": "broken"}])])
 
