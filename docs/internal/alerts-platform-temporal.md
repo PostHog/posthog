@@ -61,9 +61,13 @@ Error tracking settings includes an **Alerts** tab behind `platform-alerts-sourc
 It manages platform alerts separately from the existing **Alerting** setup, which keeps its HogFunction notifications.
 New alerts default to all three supported triggers: issue created, reopened, and assigned. Spiking alerts and incident-manager destinations are not supported.
 The error tracking flag also opens this source's configuration and destination APIs without requiring the global `platform-alerts` flag.
-The first version supports Slack, Microsoft Teams, Discord, and webhook destinations. Email and in-app destinations are not available in this settings editor.
 Error tracking owns its alert components and destination state. They use the generated platform API client and types, without importing platform frontend views or controllers.
 Destination listing and creation share keyed Error tracking logic, so navigation preserves pending destinations and partial-save retry state.
+Email destinations accept up to 20 project members and organization roles in total, in `email_user_ids` and `email_role_ids`.
+Delivery resolves current role members and sends only to project members who can view Error tracking. Destinations with only stored email addresses no longer send.
+In-app destinations accept up to 20 project members and organization roles in total, in `in_app_user_ids` and `in_app_role_ids`.
+Email and in-app use one searchable member-and-role picker. Both channels resolve current role membership and project access at delivery time.
+In-app delivery uses the existing notification inbox, including its `real-time-notifications` flag and member notification preferences.
 The Alerts list shows the types of enabled destinations configured directly on each alert.
 New alerts are enabled by default. Enable or disable an alert from the list.
 The editor overview lists the alert's saved and pending destinations. **Add destination** opens a separate view, then returns to the overview after you add one.

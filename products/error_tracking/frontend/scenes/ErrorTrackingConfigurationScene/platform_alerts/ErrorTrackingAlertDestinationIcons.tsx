@@ -28,7 +28,9 @@ export function ErrorTrackingAlertDestinationIcons({
         <div className="flex flex-wrap items-center gap-1.5">
             {types.map((type) => {
                 const destination = DESTINATIONS[type]
-                const label = destination?.label ?? type
+                const label =
+                    destination?.label ??
+                    (type === 'email' ? 'Email' : type === 'in_app' ? 'In-app notification' : type)
                 const icon = destination ? (
                     <img src={destination.icon} alt="" className="size-3.5 rounded-sm object-contain" />
                 ) : (

@@ -1,3 +1,5 @@
+import { pluralize } from 'lib/utils/strings'
+
 import {
     PlatformAlertCreateDestinationApi,
     PlatformAlertDestinationApi,
@@ -11,7 +13,25 @@ export const ERROR_TRACKING_DESTINATION_TYPES = [
     { value: PlatformAlertDestinationTypeEnumApi.Teams, label: 'Microsoft Teams' },
     { value: PlatformAlertDestinationTypeEnumApi.Discord, label: 'Discord' },
     { value: PlatformAlertDestinationTypeEnumApi.Webhook, label: 'Webhook' },
+    { value: PlatformAlertDestinationTypeEnumApi.Email, label: 'Email' },
+    { value: PlatformAlertDestinationTypeEnumApi.InApp, label: 'In-app notification' },
 ]
+
+export interface ErrorTrackingAlertRecipientSelection {
+    userIds: number[]
+    roleIds: string[]
+}
+
+export function recipientSelectionError(selection: ErrorTrackingAlertRecipientSelection): string | undefined {
+    const count = selection.userIds.length + selection.roleIds.length
+    if (!count) {
+        return 'Choose at least one project member or organization role.'
+    }
+    if (count > 20) {
+        return 'Choose at most 20 members and roles in total.'
+    }
+    return undefined
+}
 
 export function destinationUrlInput(
     type: PlatformAlertDestinationTypeEnumApi
@@ -84,6 +104,20 @@ export function describeDestination(destination: PlatformAlertDestinationApi | P
 } {
     const title =
         ERROR_TRACKING_DESTINATION_TYPES.find(({ value }) => value === destination.type)?.label ?? destination.type
+    if (destination.type === 'email' || destination.type === 'in_app') {
+        const members =
+            (destination.type === 'email' ? destination.email_user_ids : destination.in_app_user_ids)?.length ?? 0
+        const roles =
+            (destination.type === 'email' ? destination.email_role_ids : destination.in_app_role_ids)?.length ?? 0
+        return {
+            title,
+            detail:
+                [members && pluralize(members, 'project member'), roles && pluralize(roles, 'organization role')]
+                    .filter(Boolean)
+                    .join(' · ') ||
+                (destination.type === 'email' ? 'Replace this destination to choose members or roles.' : undefined),
+        }
+    }
     if (destination.type === 'slack') {
         return { title, detail: `#${destination.slack_channel_name || destination.slack_channel_id || 'channel'}` }
     }

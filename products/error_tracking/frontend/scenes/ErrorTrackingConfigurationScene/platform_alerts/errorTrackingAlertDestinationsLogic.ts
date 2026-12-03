@@ -22,6 +22,8 @@ import {
 
 import {
     ERROR_TRACKING_DESTINATION_TYPES,
+    ErrorTrackingAlertRecipientSelection,
+    recipientSelectionError,
     MAX_ALERT_DESTINATIONS,
     describeDestination,
     destinationUrlError,
@@ -44,9 +46,13 @@ export interface errorTrackingAlertDestinationsLogicValues {
     destinationUrl: string
     destinations: PlatformAlertDestinationApi[] | null
     destinationsLoading: boolean
+    emailRecipients: ErrorTrackingAlertRecipientSelection
+    inAppRecipients: ErrorTrackingAlertRecipientSelection
     integrationsLoadFailed: boolean
     loadFailed: boolean
     pendingDestinations: PlatformAlertCreateDestinationApi[]
+    recipientError: string | undefined
+    recipients: ErrorTrackingAlertRecipientSelection
     savingDestinations: boolean
     slackChannel: string | null
     slackIntegration: IntegrationType | null
@@ -123,6 +129,12 @@ export interface errorTrackingAlertDestinationsLogicActions {
     setDestinationUrl: (destinationUrl: string) => {
         destinationUrl: string
     }
+    setEmailRecipients: (recipients: ErrorTrackingAlertRecipientSelection) => {
+        recipients: ErrorTrackingAlertRecipientSelection
+    }
+    setInAppRecipients: (recipients: ErrorTrackingAlertRecipientSelection) => {
+        recipients: ErrorTrackingAlertRecipientSelection
+    }
     setPendingDestinations: (destinations: PlatformAlertCreateDestinationApi[]) => {
         destinations: PlatformAlertCreateDestinationApi[]
     }
@@ -141,6 +153,12 @@ export interface errorTrackingAlertDestinationsLogicActions {
 export interface errorTrackingAlertDestinationsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        recipients: (
+            destinationType: PlatformAlertDestinationTypeEnumApi,
+            emailRecipients: ErrorTrackingAlertRecipientSelection,
+            inAppRecipients: ErrorTrackingAlertRecipientSelection
+        ) => ErrorTrackingAlertRecipientSelection
+        recipientError: (recipients: ErrorTrackingAlertRecipientSelection) => string | undefined
         slackIntegration: (
             integrations: IntegrationType[] | null,
             slackIntegrationId: number | null
@@ -156,7 +174,8 @@ export interface errorTrackingAlertDestinationsLogicMeta {
             destinationType: PlatformAlertDestinationTypeEnumApi,
             slackIntegration: IntegrationType | null,
             slackChannel: string | null,
-            urlError: string | undefined
+            urlError: string | undefined,
+            recipientError: string | undefined
         ) => string | undefined
     }
 }
@@ -189,6 +208,8 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
         setSlackIntegrationId: (slackIntegrationId: number) => ({ slackIntegrationId }),
         setSlackChannel: (slackChannel: string | null) => ({ slackChannel }),
         setDestinationUrl: (destinationUrl: string) => ({ destinationUrl }),
+        setEmailRecipients: (recipients: ErrorTrackingAlertRecipientSelection) => ({ recipients }),
+        setInAppRecipients: (recipients: ErrorTrackingAlertRecipientSelection) => ({ recipients }),
         addDestination: (onAdded?: () => void) => ({ onAdded }),
         addPendingDestination: (destination: PlatformAlertCreateDestinationApi) => ({ destination }),
         removePendingDestination: (index: number) => ({ index }),
@@ -224,6 +245,14 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
             { setSlackChannel: (_, { slackChannel }) => slackChannel, setSlackIntegrationId: () => null },
         ],
         destinationUrl: ['', { setDestinationUrl: (_, { destinationUrl }) => destinationUrl }],
+        emailRecipients: [
+            { userIds: [], roleIds: [] } as ErrorTrackingAlertRecipientSelection,
+            { setEmailRecipients: (_, { recipients }) => recipients },
+        ],
+        inAppRecipients: [
+            { userIds: [], roleIds: [] } as ErrorTrackingAlertRecipientSelection,
+            { setInAppRecipients: (_, { recipients }) => recipients },
+        ],
         pendingDestinations: [
             [] as PlatformAlertCreateDestinationApi[],
             {
@@ -262,6 +291,18 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
         ],
     })),
     selectors({
+        recipients: [
+            (s) => [s.destinationType, s.emailRecipients, s.inAppRecipients],
+            (
+                type: PlatformAlertDestinationTypeEnumApi,
+                email: ErrorTrackingAlertRecipientSelection,
+                inApp: ErrorTrackingAlertRecipientSelection
+            ): ErrorTrackingAlertRecipientSelection => (type === 'email' ? email : inApp),
+        ],
+        recipientError: [
+            (s) => [s.recipients],
+            (selection: ErrorTrackingAlertRecipientSelection): string | undefined => recipientSelectionError(selection),
+        ],
         slackIntegration: [
             (s) => [s.integrations, s.slackIntegrationId],
             (integrations: IntegrationType[] | null, id: number | null): IntegrationType | null => {
@@ -286,6 +327,7 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
                 s.slackIntegration,
                 s.slackChannel,
                 s.urlError,
+                s.recipientError,
             ],
             (
                 destinations: PlatformAlertDestinationApi[] | null,
@@ -297,7 +339,8 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
                 type: PlatformAlertDestinationTypeEnumApi,
                 slack: IntegrationType | null,
                 channel: string | null,
-                urlError: string | undefined
+                urlError: string | undefined,
+                recipientError: string | undefined
             ): string | undefined => {
                 if (saving || deleting.size) {
                     return 'Wait for the destination changes to finish'
@@ -313,6 +356,9 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
                 }
                 if (!ERROR_TRACKING_DESTINATION_TYPES.some(({ value }) => value === type)) {
                     return 'Select a supported destination'
+                }
+                if (type === 'email' || type === 'in_app') {
+                    return recipientError
                 }
                 return type === 'slack'
                     ? !slack
@@ -330,7 +376,21 @@ export const errorTrackingAlertDestinationsLogic = kea<errorTrackingAlertDestina
                 return
             }
             const type = values.destinationType
-            if (type === 'slack') {
+            if (type === 'email') {
+                actions.addPendingDestination({
+                    type,
+                    email_user_ids: values.emailRecipients.userIds,
+                    email_role_ids: values.emailRecipients.roleIds,
+                })
+                actions.setEmailRecipients({ userIds: [], roleIds: [] })
+            } else if (type === 'in_app') {
+                actions.addPendingDestination({
+                    type,
+                    in_app_user_ids: values.inAppRecipients.userIds,
+                    in_app_role_ids: values.inAppRecipients.roleIds,
+                })
+                actions.setInAppRecipients({ userIds: [], roleIds: [] })
+            } else if (type === 'slack') {
                 const [channelId, label] = (values.slackChannel ?? '').split('|')
                 actions.addPendingDestination({
                     type,
