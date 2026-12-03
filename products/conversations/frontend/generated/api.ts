@@ -55,6 +55,7 @@ import type {
     PylonImportStartApi,
     SetupTestTicketApi,
     SigningSecretApi,
+    TicketAiHandoffCountsResponseApi,
     TicketApi,
     TicketAttachmentApi,
     TicketExternalReferenceApi,
@@ -996,6 +997,26 @@ export const conversationsTicketsReplyCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(ticketReplyRequestApi),
+    })
+}
+
+export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
+}
+
+/**
+ * Count the tickets the AI agent has handed to a teammate, by what each one needs.
+ *
+ * Counts only tickets the caller can see. Returns zeros when support is turned off.
+ * @summary Count AI handoffs
+ */
+export const conversationsTicketsAiHandoffCountsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<TicketAiHandoffCountsResponseApi> => {
+    return apiMutator<TicketAiHandoffCountsResponseApi>(getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 
