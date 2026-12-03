@@ -1,12 +1,7 @@
+import { withNotebookAIQueryVisibility } from './componentPanels'
 import { parseMarkdownNotebook, serializeMarkdownNotebook } from './markdown'
 import type { NotebookBlockNode } from './types'
 import { getNodeFingerprint, getNodeSignature, getNodeText } from './utils'
-
-export function withNotebookAIQueryVisibility(node: NotebookBlockNode): NotebookBlockNode {
-    return node.type === 'component' && node.tagName === 'SQLV2' && node.props.hideInput === undefined
-        ? { ...node, props: { ...node.props, hideInput: true } }
-        : node
-}
 
 export const NOTEBOOK_AI_WRITING_PLACEHOLDER = 'Thinking...'
 
@@ -200,7 +195,7 @@ function applyNotebookAIResponseMarkdown(
         document.nodes,
         responseNodeIndex,
         parsedReplacementNodes
-    )
+    ).map(withNotebookAIQueryVisibility)
     if (!replacementNodes.length) {
         return { markdown, responseNodeIndex }
     }
@@ -208,7 +203,7 @@ function applyNotebookAIResponseMarkdown(
     const { insertionIndex, deleteCount } = targetRange
     const nextNodes = [
         ...document.nodes.slice(0, insertionIndex),
-        ...replacementNodes.map(withNotebookAIQueryVisibility),
+        ...replacementNodes,
         ...document.nodes.slice(insertionIndex + deleteCount),
     ]
     const nextResponseNodeIndex = insertionIndex + replacementNodes.length - 1
@@ -249,7 +244,7 @@ function applyNotebookAIStreamResponseMarkdown(
         document.nodes,
         currentResponseNodeIndex,
         parsedReplacementNodes
-    )
+    ).map(withNotebookAIQueryVisibility)
     if (!replacementNodes.length) {
         return { markdown, responseNodeIndex, responseNodeCount: Math.max(1, replacedNodeCount) }
     }
@@ -282,7 +277,7 @@ function applyNotebookAIStreamResponseMarkdown(
     const nextNodes = [
         ...document.nodes.slice(0, insertionIndex),
         ...preservedNodes,
-        ...replacementTailNodes.map(withNotebookAIQueryVisibility),
+        ...replacementTailNodes,
         ...document.nodes.slice(insertionIndex + deleteCount),
     ]
     const responseNodeCount = preservedNodes.length + replacementTailNodes.length

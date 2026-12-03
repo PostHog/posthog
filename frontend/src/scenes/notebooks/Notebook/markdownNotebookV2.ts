@@ -1,3 +1,4 @@
+import { withNotebookAIQueryVisibility } from 'lib/components/MarkdownNotebook/componentPanels'
 import {
     escapeCodeSpanText,
     escapeInlineMarkdownText,
@@ -9,7 +10,6 @@ import {
     serializeMarkdownNotebook,
     serializeNode,
 } from 'lib/components/MarkdownNotebook/markdown'
-import { withNotebookAIQueryVisibility } from 'lib/components/MarkdownNotebook/notebookAI'
 import {
     NotebookBlockNode,
     NotebookComponentBlockNode,

@@ -194,19 +194,42 @@ describe('notebookAI', () => {
         })
     })
 
-    it('continues streaming when an earlier generated AI block was deleted', () => {
-        const result = streamNotebookAIResponseMarkdown(
-            '# Notebook\n\nSecond paragraph\n\nThird paragraph still writing',
-            3,
-            'First paragraph\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
-            3
-        )
-
-        expect(result).toEqual({
-            markdown: '# Notebook\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
+    it.each([
+        {
+            name: 'paragraph',
+            currentMarkdown: '# Notebook\n\nSecond paragraph\n\nThird paragraph still writing',
             responseNodeIndex: 3,
             responseNodeCount: 3,
-        })
+            insertedMarkdown:
+                'First paragraph\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
+            expected: {
+                markdown:
+                    '# Notebook\n\nSecond paragraph\n\nThird paragraph finished\n\nFourth paragraph still writing',
+                responseNodeIndex: 3,
+                responseNodeCount: 3,
+            },
+        },
+        {
+            name: 'SQL cell with default visibility',
+            currentMarkdown: '# Notebook\n\n<SQLV2 code="SELECT 2" hideInput />',
+            responseNodeIndex: 2,
+            responseNodeCount: 2,
+            insertedMarkdown: '<SQLV2 code="SELECT 1" />\n\n<SQLV2 code="SELECT 2" />\n\nSummary',
+            expected: {
+                markdown: '# Notebook\n\n<SQLV2 code="SELECT 2" hideInput />\n\nSummary',
+                responseNodeIndex: 2,
+                responseNodeCount: 2,
+            },
+        },
+    ])('continues streaming when an earlier generated $name was deleted', (testCase) => {
+        const result = streamNotebookAIResponseMarkdown(
+            testCase.currentMarkdown,
+            testCase.responseNodeIndex,
+            testCase.insertedMarkdown,
+            testCase.responseNodeCount
+        )
+
+        expect(result).toEqual(testCase.expected)
     })
 
     it('continues streaming when a middle generated AI block was deleted', () => {
