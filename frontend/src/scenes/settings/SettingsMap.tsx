@@ -88,7 +88,6 @@ import { MAX_LOOKBACK_DAYS, MIN_LOOKBACK_DAYS } from 'products/experiments/front
 import { FeatureFlagRequestAllowlist } from 'products/feature_flags/frontend/FeatureFlagRequestAllowlist'
 import { FeatureFlagRequestBlocklist } from 'products/feature_flags/frontend/FeatureFlagRequestBlocklist'
 import { isRequestAllowlistVisible } from 'products/feature_flags/frontend/isRequestAllowlistVisible'
-import { FeatureFlagReplicationSettings } from 'products/feature_flags/frontend/replication/FeatureFlagReplicationSettings'
 import { LogsAlertingSection } from 'products/logs/frontend/components/LogsAlerting/LogsAlertingSection'
 import { LogsMetricRulesSection } from 'products/logs/frontend/components/LogsMetricRules/LogsMetricRulesSection'
 import { LogsSamplingSection } from 'products/logs/frontend/components/LogsSampling/LogsSamplingSection'
@@ -250,6 +249,13 @@ const EvalSuggestionsSettings = lazy(() =>
     retryImport(() =>
         import('@posthog/products-ai-observability/frontend/settings/EvalSuggestionsSettings').then((m) => ({
             default: m.EvalSuggestionsSettings,
+        }))
+    )
+)
+const FeatureFlagReplicationSettings = lazy(() =>
+    retryImport(() =>
+        import('products/feature_flags/frontend/replication/FeatureFlagReplicationSettings').then((m) => ({
+            default: m.FeatureFlagReplicationSettings,
         }))
     )
 )
@@ -1231,7 +1237,11 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Send flags from this project to other projects of the organization, for example from Staging to Production. Each flag chooses the projects it replicates to. A project sends or receives flags, never both.',
                 flag: 'FEATURE_FLAG_REPLICATION',
-                component: <FeatureFlagReplicationSettings />,
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <FeatureFlagReplicationSettings />
+                    </Suspense>
+                ),
                 keywords: ['replication', 'sync', 'environment', 'staging', 'production', 'copy'],
             },
             {
