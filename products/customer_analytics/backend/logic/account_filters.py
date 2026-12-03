@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import validate_email
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Exists, OuterRef, Prefetch, Q, QuerySet
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.lookups import IContains
 from django.utils import timezone
@@ -24,6 +24,7 @@ from products.customer_analytics.backend.domain import parse_company_domain
 from products.customer_analytics.backend.facade import contracts
 from products.customer_analytics.backend.models import Account, AccountRelationship, CustomPropertyValue, DisplayType
 from products.customer_analytics.backend.models.custom_property_definition import DATA_TYPE_BY_DISPLAY_TYPE, DataType
+from products.notebooks.backend.models import ResourceNotebook
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -67,6 +68,11 @@ ACCOUNT_DIRECT_FIELDS = {
 }
 
 
+def _accounts_in_environment(team_id: int) -> QuerySet[Account]:
+    # Keep account rows on the environment whose rules authorize them.
+    return Account.objects.unscoped().filter(team_id=team_id)
+
+
 def accounts_visible_to(
     team_id: int,
     subject: Subject,
@@ -74,8 +80,7 @@ def accounts_visible_to(
     require_resource_access: bool = False,
     preloaded_access: "UserAccessControl | None" = None,
 ) -> QuerySet[Account]:
-    # Keep the rows on the same team as the permission check, including for environment URLs.
-    accounts = Account.objects.unscoped().filter(team_id=team_id)
+    accounts = _accounts_in_environment(team_id)
     resource = Resource(type=ResourceType.ACCOUNT, project_id=team_id)
     with authorization.authorization_session():
         if preloaded_access is not None:
@@ -83,6 +88,13 @@ def accounts_visible_to(
         if require_resource_access and not authorization.check(resource=resource, action=Action.VIEW, subject=subject):
             return accounts.none()
         return filter_queryset(accounts, resource=resource, subject=subject)
+
+
+def account_detail_queryset(team_id: int) -> QuerySet[Account]:
+    return _accounts_in_environment(team_id).prefetch_related(
+        Prefetch("notebooks", queryset=ResourceNotebook.objects.select_related("notebook")),
+        Prefetch("tagged_items", queryset=TaggedItem.objects.select_related("tag"), to_attr="prefetched_tags"),
+    )
 
 
 def parse_email_search(query: str) -> str | None:

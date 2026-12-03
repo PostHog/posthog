@@ -158,9 +158,7 @@ def _task_by_id(queryset: QuerySet[CustomerTask], task_id: UUID | str) -> Custom
         return None
 
 
-def _visible_task_queryset(
-    team_id: int, subject: Subject, *, tag_db: str | None = None
-) -> QuerySet[CustomerTask]:
+def _visible_task_queryset(team_id: int, subject: Subject, *, tag_db: str | None = None) -> QuerySet[CustomerTask]:
     visible_account_ids = accounts_visible_to(team_id, subject).values("id")
     account_filter = Q(account__isnull=True) | Q(account_id__in=visible_account_ids)
     return filter_queryset(

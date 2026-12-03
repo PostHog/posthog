@@ -139,6 +139,7 @@ from products.customer_analytics.backend.logic import (
 from products.customer_analytics.backend.logic.account_activity_access import get_account_activity_account
 from products.customer_analytics.backend.logic.account_filters import (
     InvalidAccountFilter,
+    account_detail_queryset,
     account_search_q,
     accounts_visible_to,
     apply_account_filters,
@@ -4112,7 +4113,10 @@ def get_account_for_view(
     account = _get_account_for_detail(team_id, account_id)
     _enforce_object_access(
         Resource(
-            type=ResourceType.ACCOUNT, project_id=team_id, id=str(account.id), created_by_id=account.created_by_id
+            type=ResourceType.ACCOUNT,
+            project_id=account.team_id,
+            id=str(account.id),
+            created_by_id=account.created_by_id,
         ),
         Subject(user_id=user_access_control.user.pk),
         required_level,
@@ -4143,10 +4147,13 @@ def list_account_automations(
 def get_account_for_view_by_external_id(
     *, team_id: int, external_id: str, user_access_control: "UserAccessControl", required_level: str | None
 ) -> contracts.AccountDetails:
-    account = _account_detail_queryset(team_id).get(external_id=external_id)
+    account = account_detail_queryset(team_id).get(external_id=external_id)
     _enforce_object_access(
         Resource(
-            type=ResourceType.ACCOUNT, project_id=team_id, id=str(account.id), created_by_id=account.created_by_id
+            type=ResourceType.ACCOUNT,
+            project_id=account.team_id,
+            id=str(account.id),
+            created_by_id=account.created_by_id,
         ),
         Subject(user_id=user_access_control.user.pk),
         required_level,
@@ -4500,19 +4507,12 @@ def delete_account_for_view(
             sync_event_stream_destination(stream, team=team, user=user)
 
 
-def _account_detail_queryset(team_id: int) -> QuerySet[Account]:
-    return Account.objects.for_team(team_id).prefetch_related(
-        Prefetch("notebooks", queryset=ResourceNotebook.objects.select_related("notebook")),
-        Prefetch("tagged_items", queryset=TaggedItem.objects.select_related("tag"), to_attr="prefetched_tags"),
-    )
-
-
 def _get_account_for_detail(team_id: int, account_id: str) -> Account:
     """Team-scoped account fetch for detail/write paths (object-level access is enforced
     separately). Prefetches notebooks + tags so the returned view renders without extra
     queries, matching the old viewset's ``safely_get_queryset`` + tag-mixin prefetch.
     Raises ``Account.DoesNotExist`` when not found in the team."""
-    return _get_object_or_raise(_account_detail_queryset(team_id), account_id, Account)
+    return _get_object_or_raise(account_detail_queryset(team_id), account_id, Account)
 
 
 # --- AccountNotebook (nested under an account) ---

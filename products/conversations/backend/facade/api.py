@@ -32,9 +32,7 @@ from posthog.models.team import Team
 from posthog.slack.identity import resolve_slack_profile_by_email
 from posthog.temporal.common.client import sync_connect
 
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.facade.contracts import Subject
 from products.conversations.backend.channel_summary_ids import build_channel_summary_workflow_id
 from products.conversations.backend.facade.types import (
     AccountEmailThreadMessage as AccountEmailThreadMessage,
@@ -64,6 +62,7 @@ from products.conversations.backend.models import (
     Ticket,
 )
 from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel
+from products.conversations.backend.services.account_tickets import account_tickets
 from products.conversations.backend.services.messages import public_human_ticket_replies
 from products.conversations.backend.slack import _is_internal_channel, get_slack_client
 from products.conversations.backend.support_slack import (
@@ -655,18 +654,6 @@ def _support_ticket_last_message(ticket: Ticket, comment: Comment | None) -> Con
     )
 
 
-def _account_tickets(team_id: int, organization_id: str, subject: Subject) -> QuerySet[Ticket]:
-    tickets = Ticket.objects.filter(team_id=team_id, organization_id=organization_id)
-    visible = authorization.list_objects(
-        resource=Resource(type=ResourceType.TICKET, project_id=team_id), action=Action.VIEW, subject=subject
-    )
-    if not visible.complete:
-        return tickets.none()
-    if visible.excluded:
-        return tickets.exclude(id__in=visible.ids) if visible.ids else tickets
-    return tickets.filter(id__in=visible.ids)
-
-
 def list_account_tickets(
     team_id: int,
     organization_id: str,
@@ -682,7 +669,7 @@ def list_account_tickets(
     if not organization_id:
         return []
     tickets = list(
-        _account_tickets(team_id, organization_id, subject).order_by(F("last_message_at").desc(nulls_last=True))[:limit]
+        account_tickets(team_id, organization_id, subject).order_by(F("last_message_at").desc(nulls_last=True))[:limit]
     )
     latest_comments = {
         comment.item_id: comment
@@ -725,7 +712,7 @@ def list_account_ticket_messages(
     offset: int = 0,
     limit: int = 50,
 ) -> tuple[list[SupportTicketMessage], int] | None:
-    ticket = _account_tickets(team_id, organization_id, subject).filter(id=ticket_id).first()
+    ticket = account_tickets(team_id, organization_id, subject).filter(id=ticket_id).first()
     if ticket is None:
         return None
 
