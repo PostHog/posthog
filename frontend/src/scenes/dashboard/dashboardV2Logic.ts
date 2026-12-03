@@ -278,7 +278,7 @@ async function loadThroughBoardStream<T extends InsightTile>(
                 variables_override: JSON.stringify(refresh.variables),
             },
             signal,
-            (result, _debug, timing) => {
+            (result, timing) => {
                 const tile = result.id !== undefined ? tilesById.get(result.id) : undefined
                 if (signal.aborted || !tile || settledTileIds.has(tile.id)) {
                     return

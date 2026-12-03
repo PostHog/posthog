@@ -404,6 +404,21 @@ export function DebugCHQueries({ insightId, experimentId }: DebugCHQueriesProps)
                                                     targetBlankIcon
                                                 />
                                             </LemonTag>
+                                        ) : null}{' '}
+                                        {typeof item.logComment.sharing_rule === 'string' ? (
+                                            <LemonTag type="highlight" className="inline-block">
+                                                <span className="font-bold tracking-wide">Shared:</span>{' '}
+                                                <span className="font-mono">{item.logComment.sharing_rule}</span>
+                                                {typeof item.logComment.sharing_queries === 'number'
+                                                    ? `, ${item.logComment.sharing_queries} queries`
+                                                    : null}
+                                            </LemonTag>
+                                        ) : null}{' '}
+                                        {typeof item.logComment.sharing_reason === 'string' ? (
+                                            <LemonTag className="inline-block">
+                                                <span className="font-bold tracking-wide">Not shared:</span>{' '}
+                                                {item.logComment.sharing_reason}
+                                            </LemonTag>
                                         ) : null}
                                     </div>
                                     {item.logComment.product === 'experiments' ? (

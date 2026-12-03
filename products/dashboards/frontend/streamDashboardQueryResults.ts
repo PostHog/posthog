@@ -4,7 +4,6 @@ import { requestIdFromHeaders } from 'lib/api-error'
 import { getDashboardsStreamQueryResultsRetrieveUrl } from './generated/api'
 import type {
     DashboardQuerySharingEventApi,
-    DashboardSharingDebugApi,
     DashboardTileApi,
     DashboardsStreamQueryResultsRetrieveParams,
 } from './generated/api.schemas'
@@ -19,11 +18,7 @@ export async function streamDashboardQueryResults(
     dashboardId: number,
     params: DashboardsStreamQueryResultsRetrieveParams,
     signal: AbortSignal,
-    onTile: (
-        tile: DashboardTileApi,
-        debug: DashboardSharingDebugApi | undefined,
-        timing: DashboardStreamResultTiming
-    ) => void,
+    onTile: (tile: DashboardTileApi, timing: DashboardStreamResultTiming) => void,
     onCached?: (
         cached: Required<Pick<DashboardQuerySharingEventApi, 'tiles' | 'pending'>>,
         timing: DashboardStreamResultTiming
@@ -47,7 +42,7 @@ export async function streamDashboardQueryResults(
             } else if (data.type === 'cached' && Array.isArray(data.tiles) && Array.isArray(data.pending)) {
                 onCached?.(data, timing)
             } else if (data.type === 'tile' && typeof data.tile?.id === 'number') {
-                onTile(data.tile, data.debug, timing)
+                onTile(data.tile, timing)
             } else if (data.type === 'error') {
                 throw new Error('Dashboard query stream failed')
             }
