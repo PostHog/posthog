@@ -119,10 +119,17 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
     if any(_beyond(variant, adjusted_bar) for _, variant in significant):
         return None
     significant_names = list(dict.fromkeys(name for name, _ in significant))
-    chance = 1 - (1 - _chance_per_comparison(secondary)) ** comparisons
+    chance_per_comparison = _chance_per_comparison(secondary)
+    chance = 1 - (1 - chance_per_comparison) ** comparisons
     metric_count = len(secondary.metrics)
     level = 100 * secondary.confidence_level
     verb = "is" if len(significant_names) == 1 else "are"
+    shows = "shows" if len(significant_names) == 1 else "show"
+    one_in = round(1 / chance_per_comparison)
+    # With several test variants, each metric makes one comparison per variant, so the counts speak of comparisons.
+    several_variants = any(len(result.variants) > 1 for result in readout.secondary_results)
+    each = "each comparison of a variant with the control" if several_variants else "each secondary metric"
+    counted = _comparisons(comparisons) if several_variants else _secondary_metrics(metric_count)
     return ExperimentHealthFinding(
         code=ExperimentHealthFindingCode.SECONDARY_SIGNIFICANCE,
         subcode=WITHIN_CHANCE,
@@ -133,12 +140,12 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
         ),
         detail=" ".join(
             [
-                f"The current results show {_names(significant_names)} as significant, and the primary metric "
-                f'"{readout.primary.name}" as not significant.',
-                f"The secondary metrics make {_comparisons(comparisons)} with the control, and each can turn "
-                "significant as an increase or as a decrease.",
-                f"When no variant changes anything, up to {100 * chance:.0f}% of experiments with "
-                f"{_comparisons(comparisons)} show at least one significant result at a {level:g}% confidence level.",
+                f"{_names(significant_names)} {shows} as significant, and the primary metric "
+                f'"{readout.primary.name}" doesn\'t.',
+                f"Even when the variants make no difference, {each} has about a 1 in {one_in} chance of showing as "
+                "significant.",
+                f"With {counted}, up to {100 * chance:.0f}% of checks show at least one significant result by chance "
+                "alone.",
             ]
         ),
         evidence={
@@ -183,3 +190,7 @@ def _names(names: list[str]) -> str:
 
 def _comparisons(count: int) -> str:
     return f"{count} comparison" if count == 1 else f"{count} comparisons"
+
+
+def _secondary_metrics(count: int) -> str:
+    return f"{count} secondary metric" if count == 1 else f"{count} secondary metrics"

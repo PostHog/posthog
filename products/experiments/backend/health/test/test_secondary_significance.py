@@ -137,10 +137,10 @@ class TestSecondarySignificance(TestCase):
         self.assertEqual(finding.title, "3 of 6 secondary metrics are significant, and the primary metric isn't")
         self.assertEqual(
             finding.detail,
-            'The current results show "Step 3", "Step 4" and "Step 5" as significant, and the primary metric '
-            '"Purchase" as not significant. The secondary metrics make 6 comparisons with the control, and each can '
-            "turn significant as an increase or as a decrease. When no variant changes anything, up to 47% of "
-            "experiments with 6 comparisons show at least one significant result at a 95% confidence level.",
+            '"Step 3", "Step 4" and "Step 5" show as significant, and the primary metric "Purchase" doesn\'t. Even '
+            "when the variants make no difference, each secondary metric has about a 1 in 10 chance of showing as "
+            "significant. With 6 secondary metrics, up to 47% of checks show at least one significant result by "
+            "chance alone.",
         )
         self.assertEqual(
             finding.evidence,
@@ -153,6 +153,30 @@ class TestSecondarySignificance(TestCase):
             },
         )
         self.assertEqual(finding.actions, ())
+
+    @parameterized.expand(
+        [
+            (
+                "two_variants",
+                _context([[0.985, 0.5], [0.5, 0.5]]),
+                "each comparison of a variant with the control has about a 1 in 10 chance of showing as significant. "
+                "With 4 comparisons, up to 34% of checks",
+            ),
+            (
+                "frequentist",
+                _context([[0.03], [0.5]], method="frequentist"),
+                "each secondary metric has about a 1 in 20 chance of showing as significant. With 2 secondary "
+                "metrics, up to 10% of checks",
+            ),
+        ]
+    )
+    def test_states_the_chance_for_the_method_and_the_variants(
+        self, _name: str, ctx: HealthContext, expected: str
+    ) -> None:
+        finding = secondary_significance(ctx)
+
+        assert isinstance(finding, ExperimentHealthFinding)
+        self.assertIn(expected, finding.detail)
 
     @parameterized.expand(
         [
@@ -236,4 +260,4 @@ class TestSecondarySignificanceFromStoredResults(BaseTest):
 
         finding = next(f for f in health.findings if f.check == ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE)
         self.assertEqual((finding.subcode, finding.evidence["comparison_count"]), (WITHIN_CHANCE, 2))
-        self.assertIn('show "Clicks" as significant', finding.detail)
+        self.assertIn('"Clicks" shows as significant', finding.detail)
