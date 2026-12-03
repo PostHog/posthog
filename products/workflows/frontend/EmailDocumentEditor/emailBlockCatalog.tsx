@@ -17,9 +17,9 @@ import {
 
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
-import { STARTER_VIDEO } from './emailVideo'
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
 import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
+import { STARTER_VIDEO } from './emailVideo'
 
 export interface EmailBlockOption {
     key: string

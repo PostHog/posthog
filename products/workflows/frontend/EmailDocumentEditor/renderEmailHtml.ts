@@ -15,8 +15,8 @@ import {
     isEmailDocEmpty,
     resolvePageStyle,
 } from './emailDocument'
-import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from './emailVideo'
 import { safeSocialAttrs, socialIconHref, socialIconUrl, socialNetwork } from './emailSocialIcons'
+import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from './emailVideo'
 import { changesLiquidValue, htmlToEmailText } from './htmlToEmailText'
 import { encodeLiquidQuotes } from './liquidQuotes'
 

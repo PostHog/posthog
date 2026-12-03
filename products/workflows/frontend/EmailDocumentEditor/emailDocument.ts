@@ -427,9 +427,7 @@ export function emailDocumentFromValue(value: { html?: string | null; design?: D
             EMAIL_DOCUMENT_SECTION_VERSION,
             EMAIL_DOCUMENT_SOCIAL_VERSION,
             EMAIL_DOCUMENT_VIDEO_VERSION,
-        ].includes(
-            candidate.version
-        ) ||
+        ].includes(candidate.version) ||
         !candidate.doc
     ) {
         return { document: null, stale: false }
