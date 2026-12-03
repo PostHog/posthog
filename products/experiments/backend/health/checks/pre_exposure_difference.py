@@ -114,15 +114,13 @@ def pre_exposure_difference(ctx: HealthContext) -> CheckOutcome:
             [
                 f"In the {pre_exposure.lookback_days} days before their first exposure, {_gap(comparison, control, metric.name)} "
                 f"(p < {PRE_EXPOSURE_P_VALUE}).",
-                "Random assignment gives variants whose users behave the same before exposure, so this gap comes from "
-                "how users were assigned or when their exposure was recorded, not from the change you're testing.",
                 "Common causes are a release condition that sends a group of users to one variant, a split changed "
-                "during the run, and a feature flag that served variants before launch.",
+                "during the run, a feature flag that served variants before launch, and an exposure event that fires "
+                "after users already saw their variant.",
                 f'CUPED adjusts the results with this pre-exposure value, which moves the difference of "{variant}" '
                 f"by {shift:+.1f} percentage points."
                 if shift is not None
                 else "CUPED adjusts the results with this pre-exposure value, so the adjusted results carry the gap.",
-                "Check the feature flag's history for these changes.",
             ]
         ),
         evidence={

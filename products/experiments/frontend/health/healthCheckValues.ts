@@ -51,8 +51,12 @@ export function formatHealthPercentage(percentage: number): string {
     return percentage > 0 && percentage < 0.1 ? 'less than 0.1%' : `${Number(percentage.toFixed(1))}%`
 }
 
+export function formatHealthPValue(pValue: number): string {
+    return `${Number(pValue.toPrecision(2))}`
+}
+
 function formatPValue(pValue: number): string {
-    return `p = ${Number(pValue.toPrecision(2))}`
+    return `p = ${formatHealthPValue(pValue)}`
 }
 
 export function formatHours(hours: number): string {
