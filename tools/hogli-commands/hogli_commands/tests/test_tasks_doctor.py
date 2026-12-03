@@ -124,7 +124,7 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
     monkeypatch.setattr(doctor, "org_plans", org_plans)
     monkeypatch.setattr(_shared, "port_open", lambda port: port in stack.open_ports)
     monkeypatch.setattr(doctor, "_box_results", box_results)
-    monkeypatch.setattr(doctor, "MODAL_TOML_PATH", tmp_path / "modal.toml")
+    monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
     monkeypatch.setattr(_shared, "resolve_devbox", lambda target: "box" if target == "label" else target)
     monkeypatch.setattr(doctor, "_tailscale_dns", lambda: stack.tailscale_dns)
     monkeypatch.setattr(doctor, "funnel_allowed", lambda: stack.funnel_allowed)
