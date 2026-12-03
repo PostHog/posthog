@@ -270,6 +270,14 @@ class SpendChange:
     current_cost: float
     current_conversions: float
 
+    @property
+    def extra_cost(self) -> float:
+        return self.current_cost - self.previous_cost
+
+    @property
+    def extra_conversions(self) -> float:
+        return self.current_conversions - self.previous_conversions
+
 
 @frozen
 class NetworkSpend:
@@ -1479,7 +1487,7 @@ class _Recommender:
             steps=tuple(steps),
         )
 
-    def _extra_spend(self, campaign: CampaignStats) -> tuple[SpendChange, float, float] | None:
+    def _extra_spend(self, campaign: CampaignStats) -> SpendChange | None:
         change = campaign.spend_change
         if (
             not change
@@ -1488,23 +1496,21 @@ class _Recommender:
             or change.current_cost < (1 + MIN_SPEND_INCREASE) * change.previous_cost
         ):
             return None
-        return (
-            change,
-            change.current_cost - change.previous_cost,
-            change.current_conversions - change.previous_conversions,
-        )
+        return change
 
     def _extra_spend_too_costly(self, campaign: CampaignStats) -> bool:
-        if not (extra := self._extra_spend(campaign)):
+        if not (change := self._extra_spend(campaign)):
             return False
-        change, cost, conversions = extra
         average = change.current_cost / change.current_conversions
-        return conversions <= 0 or cost / conversions > MARGINAL_CPA_MULTIPLE * average
+        return (
+            change.extra_conversions <= 0
+            or change.extra_cost / change.extra_conversions > MARGINAL_CPA_MULTIPLE * average
+        )
 
     def _extra_spend_note(self, campaign: CampaignStats) -> str:
-        if not (extra := self._extra_spend(campaign)) or extra[2] <= 0:
+        if not (change := self._extra_spend(campaign)) or change.extra_conversions <= 0:
             return ""
-        change, cost, conversions = extra
+        cost, conversions = change.extra_cost, change.extra_conversions
         count = f"{conversions:,.1f}".removesuffix(".0")
         return (
             f" In the {change.days} days up to {CONVERSION_LAG_DAYS} days ago it spent {self._money(cost)} more than "

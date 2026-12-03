@@ -106,6 +106,12 @@ class GoogleAdsSessions:
     with_keyword: int
 
 
+@frozen
+class BelowAverageKeywords:
+    ctr: tuple[str, ...] = ()
+    relevance: tuple[str, ...] = ()
+
+
 ROW_LIMIT = 50000
 # A customer who converted earlier than this is missed, which only undercounts, and the scan stays bounded.
 CUSTOMER_LOOKBACK_DAYS = 365
@@ -645,6 +651,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             elif selected is not None and not (definition[2] == "PERFORMANCE_MAX" and performance_max_terms):
                 conversions = selected.get(campaign_id, 0.0)
             share = shares.get(campaign_id, (None, None, None))
+            campaign_networks = networks.get(campaign_id, {})
             campaigns.append(
                 CampaignStats(
                     id=campaign_id,
@@ -671,9 +678,9 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     targets_search_partners=_setting(definition[11]),
                     targets_display=_setting(definition[12]),
                     positive_geo_target_type=definition[13] or None,
-                    google_search_spend=networks.get((campaign_id, "SEARCH")),
-                    search_partners_spend=networks.get((campaign_id, "SEARCH_PARTNERS")),
-                    display_spend=networks.get((campaign_id, "CONTENT")),
+                    google_search_spend=campaign_networks.get("SEARCH"),
+                    search_partners_spend=campaign_networks.get("SEARCH_PARTNERS"),
+                    display_spend=campaign_networks.get("CONTENT"),
                 )
             )
         return campaigns
@@ -724,22 +731,22 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
         }
 
-    def _network_spend(self, table: str) -> dict[tuple[str, str], NetworkSpend]:
+    def _network_spend(self, table: str) -> dict[str, dict[str, NetworkSpend]]:
+        by_campaign: dict[str, dict[str, NetworkSpend]] = defaultdict(dict)
         if not self._has_field(table, "segments_ad_network_type"):
-            return {}
-        return {
-            (row[0], row[1]): NetworkSpend(cost=float(row[2] or 0), conversions=float(row[3] or 0))
-            for row in self._select(
-                """
+            return by_campaign
+        for row in self._select(
+            """
                 SELECT toString(campaign_id), toString(segments_ad_network_type),
                     sum(toFloat(metrics_cost_micros)) / 1000000, sum(toFloat(metrics_conversions))
                 FROM {table}
                 WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
                 GROUP BY campaign_id, segments_ad_network_type
                 """,
-                table,
-            )
-        }
+            table,
+        ):
+            by_campaign[row[0]][row[1]] = NetworkSpend(cost=float(row[2] or 0), conversions=float(row[3] or 0))
+        return by_campaign
 
     @cached_property
     def _google_ads_sessions(self) -> GoogleAdsSessions:
@@ -1192,8 +1199,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 google_conversions=spend[row[1]][2],
                 target_cpa=float(row[3]) / 1000000 if row[3] else None,
                 ad_strengths=strengths.get(row[1], ()),
-                below_average_ctr_keywords=ratings.get(row[1], ((), ()))[0],
-                below_average_relevance_keywords=ratings.get(row[1], ((), ()))[1],
+                below_average_ctr_keywords=ratings.get(row[1], BelowAverageKeywords()).ctr,
+                below_average_relevance_keywords=ratings.get(row[1], BelowAverageKeywords()).relevance,
             )
             for row in self._select(
                 """
@@ -1307,7 +1314,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
 
     def _below_average_keywords(
         self, source: MarketingAnalyticsRecommendationsSource
-    ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+    ) -> dict[str, BelowAverageKeywords]:
         table = source.keywordTable
         if not table or not self._readable(table):
             return {}
@@ -1326,7 +1333,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             relevance=self._field(table, "ad_group_criterion_quality_info_creative_quality_score"),
             below_average=ast.Constant(value=BELOW_AVERAGE),
         )
-        return {row[0]: (tuple(row[1]), tuple(row[2])) for row in rows}
+        return {row[0]: BelowAverageKeywords(ctr=tuple(row[1]), relevance=tuple(row[2])) for row in rows}
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
         if not source.adTable or not self._readable(source.adTable):
