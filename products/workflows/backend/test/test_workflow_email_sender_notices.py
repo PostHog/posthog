@@ -336,6 +336,21 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         }
         assert [{key: log[key] for key in expected} for log in listed] == [expected][:held_back]
 
+    def test_a_notice_that_cannot_be_queued_names_its_workflows(self) -> None:
+        onboarding = self.workflow("Onboarding", email_step("welcome", "Welcome email", self.deleted))
+        renewals = self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
+        self.enterContext(
+            patch.object(
+                send_workflow_email_sender_unusable_notice, "delay", side_effect=ConnectionError("broker down")
+            )
+        )
+
+        with capture_logs() as logs:
+            notify_unusable_workflow_email_senders()
+
+        [failure] = [log for log in logs if log["event"] == "workflow_email_sender_unusable_dispatch_failed"]
+        assert (failure["team_id"], failure["workflow_ids"]) == (self.team.id, [str(onboarding.id), str(renewals.id)])
+
     @parameterized.expand([("still_a_member", True), ("left_the_organization", False)])
     def test_includes_each_workflow_creator_while_they_can_open_the_project(self, _name: str, member: bool) -> None:
         creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
