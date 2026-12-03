@@ -496,7 +496,7 @@ describe('Tool Filtering - API Scopes', () => {
 
     it.each([
         ['notebooks-widget-generate', ['notebook:write', 'query:read']],
-        ['notebooks-widget-status', ['notebook:read']],
+        ['notebooks-widget-status', ['notebook:read', 'query:read']],
         ['notebooks-widget-cancel', ['notebook:write']],
     ] satisfies [string, string[]][])(
         'exposes %s with the required scopes without feature flags',
