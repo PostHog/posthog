@@ -161,7 +161,7 @@ def _normalize_row(row: dict[str, Any], endpoint_config: DagsterCloudEndpointCon
     return normalized
 
 
-def _raise_for_http_status(response: requests.Response, url: str) -> None:
+def _raise_for_retryable_status(response: requests.Response, url: str) -> None:
     if response.status_code >= 500:
         raise DagsterCloudRetryableError(f"Dagster Cloud: server error {response.status_code}")
     if response.status_code == 429:
@@ -170,26 +170,32 @@ def _raise_for_http_status(response: requests.Response, url: str) -> None:
     # hand the token header to whatever host the Location points at.
     if 300 <= response.status_code < 400:
         raise Exception(f"Dagster Cloud: unexpected redirect ({response.status_code}) for url: {url}")
-    if not response.ok:
-        raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}")
 
 
-def _parse_json_body(response: requests.Response) -> dict[str, Any]:
+def _parse_json_body(response: requests.Response, url: str) -> dict[str, Any]:
     try:
         return response.json()
     except Exception as e:
+        if not response.ok:
+            raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}") from e
         # The status is already known good, so a body that won't parse is almost always a truncated
         # transfer; ride it out rather than failing the activity. Don't echo the body — a partial
         # page can carry data.
         raise DagsterCloudRetryableError(f"Dagster Cloud: incomplete JSON response ({e})") from e
 
 
-def _raise_for_graphql_errors(payload: dict[str, Any]) -> None:
+def _raise_for_graphql_errors(response: requests.Response, payload: dict[str, Any], url: str) -> None:
+    # A query that fails schema validation (an unknown field, a bad variable type) commonly comes
+    # back with the real error here on a 4xx status, so this check must run before the status-only
+    # fallback below. Running it after would let the opaque status line replace the useful message.
     if "errors" in payload:
         messages = "; ".join(e.get("message", "") for e in payload["errors"])
         if "rate limit" in messages.lower():
             raise DagsterCloudRetryableError(f"Dagster Cloud: rate limited - {messages}")
         raise Exception(f"Dagster Cloud GraphQL error: {messages}")
+
+    if not response.ok:
+        raise Exception(f"{response.status_code} Client Error: {response.reason} for url: {url}")
 
     if "data" not in payload:
         raise Exception(f"Unexpected Dagster Cloud response format. Keys: {list(payload.keys())}")
@@ -198,9 +204,9 @@ def _raise_for_graphql_errors(payload: dict[str, Any]) -> None:
 def _validate_response(response: requests.Response, url: str) -> dict[str, Any]:
     # Anything worth another attempt raises DagsterCloudRetryableError; every other failure raises a
     # plain Exception, which the retry below treats as terminal.
-    _raise_for_http_status(response, url)
-    payload = _parse_json_body(response)
-    _raise_for_graphql_errors(payload)
+    _raise_for_retryable_status(response, url)
+    payload = _parse_json_body(response, url)
+    _raise_for_graphql_errors(response, payload, url)
     return payload
 
 
