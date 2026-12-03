@@ -3,7 +3,7 @@ import { Tooltip } from '@posthog/lemon-ui'
 import { TZLabel } from 'lib/components/TZLabel'
 
 import { TraceCellValue } from '../../traces/components/TraceCellValue'
-import type { TraceCellLoad } from '../cellLoads'
+import { type TraceCellLoad, statusOf, valueOf } from '../cellLoads'
 import type { FirstSeen } from '../firstSeen'
 import { firstSeenTooltip } from '../firstSeenTooltip'
 
@@ -15,9 +15,9 @@ export interface FirstSeenCellProps {
 }
 
 export function FirstSeenCell({ load, timezone }: FirstSeenCellProps): JSX.Element {
-    const value = load?.status === 'ready' ? load.value : null
+    const value = valueOf(load)
     return (
-        <TraceCellValue status={load?.status ?? 'loading'} skeletonWidth="w-20">
+        <TraceCellValue status={statusOf(load)} skeletonWidth="w-20">
             {value === null ? null : value.firstSeen === null ? (
                 <Tooltip title={firstSeenTooltip(value.checkedFrom)}>
                     <span translate="no">-</span>
