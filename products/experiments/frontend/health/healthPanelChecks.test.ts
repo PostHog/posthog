@@ -13,7 +13,7 @@ import {
     healthPanelChecks,
     isHealthCheckOutOfDate,
 } from './healthPanelChecks'
-import { type HealthPanelFinding, RESULT_READY_QUESTIONED_REASON } from './healthPanelFindings'
+import { type HealthPanelFinding, RESULTS_QUESTIONED_REASON } from './healthPanelFindings'
 
 const check = (
     key: ExperimentHealthCheckResultApi['key'],
@@ -94,22 +94,35 @@ describe('healthPanelChecks', () => {
         ).toEqual(expected)
     })
 
-    test.each<{ name: string; exposureFinding: ExperimentExposureHealthFinding; expected: string }>([
+    test.each<{
+        name: string
+        key: 'result_ready' | 'secondary_significance'
+        exposureFinding: ExperimentExposureHealthFinding
+        expected: string
+    }>([
         {
             name: 'the result check steps aside for a bias warning of the exposure answer',
+            key: 'result_ready',
             exposureFinding: { ...SRM_FINDING, severity: 'warning' },
-            expected: `not_applicable:${RESULT_READY_QUESTIONED_REASON}`,
+            expected: `not_applicable:${RESULTS_QUESTIONED_REASON}`,
+        },
+        {
+            name: 'the secondary significance check steps aside for a bias warning of the exposure answer',
+            key: 'secondary_significance',
+            exposureFinding: { ...SRM_FINDING, severity: 'warning' },
+            expected: `not_applicable:${RESULTS_QUESTIONED_REASON}`,
         },
         {
             name: 'the result check keeps its finding next to a small sample ratio mismatch',
+            key: 'result_ready',
             exposureFinding: { ...SRM_FINDING, severity: 'info' },
             expected: 'finding:null',
         },
-    ])('$name', ({ exposureFinding, expected }) => {
-        const health = { findings: [], checks: [check('result_ready', 'finding')] }
+    ])('$name', ({ key, exposureFinding, expected }) => {
+        const health = { findings: [], checks: [check(key, 'finding')] }
         const exposures = { ...EXPOSURES, health_findings: [exposureFinding] }
 
-        const resultCheck = healthPanelChecks(health, exposures, false)?.find(({ key }) => key === 'result_ready')
+        const resultCheck = healthPanelChecks(health, exposures, false)?.find((panelCheck) => panelCheck.key === key)
         expect(`${resultCheck?.status}:${resultCheck?.reason}`).toEqual(expected)
     })
 

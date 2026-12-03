@@ -5,7 +5,8 @@ import type { ExperimentExposureHealthCheck, ExperimentExposureQueryResponse } f
 import type { ExperimentHealthApi, ExperimentHealthCheckResultApi } from '../generated/api.schemas'
 import {
     type HealthPanelFinding,
-    RESULT_READY_QUESTIONED_REASON,
+    QUESTIONED_RESULT_CHECKS,
+    RESULTS_QUESTIONED_REASON,
     exposuresQuestionResults,
     healthIssues,
 } from './healthPanelFindings'
@@ -52,8 +53,8 @@ export function healthPanelChecks(
     return [...(health.checks ?? []), ...exposureChecks]
         .filter((check) => !UNLISTED_CHECKS.has(check.key))
         .map((check) =>
-            questioned && check.key === 'result_ready' && check.status === 'finding'
-                ? { ...check, status: 'not_applicable' as const, reason: RESULT_READY_QUESTIONED_REASON }
+            questioned && QUESTIONED_RESULT_CHECKS.has(check.key) && check.status === 'finding'
+                ? { ...check, status: 'not_applicable' as const, reason: RESULTS_QUESTIONED_REASON }
                 : check
         )
         .sort((a, b) => CHECK_STATUS_ORDER[a.status] - CHECK_STATUS_ORDER[b.status])

@@ -5,6 +5,8 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest import TestCase
 
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -23,11 +25,13 @@ from products.experiments.backend.health.checks.secondary_significance import (
     secondary_significance,
 )
 from products.experiments.backend.health.context import HealthContext, PrimaryMetric, SecondaryMetric, SecondaryMetrics
+from products.experiments.backend.health.secondary_metrics import load_secondary_metrics
 from products.experiments.backend.health.skips import CheckOutcome, not_applicable, not_checked
 from products.experiments.backend.health.test.factories import RUNNING_CONTEXT
 from products.experiments.backend.logic.result_stats import BaselineStats, MetricResultStats, StatsMethod, VariantStats
 from products.experiments.backend.metric_calculation.config import build_calculation_configs
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricResult
+from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
 from products.experiments.backend.running_time_target import RunningTimeTarget
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -154,6 +158,21 @@ class TestSecondarySignificance(TestCase):
         )
         self.assertEqual(finding.actions, ())
 
+    def test_counts_significant_metrics_that_share_a_name(self) -> None:
+        assert BORDERLINE_STEPS.secondary_metrics is not None
+        unnamed = replace(
+            BORDERLINE_STEPS.secondary_metrics,
+            metrics=tuple(
+                replace(metric, name="Mean purchase") for metric in BORDERLINE_STEPS.secondary_metrics.metrics
+            ),
+        )
+
+        finding = secondary_significance(replace(BORDERLINE_STEPS, secondary_metrics=unnamed))
+
+        assert isinstance(finding, ExperimentHealthFinding)
+        self.assertEqual(finding.title, "3 of 6 secondary metrics are significant, and the primary metric isn't")
+        self.assertEqual(finding.evidence["significant_metric_count"], 3)
+
     @parameterized.expand(
         [
             (
@@ -261,3 +280,35 @@ class TestSecondarySignificanceFromStoredResults(BaseTest):
         finding = next(f for f in health.findings if f.check == ExperimentHealthCheckKey.SECONDARY_SIGNIFICANCE)
         self.assertEqual((finding.subcode, finding.evidence["comparison_count"]), (WITHIN_CHANCE, 2))
         self.assertIn('"Clicks" shows as significant', finding.detail)
+
+    def test_reads_one_result_per_secondary_metric(self) -> None:
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="count-flag",
+            created_by=self.user,
+            filters={
+                "groups": [{"properties": [], "rollout_percentage": 100}],
+                "multivariate": {
+                    "variants": [
+                        {"key": "control", "rollout_percentage": 50},
+                        {"key": "test", "rollout_percentage": 50},
+                    ]
+                },
+            },
+        )
+        query_counts = []
+        for secondary_count in (1, 4):
+            experiment = Experiment.objects.create(
+                team=self.team,
+                name=f"count {secondary_count}",
+                feature_flag=flag,
+                start_date=timezone.now() - timedelta(days=10),
+                metrics=[{**MEAN, "uuid": "revenue"}],
+                metrics_secondary=[{**MEAN, "uuid": f"metric-{index}"} for index in range(secondary_count)],
+            )
+            experiment = Experiment.objects.get(id=experiment.id)
+            with CaptureQueriesContext(connection) as queries:
+                load_secondary_metrics(experiment, team_config=TeamExperimentsConfig(team=self.team))
+            query_counts.append(len(queries.captured_queries))
+
+        self.assertEqual(query_counts[1] - query_counts[0], 3)

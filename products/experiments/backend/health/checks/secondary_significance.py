@@ -106,19 +106,20 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
         return None
     secondary = readout.secondary
     compared = [
-        (metric.name, variant)
-        for metric, result in zip(secondary.metrics, readout.secondary_results)
+        (index, variant)
+        for index, result in enumerate(readout.secondary_results)
         for variant in result.variants
         if variant.significant is not None
     ]
-    significant = [(name, variant) for name, variant in compared if variant.significant]
+    significant = [(index, variant) for index, variant in compared if variant.significant]
     if not significant:
         return None
     comparisons = len(compared)
     adjusted_bar = (1 - secondary.confidence_level) / comparisons
     if any(_beyond(variant, adjusted_bar) for _, variant in significant):
         return None
-    significant_names = list(dict.fromkeys(name for name, _ in significant))
+    # Two metrics can share a name, such as the default title of two metrics on one event, so this counts positions.
+    significant_names = [secondary.metrics[index].name for index in dict.fromkeys(index for index, _ in significant)]
     chance_per_comparison = _chance_per_comparison(secondary)
     chance = 1 - (1 - chance_per_comparison) ** comparisons
     metric_count = len(secondary.metrics)

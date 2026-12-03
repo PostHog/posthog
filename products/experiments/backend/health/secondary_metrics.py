@@ -1,3 +1,5 @@
+from django.db.models import prefetch_related_objects
+
 from posthog.exceptions_capture import capture_exception
 
 from products.experiments.backend.health.context import SecondaryMetric, SecondaryMetrics
@@ -27,6 +29,9 @@ def load_secondary_metrics(experiment: Experiment, *, team_config: TeamExperimen
 
 
 def _load_secondary_metrics(experiment: Experiment, team_config: TeamExperimentsConfig) -> SecondaryMetrics:
+    # `calculation_metric_name` reads the saved-metric links once per metric unless they are prefetched.
+    if "experimenttosavedmetric_set" not in getattr(experiment, "_prefetched_objects_cache", {}):
+        prefetch_related_objects([experiment], "experimenttosavedmetric_set__saved_metric")
     settings = ExperimentCalculationSettings.from_experiment(experiment, team_config=team_config)
     rank = metric_display_rank(experiment.secondary_metrics_ordered_uuids)
     calculation_configs = sorted(
