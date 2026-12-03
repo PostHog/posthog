@@ -26,11 +26,17 @@ class HogVMException(Exception):
     pass
 
 
+_MAX_ERROR_INT_BITS = 1024
+
+
 def _format_error_message(message: object) -> str:
-    try:
+    if isinstance(message, str):
+        return message
+    if message is None or isinstance(message, bool | float):
         return str(message)
-    except ValueError:
-        return f"<{type(message).__name__}>"
+    if isinstance(message, int) and message.bit_length() <= _MAX_ERROR_INT_BITS:
+        return str(message)
+    return f"<{type(message).__name__}>"
 
 
 class UncaughtHogVMException(HogVMException):

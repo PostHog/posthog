@@ -1385,28 +1385,56 @@ class TestBytecodeExecute:
         assert exc_info.value.message == expected_message
         assert str(exc_info.value) == f"Error('{expected_message}')"
 
-    def test_return_from_try_formats_oversized_int_error_message_without_raising(self) -> None:
-        program = """
-        fun helper() {
-            let x := 1;
-            try {
-                return 2;
-            } catch (e) {
-                return 0;
-            }
-        }
-        helper();
-        let n := 10;
-        for (let i := 0; i < 13; i := i + 1) {
-            n := n * n;
-        }
-        throw Error(n);
-        """
+    @parameterized.expand(
+        [
+            (
+                "oversized_int",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                let n := 10;
+                for (let i := 0; i < 13; i := i + 1) {
+                    n := n * n;
+                }
+                throw Error(n);
+                """,
+                10**8192,
+                "Error('<int>')",
+            ),
+            (
+                "collection_message",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error([1, 2, 3]);
+                """,
+                [1, 2, 3],
+                "Error('<list>')",
+            ),
+        ]
+    )
+    def test_return_from_try_bounds_non_scalar_error_message_formatting(
+        self, _name: str, program: str, expected_message: object, expected_str: str
+    ) -> None:
         with pytest.raises(UncaughtHogVMException) as exc_info:
             self._run_program(program)
         assert exc_info.value.type == "Error"
-        assert exc_info.value.message == 10**8192
-        assert str(exc_info.value) == "Error('<int>')"
+        assert exc_info.value.message == expected_message
+        assert str(exc_info.value) == expected_str
 
     @parameterized.expand(
         [
