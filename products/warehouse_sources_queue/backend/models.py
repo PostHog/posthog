@@ -12,8 +12,9 @@ class SourceBatch(UUIDModel):
         CDC = "cdc", "cdc"
 
     class Destination(models.TextChoices):
-        # Values match `ExternalDataDestination.Type`, spelled out so the queue does not import the
-        # warehouse_sources product.
+        # The values of `ExternalDataDestination.Type` and `BatchExportDestinationType`, spelled out
+        # so the queue does not import either product. A warehouse S3 destination stores `S3`, and a
+        # batch export S3 destination stores `AwsS3` or `S3Compatible`, so all three stay.
         POSTHOG_WAREHOUSE = "PostHogWarehouse", "PostHogWarehouse"
         REDSHIFT = "Redshift", "Redshift"
         SNOWFLAKE = "Snowflake", "Snowflake"
@@ -22,7 +23,12 @@ class SourceBatch(UUIDModel):
         DATABRICKS = "Databricks", "Databricks"
         AZURE_BLOB = "AzureBlob", "AzureBlob"
         S3 = "S3", "S3"
-        MOTHERDUCK = "MotherDuck", "MotherDuck"
+        AWS_S3 = "AwsS3", "AwsS3"
+        S3_COMPATIBLE = "S3Compatible", "S3Compatible"
+        WORKFLOWS = "Workflows", "Workflows"
+        HTTP = "HTTP", "HTTP"
+        NOOP = "NoOp", "NoOp"
+        FILE_DOWNLOAD = "FileDownload", "FileDownload"
 
     class LatestState(models.TextChoices):
         # 'pending' means "no status row yet" — deliberately distinct from
