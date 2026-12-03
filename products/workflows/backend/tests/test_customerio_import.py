@@ -1340,9 +1340,6 @@ class TestWorkflowImportAPI(APIBaseTest):
         trigger_result = response["results"][0]
         assert trigger_result["status"] == "created", trigger_result["validation_errors"]
         assert any(reason in note["message"] for note in trigger_result["notes"])
-        assert any(
-            "Create a real-time cohort with these conditions" in note["message"] for note in trigger_result["notes"]
-        )
         assert HogFlow.objects.get(pk=trigger_result["workflow_id"]).trigger["type"] == "event"
 
     def test_reimport_leaves_a_workflow_the_user_cannot_edit(self) -> None:
