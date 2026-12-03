@@ -187,7 +187,7 @@ Choices the build contract left open, with the reason for each.
   no OAuth scopes, so an app token gets 403 there. The tasks endpoints accept `task:read` and `task:write`,
   which the app already has for the hand-off, and the web's `TaskRunChat` reads the same runs.
 - **Logs for an ended run, the stream for a live one.** An ended run has nothing left to stream, so one
-  `logs/` request reads the whole log without holding a connection open. A live run's stream replays the stored log
+  `log_entries/` request reads the whole log without holding a connection open. A live run's stream replays the stored log
   before the new frames, so one connection gives both the history and the live turn without a gap between them.
 - **A successor run rebuilds the thread.** The first replayed frame of a resume run starts the thread
   again, because the server replays the whole resume chain. Appending would draw every earlier turn twice.
@@ -211,7 +211,7 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 - **The full report is a route** (`report/[id]/details`), not an overlay, so Back and the Android back gesture leave it like any pushed screen. `report/[id].tsx` moved to `report/[id]/index.tsx` for it; the `$screen` name stays `report/[id]`.
 - **One markdown parser setup.** `lib/markdownIt.ts` holds the `html: false`, `linkify: false` and linear autolink configuration. The chat and the full report each add their own plugins and render rules to their own instance.
 - **The hand-off prompt is not built by the adapter.** `reportView()` returns the view without `prompt`, because the prompt text lives in `features/handoff/prompt.ts` and adapters import nothing from features. `useReport` adds it from the report's `webUrl`.
-- **The inbox lists every report for the user.** It pages through `signals/reports/?view=for_you&sort=priority`, which orders reports the way the Today briefing does, while the list holds every report for the user beyond the briefing's top five.
+- **The inbox lists every report for the user.** It pages through `signals/reports/?view=for_you&sort=recommended`, so Recommended orders reports the same way as the web and desktop inbox, while the list holds every report for the user beyond the briefing's top five.
   It needs no Today: the list is a signals endpoint, so a Today outage or a token without `today:read` does not change it.
 - **Only the user's reports.** The `for_you` view excludes unowned P0 reports. That report belongs to the project.
 - **Pages of 20.** The next page loads when the user scrolls within half a screen of the end.

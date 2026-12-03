@@ -16,6 +16,7 @@ from posthog.models.integration import GitHubIntegration, Integration
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.extensions import get_or_create_team_extension
+from posthog.models.team.team import Team
 from posthog.scopes.catalog import APIScopeObject
 from posthog.temporal.oauth import SANDBOX_OAUTH_APP_CLIENT_IDS
 
@@ -30,6 +31,7 @@ from products.signals.backend.agent_instructions import (
 from products.signals.backend.facade.api import set_default_slack_notification_channel
 from products.signals.backend.implementation_repositories import MAX_IMPLEMENTATION_REPOSITORIES
 from products.signals.backend.models import SignalReport, SignalTeamConfig, effective_autostart_priority
+from products.signals.backend.report_auto_close import AUTO_CLOSE_DEFAULT_ON_FROM
 from products.signals.backend.serializers import MAX_AUTOSTART_BASE_BRANCH_ENTRIES, SignalTeamConfigSerializer
 from products.signals.backend.views import SignalTeamConfigViewSet
 
@@ -319,6 +321,23 @@ class TestSignalTeamConfigAPI(APIBaseTest):
         assert data["autostart_enabled"] is None
         assert data["anomaly_scoring_enabled"] is True
 
+    @parameterized.expand(
+        [
+            ("new_project_never_chose", timedelta(days=1), None, 14),
+            ("new_project_turned_off", timedelta(days=1), 0, 0),
+            ("old_project_never_chose", -timedelta(days=1), None, 0),
+            ("old_project_turned_on", -timedelta(days=1), 14, 14),
+        ]
+    )
+    def test_auto_close_inactive_reports_after_days_reads_as_the_value_the_sweep_applies(
+        self, _name: str, created_after_default_on: timedelta, stored: int | None, expected: int
+    ) -> None:
+        Team.objects.filter(pk=self.team.pk).update(created_at=AUTO_CLOSE_DEFAULT_ON_FROM + created_after_default_on)
+        self.config.auto_close_inactive_reports_after_days = stored
+        self.config.save(update_fields=["auto_close_inactive_reports_after_days"])
+
+        assert self.client.get(self._url()).json()["auto_close_inactive_reports_after_days"] == expected
+
     @parameterized.expand([("covered", True), ("not_covered", False)])
     def test_anomaly_scoring_available_follows_the_scoring_payload(self, _name, covered):
         payload = {"enabled": True, "organization_ids": [str(self.organization.id)] if covered else []}
@@ -607,6 +626,12 @@ class TestSignalTeamConfigAPI(APIBaseTest):
             ),
             ("pr_state", "default_open_pull_request_ready", True, [("PRs open as", "changed", False, True)]),
             ("anomaly_scoring", "anomaly_scoring_enabled", False, [("anomaly scoring", "changed", True, False)]),
+            (
+                "close_inactive_reports",
+                "auto_close_inactive_reports_after_days",
+                0,
+                [("days until inactive reports close", "created", None, 0)],
+            ),
         ]
     )
     def test_update_is_recorded_in_the_activity_log(self, _name, field, sent, changes):
@@ -728,6 +753,22 @@ class TestSignalTeamConfigSerializerValidation(SimpleTestCase):
         serializer = SignalTeamConfigSerializer(data={"implementation_repositories": value}, partial=True)
         assert not serializer.is_valid()
         assert "implementation_repositories" in serializer.errors
+
+    @parameterized.expand(
+        [
+            ("off", 0, True),
+            ("the_supported_window", 14, True),
+            ("an_unsupported_window", 7, False),
+            ("negative", -1, False),
+            ("null", None, False),
+        ]
+    )
+    def test_auto_close_inactive_reports_after_days_takes_off_or_a_supported_window(
+        self, _name: str, value: int | None, accepted: bool
+    ) -> None:
+        serializer = SignalTeamConfigSerializer(data={"auto_close_inactive_reports_after_days": value}, partial=True)
+
+        assert serializer.is_valid() is accepted, serializer.errors
 
     @parameterized.expand(list(STEERING_FIELDS.values()))
     def test_steering_rejects_oversized_instructions(self, field: str) -> None:

@@ -35,6 +35,7 @@ If the reason is no longer correct, write this in the PR and try the idea again.
 ## Add an entry
 
 Add an entry when you close a PR and do not merge it. Add an entry when you revert a change.
+Add a `landed` entry when the change merges but an alternative you measured is still a trap. Add it in the same PR.
 Give the entry the title of the idea. Then give the verdict, the date, and the measurement.
 An entry of five lines has more value than a design document that nobody opens.
 

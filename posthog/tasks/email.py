@@ -1,8 +1,10 @@
 import html
+import json
 import uuid
 import hashlib
 import datetime
-from collections.abc import Collection
+import dataclasses
+from collections.abc import Collection, Sequence
 from enum import Enum
 from typing import Any, Literal, Optional, cast
 
@@ -35,6 +37,7 @@ from posthog.event_usage import groups
 from posthog.geoip import get_geoip_properties
 from posthog.helpers.email_utils import sanitize_display_name, sanitize_email_string, sanitize_message_body
 from posthog.helpers.two_factor_session import CODE_TTL_SECONDS
+from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
 from posthog.models import (
     Organization,
     OrganizationInvite,
@@ -49,6 +52,7 @@ from posthog.models.comment import Comment
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.comment.utils import DESKTOP_COMMENT_SCOPES, OBSERVATION_NOTE_PLACEHOLDER, build_comment_item_url
 from posthog.models.messaging import MessagingRecord, get_email_hashes
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_notification_lock import (
     GovernedSetting,
     effective_notification_settings,
@@ -62,12 +66,16 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.conversations.backend.models import Ticket
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.tasks.backend.facade import api as tasks_facade
+from products.workflows.backend.facade.contracts import WorkflowWithUnusableSenders
 
 logger = structlog.get_logger(__name__)
 
@@ -314,14 +322,13 @@ def should_send_pipeline_error_notification(
 
 
 def _mark_invite_email_suppressed(invite: OrganizationInvite) -> None:
-    invite_id = str(invite.id)
     OrganizationInvite.objects.filter(id=invite.id).update(email_suppressed=True)
     with ph_scoped_capture() as capture:
         capture(
-            distinct_id=str(invite.created_by.distinct_id) if invite.created_by else f"invite_{invite_id}",
+            distinct_id=str(invite.created_by.distinct_id) if invite.created_by else invite_distinct_id(invite.id),
             event="invite email suppressed",
             properties={
-                "invite_id": invite_id,
+                "invite_id": invite_analytics_id(invite.id),
                 "is_setup_delegation": invite.is_setup_delegation,
                 "$update_person_last_seen_at": False,
             },
@@ -332,7 +339,7 @@ def _mark_invite_email_suppressed(invite: OrganizationInvite) -> None:
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
 def send_invite(invite_id: str) -> None:
-    campaign_key: str = f"invite_email_{invite_id}"
+    campaign_key: str = f"invite_email_{invite_analytics_id(invite_id)}"
     invite = OrganizationInvite.objects.select_related("created_by", "organization").filter(id=invite_id).first()
     if invite is None:
         # Invite can be deleted (cancelled/accepted) before the worker picks up the task.
@@ -395,7 +402,7 @@ def send_invite(invite_id: str) -> None:
     # Using invite_id that will be aliased to user.distinct_id after invite is accepted
     if invite.target_email is None:
         return
-    message.add_recipient(email=invite.target_email, distinct_id=f"invite_{invite_id}")
+    message.add_recipient(email=invite.target_email, distinct_id=invite_distinct_id(invite_id))
     # For delegation invites the resubmit path retries email dispatch when
     # emailing_attempt_made is False, so we need that flag to track *actual* delivery,
     # not just task enqueue. _send_via_smtp / _send_via_http catch and swallow exceptions
@@ -1008,6 +1015,169 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     for membership in memberships_to_email:
         message.add_user_recipient(membership.user)
     message.send()
+
+
+# These bound one email however many workflows or steps break. Names are cut after sanitizing, which can grow them.
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX = 100
+WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX = 400
+WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX = 200
+
+
+def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[WorkflowWithUnusableSenders]) -> None:
+    """
+    Tell a project's admins, and each workflow's creator, about the live workflows whose email steps have no sender,
+    or send from a sender that is deleted or whose domain isn't verified, so those sends fail. Each person hears
+    only about the workflows they can view.
+    """
+    if not is_email_available(with_absolute_urls=True):
+        return
+    team = Team.objects.select_related("organization").get(id=team_id)
+    # The workflow detail route refuses every request to such an organization, so nobody can open the workflow.
+    if team.organization.is_pending_deletion or team.organization.is_active is False:
+        return
+    admins = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
+    creators = User.objects.filter(
+        id__in={workflow.created_by_id for workflow in workflows if workflow.created_by_id}, is_active=True
+    ).in_bulk()
+    workflows_by_reader: dict[User, list[WorkflowWithUnusableSenders]] = {}
+    for workflow in workflows:
+        creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
+        audience = (admins | {creator}) if creator else admins
+        for user in _users_who_can_view_workflow(team, workflow.id, workflow.created_by_id, audience):
+            workflows_by_reader.setdefault(user, []).append(workflow)
+    readers_by_workflows: dict[tuple[str, ...], list[User]] = {}
+    for user, readable in workflows_by_reader.items():
+        readers_by_workflows.setdefault(tuple(workflow.id for workflow in readable), []).append(user)
+    team_label = _without_links(single_line(str(team)))
+    for readers in readers_by_workflows.values():
+        _send_workflow_email_sender_unusable(team, team_label, workflows_by_reader[readers[0]], readers)
+
+
+def _send_workflow_email_sender_unusable(
+    team: Team, team_label: str, workflows: list[WorkflowWithUnusableSenders], readers: list[User]
+) -> None:
+    shown = _shown_workflows(workflows)
+    unlisted = workflows[len(shown) :]
+    hidden_steps = [
+        len(workflow.steps) - len(shown_workflow.steps) for workflow, shown_workflow in zip(workflows, shown)
+    ]
+    # A change to a workflow or step the email doesn't list, that leaves the email the same, sends nothing.
+    readable_breakage = hashlib.sha256(
+        json.dumps(
+            [
+                sorted([*_broken_senders(workflow), hidden] for workflow, hidden in zip(shown, hidden_steps)),
+                len(unlisted),
+            ]
+        ).encode()
+    )
+    listed = [
+        {
+            "name": _shortened(
+                _without_links(single_line(workflow.name or "an unnamed workflow")),
+                WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX,
+            ),
+            "path": f"/project/{team.id}/workflows/{workflow.id}/workflow",
+            "steps": [
+                {
+                    "name": _shortened(_without_links(step.name or ""), WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX),
+                    "no_sender": step.has_no_sender,
+                    "missing": any(not sender.unverified for sender in step.senders),
+                    "unverified": any(sender.unverified for sender in step.senders),
+                }
+                for step in workflow.steps
+            ],
+            "hidden_steps": hidden,
+        }
+        for workflow, hidden in zip(shown, hidden_steps)
+    ]
+    source = f"'{listed[0]['name']}'" if len(workflows) == 1 else f"{len(workflows)} workflows"
+    message = EmailMessage(
+        campaign_key=f"workflow_email_sender_unusable_{team.id}_{readable_breakage.hexdigest()[:32]}",
+        subject=f"Emails from {source} in project '{team_label}' are failing",
+        template_name="workflow_email_sender_unusable",
+        template_context={
+            "team_name": team_label,
+            "workflows": listed,
+            "workflow_count": len(workflows),
+            "unlisted_count": len(workflows) - len(listed),
+            "workflows_path": f"/project/{team.id}/workflows",
+            "broadcasts_path": f"/project/{team.id}/broadcasts",
+            "transactional_path": f"/project/{team.id}/transactional",
+            "channels_path": f"/project/{team.id}/workflows/channels",
+        },
+    )
+    for user in readers:
+        message.add_user_recipient(user)
+    message.send()
+
+
+def _shown_workflows(workflows: list[WorkflowWithUnusableSenders]) -> list[WorkflowWithUnusableSenders]:
+    """The workflows one email lists, each with only the steps it lists."""
+    shown: list[WorkflowWithUnusableSenders] = []
+    steps_left = WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX
+    for workflow in workflows[:WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX]:
+        if steps_left <= 0:
+            break
+        shown.append(dataclasses.replace(workflow, steps=workflow.steps[:steps_left]))
+        steps_left -= len(workflow.steps)
+    return shown
+
+
+def _broken_senders(workflow: WorkflowWithUnusableSenders) -> list[Any]:
+    return [
+        workflow.id,
+        sorted(str(sender_id) for sender_id in workflow.sender_ids),
+        # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
+        sorted(
+            [
+                step.id,
+                step.has_no_sender,
+                any(not sender.unverified for sender in step.senders),
+                any(sender.unverified for sender in step.senders),
+            ]
+            for step in workflow.steps
+        ),
+    ]
+
+
+def _shortened(value: str, max_length: int) -> str:
+    return value if len(value) <= max_length else f"{value[: max_length - 1]}…"
+
+
+def _without_links(value: str) -> str:
+    # The template autoescapes markup, but a mail client still links a URL-shaped name.
+    return html.unescape(sanitize_email_string(value))
+
+
+def _users_who_can_view_workflow(
+    team: Team, hog_flow_id: str, created_by_id: int | None, users: Collection[User]
+) -> list[User]:
+    """The `users` that the workflow detail route lets view this workflow, checked the way that route checks them."""
+    workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
+    workflow = Resource(type=ResourceType.HOG_FLOW, id=hog_flow_id, project_id=team.id, created_by_id=created_by_id)
+    with authorization.authorization_session():
+        return [
+            user
+            for user in users
+            if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
+            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
+        ]
+
+
+def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
+    in_project, on_workflows, on_workflow = authorization.check(
+        [
+            CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
+            for resource in (project, workflows, workflow)
+        ]
+    )
+    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
+
+
+def _granted_any(subject: Subject, workflows: Resource) -> bool:
+    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
+    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)

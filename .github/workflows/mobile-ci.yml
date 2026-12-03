@@ -229,7 +229,7 @@ jobs:
               uses: ./.github/actions/setup-pnpm
 
             - name: Verify generated WebView player
-              if: hashFiles('products/mobile/src/features/replay/web/playerHtml.ts', 'products/mobile/src/features/replay/web/phonePlayer.generated.replay') != ''
+              if: github.event_name == 'pull_request' && hashFiles('products/mobile/src/features/replay/web/playerHtml.ts', 'products/mobile/src/features/replay/web/phonePlayer.generated.replay') != ''
               env:
                   CHECK_COMMITTED_BUNDLE: ${{ needs.changes.outputs.replay_bundle }}
               run: |

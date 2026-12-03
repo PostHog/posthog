@@ -19,6 +19,8 @@ on:
             # state, so the dispatch below rolls it out too.
             - 'products/aeo/**'
             - 'posthog/temporal/common/**'
+            - 'common/log-scrubbing/credentials.txt'
+            - 'posthog/helpers/url_scrubbing.py'
             - 'posthog/management/commands/start_temporal_worker.py'
             - 'products/*/backend/facade/temporal.py'
             - 'posthog/clickhouse/migrations/**'
@@ -39,6 +41,8 @@ on:
             # state, so the dispatch below rolls it out too.
             - 'products/aeo/**'
             - 'posthog/temporal/common/**'
+            - 'common/log-scrubbing/credentials.txt'
+            - 'posthog/helpers/url_scrubbing.py'
             - 'posthog/management/commands/start_temporal_worker.py'
             - 'products/*/backend/facade/temporal.py'
             - 'posthog/clickhouse/migrations/**'
@@ -249,6 +253,12 @@ jobs:
               uses: actions/checkout@v6.0.2
               with:
                   ref: ${{ github.sha }}
+                  # Ordered release tag generation counts first-parent commits to github.sha, so keep full history.
+                  # No step reads working-tree files, so pair blob:none with a minimal sparse path.
+                  fetch-depth: 0
+                  filter: blob:none
+                  sparse-checkout: .github/workflows/cd-llm-analytics-image.yml
+                  sparse-checkout-cone-mode: false
 
             - name: Configure AWS credentials
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag

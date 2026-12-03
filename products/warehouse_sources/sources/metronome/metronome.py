@@ -17,6 +17,7 @@ from products.warehouse_sources.sources.metronome.settings import (
     METRONOME_BASE_URL,
     METRONOME_ENDPOINTS,
     USAGE_HISTORY,
+    BodyFanoutConfig,
     MetronomeEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -39,6 +40,7 @@ from products.warehouse_sources.sources.sdk import (
     frozen,
     make_tracked_session,
     parse_datetime_value,
+    reach_safe_point,
     rest_api_resource,
     submit_with_context,
     validate_via_probe,
@@ -120,9 +122,12 @@ class MetronomeCursorPaginator(JSONResponseCursorPaginator):
     """
 
     def __init__(
-        self, first_page_only_params: tuple[str, ...] = (), param_location: Literal["query", "json"] = "query"
+        self,
+        first_page_only_params: tuple[str, ...] = (),
+        param_location: Literal["query", "json"] = "query",
+        cursor_param: str = CURSOR_PARAM,
     ) -> None:
-        super().__init__(cursor_path=CURSOR_PATH, cursor_param=CURSOR_PARAM, param_location=param_location)
+        super().__init__(cursor_path=CURSOR_PATH, cursor_param=cursor_param, param_location=param_location)
         self._first_page_only_params = first_page_only_params
 
     def _drop_first_page_only_params(self, request: Request) -> None:
@@ -151,7 +156,11 @@ def _paginator_for(config: MetronomeEndpointConfig) -> BasePaginator:
     if not config.paginated:
         return SinglePagePaginator()
     first_page_only: tuple[str, ...] = (config.incremental_start_param,) if config.incremental_start_param else ()
-    return MetronomeCursorPaginator(first_page_only_params=first_page_only, param_location=config.page_param_location)
+    return MetronomeCursorPaginator(
+        first_page_only_params=first_page_only,
+        param_location=config.page_param_location,
+        cursor_param=config.cursor_param,
+    )
 
 
 def _format_rfc3339(value: Any) -> str:
@@ -781,17 +790,54 @@ def _body_fanout_pages(client: RESTClient, config: MetronomeEndpointConfig) -> I
             parent_values = {param: parent_row.get(field) for param, field in fanout.body_params.items()}
             if not all(parent_values.values()):
                 continue
-            for page in client.paginate(
-                config.path,
-                method=config.method,
-                params=_list_params(config),
-                json={**_list_body(config), **parent_values},
-                data_selector=DATA_SELECTOR,
-                data_selector_required=True,
-                paginator=_paginator_for(config),
-            ):
-                if page:
-                    yield [_shape_fanout_row(config, row, parent_values) for row in page]
+            for walk in _child_walks(fanout, parent_row, parent_values):
+                row_values = {**walk.body, **walk.copied}
+                for page in client.paginate(
+                    config.path,
+                    method=config.method,
+                    params=_list_params(config),
+                    json={**_list_body(config), **walk.body},
+                    data_selector=config.data_selector,
+                    data_selector_required=config.data_selector_required,
+                    paginator=_paginator_for(config),
+                ):
+                    if page:
+                        yield [_shape_fanout_row(config, row, row_values) for row in page]
+                # Many children return no rows, and each page above is yielded as it arrives, so
+                # nothing is held here. This lets a shutting-down worker hand the walk off.
+                reach_safe_point()
+
+
+@frozen
+class _ChildWalk:
+    body: dict[str, Any]
+    copied: dict[str, Any]
+
+
+def _child_walks(
+    fanout: BodyFanoutConfig, parent_row: dict[str, Any], parent_values: dict[str, Any]
+) -> Iterator[_ChildWalk]:
+    """Each child walk under one parent row.
+
+    Without `parent_items` there is one walk per parent row. With it there is one walk per item of
+    the parent's list that passes the filter and carries every body param.
+    """
+    items_config = fanout.parent_items
+    if items_config is None:
+        yield _ChildWalk(body=parent_values, copied={})
+        return
+    for item in parent_row.get(items_config.field) or ():
+        if not isinstance(item, dict):
+            continue
+        if items_config.only_if is not None:
+            field, allowed = items_config.only_if
+            if item.get(field) not in allowed:
+                continue
+        item_values = {param: item.get(field) for param, field in items_config.body_params.items()}
+        if not all(item_values.values()):
+            continue
+        copied = {name: item[name] for name in items_config.copy_fields if item.get(name) is not None}
+        yield _ChildWalk(body={**parent_values, **item_values}, copied=copied)
 
 
 def _make_source_response(

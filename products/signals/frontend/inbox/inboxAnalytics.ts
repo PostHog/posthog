@@ -270,8 +270,8 @@ export function discussQuestionProperties(params: {
 export type InboxReportActionOutcome = 'success' | 'failure' | 'blocked' | 'limited'
 
 /**
- * `config` is the Settings tab; the value predates the rename and stays so the panel breakdown
- * reads continuously. The onboarding panel can appear alongside the report list.
+ * `config` is the Self-driving section of the settings page; the value predates the move and stays
+ * so the panel breakdown reads continuously. The onboarding panel can appear alongside the report list.
  */
 export type InboxPanelName =
     | 'runs'
@@ -359,6 +359,8 @@ export type ScoutActionType =
     | 'ask_ai'
     | 'save_note_from_ai'
     | 'stop_run'
+    | 'open_instructions_file'
+    | 'switch_instructions_version'
 
 /** What a scout chat CTA was asking for. Matches the desktop values. */
 export type ScoutChatType = 'author_scout' | 'fleet_overview' | 'recent_signals'
