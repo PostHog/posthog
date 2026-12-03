@@ -62,8 +62,8 @@ class _RecordingBackend:
     the command so we can drive the probe down a pass or a fail path without a
     real box."""
 
-    def __init__(self, *, probe_result: ExecResult | None = None, combined_ingestion: bool | None = False):
-        self._combined_ingestion = combined_ingestion
+    def __init__(self, *, probe_result: ExecResult | None = None, split_ingestion: bool | None = True):
+        self._split_ingestion = split_ingestion
         self.web_port = 8000
         self.web_url = "https://pen-test.boxes.example.dev"
         self.files: dict[str, str] = {}
@@ -80,10 +80,10 @@ class _RecordingBackend:
 
     def exec(self, command, *, timeout: int = 120) -> ExecResult:
         self.execs.append(command)
-        if "grep -c" in command and "ingestion-general" in command:
-            if self._combined_ingestion is None:
+        if "grep -c" in command and "ingestion-analytics-processor" in command:
+            if self._split_ingestion is None:
                 return ExecResult(2, "", "grep: docker-compose.base.yml: No such file or directory")
-            return ExecResult(0 if self._combined_ingestion else 1, "1\n" if self._combined_ingestion else "0\n", "")
+            return ExecResult(0 if self._split_ingestion else 1, "1\n" if self._split_ingestion else "0\n", "")
         # The authed probe script is the one that logs in + hits /api endpoints.
         if "DEEP_HEALTH_OK" in command:
             return self._probe_result or ExecResult(0, "", "")
@@ -135,7 +135,7 @@ class OverridePersonhogParityTest(unittest.TestCase):
                 self.assertIn(service, started)
 
     def test_checkout_whose_compose_file_cannot_be_read_fails(self):
-        stack = PostHogPreviewStack(_RecordingBackend(combined_ingestion=None))
+        stack = PostHogPreviewStack(_RecordingBackend(split_ingestion=None))
         with self.assertRaisesRegex(RuntimeError, "No such file or directory"):
             stack.write_override()
 
@@ -147,7 +147,7 @@ class OverridePersonhogParityTest(unittest.TestCase):
         }
         for name, run in entry_points.items():
             with self.subTest(entry_point=name):
-                backend = _RecordingBackend(combined_ingestion=True)
+                backend = _RecordingBackend(split_ingestion=False)
                 with self.assertRaisesRegex(RuntimeError, "predates the ingestion split.*Merge master"):
                     run(PostHogPreviewStack(backend))
                 self.assertEqual(backend.long_runs, [])
@@ -336,7 +336,7 @@ class TemplateSyncTest(unittest.TestCase):
     def test_no_seed_bring_up_still_syncs_templates(self):
         backend = MagicMock()
         backend.web_url = "https://preview.example.com"
-        backend.exec.return_value = ExecResult(1, "0\n", "")
+        backend.exec.return_value = ExecResult(0, "1\n", "")
         preview = PostHogPreviewStack(backend, seed_demo_data=False)
         events: list[str] = []
         methods = (

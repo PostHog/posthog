@@ -56,7 +56,7 @@ class _RecordingBackend:
         if "SECRET_KEY=" in command:
             return ExecResult(0, _EXISTING_KEY + "\n", "")
         if "grep -c" in command:
-            return ExecResult(1, "0\n", "")
+            return ExecResult(0, "1\n", "")
         return ExecResult(0, "", "")
 
     def write_file(self, remote_path, content) -> None:

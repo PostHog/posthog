@@ -234,8 +234,6 @@ class PostHogPreviewStack:
         "ingestion-heatmaps-consumer",
         "ingestion-clientwarnings-consumer",
     ]
-    # A checkout that predates the ingestion split defines this service, which the published Node image cannot start.
-    COMBINED_INGESTION_SERVICE = "ingestion-general"
     SELF_CAPTURE_SERVICES = ["capture", "feature-flags", "property-defs-rs"]
     CHANGELOG_SEED = (
         '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer",'
@@ -793,13 +791,14 @@ class PostHogPreviewStack:
         if self._split_ingestion_checked:
             return
         result = self.backend.exec(
-            f"grep -c '^    {self.COMBINED_INGESTION_SERVICE}:' {self.repo_dir}/docker-compose.base.yml",
+            f"grep -c '^    {self.INGESTION_PROCESSORS[0]}:' {self.repo_dir}/docker-compose.base.yml",
             timeout=60,
         )
         count = result.stdout.strip()
         if not count.isdigit():
             raise RuntimeError(f"could not read the checkout's docker-compose.base.yml: {result.stderr.strip()}")
-        if int(count) > 0:
+        # The published Node image cannot start the layout of a checkout that lacks the split's services.
+        if int(count) == 0:
             raise RuntimeError(
                 "This branch predates the ingestion split (#146058). Merge master into it to build a preview."
             )
