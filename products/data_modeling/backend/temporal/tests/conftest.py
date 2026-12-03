@@ -64,9 +64,9 @@ def bucket_name(request) -> Iterator[str]:
     except botocore.exceptions.ClientError:
         return
     for page in client.get_paginator("list_objects_v2").paginate(Bucket=name):
-        keys = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
-        if keys:
-            client.delete_objects(Bucket=name, Delete={"Objects": keys})
+        objects = page.get("Contents", [])
+        if objects:
+            client.delete_objects(Bucket=name, Delete={"Objects": [{"Key": obj["Key"]} for obj in objects]})
     client.delete_bucket(Bucket=name)
 
 
