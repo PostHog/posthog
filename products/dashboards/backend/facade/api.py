@@ -1569,6 +1569,11 @@ def update_widget(
 # `dashboard-v2` boards. Each is one row that holds the whole version 2 document.
 
 
+def hidden_board_ids(team_id: int, access: contracts.BoardListAccess) -> list[str]:
+    """Row ids of the team's boards, deleted ones included, that `access` keeps from the viewer."""
+    return v2_boards.hidden_board_ids(team_id, access)
+
+
 def list_boards(
     team_id: int, page: PageRequest, access: contracts.BoardListAccess | None
 ) -> Page[contracts.BoardSummary]:
