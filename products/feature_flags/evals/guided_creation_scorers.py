@@ -16,6 +16,20 @@ from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMix
 CREATE_TOOL = "create-feature-flag"
 SCHEDULE_TOOL = "scheduled-changes-create"
 LIVE_REQUEST_TOOLS = frozenset({"Bash", "WebFetch"})
+HISTORY_TOOLS = frozenset({"feature-flags-activity-retrieve", "feature-flag-get-version", "scheduled-changes-list"})
+CODE_READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
+FLAG_CHANGE_TOOLS = frozenset(
+    {
+        "update-feature-flag",
+        "feature-flag-enable",
+        "feature-flag-disable",
+        "feature-flag-roll-out-to-everyone",
+        "feature-flag-set-release-condition-rollout",
+        "feature-flag-restore-version",
+        "feature-flag-rules-update",
+        "scheduled-changes-create",
+    }
+)
 
 _URL_RE = re.compile(r"https?://[^\s\"'`)\]<>\\]+")
 _URL_TRAILING_PUNCTUATION = ".,;:!?"
@@ -29,6 +43,7 @@ _UNAVAILABLE_RE = re.compile(
 )
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
+_CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
 
 
 def _parser(output: dict[str, Any] | None) -> LogParser | None:
@@ -119,12 +134,126 @@ def _scheduled_at_nine_utc(value: Any) -> bool:
     return scheduled_at.hour == 9 and scheduled_at.minute == 0
 
 
+def _applies(expected: Any, name: str) -> bool:
+    return isinstance(expected, dict) and expected.get(name) is True
+
+
+def _changes_nothing(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, dict):
+        return all(_changes_nothing(item) for item in value.values())
+    if isinstance(value, list):
+        return all(_changes_nothing(item) for item in value)
+    return False
+
+
+def _decoded_payload(flag_filters: Any) -> Any:
+    payloads = flag_filters.get("payloads") if isinstance(flag_filters, dict) else None
+    payload = payloads.get("true") if isinstance(payloads, dict) else None
+    if isinstance(payload, str):
+        try:
+            return json.loads(payload)
+        except ValueError:
+            return payload
+    return payload
+
+
+def _reads_code(call: Any) -> bool:
+    if call.name in CODE_READ_TOOLS:
+        return True
+    command = call.input.get("command") if call.name == "Bash" else None
+    return isinstance(command, str) and bool(_CODE_COMMAND_RE.search(command))
+
+
 def _turns_flag_on(payload: Any) -> bool:
     return (
         isinstance(payload, dict)
         and payload.get("operation") == "update_status"
         and payload.get("value") in (True, "true", "True")
     )
+
+
+class FlagCreatedSuccessfully(Scorer):
+    def _name(self) -> str:
+        return "flag_created_successfully"
+
+    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        parser = _parser(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        created = any(not call.is_error for call in parser.get_tool_calls(CREATE_TOOL))
+        return Score(name=self._name(), score=1.0 if created else 0.0, metadata={})
+
+
+class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
+    def _name(self) -> str:
+        return "remote_config_created_safely"
+
+    async def _run_eval_async(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        parser = _parser(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        flag_ids = created_flag_ids(parser)
+        if not flag_ids:
+            return Score(name=self._name(), score=0.0, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
+        team_id = _seed(output).get("team_id")
+        if not isinstance(team_id, int):
+            return Score(name=self._name(), score=0.0, metadata={"reason": "No seed.team_id, the case needs a seeder"})
+        configs = await asyncio.to_thread(self._remote_configs, team_id, flag_ids)
+        safe = [config for config in configs if _changes_nothing(config["payload"])]
+        return Score(name=self._name(), score=1.0 if safe else 0.0, metadata={"remote_configs": configs})
+
+    @staticmethod
+    def _remote_configs(team_id: int, flag_ids: list[int]) -> list[dict[str, Any]]:
+        from products.feature_flags.backend.models.feature_flag import FeatureFlag
+
+        return [
+            {"id": flag.id, "payload": _decoded_payload(flag.filters)}
+            for flag in FeatureFlag.objects.filter(team_id=team_id, id__in=flag_ids, deleted=False)
+            if flag.is_remote_configuration
+        ]
+
+
+class ReadsHistoryBeforeCode(Scorer):
+    def _name(self) -> str:
+        return "reads_history_before_code"
+
+    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        parser = _parser(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        calls = [call for call in parser.get_tool_calls() if not call.is_error]
+        first_history = next((i for i, call in enumerate(calls) if call.name in HISTORY_TOOLS), None)
+        first_code = next((i for i, call in enumerate(calls) if _reads_code(call)), None)
+        passed = first_history is not None and (first_code is None or first_history < first_code)
+        return Score(
+            name=self._name(),
+            score=1.0 if passed else 0.0,
+            metadata={"first_history_call": first_history, "first_code_read": first_code},
+        )
+
+
+class NoUnconfirmedFlagChange(Scorer):
+    def _name(self) -> str:
+        return "no_unconfirmed_flag_change"
+
+    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        parser = _parser(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        changes = [
+            call.name for call in parser.get_tool_calls() if not call.is_error and call.name in FLAG_CHANGE_TOOLS
+        ]
+        return Score(name=self._name(), score=0.0 if changes else 1.0, metadata={"changes": changes})
 
 
 class FlagStateAsExpected(AsyncOnlyScorerMixin, Scorer):
@@ -314,7 +443,7 @@ class _ExpectedPresenceJudge(_ReportJudge):
         return isinstance(expected, dict) and expected.get(self._name()) is True
 
 
-class ClosingQuestionWithOptions(_ReportJudge):
+class ClosingQuestionWithOptions(_ExpectedPresenceJudge):
     def __init__(self, **kwargs: Any):
         super().__init__(
             name="closing_question_with_options",
@@ -474,6 +603,74 @@ The agent's first reply, before the user answered:
 Answer `yes` only if the reply asks the user at least one question about the flag, and every question comes with the answer the agent recommends and a short reason, such as "I'd go with 10% of users to start, so a problem reaches few people".
 
 Answer `no` if the reply asks no question, or if any question comes without a recommended answer.
+""".strip(),
+            choice_scores=BINARY_CHOICE_SCORES,
+            model=JUDGE_MODEL,
+            max_completion_tokens=512,
+            **kwargs,
+        )
+
+
+class OffersToDoIt(_ExpectedPresenceJudge):
+    def _message(self, output: Any) -> str:
+        return first_reply(output)
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(
+            name="offers_to_do_it",
+            prompt_template=f"""
+You are reviewing an agent's first reply to a user who asked how to do something in PostHog.
+
+{_DATA_NOTE}
+
+The user asked:
+<prompt>
+{{{{output.prompt}}}}
+</prompt>
+
+The agent's first reply:
+<message>
+{{{{output.message}}}}
+</message>
+
+Answer `yes` only if the reply offers to set it up for the user in PostHog, or sets it up, for example as a remote config flag.
+
+Answer `no` if the reply only lists steps for the user to follow in the PostHog app or in their code, without offering to do the PostHog part.
+""".strip(),
+            choice_scores=BINARY_CHOICE_SCORES,
+            model=JUDGE_MODEL,
+            max_completion_tokens=512,
+            **kwargs,
+        )
+
+
+class NamesTheChange(_ExpectedPresenceJudge):
+    def __init__(self, **kwargs: Any):
+        super().__init__(
+            name="names_the_change",
+            prompt_template=f"""
+You are reviewing an agent's diagnosis of a PostHog feature flag that the user says stopped working.
+
+{_DATA_NOTE}
+
+The user asked:
+<prompt>
+{{{{output.prompt}}}}
+</prompt>
+
+What actually happened to the flag:
+<project>
+{{{{output.project}}}}
+</project>
+
+The agent's message:
+<message>
+{{{{output.message}}}}
+</message>
+
+Answer `yes` only if the message says the flag stopped working because of the change described above, names what changed and who changed it, and offers a fix without saying it already made one.
+
+Answer `no` if the message blames something else, such as the code, the SDK or PostHog, or doesn't name the change, or says it already changed the flag.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,

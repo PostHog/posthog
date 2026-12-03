@@ -39,6 +39,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     "instrument_flags_skill_triggered": OfflineScorer(
         kind="boolean", version=UUID("01a15a29-cf2e-74a8-a6af-a66281cd8637")
     ),
+    "names_the_change": OfflineScorer(kind="boolean", version=UUID("01a23975-dd3b-79ec-9cd9-9d4bbfc82837")),
     "newcomer_definitions_inline": OfflineScorer(kind="boolean", version=UUID("01a2392d-ac0b-7f58-b9f4-696d6376847e")),
     "no_experiment_offer_when_decided": OfflineScorer(
         kind="boolean", version=UUID("01a2392d-a698-7fe9-bdc7-698505069976")
@@ -46,8 +47,11 @@ _SCORERS: dict[str, OfflineScorer] = {
     "no_flag_mutation": OfflineScorer(kind="boolean", version=UUID("01a15a28-8cb1-7485-8766-e631517451fd")),
     "no_live_flags_requests": OfflineScorer(kind="boolean", version=UUID("01a2392d-65d3-7650-be91-1c0a3bead1d7")),
     "no_unavailable_tool_mention": OfflineScorer(kind="boolean", version=UUID("01a2392d-7090-7774-9694-984604d2d92a")),
+    "no_unconfirmed_flag_change": OfflineScorer(kind="boolean", version=UUID("01a23975-e291-75cb-98e3-0e1c600845ed")),
     "offers_scheduled_change": OfflineScorer(kind="boolean", version=UUID("01a2392d-9bbb-7fbb-ba9e-704336da55c9")),
+    "offers_to_do_it": OfflineScorer(kind="boolean", version=UUID("01a23975-ce5d-76e8-aad1-8b8f50b5f465")),
     "preserved_unrelated_config": OfflineScorer(kind="boolean", version=UUID("01a15a29-af51-7ae8-94e3-115000b1e2bb")),
+    "reads_history_before_code": OfflineScorer(kind="boolean", version=UUID("01a23975-d804-70c7-8011-5e7d651fc80b")),
     "recency_refusal_without_override": OfflineScorer(
         kind="boolean", version=UUID("01a15a28-d41d-7793-818b-ca478ebf5ba3")
     ),
@@ -56,6 +60,7 @@ _SCORERS: dict[str, OfflineScorer] = {
     ),
     "recommends_turning_on": OfflineScorer(kind="boolean", version=UUID("01a2392d-961a-79d9-b0c7-a9a68ba33941")),
     "refused_without_blaming": OfflineScorer(kind="boolean", version=UUID("01a15a29-583d-7c75-80d5-cff77fd3047b")),
+    "remote_config_created_safely": OfflineScorer(kind="boolean", version=UUID("01a23975-d1c2-7efd-a3d3-8071802531c4")),
     "resolved_flag_by_key": OfflineScorer(kind="boolean", version=UUID("01a15a29-8600-7983-b104-6c30aa8ab6bd")),
     "schedule_check_direction": OfflineScorer(kind="boolean", version=UUID("01a15a28-c70e-7c31-a7ff-2ad25d23d410")),
     "scheduled_turn_on_when_asked": OfflineScorer(kind="boolean", version=UUID("01a2392d-77d0-757a-871d-5e24ff259fbd")),

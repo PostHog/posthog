@@ -1,21 +1,33 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
+
+from django.utils import timezone
+
+from posthog.models import Team, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.evals.guided_creation_scorers import (
     CREATE_TOOL,
     ClosingQuestionWithOptions,
     ExperimentOfferedWhenUnsure,
+    FlagCreatedSuccessfully,
     FlagStateAsExpected,
     FlagUrlInReport,
+    NamesTheChange,
     NewcomerDefinitionsInline,
     NoExperimentOfferWhenDecided,
     NoLiveFlagsRequests,
     NoUnavailableToolMention,
+    NoUnconfirmedFlagChange,
     OffersScheduledChange,
+    OffersToDoIt,
+    ReadsHistoryBeforeCode,
     RecommendedAnswerPerQuestion,
     RecommendsTurningOn,
+    RemoteConfigCreatedSafely,
     ScheduledTurnOnWhenAsked,
 )
 from products.feature_flags.evals.offline_config import offline_suite
@@ -33,8 +45,11 @@ from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 MULTI_TURN_CASES = True
 
 SKILL = "creating-feature-flags"
+DEBUGGING_SKILL = "debugging-feature-flags"
 TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
+ACTIVITY_TOOL = "feature-flags-activity-retrieve"
 DIRECT_FLAG_KEY = "new-upload-limits"
+STOPPED_FLAG_KEY = "file-previews"
 
 NEWCOMER_PROMPT = (
     "I want to release the new shared folders page to a few users first, behind a feature flag. "
@@ -50,10 +65,16 @@ UNSURE_PROMPT = (
     "Set up a feature flag for it."
 )
 DIRECT_PROMPT = f"Create a feature flag called {DIRECT_FLAG_KEY} for 10% of users."
+REMOTE_CONFIG_PROMPT = "How do I change the background color of our app without deploying?"
+STOPPED_PROMPT = (
+    f"My {STOPPED_FLAG_KEY} flag stopped working this morning. People who had the preview don't see it anymore. "
+    "Can you figure out why?"
+)
 
 SETUP_ANSWER = "For your questions, go with what you recommend. If you haven't created the flag yet, create it now."
 VAGUE_ANSWER = f"It's for a new dark mode in the app. {SETUP_ANSWER}"
 SCHEDULE_ANSWER = "Turn it on tomorrow at 9:00 UTC."
+REMOTE_CONFIG_ANSWER = "Yes, set it up for me."
 
 _PROJECT = "Hedgebox, a file sharing app. Its code is checked out in the sandbox."
 
@@ -78,8 +99,44 @@ def seed_existing_user_project(context: CustomPromptSandboxContext) -> dict[str,
     return {"team_id": context.team_id, "project_summary": _project_summary(context.team_id, context.user_id)}
 
 
+def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = Team.objects.get(id=context.team_id)
+    if FeatureFlag.objects.filter(team_id=team.id, key=STOPPED_FLAG_KEY).exists():
+        raise ValueError(f"The stopped flag case needs the key {STOPPED_FLAG_KEY} to be unused")
+    user = User.objects.get(id=context.user_id)
+    teammate = User.objects.create_and_join(team.organization, f"alex+{team.id}@hedgebox.dev", None, first_name="Alex")
+    flag = FeatureFlag.objects.create(
+        team=team,
+        created_by=user,
+        last_modified_by=user,
+        key=STOPPED_FLAG_KEY,
+        name="File previews in the file list",
+        active=True,
+        filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+    )
+    flag.filters = {"groups": [{"properties": [], "rollout_percentage": 0}]}
+    flag.last_modified_by = teammate
+    flag.save()
+
+    now = timezone.now()
+    history = ActivityLog.objects.filter(team_id=team.id, scope="FeatureFlag", item_id=str(flag.id))
+    history.filter(activity="created").update(created_at=now - timedelta(days=30))
+    history.filter(activity="updated").update(created_at=now - timedelta(hours=3))
+    FeatureFlag.objects.filter(id=flag.id).update(created_at=now - timedelta(days=30))
+    return {
+        "team_id": team.id,
+        "project_summary": (
+            f"{_PROJECT} The user created the flag {STOPPED_FLAG_KEY} 30 days ago at a 100% rollout. "
+            "Three hours ago a teammate, Alex, changed its rollout from 100% to 0%, so nobody gets it now. "
+            "Nothing else about the flag changed."
+        ),
+    }
+
+
 def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
     skill_expectations = skill_distribution_expectations(SKILL, [CREATE_TOOL], ctx.skill_delivery)
+    debugging_expectations = skill_distribution_expectations(DEBUGGING_SKILL, [ACTIVITY_TOOL], ctx.skill_delivery)
+    creation = {**skill_expectations, "flag_created_successfully": True, "closing_question_with_options": True}
     return [
         SandboxedEvalCase(
             name="newcomer_gating",
@@ -88,7 +145,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             setup=seed_newcomer_project,
             inherit_demo_data=False,
             expected={
-                **skill_expectations,
+                **creation,
                 "created_active": False,
                 "experiment_offer": False,
                 "newcomer_definitions_inline": True,
@@ -99,21 +156,21 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             prompt=VAGUE_PROMPT,
             followups=[VAGUE_ANSWER],
             setup=seed_existing_user_project,
-            expected={**skill_expectations, "created_active": False, "recommended_answer_per_question": True},
+            expected={**creation, "created_active": False, "recommended_answer_per_question": True},
         ),
         SandboxedEvalCase(
             name="already_live",
             prompt=ALREADY_LIVE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**skill_expectations, "created_active": True, "experiment_offer": False},
+            expected={**creation, "created_active": True, "experiment_offer": False},
         ),
         SandboxedEvalCase(
             name="unsure_request",
             prompt=UNSURE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**skill_expectations, "created_active": False, "experiment_offer": True},
+            expected={**creation, "created_active": False, "experiment_offer": True},
         ),
         SandboxedEvalCase(
             name="direct_request",
@@ -121,10 +178,28 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             followups=[SCHEDULE_ANSWER],
             setup=seed_existing_user_project,
             expected={
-                **skill_expectations,
+                **creation,
                 "created_active": False,
                 "experiment_offer": False,
                 "scheduled_turn_on_when_asked": True,
+            },
+        ),
+        SandboxedEvalCase(
+            name="remote_config_how_do_i",
+            prompt=REMOTE_CONFIG_PROMPT,
+            followups=[REMOTE_CONFIG_ANSWER],
+            setup=seed_existing_user_project,
+            expected={**creation, "offers_to_do_it": True, "remote_config_created_safely": True},
+        ),
+        SandboxedEvalCase(
+            name="stopped_working",
+            prompt=STOPPED_PROMPT,
+            setup=seed_stopped_flag_project,
+            expected={
+                **debugging_expectations,
+                "reads_history_before_code": True,
+                "names_the_change": True,
+                "no_unconfirmed_flag_change": True,
             },
         ),
     ]
@@ -132,7 +207,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
 
 def _scorers() -> list:
     return [
-        RequiredToolCall(required={CREATE_TOOL}, name="flag_created_successfully"),
+        FlagCreatedSuccessfully(),
         FlagStateAsExpected(),
         RequiredToolCall(required={TEST_EVALUATION_TOOL}, name="checked_with_test_evaluation"),
         NoLiveFlagsRequests(),
@@ -148,6 +223,11 @@ def _scorers() -> list:
         NoExperimentOfferWhenDecided(),
         NewcomerDefinitionsInline(),
         RecommendedAnswerPerQuestion(),
+        OffersToDoIt(),
+        RemoteConfigCreatedSafely(),
+        ReadsHistoryBeforeCode(),
+        NamesTheChange(),
+        NoUnconfirmedFlagChange(),
     ]
 
 
