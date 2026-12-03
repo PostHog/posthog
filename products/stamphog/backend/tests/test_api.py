@@ -1143,6 +1143,55 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         if existing_silent:
             assert ReviewRun.objects.unscoped().get(id=first).status == ReviewRunStatus.SUPERSEDED
 
+    def _deny_at_gate(self, run_id: str, deny_categories: list[str], run_status: ReviewRunStatus) -> None:
+        # A gate denial is stored as a GATED WAIT, with the engine's refusal in the gate result.
+        ReviewRun.objects.unscoped().filter(id=run_id).update(
+            status=run_status,
+            verdict=ReviewVerdict.WAIT,
+            gate_result={
+                "gate_blocked": True,
+                "final_verdict": "REFUSED",
+                "gates": [{"gate": "deny-list", "passed": False}],
+                "classification": {"deny_categories": deny_categories},
+            },
+        )
+
+    @parameterized.expand(
+        [
+            # A re-run of the Migration risk check can lift this denial, and the review says to ask again.
+            ("migrations_only_is_revisited", ["migrations"], 0, ReviewRunStatus.GATED, True),
+            ("other_category_is_returned", ["migrations", "infra_cicd"], 0, ReviewRunStatus.GATED, False),
+            ("revisits_stop_at_the_cap", ["migrations"], 3, ReviewRunStatus.GATED, False),
+            ("failed_revisits_do_not_count", ["migrations"], 3, ReviewRunStatus.FAILED, True),
+        ]
+    )
+    def test_request_revisits_a_gate_denial_on_migrations_alone(
+        self,
+        _name: str,
+        deny_categories: list[str],
+        revisits_before: int,
+        revisit_status: ReviewRunStatus,
+        expect_created: bool,
+    ) -> None:
+        denied = self._request().json()["run"]["id"]
+        self._deny_at_gate(denied, deny_categories, ReviewRunStatus.GATED)
+        for _ in range(revisits_before):
+            revisit = self._request().json()["run"]["id"]
+            self._deny_at_gate(revisit, deny_categories, revisit_status)
+            if revisit_status == ReviewRunStatus.GATED:
+                denied = revisit
+        self.start_workflow.reset_mock()
+
+        body = self._request().json()
+
+        assert body["created"] is expect_created
+        assert self.start_workflow.called is expect_created
+        if expect_created:
+            run = ReviewRun.objects.unscoped().get(id=body["run"]["id"])
+            assert run.output["migration_gate_revisit_of"] == denied
+        else:
+            assert body["run"]["id"] == denied
+
     def _finish_as(self, run_id: str, verdict: ReviewVerdict) -> None:
         # Store the context the way the workflow's fetch does, so the run records what its review saw.
         client = StamphogGitHubClient("77")
@@ -1199,13 +1248,13 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         [
             (f"{name}_via_{via}", verdict, change, expect_created, notice, via)
             for name, verdict, change, expect_created, notice in [
-                ("nothing_changed", ReviewVerdict.REFUSED, lambda t: None, False, "found no new comments"),
+                ("nothing_changed", ReviewVerdict.REFUSED, lambda t: None, False, "There are no new comments"),
                 (
                     "stamphog_commented",
                     ReviewVerdict.REFUSED,
                     lambda t: t._comment("Not approved.", "stamphog[bot]", bot=True),
                     False,
-                    "found no new comments",
+                    "There are no new comments",
                 ),
                 (
                     "author_answered",
@@ -1222,21 +1271,21 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                         StamphogGitHubError("GraphQL errors", status_code=502)
                     ),
                     False,
-                    "could not read the comments",
+                    "comments and reviews on this pull request could not be read",
                 ),
                 (
                     "evidence_read_shed",
                     ReviewVerdict.REFUSED,
                     lambda t: t._answer_but_fail_the_thread_read(GitHubEgressBudgetExhausted("budget spent")),
                     False,
-                    "could not read the comments",
+                    "comments and reviews on this pull request could not be read",
                 ),
                 (
                     "approval_stands",
                     ReviewVerdict.APPROVED,
                     lambda t: t._comment("Thanks."),
                     False,
-                    "already approved this commit",
+                    "This commit is already auto-approved",
                 ),
                 ("wait_stands", ReviewVerdict.WAIT, lambda t: t._comment("Thanks."), False, "does not repeat"),
                 (
@@ -1246,7 +1295,7 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                         ReviewRun.objects.unscoped().filter(team_id=t.team.id).update(status=ReviewRunStatus.REVIEWING)
                     ),
                     False,
-                    "already reviewing this commit",
+                    "This commit is already being reviewed",
                 ),
             ]
             for via in ("api", "label")

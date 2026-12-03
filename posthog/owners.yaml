@@ -23,6 +23,11 @@ rules:
     - match: '/clickhouse/hcl/'
       owners: clickhouse
     - match:
+          - '/clickhouse/traces/stored_traces.py'
+          - '/clickhouse/traces/trace_ids.py'
+          - '/clickhouse/traces/test/'
+      owners: [team-apm, team-ai-observability]
+    - match:
           - '/csp_middleware.py'
           - '/test/test_csp_middleware.py'
       owners: team-security
@@ -50,6 +55,8 @@ rules:
           - '/test/test_inbox_providers.py'
       owners: team-growth
     - match: '/integrations/'
+      owners: team-warehouse-sources
+    - match: '/management/commands/backfill_integrations_to_service.py'
       owners: team-warehouse-sources
     - match:
           - '/llm/forecast_client.py'

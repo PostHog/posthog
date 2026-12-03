@@ -2,11 +2,32 @@ import crypto from 'node:crypto'
 
 import { env } from '@/lib/env'
 
+const HASH_SALT = crypto.createHash('sha256').update('posthog_mcp_salt').digest()
+const MAX_REMEMBERED_HASHES = 100_000
+const rememberedHashes = new Map<string, string>()
+
+// Evicts in insertion order, so a hit does not keep an entry alive.
+export function rememberBounded<V>(cache: Map<string, V>, maxEntries: number, key: string, compute: () => V): V {
+    const remembered = cache.get(key)
+    if (remembered !== undefined) {
+        return remembered
+    }
+    const computed = compute()
+    if (cache.size >= maxEntries) {
+        cache.delete(cache.keys().next().value!)
+    }
+    cache.set(key, computed)
+    return computed
+}
+
+// PBKDF2 blocks the event loop, so each pod remembers it per token. Redis keys user state by the output.
 export function hash(data: string): string {
-    // Use PBKDF2 with sufficient computational effort for security
-    // 100,000 iterations provides good security while maintaining reasonable performance
-    const salt = crypto.createHash('sha256').update('posthog_mcp_salt').digest()
-    return crypto.pbkdf2Sync(data, salt, 100000, 32, 'sha256').toString('hex')
+    return rememberBounded(
+        rememberedHashes,
+        MAX_REMEMBERED_HASHES,
+        crypto.createHash('sha256').update(data).digest('hex'),
+        () => crypto.pbkdf2Sync(data, HASH_SALT, 100000, 32, 'sha256').toString('hex')
+    )
 }
 
 // Extract the API token from a request. Prefers the `Authorization: Bearer

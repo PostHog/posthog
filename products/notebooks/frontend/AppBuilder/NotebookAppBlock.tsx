@@ -1,5 +1,5 @@
 import posthog from 'posthog-js'
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 
 import { IconWarning } from '@posthog/icons'
 import { LemonBanner, LemonButton, LemonTag, Tooltip, lemonToast } from '@posthog/lemon-ui'
@@ -17,6 +17,8 @@ import type { NotebookVariable, NotebookVariableValue } from 'scenes/notebooks/N
 import { canOpenFunnelActors } from 'scenes/trends/persons-modal/canOpenFunnelActors'
 
 import { NodeKind } from '~/queries/schema/schema-general'
+
+import { NotebookAppDateRange } from 'products/notebooks/frontend/AppBuilder/NotebookAppDateRange'
 
 import type { NotebookAppBlockApi } from '../generated/api.schemas'
 import { notebookFunnel } from './launchReview'
@@ -69,6 +71,10 @@ function FunnelRecordingsButton({ cell }: { cell: NotebookBlockNode }): JSX.Elem
     )
 }
 
+export const NotebookAppOutputControlsContext = createContext<
+    ((cell: NotebookBlockNode) => JSX.Element | undefined) | null
+>(null)
+
 export function NotebookAppBlock({
     block,
     cell,
@@ -90,6 +96,7 @@ export function NotebookAppBlock({
     onCellOutput?: (nodeId: string, markdown: string) => void
     renderOutput?: (cell: NotebookBlockNode, block: NotebookAppBlockApi) => JSX.Element | undefined
 }): JSX.Element {
+    const renderOutputControls = useContext(NotebookAppOutputControlsContext)
     if (block.kind === 'divider') {
         return <hr aria-label={block.title || undefined} />
     }
@@ -121,10 +128,21 @@ export function NotebookAppBlock({
             />
         )
     }
+    if (block.kind === 'input' && block.input_kind === 'date_range') {
+        return (
+            <NotebookAppDateRange
+                block={block}
+                variables={variables}
+                disabled={!canInteract}
+                onChange={(name, value) => onInput({ [name]: value })}
+            />
+        )
+    }
     if (block.kind === 'input') {
         return (
             <NotebookAppInput
                 block={block}
+                cell={cell}
                 variable={variables.find((variable) => variable.name === block.variable)}
                 disabled={!canInteract}
                 onChange={(value) => onInput({ [block.variable || '']: value })}
@@ -176,6 +194,8 @@ export function NotebookAppBlock({
                 </div>
             )}
             {block.display !== 'source' && <FunnelRecordingsButton cell={cell} />}
+
+            {block.display !== 'source' && renderOutputControls?.(cell)}
             {block.display === 'source' || block.display === 'both' ? (
                 <pre className="p-3 rounded bg-surface-secondary overflow-auto text-xs">
                     <code>{source}</code>

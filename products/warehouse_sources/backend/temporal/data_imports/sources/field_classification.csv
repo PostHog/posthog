@@ -38,7 +38,7 @@ Algolia,application_id api_key region,,,index_name,,algolia
 Alguna,api_key,,,,,alguna
 Allegro,,,,,,allegro
 AlpacaBrokerAPI,,,,,,alpaca-broker-api
-AlphaVantage,api_key,,,symbols transcript_quarter,,alpha-vantage
+AlphaVantage,api_key,,,symbols transcript_quarter index_symbols,,alpha-vantage
 AmazonAds,region client_id client_secret refresh_token,,,,,amazon-ads
 AmazonCloudWatch,aws_auth aws_region,aws_auth=role,,log_group_names metric_queries start_date,,amazon-cloud-watch
 AmazonEventBridge,,,,,,amazon-event-bridge
@@ -1034,6 +1034,7 @@ QualysVmdr,api_server username password gateway_server,,,,,qualys-vmdr
 Quay,,,,,,quay
 QuickBooks,,,,,,quick-books
 Quo,api_key,,,,,quo
+R2DataCatalog,account_id bucket_name api_token catalog_uri,,,,,r2-data-catalog
 RB2B,,,,,,rb2b
 RDStationMarketing,,,,,,rd-station-marketing
 RKICovid,,,,history_days,,rki-covid
@@ -1092,6 +1093,7 @@ RunPod,api_key,,,,,run-pod
 SAPFieldglass,,,,,,sap-fieldglass
 SFTP,host port user auth_type,,,path file_pattern file_format csv_delimiter combine_files,,sftp
 SQLite,,,,,,sqlite
+SafeBase,api_key,,,,,safe-base
 SafetyCulture,api_token,,,,,safety-culture
 SageHR,subdomain api_key,,,,,sage-hr
 SageIntacct,client_id client_secret username,,,,,sage-intacct

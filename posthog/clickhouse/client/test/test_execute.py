@@ -6,7 +6,12 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
+from clickhouse_connect.driver.exceptions import DatabaseError as HttpClientDatabaseError
 from clickhouse_driver.columns.datecolumn import DateColumn
+from clickhouse_driver.errors import ServerException
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from posthog.hogql.query_stats import query_stats_scope
 
@@ -20,6 +25,7 @@ from posthog.clickhouse.client.connection import (
 from posthog.clickhouse.client.execute import clickhouse_query_counter, query_with_columns, sync_execute
 from posthog.clickhouse.client.limit import ConcurrencySlot, RateLimit, get_llm_analytics_rate_limiter
 from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, QueryCounter, tags_context
+from posthog.errors import InternalCHQueryError
 
 
 @pytest.fixture
@@ -289,6 +295,48 @@ def test_sync_execute_records_query_counts_and_durations(client_from_pool, fails
     assert counter.query_time_ms == pytest.approx(135.0)
     assert counter.max_query_time_ms == pytest.approx(125.0)
     assert counter.slow_count == 1
+
+
+@pytest.mark.parametrize(
+    "raw_error,expected_code",
+    [
+        (ServerException("DB::Exception: Query failed near secret-id", code=62), 62),
+        (
+            HttpClientDatabaseError(
+                "Received ClickHouse exception, code: 394, server response: "
+                "Code: 394. DB::Exception: Query failed near secret-id (QUERY_WAS_CANCELLED) "
+                "(for url https://clickhouse.example.com:8443)"
+            ),
+            394,
+        ),
+        (HttpClientDatabaseError("HTTP driver failed near secret-id"), None),
+    ],
+)
+def test_sync_execute_sanitize_errors_preserves_code_and_hides_details(
+    client_from_pool, raw_error: Exception, expected_code: int | None
+) -> None:
+    client = client_from_pool.return_value.__enter__.return_value
+    client.last_query = None
+    client.execute.side_effect = raw_error
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        with (
+            patch("posthog.clickhouse.client.tracing.trace.get_tracer", return_value=provider.get_tracer(__name__)),
+            pytest.raises(InternalCHQueryError) as raised,
+        ):
+            sync_execute("SELECT 1", flush=False, sanitize_errors=True)
+    finally:
+        spans = exporter.get_finished_spans()
+        provider.shutdown()
+
+    assert raised.value.code == expected_code
+    assert raised.value.__cause__ is None
+    assert raised.value.__suppress_context__ is True
+    assert "secret-id" not in str(raised.value)
+    assert spans
+    assert all("secret-id" not in span.to_json() for span in spans)
 
 
 @pytest.mark.parametrize(

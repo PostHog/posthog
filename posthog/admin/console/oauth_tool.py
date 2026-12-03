@@ -6,7 +6,7 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 
-from posthog.admin.console.oauth_application_panels import GROWTH
+from posthog.admin.console.oauth_application_panels import GROWTH, OAUTH_APPLICATIONS_TOOL_KEY
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation
 from posthog.models.oauth import OAuthApplication, revoke_application_sessions
@@ -100,8 +100,8 @@ class OAuthSessionsTool(ConsoleTool):
                         "Revoking sessions makes every connection of an application authorize again, for example "
                         "after its scopes were narrowed. You see the applications before anything changes."
                     ),
-                    link_text="OAuth applications in Django admin",
-                    href=reverse("admin:posthog_oauthapplication_changelist"),
+                    link_text="All OAuth applications",
+                    href=reverse("admin_console_tool", kwargs={"tool_key": OAUTH_APPLICATIONS_TOOL_KEY}),
                 ),
             )
         )

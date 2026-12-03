@@ -1,11 +1,13 @@
-from django.db import models
+from typing import Any, cast
+
+from django.db import models, transaction
+from django.db.models.fields.reverse_related import ForeignObjectRel
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 
-from products.replay_vision.backend.models.replay_scanner import SweepPauseReason, initial_watermark
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, SweepPauseReason, initial_watermark
 
-# The scanner columns the system writes and no person edits. They are moving here from `ReplayScanner`;
-# until readers switch over, the scanner row stays the source of truth and every write is copied to this table.
+# What the system writes about a scanner and no person edits, which the scanner table no longer has columns for.
 SWEEP_STATE_FIELDS = (
     "last_swept_at",
     "last_seen_session_id",
@@ -144,3 +146,31 @@ class ReplayScannerSweepState(TeamScopedRootMixin):
         blank=True,
         help_text="Billing period start this scanner was last reported as having reached its credit limit. Keeps the notification to one per period.",
     )
+
+
+def load_sweep_state_or_default(scanner: ReplayScanner) -> None:
+    """Give a scanner whose sweep-state row is missing an unsaved default one, so presenting it does not raise.
+
+    For code that shows many scanners at once, where one broken row must not fail the rest. The sweep itself
+    reads `scanner.sweep_state` directly and fails on a missing row, which is what makes the row get noticed.
+    """
+    try:
+        scanner.sweep_state  # noqa: B018
+    except ReplayScannerSweepState.DoesNotExist:
+        relation = cast(ForeignObjectRel, ReplayScanner._meta.get_field("sweep_state"))
+        relation.set_cached_value(scanner, ReplayScannerSweepState(scanner_id=scanner.pk, team_id=scanner.team_id))
+
+
+def update_sweep_state_if_scanners_match(scanners: models.QuerySet[ReplayScanner], **values: Any) -> int:
+    """Write sweep state for the scanners `scanners` still selects, and return how many rows were written.
+
+    For a write that is only valid while the scanner row still matches a condition, such as an unchanged
+    `scanner_version`: the condition and the write are on different tables, so one UPDATE cannot do both.
+    """
+    locked = scanners.order_by("pk").select_for_update(no_key=True, of=("self",))
+    with transaction.atomic(using=locked.db):
+        # Locked before the sweep-state rows, the order a scanner save and delete take them in, so the condition holds until the write commits.
+        ids = list(locked.values_list("pk", flat=True))
+        if not ids:
+            return 0
+        return ReplayScannerSweepState.objects.unscoped().filter(pk__in=ids).update(**values)

@@ -81,6 +81,7 @@ DEPOT_JOB_ATTEMPTS_COLUMNS: dict[str, dict[str, str]] = {
             "run_id",
             "repo",
             "ref",
+            "trigger",
             "head_sha",
             "sha",
             "workflow_id",

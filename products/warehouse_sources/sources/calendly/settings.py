@@ -9,6 +9,11 @@ PAGE_SIZE = 100
 # no Calendly resource carries its own UUID or an escaped copy of its URI.
 PARENT_UUID_FIELD = "_uuid"
 PARENT_URI_PARAM_FIELD = "_uri_param"
+# Percent-encoded URI of the user embedded in an organization membership row.
+PARENT_USER_URI_PARAM_FIELD = "_user_uri_param"
+
+# Filled with the token's organization UUID, for endpoints that take the organization in the path.
+ORGANIZATION_UUID_PLACEHOLDER = "{organization_uuid}"
 
 
 @dataclass(frozen=True)
@@ -34,6 +39,9 @@ class CalendlyEndpointConfig:
     # Set on a fan-out child that returns one object under `resource` rather than a paginated
     # `collection`, so the child request carries no `count` param and reads no `next_page`.
     single_resource: bool = False
+    # Set on a fan-out child that returns all its rows in one unpaginated `collection`, so the
+    # child request carries no `count` param and reads no `next_page`.
+    single_page: bool = False
 
 
 CALENDLY_ENDPOINTS: dict[str, CalendlyEndpointConfig] = {
@@ -178,6 +186,30 @@ CALENDLY_ENDPOINTS: dict[str, CalendlyEndpointConfig] = {
             # Calendly can list a recap before its transcript is ready; skip it until then.
             child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
+    ),
+    # Fanned out over `organization_memberships`, one request per member. The endpoint returns every
+    # schedule of the user in one unpaginated `collection`, takes no `sort`, and its rows carry no
+    # timestamp to partition on. Each row carries `user`, so nothing is copied down from the parent.
+    "user_availability_schedules": CalendlyEndpointConfig(
+        name="user_availability_schedules",
+        path="/user_availability_schedules?user={user}",
+        scope_param=None,
+        partition_key=None,
+        single_page=True,
+        fanout=DependentEndpointConfig(
+            parent_name="organization_memberships",
+            resolve_param="user",
+            resolve_field=PARENT_USER_URI_PARAM_FIELD,
+            include_from_parent=[],
+        ),
+    ),
+    # The organization is a path segment here rather than the `organization` query param. The
+    # endpoint has no server-side time filter, so it stays full refresh.
+    "organization_invitations": CalendlyEndpointConfig(
+        name="organization_invitations",
+        path=f"/organizations/{ORGANIZATION_UUID_PLACEHOLDER}/invitations",
+        scope_param=None,
+        sort="created_at:asc",
     ),
 }
 

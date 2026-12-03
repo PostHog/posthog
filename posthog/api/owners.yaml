@@ -7,6 +7,8 @@ rules:
       owners: team-feature-flags
     - match: '/comments.py'
       owners: conversations
+    - match: ['/csp_reporting.py', '/test/test_csp_reporting.py']
+      owners: team-analytics
     - match: '/documentation.py'
       owners: team-devex
     - match: '/file_system/test/test_file_system_concurrency.py'

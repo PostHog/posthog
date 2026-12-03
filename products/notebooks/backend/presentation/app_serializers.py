@@ -62,6 +62,8 @@ class NotebookAppBlockKind(models.TextChoices):
 class NotebookAppInputKind(models.TextChoices):
     AUTO = "auto", "Automatic"
     SELECT = "select", "Dropdown"
+    QUERY_SELECT = "query_select", "Query dropdown"
+    DATE_RANGE = "date_range", "Date range"
     SLIDER = "slider", "Slider"
     TABLE = "table", "Editable table"
 
@@ -123,6 +125,9 @@ class NotebookAppBlockSerializer(serializers.Serializer):
     variable = serializers.CharField(
         max_length=80, allow_blank=True, default="", help_text="Notebook variable controlled by an input."
     )
+    end_variable = serializers.CharField(
+        max_length=80, allow_blank=True, default="", help_text="End date variable for a date range."
+    )
     input_kind = serializers.ChoiceField(
         choices=NotebookAppInputKind.choices, default="auto", help_text="Control used for an input."
     )
@@ -131,6 +136,13 @@ class NotebookAppBlockSerializer(serializers.Serializer):
         max_length=9,
         required=False,
         help_text="Additional list variables displayed alongside the first column of a table input.",
+    )
+    option_column = serializers.CharField(
+        max_length=256,
+        allow_blank=True,
+        trim_whitespace=False,
+        default="",
+        help_text="Column supplying choices for a query dropdown.",
     )
     options = serializers.ListField(
         child=serializers.CharField(max_length=1000),
@@ -161,6 +173,8 @@ class NotebookAppBlockSerializer(serializers.Serializer):
             columns = [attrs["variable"], *attrs["table_columns"]]
             if attrs["kind"] != "input" or attrs["input_kind"] != "table" or len(columns) != len(set(columns)):
                 raise serializers.ValidationError({"table_columns": "Choose distinct list variables for the table."})
+        if attrs["input_kind"] == "query_select" and attrs["kind"] != "input":
+            raise serializers.ValidationError("Query dropdowns must be input components.")
         if attrs["min"] >= attrs["max"]:
             raise serializers.ValidationError({"max": "Maximum must be greater than minimum."})
         return attrs
