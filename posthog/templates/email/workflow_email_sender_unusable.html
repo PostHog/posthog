@@ -16,7 +16,7 @@
     {% endfor %}
     <p><b>How to fix it</b></p>
     <ul>
-        <li>Open each workflow and choose verified senders for the steps listed.</li>
+        <li>Open {% if workflows|length == 1 %}the workflow{% else %}each workflow{% endif %} and choose verified senders for the steps listed.</li>
         <li>Or verify the sender's domain in <a href="{% absolute_uri channels_path %}">Channels</a> in Workflows.</li>
     </ul>
 {% endblock %}

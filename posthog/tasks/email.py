@@ -1050,8 +1050,7 @@ def send_workflow_email_sender_unusable(team_id: int, workflows: list[dict[str, 
 def _send_workflow_email_sender_unusable(
     team: Team, team_label: str, workflows: list[dict[str, Any]], readers: list[User]
 ) -> None:
-    # The key covers only what these readers see, so a change to a workflow they can't view sends them nothing new.
-    senders_digest = hashlib.sha256(json.dumps(sorted(_broken_senders(workflow) for workflow in workflows)).encode())
+    readable_breakage = hashlib.sha256(json.dumps(sorted(_broken_senders(workflow) for workflow in workflows)).encode())
     listed = [
         {
             "name": _without_links(single_line(workflow["name"] or "an unnamed workflow")),
@@ -1062,7 +1061,7 @@ def _send_workflow_email_sender_unusable(
     ]
     source = f"'{listed[0]['name']}'" if len(listed) == 1 else f"{len(listed)} workflows"
     message = EmailMessage(
-        campaign_key=f"workflow_email_sender_unusable_{team.id}_{senders_digest.hexdigest()[:32]}",
+        campaign_key=f"workflow_email_sender_unusable_{team.id}_{readable_breakage.hexdigest()[:32]}",
         subject=f"Emails from {source} in project '{team_label}' are failing",
         template_name="workflow_email_sender_unusable",
         template_context={

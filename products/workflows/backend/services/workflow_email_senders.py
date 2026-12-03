@@ -242,7 +242,7 @@ def _notify_team(team_id: int, queue_notice: Callable[[int], None]) -> _TeamOutc
             ],
         )
         return _TeamOutcome(held_back=len(workflows))
-    _queue_sender_unusable_email(team_id, queue_notice)
+    _queue_sender_unusable_email(team_id, [workflow.id for workflow in workflows], queue_notice)
     return _TeamOutcome()
 
 
@@ -323,13 +323,13 @@ def _rolled_out(team_id: int) -> bool | None:
     )
 
 
-def _queue_sender_unusable_email(team_id: int, queue_notice: Callable[[int], None]) -> None:
+def _queue_sender_unusable_email(team_id: int, workflow_ids: list[str], queue_notice: Callable[[int], None]) -> None:
     try:
         queue_notice(team_id)
     except Exception as error:
         sender_unusable_notice_failures_total.labels(step="dispatch").inc()
-        logger.exception("workflow_email_sender_unusable_dispatch_failed", team_id=team_id)
-        capture_exception(error, {"team_id": team_id})
+        logger.exception("workflow_email_sender_unusable_dispatch_failed", team_id=team_id, workflow_ids=workflow_ids)
+        capture_exception(error, {"team_id": team_id, "workflow_ids": workflow_ids})
 
 
 def send_unusable_email_sender_notice(team_id: int) -> None:
