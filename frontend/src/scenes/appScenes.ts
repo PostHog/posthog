@@ -115,6 +115,7 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.IdentityProviderConfig]: () =>
         import('./settings/organization/IdentityProviderConfig/IdentityProviderConfigScene'),
     [Scene.OAuthApplication]: () => import('./settings/organization/OAuthApplication/OAuthApplicationScene'),
+    [Scene.ServiceAccount]: () => import('./settings/organization/serviceAccounts/ServiceAccountScene'),
     [Scene.Signup]: () => import('./authentication/auth/Auth'),
     [Scene.Site]: () => import('./sites/Site'),
     [Scene.StartupProgram]: () => import('./startups/StartupProgram'),

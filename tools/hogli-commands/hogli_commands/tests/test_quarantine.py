@@ -204,6 +204,7 @@ class FakeItem:
     def __init__(self, nodeid: str) -> None:
         self.nodeid = nodeid
         self.markers: list[Any] = []
+        self.user_properties: list[tuple[str, object]] = []
 
     def add_marker(self, marker: Any) -> None:
         self.markers.append(marker)
@@ -222,7 +223,9 @@ def test_adapter_marks_matching_item_xfail(tmp_path: Path) -> None:
     apply_quarantine_markers([item, other], path=path)  # type: ignore[arg-type]
     assert item.marker_names() == ["quarantine", "xfail"]
     assert "quarantined until" in item.markers[1].kwargs["reason"]
+    assert item.user_properties == [("posthog.quarantined", "true")]
     assert other.markers == []
+    assert other.user_properties == []
 
 
 def test_adapter_skip_mode_applies_skip_marker(tmp_path: Path) -> None:

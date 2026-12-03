@@ -766,6 +766,17 @@ class CopyFlagsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
     rate = "300/hour"
 
 
+# One delete_in_projects call deletes a flag in up to 50 projects, so it gets its own budget.
+class DeleteFlagInProjectsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_burst"
+    rate = "60/minute"
+
+
+class DeleteFlagInProjectsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_sustained"
+    rate = "300/hour"
+
+
 class _TeamBucketRateThrottle(PersonalApiKeyOrUserRateThrottle):
     """One bucket per project regardless of auth method, for endpoints whose cost has to be capped
     project-wide rather than per credential.
@@ -1015,6 +1026,32 @@ class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_last_run_sustained"
+    rate = "600/hour"
+
+
+# AEO rankings aggregate the window's checks and brand rows, its topic matrix included, and each distinct set of
+# filters is a new cache entry. A filter change on the Rankings tab is one request, so it gets the search detail's
+# rates in a bucket of its own.
+class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_burst"
+    rate = "60/minute"
+
+
+class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
+# An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
+# detail's rates in a bucket of its own.
+class AEOTopicBrandPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOTopicBrandPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_sustained"
     rate = "600/hour"
 
 
@@ -1342,6 +1379,17 @@ class AIObservabilityTranslationSustainedThrottle(_TranslationMemberRateThrottle
 class AIObservabilityTranslationDailyThrottle(_TranslationMemberRateThrottle):
     scope = "llm_analytics_translation_daily"
     rate = "500/day"
+
+
+class AIBlobBurstThrottle(_UserBucketRateThrottle):
+    # A trace page requests one blob per media item, so the budget is generous but also covers session users.
+    scope = "ai_blob_burst"
+    rate = "600/minute"
+
+
+class AIBlobSustainedThrottle(_UserBucketRateThrottle):
+    scope = "ai_blob_sustained"
+    rate = "20000/hour"
 
 
 class AIObservabilitySummarizationBurstThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -1891,6 +1939,33 @@ class WidgetTeamWriteThrottle(_WidgetTeamTokenThrottle):
     scope = "widget_team_write"
 
 
+class WidgetUploadIPThrottle(_CountedWidgetThrottle):
+    """Rate limit widget file uploads per client IP, separately for each widget token.
+
+    The key ignores widget_session_id, because a client chooses that value and can send a new one
+    with each upload. It holds the token, so uploads to one team's widget cannot use up the
+    bucket of another team's customers behind the same address.
+    """
+
+    scope = "widget_upload_ip"
+    rate = "20/minute"
+
+    @staticmethod
+    def client_address(request: "Request") -> str:
+        """The address to limit an upload by.
+
+        A client can send any X-Forwarded-For value, so the forwarded address counts only when the
+        trusted proxy chain vouches for it. Otherwise the limit applies to the connecting peer.
+        """
+        from posthog.utils import get_trusted_client_ip
+
+        return get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR") or ""
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
+        token_digest = hashlib.sha256(request.headers.get("X-Conversations-Token", "").encode()).hexdigest()
+        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{self.client_address(request)}"}
+
+
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)
 WIDGET_WRITE_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamWriteThrottle)
 
@@ -2311,8 +2386,23 @@ class EmailSenderCreateThrottle(PersonalApiKeyOrUserRateThrottle):
     def get_cache_key(self, request, view):
         organization_id = self.safely_get_organization_id_from_view(view)
         if organization_id:
-            return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
+            return self.organization_key(organization_id)
         return super().get_cache_key(request, view)
+
+    def allow_for_organization(self, organization_id: str) -> bool:
+        """Count a sender created outside a request, such as by an import, against the same budget."""
+        assert self.num_requests is not None and self.duration is not None
+        self.key = self.organization_key(organization_id)
+        self.history = self.cache.get(self.key, [])
+        self.now = self.timer()
+        while self.history and self.history[-1] <= self.now - self.duration:
+            self.history.pop()
+        if len(self.history) >= self.num_requests:
+            return False
+        return self.throttle_success()
+
+    def organization_key(self, organization_id: str) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
 
 
 class PostHogConnectionForwardThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -2404,6 +2494,21 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketTagsBurstThrottle(UserRateThrottle):
+    """
+    The ticket tag list counts every caller per user. The default throttles only count personal API
+    keys, so OAuth and session callers would otherwise run its aggregate query without a budget.
+    """
+
+    scope = "ticket_tags_burst"
+    rate = "60/minute"
+
+
+class TicketTagsSustainedThrottle(UserRateThrottle):
+    scope = "ticket_tags_sustained"
+    rate = "600/hour"
 
 
 class TeamsAdminGraphThrottle(UserRateThrottle):

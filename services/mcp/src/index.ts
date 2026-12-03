@@ -8,6 +8,7 @@ import { corsHeadersForOAuthMetadata, oauthMetadataPreflightResponse } from '@/l
 import { isProjectSecretKey, validateCredentialForPath } from '@/lib/project-secret-key'
 import { RequestProperties } from '@/lib/request-properties'
 import { buildRedirectUrl, getPublicUrl, getRegionFromRequest, matchAuthServerRedirect } from '@/lib/routing'
+import { SERVER_CARD_PATH, serverCardResponse } from '@/lib/server-card'
 import { extractBearerToken, hash, parseMcpMode, sanitizeHeaderValue } from '@/lib/utils'
 import { getAdvertisedOAuthScopes } from '@/tools/toolDefinitions'
 
@@ -41,6 +42,11 @@ const handleRequest = async (
         return new Response(`muse-challenge=${MUSE_CHALLENGE_TOKEN}`, {
             headers: { 'content-type': 'text/plain' },
         })
+    }
+
+    // Public discovery metadata, so it sits before the auth gate.
+    if (url.pathname === SERVER_CARD_PATH) {
+        return serverCardResponse(request)
     }
 
     // Health endpoint for uptime probes and load-balancer checks.

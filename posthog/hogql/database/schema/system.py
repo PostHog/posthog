@@ -11,6 +11,7 @@ from posthog.hogql.database.lazy_join_tags import (
     DEFINITION_TAGS,
     ENDPOINT_CURRENT_VERSION,
     REPLAY_SCANNER_SWEEP_STATE,
+    SOURCE_SCHEMA_STATUS,
     TASK_LATEST_RUN,
     TICKET_ASSIGNMENT,
     TICKET_TAGS,
@@ -39,7 +40,11 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 from posthog.hogql.database.postgres_table import PostgresTable, build_function_call
-from posthog.hogql.database.schema.activity_log_visibility import CANVASES_TABLE, activity_visibility_predicates
+from posthog.hogql.database.schema.activity_log_visibility import (
+    BOARDS_TABLE,
+    CANVASES_TABLE,
+    activity_visibility_predicates,
+)
 from posthog.hogql.database.schema.information_schema import information_schema_node
 from posthog.hogql.database.schema.integrations import integrations
 from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
@@ -83,10 +88,14 @@ from products.customer_analytics.backend.facade.hogql import (
     feature_request_product_areas,
     feature_requests,
 )
-from products.dashboards.backend.facade.hogql import dashboard_tiles, dashboards
+from products.dashboards.backend.facade.hogql import dashboard_tiles, dashboard_v2_boards, dashboards
 from products.signals.backend.facade.constants import SIGNAL_USAGE_START
 from products.slack_app.backend.facade.constants import PUBLIC_CHANNEL_CONVERSATION_TYPES
-from products.warehouse_sources.backend.facade.types import DIRECT_ENGINE_BY_SOURCE_TYPE
+from products.warehouse_sources.backend.facade.types import (
+    DIRECT_ENGINE_BY_SOURCE_TYPE,
+    SOURCE_STATUS_BY_SCHEMA_STATUS,
+    SOURCE_STATUS_WITH_NO_ENABLED_SCHEMA,
+)
 
 # Source types that map to a direct-SQL engine, so a source of this type can be live-queried through a
 # connection. Plain strings, not the enum members: these end up in the pickled catalog, which only
@@ -935,6 +944,141 @@ alert_checks: _AlertChecksTable = _AlertChecksTable(
     },
 )
 
+# Every investigation is of a platform evaluation, so an investigation shows exactly when its alert shows in
+# `system.alerts`. The platform alert's predicates carry the insight-read gate.
+insight_alert_investigation_rows: PostgresTable = PostgresTable(
+    name="_insight_alert_investigation_rows",
+    postgres_table_name="alerts_insightalertinvestigation",
+    access_scope="alert",
+    resource_level_access_only=True,
+    push_team_guard_with_predicates=True,
+    predicates=[parse_expr("configuration_id IN (SELECT id FROM system._platform_insight_alerts)")],
+    description="Internal table of insight alert investigations; not for direct querying, use `system.alert_investigations`.",
+    fields={
+        "id": StringDatabaseField(name="id", description="Investigation UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "configuration_id": StringDatabaseField(name="configuration_id", description="Platform configuration UUID."),
+        "evaluation_key": StringDatabaseField(name="evaluation_key"),
+        "episode_started_at": DateTimeDatabaseField(name="episode_started_at", nullable=True),
+        "kind": StringDatabaseField(name="kind"),
+        "status": StringDatabaseField(name="status"),
+        "verdict": StringDatabaseField(name="verdict", nullable=True),
+        "summary": StringDatabaseField(name="summary", nullable=True),
+        # Not nullable, so the notebook join compares it bare: ClickHouse cannot take join keys from the null-safe
+        # comparison a nullable field prints. A row with no notebook still joins none.
+        "notebook_id": StringDatabaseField(name="notebook_id", nullable=False),
+        "created_at": DateTimeDatabaseField(name="created_at"),
+    },
+)
+
+# The alert API shows an investigation's notebook link to anyone who may read the alert, so this reads under the
+# alert's scope and only the notebooks an investigation the reader sees links to.
+alert_investigation_notebooks: PostgresTable = PostgresTable(
+    name="_alert_investigation_notebooks",
+    postgres_table_name="posthog_notebook",
+    access_scope="alert",
+    resource_level_access_only=True,
+    push_team_guard_with_predicates=True,
+    predicates=[parse_expr("id IN (SELECT notebook_id FROM system._insight_alert_investigation_rows)")],
+    description="Internal table of the notebooks alert investigations wrote; not for direct querying, use `system.alert_investigations`.",
+    fields={
+        "id": StringDatabaseField(name="id", description="Notebook UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "short_id": StringDatabaseField(name="short_id", description="Short id used in notebook links."),
+    },
+)
+
+
+def _alert_investigations_select(table_to_add: LazyTableToAdd) -> ast.SelectQuery:
+    rows = parse_select(
+        """
+        SELECT
+            toString(inv.id) AS id,
+            toString(coalesce(c.legacy_configuration_id, c.id)) AS alert_id,
+            inv.evaluation_key AS evaluation_key,
+            inv.episode_started_at AS episode_started_at,
+            inv.kind AS kind,
+            inv.status AS status,
+            inv.verdict AS verdict,
+            inv.summary AS summary,
+            nullIf(n.short_id, '') AS notebook_short_id,
+            inv.created_at AS created_at
+        FROM system._insight_alert_investigation_rows AS inv
+        INNER JOIN system._platform_insight_alerts AS c ON c.id = inv.configuration_id
+        LEFT JOIN system._alert_investigation_notebooks AS n ON n.id = inv.notebook_id
+        """
+    )
+    assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.select_from.next_join
+    if "notebook_short_id" not in {chain[0] for chain in table_to_add.fields_accessed.values()}:
+        rows.select_from.next_join.next_join = None
+        rows.select = [
+            ast.Alias(alias=column.alias, expr=ast.Constant(value=None))
+            if isinstance(column, ast.Alias) and column.alias == "notebook_short_id"
+            else column
+            for column in rows.select
+        ]
+    return rows
+
+
+class _AlertInvestigationsTable(ScopedLazyTable):
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        return _alert_investigations_select(table_to_add)
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "alert_investigations"
+
+    def to_printed_hogql(self) -> str:
+        return "alert_investigations"
+
+
+alert_investigations: _AlertInvestigationsTable = _AlertInvestigationsTable(
+    access_scope="alert",
+    description=(
+        "Investigations the investigation agent ran on insight alert firings; one row per investigated evaluation. "
+        "Join to `system.alerts` on alert_id. Rows are kept for 90 days."
+    ),
+    fields={
+        "id": StringDatabaseField(name="id", description="Investigation UUID."),
+        "alert_id": StringDatabaseField(
+            name="alert_id", description="Alert that fired, as `system.alerts.id` shows it; joins to alerts.id."
+        ),
+        "evaluation_key": StringDatabaseField(
+            name="evaluation_key",
+            description="Key of the alert check this investigation belongs to; one investigation per alert and key.",
+        ),
+        "episode_started_at": DateTimeDatabaseField(
+            name="episode_started_at",
+            nullable=True,
+            description="When the firing episode this check belongs to started; NULL for an episode already open when the alerts platform took the alert over.",
+        ),
+        "kind": StringDatabaseField(
+            name="kind", description="'agent' for an investigation agent run, 'metrics' for a metrics-only check."
+        ),
+        "status": StringDatabaseField(
+            name="status",
+            description="Pipeline state: 'pending', 'running', 'done', 'failed', or 'skipped' (refused by the budget or cooldown).",
+        ),
+        "verdict": StringDatabaseField(
+            name="verdict",
+            nullable=True,
+            description="The agent's call on the firing: 'true_positive', 'false_positive', or 'inconclusive'; NULL until it decides.",
+        ),
+        "summary": StringDatabaseField(
+            name="summary",
+            nullable=True,
+            description="Short plain-text summary the agent wrote; NULL until it writes one.",
+        ),
+        "notebook_short_id": StringDatabaseField(
+            name="notebook_short_id",
+            nullable=True,
+            description="Short id of the notebook with the agent's full write-up; joins to notebooks.short_id. NULL when there is none.",
+        ),
+        "created_at": DateTimeDatabaseField(name="created_at", description="When the investigation was requested."),
+    },
+)
+
 cohort_calculation_history: PostgresTable = PostgresTable(
     name="cohort_calculation_history",
     postgres_table_name="posthog_cohortcalculationhistory",
@@ -1327,6 +1471,84 @@ experiment_to_saved_metrics: _ExperimentScopedPostgresTable = _ExperimentScopedP
     },
 )
 
+
+def _enabled_schemas_with_status(status: str | None) -> ast.Expr:
+    should_sync = ast.Field(chain=["should_sync"])
+    if status is None:
+        return ast.Call(name="countIf", args=[should_sync])
+    is_status = ast.CompareOperation(
+        op=ast.CompareOperationOp.Eq, left=ast.Field(chain=["status"]), right=ast.Constant(value=status)
+    )
+    return ast.Call(name="countIf", args=[ast.And(exprs=[should_sync, is_status])])
+
+
+def _source_schema_status_select() -> ast.SelectQuery:
+    # Mirrors `effective_source_status`: only enabled schemas count, the strongest state wins, and a
+    # source with no enabled schema is paused. NULL when no enabled schema has a known state.
+    no_enabled = ast.CompareOperation(
+        op=ast.CompareOperationOp.Eq, left=_enabled_schemas_with_status(None), right=ast.Constant(value=0)
+    )
+    branches: list[ast.Expr] = [no_enabled, ast.Constant(value=str(SOURCE_STATUS_WITH_NO_ENABLED_SCHEMA))]
+    for schema_status, source_status in SOURCE_STATUS_BY_SCHEMA_STATUS:
+        branches.append(
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.Gt,
+                left=_enabled_schemas_with_status(str(schema_status)),
+                right=ast.Constant(value=0),
+            )
+        )
+        branches.append(ast.Constant(value=str(source_status)))
+    branches.append(ast.Constant(value=None))
+    return ast.SelectQuery(
+        select=[
+            ast.Field(chain=["source_id"]),
+            ast.Alias(alias="status", expr=ast.Call(name="multiIf", args=branches)),
+        ],
+        select_from=ast.JoinExpr(table=ast.Field(chain=["system", "source_schemas"])),
+        where=ast.CompareOperation(
+            op=ast.CompareOperationOp.Eq, left=ast.Field(chain=["deleted"]), right=ast.Constant(value=0)
+        ),
+        group_by=[ast.Field(chain=["source_id"])],
+    )
+
+
+class _SourceSchemaStatusTable(LazyTable):
+    description: str = "Internal table backing `system.data_warehouse_sources.status`: each source's schema states."
+    fields: dict[str, FieldOrTable] = {
+        "source_id": StringDatabaseField(name="source_id", description="Source the schemas belong to."),
+        "status": StringDatabaseField(name="status", nullable=True, description="Status derived from the schemas."),
+    }
+
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        return _source_schema_status_select()
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "source_schema_status"
+
+    def to_printed_hogql(self) -> str:
+        return "source_schema_status"
+
+
+def source_schema_status_join(join_to_add: LazyJoinToAdd, context: HogQLContext, node: ast.SelectQuery) -> ast.JoinExpr:
+    if not join_to_add.fields_accessed:
+        raise ResolutionError("No fields requested from `data_warehouse_sources.schema_status`")
+    return ast.JoinExpr(
+        alias=join_to_add.to_table,
+        table=_source_schema_status_select(),
+        join_type="LEFT JOIN",
+        constraint=ast.JoinConstraint(
+            constraint_type="ON",
+            expr=ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq,
+                left=ast.Field(chain=[join_to_add.from_table, "id"]),
+                right=ast.Field(chain=[join_to_add.to_table, "source_id"]),
+            ),
+        ),
+    )
+
+
 data_warehouse_sources: PostgresTable = PostgresTable(
     name="data_warehouse_sources",
     postgres_table_name="posthog_externaldatasource",
@@ -1345,9 +1567,24 @@ data_warehouse_sources: PostgresTable = PostgresTable(
         "source_type": StringDatabaseField(
             name="source_type", description="Source connector type, e.g. 'Stripe', 'Postgres', 'Hubspot'."
         ),
-        "status": StringDatabaseField(
+        "_status": StringDatabaseField(name="status", hidden=True),
+        "schema_status": LazyJoin(
+            from_field=["id"],
+            join_table=_SourceSchemaStatusTable(),
+            resolver=SOURCE_SCHEMA_STATUS,
+            hidden=True,
+        ),
+        "status": ExpressionField(
             name="status",
-            description="Legacy source-level status, deprecated in favour of per-schema status in source_schemas.status; may be stale.",
+            expr=ast.Call(
+                name="coalesce",
+                args=[ast.Field(chain=["schema_status", "status"]), ast.Field(chain=["_status"])],
+            ),
+            description=(
+                "Source sync status rolled up from its enabled tables in source_schemas: Failed, Billing limits, "
+                "Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is "
+                "disabled. Matches the status the source API reports."
+            ),
         ),
         "access_method": StringDatabaseField(
             name="access_method",
@@ -2538,7 +2775,11 @@ class _ActivityLogsTable(PostgresTable):
         canvases_readable = (
             context is not None and context.database is not None and context.database.has_table(CANVASES_TABLE)
         )
-        return list(activity_visibility_predicates(canvases_readable))
+        # The board rule reads `system._dashboard_v2_boards`, removed the same way for a caller denied dashboards.
+        boards_readable = (
+            context is not None and context.database is not None and context.database.has_table(BOARDS_TABLE)
+        )
+        return list(activity_visibility_predicates(canvases_readable, boards_readable))
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:
         from posthog.models.activity_logging.retention import activity_log_retention_start_for_team  # noqa: PLC0415
@@ -5499,6 +5740,13 @@ class SystemTables(TableNode):
         "activity_logs": TableNode(name="activity_logs", table=activity_logs),
         "actions": TableNode(name="actions", table=actions),
         "alerts": TableNode(name="alerts", table=alerts),
+        "alert_investigations": TableNode(name="alert_investigations", table=alert_investigations),
+        "_insight_alert_investigation_rows": TableNode(
+            name="_insight_alert_investigation_rows", table=insight_alert_investigation_rows, hidden=True
+        ),
+        "_alert_investigation_notebooks": TableNode(
+            name="_alert_investigation_notebooks", table=alert_investigation_notebooks, hidden=True
+        ),
         "_insight_alert_rows": TableNode(name="_insight_alert_rows", table=insight_alert_rows, hidden=True),
         "_platform_insight_alerts": TableNode(
             name="_platform_insight_alerts", table=platform_insight_alerts, hidden=True
@@ -5651,6 +5899,7 @@ class SystemTables(TableNode):
         "surveys": TableNode(name="surveys", table=surveys),
         "survey_response_archives": TableNode(name="survey_response_archives", table=survey_response_archives),
         "_task_public_channels": TableNode(name="_task_public_channels", table=task_public_channels, hidden=True),
+        "_dashboard_v2_boards": TableNode(name="_dashboard_v2_boards", table=dashboard_v2_boards, hidden=True),
         "_task_public_slack_tasks": TableNode(
             name="_task_public_slack_tasks", table=task_public_slack_tasks, hidden=True
         ),

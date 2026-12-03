@@ -1,5 +1,9 @@
 # Hoglint for PostHog: the Django pack, the PostHog pack, the PostHog preset and the owners provider.
 # Run from the repo root: `hoglint check`. `hoglint help hook` says what the pre-commit hook checks.
+# This file describes the repo: discovery, Django settings and hooks, registries and their loaders,
+# providers, the ledger. What is allowed (fields, zones, exports, rules, levels) goes in the preset,
+# tools/hoglint/presets/posthog.toml, so a change to policy and a change to the facts show as
+# different files in review.
 schema = 1
 extends = ["hoglint:django", "hoglint:posthog", "tools/hoglint/presets/posthog.toml"]
 
@@ -7,17 +11,65 @@ extends = ["hoglint:django", "hoglint:posthog", "tools/hoglint/presets/posthog.t
 source_roots = ["."]
 first_party  = ["posthog", "ee", "common", "products", "tools", "services", "packages"]
 # Eval trees orchestrate many products by design. tools/infra-scripts is a separate deployable
-# that imports the `posthog` SDK, not this repo's `posthog` package.
+# that imports the `posthog` SDK, not this repo's `posthog` package. The runtime test map plugin
+# is pytest-only tooling whose audit hook observes every file open, so Hoglint would have to
+# resolve every product's registrations for it.
 exclude      = [
   "docs/**",
   "products/*/evals/**",
   "products/posthog_ai/eval_harness/**",
   "products/signals/eval/**",
   "tools/infra-scripts/**",
+  "tools/runtime_test_map_plugin.py",
 ]
 # Third-party packages Hoglint reads: they ship installed apps, models and migrations, or
 # Temporal's decorators.
 external     = ["django", "rest_framework", "oauth2_provider", "social_django", "axes", "django_otp", "two_factor", "temporalio"]
+
+# These decorators make a dataclass: its fields are slots of the class's `__init__`. The house
+# `frozen` always makes it frozen; the others do when they pass `frozen=True`.
+dataclass_decorators        = ["dataclasses.dataclass", "posthog.dataclasses.frozen", "pydantic.dataclasses.dataclass"]
+frozen_dataclass_decorators = ["posthog.dataclasses.frozen"]
+# A registered Temporal item is read as itself when its outermost decorator is Temporal's own `defn`
+# and each decorator under it is one of these wrappers, in this form (`name()`: a factory a call of
+# which is the decorator). Each first-party wrapper's file is watched with the item. Any other
+# decorated item is unread.
+registering_decorators = ["temporalio.activity.defn", "temporalio.workflow.defn"]
+wrapper_decorators = [
+  "posthog.temporal.common.utils.close_db_connections",
+  "posthog.temporal.common.utils.asyncify",
+  "posthog.temporal.common.scoped.scoped_temporal()",
+  "products.replay_vision.backend.temporal.decorators.track_activity()",
+  "products.batch_exports.backend.temporal.utils.handle_non_retryable_errors()",
+  "products.wizard.backend.temporal.activities.errors.sanitize_activity_errors",
+  "products.warehouse_sources.backend.temporal.data_imports.util.with_internal_db_retries",
+  "products.signals.backend.trial.reports.trial_report_activity",
+  "posthoganalytics.scoped()",
+]
+# A pydantic model's annotated class attributes are its fields, as a dataclass's are.
+dataclass_bases             = ["pydantic.BaseModel", "pydantic.main.BaseModel"]
+# A string is a path edge only where the code holds a path: a patch target; the first argument of
+# a loader or of one of these, or an element of a list there; a value of a lazy map; any string of
+# a file that hands a computed value to one of those; anywhere in a settings module (the Django
+# pack names them from `[django] settings`). Elsewhere a string is text, also when it names a
+# module. These take a dotted path: an import or a run by name, a URL include, a team extension, a
+# Celery task sent by name, `python -m`, and the patch targets of `monkeypatch.setattr`,
+# `patch.dict`, `patch.multiple` and two local patch helpers.
+path_callees = [
+  "import_string", "include", "TeamExtensionDescriptor", "send_task", "subprocess.Popen", "subprocess.run",
+  "run_module", "importorskip", "register_assert_rewrite", "set_forkserver_preload",
+  "setattr", "patch.dict", "patch.multiple", "_patch", "mock_patch",
+]
+# Uses of these names are reference edges: facade-no-state reads where a facade opens a transaction
+# or leaves the team scope.
+reference_names = ["django.db.transaction.atomic", "posthog.models.scoping.unscoped"]
+# Migration packages: their files get the `migration` context. `posthog/rbac/migrations` holds
+# frozen data migrations run by hand. ClickHouse (`posthog/clickhouse/migrations`) and async
+# migrations stay prod, labelled as history in the preset.
+migrations = [
+  "ee/migrations/**", "posthog/migrations/**", "posthog/session/migrations/**", "products/*/backend/migrations/**",
+  "posthog/rbac/migrations/**",
+]
 
 [django]
 settings             = ["posthog.settings", "posthog.settings.*", "ee.settings"]
@@ -119,6 +171,109 @@ hooks = [
   { name = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.builtin_writers.register_builtin_destination_writers", callables = [] },
   { name = "products.workflows.backend.services.account_audience.register_account_audience_provider", callables = ["provider", 0] },
 ]
+
+# ── Registries: core finds product code by file convention ─────
+
+[registries.routes]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/routes.py"
+attribute = "register_routes"
+lifecycle = "setup"
+
+[registries.data_freshness]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/data_freshness.py"
+attribute = "DATA_SOURCES"
+lifecycle = "on-demand"
+
+[registries.scopes]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/scopes.py"
+attribute = "SCOPE_DOCS"
+lifecycle = "on-demand"
+
+[registries.webhook_consumers]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/webhook_consumers.py"
+attribute = "WEBHOOK_CONSUMERS"
+shape     = "abc:posthog.ingress.contracts.WebhookConsumer"
+lifecycle = "first-request"
+
+[registries.health_checks]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/health_checks.py"
+attribute = "HEALTH_CHECKS"
+shape     = "abc:posthog.temporal.health_checks.framework.HealthCheckRegistration"
+lifecycle = "worker-start"
+
+# The Temporal worker, the scheduler and the log pipeline read each product's `TEMPORAL`
+# declaration: the workflows and activities it binds to task queues, its schedule reconcilers,
+# interceptors and log-source resolvers.
+[registries.temporal]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/temporal.py"
+attribute = "TEMPORAL"
+shape     = "abc:posthog.temporal.common.registration.TemporalRegistration"
+lifecycle = "worker-start"
+
+[registries.integration_usages]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/integration_usages.py"
+attribute = "integration_usages"
+lifecycle = "on-demand"
+
+[registries.integration_hooks]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/integration_hooks.py"
+attribute = "after_integration_saved"
+lifecycle = "on-demand"
+
+[registries.today_highlights]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/today_highlights.py"
+attribute = "HIGHLIGHT_SOURCES"
+lifecycle = "on-demand"
+
+[registries.data_catalog_digest]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/data_catalog_digest.py"
+attribute = "DIGEST_SOURCES"
+lifecycle = "on-demand"
+
+# activity_log.py merges each product's activity-log tuning when Django sets up. The loader reads
+# four optional dicts, and a registry names one: a file that lacks it still matches the registry,
+# and the file glob alone puts it in the watched set.
+[registries.activity_log_config]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/activity_log_config.py"
+attribute = "FIELD_EXCLUSIONS"
+lifecycle = "setup"
+
+# entitlements/registry.py reads each product's entitlement reactors when it first builds the
+# registry.
+[registries.entitlement_reactors]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/entitlement_reactors.py"
+attribute = "ENTITLEMENT_REACTORS"
+lifecycle = "on-demand"
+
+# load_all_sources() imports every vendor's `source.py` with importlib, and the module registers its
+# source class on SourceRegistry by decorator; no attribute holds it. Vendors under the top-level
+# `products/warehouse_sources/sources` package load the same way, but the backend CI path filter
+# leaves that tree out, so no selection reads their watched files.
+[registries.warehouse_source_modules]
+loader    = "products.warehouse_sources.backend.temporal.data_imports.sources.load_all_sources"
+module    = "products/warehouse_sources/backend/temporal/data_imports/sources/*/source.py"
+attribute = "__all__"
+lifecycle = "on-demand"
+
+# The admin console imports each installed app's `console` module by name when it first lists its
+# pages; the module registers its panels and tools on the `console` registry it imports.
+[registries.admin_console]
+loader    = "posthog.admin.console.registry.ConsoleRegistry.discover"
+module    = "products/{product}/backend/console.py"
+attribute = "console"
+lifecycle = "on-demand"
 
 # The PostHog pack takes no settings; the table turns it on.
 [posthog]

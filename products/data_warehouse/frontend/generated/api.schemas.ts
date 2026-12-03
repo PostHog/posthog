@@ -443,6 +443,24 @@ export const DatasetEnumApi = {
     Persons: 'persons',
 } as const
 
+/**
+ * * `in_sync` - in_sync
+ * * `behind` - behind
+ * * `failing` - failing
+ * * `not_in_warehouse` - not_in_warehouse
+ * * `paused` - paused
+ */
+export type ManagedWarehouseLandingStateEnumApi =
+    (typeof ManagedWarehouseLandingStateEnumApi)[keyof typeof ManagedWarehouseLandingStateEnumApi]
+
+export const ManagedWarehouseLandingStateEnumApi = {
+    InSync: 'in_sync',
+    Behind: 'behind',
+    Failing: 'failing',
+    NotInWarehouse: 'not_in_warehouse',
+    Paused: 'paused',
+} as const
+
 export interface ManagedWarehouseDatasetStatusApi {
     /** Warehouse dataset represented by this status.
      *
@@ -477,6 +495,44 @@ export interface ManagedWarehouseDatasetStatusApi {
      * @nullable
      */
     last_updated_at: string | null
+    /** Whether this dataset's data has landed in the warehouse: in_sync, behind, failing or not_in_warehouse.
+     *
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused */
+    landing_state: ManagedWarehouseLandingStateEnumApi
+    /** Number of backfill partitions whose latest run failed. */
+    failed_partitions: number
+    /**
+     * Error from the failed partition named in current_partition, when one failed.
+     * @nullable
+     */
+    last_error: string | null
+    /**
+     * When a backfill partition most recently completed, or null if none completed.
+     * @nullable
+     */
+    last_completed_at: string | null
+    /**
+     * Most recent day covered by a completed daily backfill partition, or null if none completed.
+     * @nullable
+     */
+    latest_day_loaded: string | null
+}
+
+export interface ManagedWarehouseLandingCountsApi {
+    /** Schemas whose latest import is applied to the warehouse. */
+    in_sync: number
+    /** Schemas with an import waiting or being applied. */
+    behind: number
+    /** Schemas whose latest warehouse workflow failed. */
+    failing: number
+    /** Schemas never applied to the warehouse. */
+    not_in_warehouse: number
+    /** Schemas with sync paused. */
+    paused: number
 }
 
 export interface ManagedWarehouseSourceSummaryApi {
@@ -511,6 +567,23 @@ export interface ManagedWarehouseSourceSummaryApi {
      * @nullable
      */
     last_synced_at: string | null
+    /** Rolled-up landing state across this source's schemas, worst first: failing, behind, not_in_warehouse, in_sync, paused.
+     *
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused */
+    landing_state: ManagedWarehouseLandingStateEnumApi
+    /** Number of this source's schemas in each landing state. */
+    landing_counts: ManagedWarehouseLandingCountsApi
+    /**
+     * Oldest time an upstream import started waiting for the warehouse, or null if nothing is waiting.
+     * @nullable
+     */
+    pending_since: string | null
+    /** Number of active schemas whose upstream source sync is currently failing. */
+    sync_failed_schemas: number
 }
 
 export interface ManagedWarehouseSourcesStatusApi {
@@ -547,6 +620,26 @@ export interface ManagedWarehouseDataStatusResponseApi {
     sources: ManagedWarehouseSourcesStatusApi
     /** When this status snapshot was generated. */
     generated_at: string
+}
+
+export interface ManagedWarehouseLandingHistoryBucketApi {
+    /** Calendar day in the project timezone. */
+    date: string
+    /** Copy or register workflow attempts for imported sources that completed on this day. */
+    source_succeeded: number
+    /** Copy or register workflow attempts for imported sources that failed on this day. */
+    source_failed: number
+    /** Events and persons backfill partitions whose latest outcome was completed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+    backfill_succeeded: number
+    /** Events and persons backfill partitions whose latest outcome was failed on this day. A partition row is overwritten on retry, so each partition counts once, at its latest outcome. */
+    backfill_failed: number
+}
+
+export interface ManagedWarehouseLandingHistoryResponseApi {
+    /** Number of days covered by the buckets. */
+    days: number
+    /** One bucket per calendar day, oldest first, zero filled. */
+    buckets: ManagedWarehouseLandingHistoryBucketApi[]
 }
 
 export interface ManagedWarehouseMonitoringWarehouseApi {
@@ -845,6 +938,44 @@ export interface ManagedWarehouseSourceTableStatusApi {
      * @nullable
      */
     last_synced_at: string | null
+    /** Whether the latest upstream import has landed in the warehouse: in_sync, behind, failing, not_in_warehouse or paused.
+     *
+     * * `in_sync` - in_sync
+     * * `behind` - behind
+     * * `failing` - failing
+     * * `not_in_warehouse` - not_in_warehouse
+     * * `paused` - paused */
+    landing_state: ManagedWarehouseLandingStateEnumApi
+    /**
+     * When an upstream import started waiting for the warehouse to apply it, or null if nothing is waiting.
+     * @nullable
+     */
+    pending_since: string | null
+    /**
+     * When the latest copy or register workflow finished, or null if it has not.
+     * @nullable
+     */
+    workflow_finished_at: string | null
+    /**
+     * Error from the latest copy or register workflow, only when that workflow failed.
+     * @nullable
+     */
+    workflow_error: string | null
+    /**
+     * Status of the upstream source sync for this table.
+     * @nullable
+     */
+    sync_status: string | null
+    /**
+     * Error from the upstream source sync, only when that sync is failing.
+     * @nullable
+     */
+    sync_error: string | null
+    /**
+     * Rows imported by the most recent completed upstream sync, or null if none.
+     * @nullable
+     */
+    last_sync_rows: number | null
 }
 
 export interface ManagedWarehouseSourceSchemasResponseApi {
@@ -920,6 +1051,8 @@ export interface ManagedWarehouseTrinoMonitoringQueryApi {
     state: string
     /** Warehouse username that ran the query. Blank when it cannot be resolved. */
     user: string
+    /** Label of the login that ran the query, the same as the principal in query history. Falls back to the user when the control plane does not report one. */
+    principal?: string
     /** Client-reported source of the query, such as a tool name. Blank when not set. */
     source: string
     /** SQL text with literal values replaced by ? and comments removed. A placeholder when unavailable. */
@@ -1512,7 +1645,7 @@ export const LoginKindEnumApi = {
 export interface WarehouseLoginApi {
     /** Trino user name of the login. */
     username: string
-    /** Whether this is the root login, a project login, or another login. Only project logins can be changed.
+    /** Whether this is the root login, a project login, or another login. Every login except root can be changed.
      *
      * * `root` - Root
      * * `project_reader` - Project, read only
@@ -1548,6 +1681,8 @@ export interface WarehouseLoginApi {
      * @nullable
      */
     billable_bytes_30d: number | null
+    /** Whether the login can sign in to the warehouse's Trino endpoint. Project logins cannot yet. */
+    works_with_trino: boolean
 }
 
 export interface WarehouseLoginListApi {
@@ -1589,6 +1724,15 @@ export interface WarehouseLoginCredentialApi {
 export interface PatchedUpdateLoginRequestApi {
     /** True switches the login off. False switches it back on. */
     disabled?: boolean
+}
+
+export interface CreateFullAccessLoginRequestApi {
+    /**
+     * Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.
+     * @maxLength 63
+     * @pattern ^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$
+     */
+    username: string
 }
 
 /**
@@ -1668,6 +1812,8 @@ export interface QueryHistoryRowApi {
     cpu_seconds: number | null
     /** SQL text of the query. */
     query: string
+    /** True for a query PostHog ran itself to list tables. */
+    internal: boolean
     /**
      * Estimated cost of the query at the per-TiB price. The monthly free tier is not applied per query.
      * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
@@ -2066,6 +2212,17 @@ export interface PatchedWarehouseColumnAnnotationApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -2109,6 +2266,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -3839,6 +4001,24 @@ export const DataWarehouseJobStatsRetrieveDays = {
     Number30: 30,
 } as const
 
+export type DataWarehouseManagedWarehouseLandingHistoryRetrieveParams = {
+    /**
+     * Number of calendar days to return, ending today in the project timezone.
+     *
+     * * `7` - 7
+     * * `30` - 30
+     */
+    days?: DataWarehouseManagedWarehouseLandingHistoryRetrieveDays
+}
+
+export type DataWarehouseManagedWarehouseLandingHistoryRetrieveDays =
+    (typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays)[keyof typeof DataWarehouseManagedWarehouseLandingHistoryRetrieveDays]
+
+export const DataWarehouseManagedWarehouseLandingHistoryRetrieveDays = {
+    Number7: 7,
+    Number30: 30,
+} as const
+
 export type DataWarehouseManagedWarehouseMonitoringTimeseriesRetrieveParams = {
     /**
      * Allow-listed managed warehouse metric to retrieve.
@@ -4017,6 +4197,10 @@ export type ManagedWarehouseConsoleQueriesRetrieveParams = {
      * Only queries created at or after this time.
      */
     from?: string
+    /**
+     * Include the queries PostHog runs itself to list the warehouse's tables. They are not billed.
+     */
+    include_internal?: boolean
     /**
      * Page size.
      * @minimum 1

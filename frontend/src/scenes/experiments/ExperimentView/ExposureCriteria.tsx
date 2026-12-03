@@ -23,6 +23,7 @@ import {
     getActivationConfig,
     resolveFilterTestAccounts,
 } from 'products/experiments/frontend/exposureContract'
+import { exposureConfigToSeries, seriesToExposureConfig } from 'products/experiments/frontend/utils'
 import { WarehouseNativeExposureFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeExposureFields'
 import {
     EMPTY_WAREHOUSE_NATIVE_BINDING,
@@ -35,7 +36,6 @@ import {
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 import { experimentLogic } from '../experimentLogic'
-import { exposureConfigToSeries, seriesToExposureConfig } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 
 type ExposureCriteriaModalProps = {

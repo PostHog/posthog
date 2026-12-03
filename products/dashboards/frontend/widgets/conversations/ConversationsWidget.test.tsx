@@ -72,6 +72,7 @@ describe('ConversationsWidget', () => {
                     id: 1,
                     uuid: 'user-1',
                     email: 'creator@example.com',
+                    type: 'human',
                     hedgehog_config: null,
                 },
             },

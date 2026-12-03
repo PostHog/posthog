@@ -7,11 +7,14 @@ import type {
     ExperimentHealthFinding,
     ExperimentHealthFindingActionKind,
     ExperimentHealthFindingOpenKind,
+    ExperimentHealthFindingRating,
 } from './experimentHealthFindingEvents'
 
 export interface HealthFindingReporters {
     reportOpened: (openKind: ExperimentHealthFindingOpenKind) => void
     reportActedOn: (actionKind: ExperimentHealthFindingActionKind) => void
+    reportRated: (rating: ExperimentHealthFindingRating) => void
+    reportNoteSent: (note: string) => void
 }
 
 /**
@@ -24,8 +27,13 @@ export function useHealthFindingReporting(
     isShown: boolean = true
 ): HealthFindingReporters {
     const { experimentLoadCount } = useValues(experimentLogic)
-    const { reportHealthFindingShown, reportHealthFindingOpened, reportHealthFindingActedOn } =
-        useActions(experimentLogic)
+    const {
+        reportHealthFindingShown,
+        reportHealthFindingOpened,
+        reportHealthFindingActedOn,
+        reportHealthFindingRated,
+        reportHealthFindingNoteSent,
+    } = useActions(experimentLogic)
     const code = finding?.code
     const subcode = finding?.subcode
     const severity = finding?.severity
@@ -55,5 +63,23 @@ export function useHealthFindingReporting(
         [code, subcode, severity, reason, reportHealthFindingActedOn]
     )
 
-    return { reportOpened, reportActedOn }
+    const reportRated = useCallback(
+        (rating: ExperimentHealthFindingRating): void => {
+            if (code) {
+                reportHealthFindingRated({ code, subcode, severity, reason }, rating)
+            }
+        },
+        [code, subcode, severity, reason, reportHealthFindingRated]
+    )
+
+    const reportNoteSent = useCallback(
+        (note: string): void => {
+            if (code) {
+                reportHealthFindingNoteSent({ code, subcode, severity, reason }, note)
+            }
+        },
+        [code, subcode, severity, reason, reportHealthFindingNoteSent]
+    )
+
+    return { reportOpened, reportActedOn, reportRated, reportNoteSent }
 }

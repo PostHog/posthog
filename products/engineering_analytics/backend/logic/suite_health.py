@@ -76,8 +76,8 @@ def build_broken_tests(
     # The SQL uses now() for the age and span math, so these bounds only floor the scans.
     return query_broken_tests(
         curated=curated,
-        date_from=_parse_date(curated.team, f"-{_BROKEN_TESTS_WINDOW_DAYS}d"),
-        hourly_from=_parse_date(curated.team, f"-{BROKEN_TEST_SPARKLINE_HOURS}h"),
+        date_from=_parse_date(curated.team, f"-{_BROKEN_TESTS_WINDOW_DAYS}d", param="date_from"),
+        hourly_from=_parse_date(curated.team, f"-{BROKEN_TEST_SPARKLINE_HOURS}h", param="hourly_from"),
         window_days=_BROKEN_TESTS_WINDOW_DAYS,
         limit=_BROKEN_TESTS_LIMIT,
         test=test,

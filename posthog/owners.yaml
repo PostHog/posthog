@@ -1,6 +1,8 @@
 version: 1
 owners: []
 rules:
+    - match: '/storage/customer_s3.py'
+      owners: batch-exports
     - match:
           - '/tag_management.py'
           - '/tag_management_access.py'
@@ -23,6 +25,11 @@ rules:
     - match: '/clickhouse/hcl/'
       owners: clickhouse
     - match:
+          - '/clickhouse/traces/stored_traces.py'
+          - '/clickhouse/traces/trace_ids.py'
+          - '/clickhouse/traces/test/'
+      owners: [team-apm, team-ai-observability]
+    - match:
           - '/csp_middleware.py'
           - '/test/test_csp_middleware.py'
       owners: team-security
@@ -41,6 +48,8 @@ rules:
       owners: team-analytics
     - match: ['/helpers/ai_signup_attribution.py', '/helpers/tests/test_ai_signup_attribution.py']
       owners: team-growth
+    - match: ['/helpers/url_scrubbing.py', '/helpers/tests/test_url_scrubbing.py']
+      owners: team-security
     - match: '/hogql/'
       owners: team-data-tools
     - match: ['/hogql_client/', '/hogql_service/']
@@ -66,6 +75,12 @@ rules:
           - '/management/commands/backfill_code_review_scopes.py'
           - '/management/commands/test/test_backfill_code_review_scopes.py'
       owners: team-devex
+    - match:
+          - '/management/commands/null_out_legacy_secret_tokens.py'
+          - '/management/commands/test/test_null_out_legacy_secret_tokens.py'
+      owners: team-security
+    - match: '/organization_admission/'
+      owners: team-platform-features
     - match: '/queries/'
       owners: team-analytics-platform
     - match: '/rbac/'

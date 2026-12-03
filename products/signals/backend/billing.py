@@ -25,7 +25,7 @@ from products.signals.backend.models import (
     SignalSpend,
 )
 from products.signals.backend.pricing import SIGNALS_CREDITS_PER_DOLLAR as SIGNALS_CREDITS_PER_DOLLAR
-from products.signals.backend.scout_harness.lazy_seed import scout_skill_row_is_proven_canonical
+from products.signals.backend.scout_harness.lazy_seed import is_operational_scout, scout_skill_row_is_proven_canonical
 from products.skills.backend.models.skills import LLMSkill
 from products.tasks.backend.facade.api import GITHUB_PR_URL_PREFIX
 
@@ -87,10 +87,12 @@ BILLING_EXEMPT_SCOUT_SKILLS: dict[str, str] = {
     "signals-scout-health-checks": SignalReport.BillingExemptReason.POSTHOG_HEALTH_CHECK,
 }
 
-# Scout skills whose own runs never bill. This is a superset of `BILLING_EXEMPT_SCOUT_SKILLS`:
+# Scout skills whose own runs never bill, on top of every canonical operational scout
+# (`scout_run_skill_name_may_be_exempt`). This is a superset of `BILLING_EXEMPT_SCOUT_SKILLS`:
 # inbox-validation is seeded enabled for every team to re-check PostHog's resolved reports, so no
 # person chooses to run it. Its follow-up reports are about the team's own product, so they and
 # their implementation PRs stay billable, which is why it is not in `BILLING_EXEMPT_SCOUT_SKILLS`.
+# It is operational too, and stays listed so its runs stay free if the role ever fails to parse.
 BILLING_EXEMPT_SCOUT_RUN_SKILLS: frozenset[str] = frozenset(BILLING_EXEMPT_SCOUT_SKILLS) | {
     "signals-scout-inbox-validation",
 }
@@ -105,6 +107,16 @@ BILLING_EXEMPT_SOURCE_PRODUCTS: dict[str, str] = {
     SignalSourceProduct.HEALTH_CHECKS: SignalReport.BillingExemptReason.POSTHOG_HEALTH_CHECK,
     SignalSourceProduct.ENGINEERING_ANALYTICS: SignalReport.BillingExemptReason.POSTHOG_SYSTEM,
 }
+
+
+def scout_run_skill_name_may_be_exempt(skill_name: str) -> bool:
+    """Whether runs of a scout by this name are free when the team's row is the canonical content.
+
+    An operational scout is seeded enabled on every project it is released to, so no person
+    chooses to run it, and its runs are free on the same terms as the listed skills. The name only
+    picks the candidates: `_scout_skill_is_canonical` still decides, so an edited copy is billed.
+    """
+    return skill_name in BILLING_EXEMPT_SCOUT_RUN_SKILLS or is_operational_scout(skill_name)
 
 
 def _scout_skill_is_canonical(team_id: int, skill_name: str, *, version: int | None = None) -> bool:

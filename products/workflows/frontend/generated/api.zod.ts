@@ -2085,6 +2085,12 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                     .string()
                     .max(hogFlowsInvocationsCreateBodyConfigurationOneCreatedByOneDistinctIdMax)
                     .nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod
                     .string()
                     .max(hogFlowsInvocationsCreateBodyConfigurationOneCreatedByOneFirstNameMax)
@@ -3590,8 +3596,10 @@ export const WorkflowEmailDraftsCreateBody = /* @__PURE__ */ zod.object({
  * Turns Customer.io automations into draft workflows. Pass each automation as Customer.io's Journeys UI API returns it. Pass the templates its messages use, or leave them out when the project stored a Customer.io App API key, and PostHog reads them. Each result lists what the import changed or left out. Importing an automation again updates its draft, unless that workflow is no longer a draft. Set dry_run to preview without saving.
  * @summary Import Customer.io automations as draft workflows
  */
+export const workflowImportsCreateBodySenderIdentitiesItemIdOneMax = 200
+
 export const workflowImportsCreateBodySenderIdentitiesItemNameDefault = ``
-export const workflowImportsCreateBodySegmentsItemIdMax = 200
+export const workflowImportsCreateBodySegmentsItemIdOneMax = 200
 
 export const workflowImportsCreateBodyDryRunDefault = false
 
@@ -3641,7 +3649,9 @@ export const WorkflowImportsCreateBody = /* @__PURE__ */ zod.object({
     sender_identities: zod
         .array(
             zod.object({
-                id: zod.string().describe("The sender identity's id, which templates name in `from_identity_id`."),
+                id: zod
+                    .union([zod.string().max(workflowImportsCreateBodySenderIdentitiesItemIdOneMax), zod.number()])
+                    .describe("The sender identity's id, which templates name in `from_identity_id`."),
                 email: zod.email().describe('The address the sender sends from.'),
                 name: zod
                     .string()
@@ -3656,20 +3666,22 @@ export const WorkflowImportsCreateBody = /* @__PURE__ */ zod.object({
     segments: zod
         .array(
             zod.object({
-                id: zod.string().max(workflowImportsCreateBodySegmentsItemIdMax).describe("The segment's id."),
+                id: zod
+                    .union([zod.string().max(workflowImportsCreateBodySegmentsItemIdOneMax), zod.number()])
+                    .describe("The segment's id."),
                 name: zod.string().describe("The segment's name."),
                 type: zod.string().describe("The segment's type: `dynamic`, or `static` for a hand-made list."),
                 conditions: zod
                     .unknown()
                     .optional()
                     .describe(
-                        "The segment's rules: the `conditions` object from `GET \/v1\/environments\/{environment_id}\/segments\/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a realtime cohort when every rule has an exact cohort condition, and uses that cohort."
+                        "The segment's rules: the `conditions` object from `GET \/v1\/environments\/{environment_id}\/segments\/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a real-time cohort when every rule has an exact cohort condition, and uses that cohort."
                     ),
             })
         )
         .optional()
         .describe(
-            'Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a realtime cohort.'
+            'Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a real-time cohort.'
         ),
     dry_run: zod
         .boolean()

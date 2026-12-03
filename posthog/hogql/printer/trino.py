@@ -45,6 +45,7 @@ from posthog.hogql.printer.trino_functions import (
     array_indexes,
     bounded_sequence,
     ipv6_cidr_range_bound,
+    trino_group_array,
 )
 from posthog.hogql.printer.trino_json import keys_and_values, keys_and_values_path, parse_keys_and_values_type
 from posthog.hogql.printer.trino_lambda_aggregates import aggregates_to_hoist
@@ -52,6 +53,7 @@ from posthog.hogql.printer.types import JoinExprResponse
 from posthog.hogql.transforms.trino.errors import TrinoLoweringError
 from posthog.hogql.transforms.trino.expressions import constant_integer, expression_key
 from posthog.hogql.transforms.trino.limits import MAX_TRINO_SQL_LENGTH
+from posthog.hogql.transforms.trino.validate import TRINO_SUPPORTED_CALLS
 from posthog.hogql.type_system import infer_cast_constant_type
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
@@ -175,9 +177,12 @@ _TRINO_CONDITIONAL_WINDOW_FUNCTIONS = {
     "sumif": "sum",
     "stddevpopif": "stddev_pop",
 }
-_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset(
-    {"cume_dist", "dense_rank", "lag", "lead", "ntile", "percent_rank", "rank", "row_number"}
+_TRINO_GROUP_ARRAY_FUNCTIONS = frozenset(
+    {"array_agg", "grouparray", "grouparrayif", "groupuniqarray", "groupuniqarrayif"}
 )
+_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset({"lag", "lead"})
+_TRINO_RANKING_WINDOW_FUNCTIONS = frozenset({"cume_dist", "dense_rank", "ntile", "percent_rank", "rank", "row_number"})
+_TRINO_PEER_RANKING_WINDOW_FUNCTIONS = frozenset({"dense_rank", "rank"})
 _TRINO_EXTRACT_FIELDS = frozenset(
     {
         "day",
@@ -405,8 +410,27 @@ _FIRST_ARGUMENT_TYPE_AGGREGATES = frozenset(
         "minif",
     }
 )
+_TRINO_SAMPLE_STATISTICS = frozenset(
+    {"stddevsamp", "stddevsampif", "varsamp", "varsampif", "covarsamp", "covarsampif", "corr"}
+)
+_TRINO_FILTER_AWARE_AGGREGATES = frozenset(
+    {"anyheavy", "anyheavyif", "avgweighted", "avgweightedif", "percentile_cont", "percentile_disc"}
+    | _TRINO_SAMPLE_STATISTICS
+    | TRINO_STATISTICAL_AGGREGATES
+    | TRINO_INTERSECTION_AGGREGATES
+    | TRINO_UNIQUE_ARRAY_AGGREGATES
+    | TRINO_MOVING_ARRAY_AGGREGATES
+    | TRINO_DELTA_AGGREGATES
+    | TRINO_ARRAY_INSERT_AGGREGATES
+    | TRINO_EXACT_QUANTILES
+    | TRINO_EXACT_WEIGHTED_MEDIANS
+    | TRINO_QUANTILES
+    | _TRINO_GROUP_ARRAY_FUNCTIONS
+)
+_TRINO_NATIVE_FILTER_AGGREGATES = frozenset({"count", "sum", "avg", "min", "max", "countdistinct"})
 _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
+_MAP_READ = "__hogql_map_read"
 _PRINTED_IDENTIFIER = re.compile(r'"[^"]*"(?:\."[^"]*")*')
 _RESOLVER_UNSAFE_ITEM_TYPES = (ast.IntegerType, ast.FloatType, ast.DecimalType, ast.BooleanType)
 _UNPROVEN_VALUE_TYPES = (ast.IntervalType, ast.DateType, ast.DateTimeType, ast.UnknownType)
@@ -418,7 +442,6 @@ _ARRAY_READ_DEFAULTS: tuple[tuple[type[ast.ConstantType], str], ...] = (
     (ast.StringType, "''"),
     (ast.BooleanType, "FALSE"),
     (ast.DateType, "DATE '1970-01-01'"),
-    (ast.DateTimeType, "TIMESTAMP '1970-01-01 00:00:00'"),
     (ast.ArrayType, "ARRAY[]"),
     (ast.MapType, "MAP()"),
 )
@@ -462,11 +485,33 @@ def _type_shape(constant_type: ast.ConstantType) -> tuple[type, ...]:
     return (type(constant_type),)
 
 
+def _defaulted_map_read(printed_map: str, printed_key: str, default: str) -> str:
+    missing = f"IF({printed_map} IS NULL OR {printed_key} IS NULL, NULL, {default})"
+    present = f"contains(map_keys({printed_map}), {printed_key})"
+    return f"IF({present}, element_at({printed_map}, {printed_key}), {missing})"
+
+
+def _truncated_decimal_cast(value: str, source_type: ast.ConstantType | None, scale: int, trino_type: str) -> str:
+    if isinstance(source_type, ast.FloatType):
+        scaled = (
+            f"IF(typeof({value}) = 'real', CAST({value} AS REAL) * REAL '1e{scale}', "
+            f"CAST({value} AS DOUBLE) * DOUBLE '1e{scale}')"
+        )
+        return f"TRY_CAST(TRY_CAST(truncate({scaled}) AS BIGINT) * DECIMAL '{Decimal(1).scaleb(-scale):f}' AS {trino_type})"
+    exact = f"TRY_CAST({value} AS DECIMAL({TRINO_DECIMAL_MAX_PRECISION}, {CLICKHOUSE_DECIMAL_MAX_SCALE[64]}))"
+    return f"TRY_CAST(truncate({exact}, {scale}) AS {trino_type})"
+
+
 def _bounds_checked_read(array: str, index: str, default: str, *, literal_index: bool) -> str:
     out_of_range = f"{index} > cardinality({array}) OR {index} < -cardinality({array})"
     if not literal_index:
         out_of_range = f"{index} = 0 OR {out_of_range}"
     return f"IF({array} IS NOT NULL AND ({out_of_range}), {default}, element_at({array}, {index}))"
+
+
+DECIMAL_ROUNDING_FUNCTIONS = frozenset({"round", "roundbankers", "floor", "ceil", "trunc"})
+LARGEST_SCALE_FUNCTIONS = frozenset({"plus", "minus", "least", "greatest"})
+SCALE_KEEPING_ARITHMETIC_OPS = frozenset({ast.ArithmeticOperationOp.Add, ast.ArithmeticOperationOp.Sub})
 
 
 def _branch_values(node: ast.Expr) -> list[ast.Expr] | None:
@@ -817,10 +862,9 @@ class TrinoPrinter(PostgresPrinter):
             offset = self._date_offset(node.args[0], node.args[1], subtract=name == "minus")
             if offset is not None:
                 return self._print_date_offset(offset)
-        if node.filter_expr is not None and name in {"count", "sum", "avg", "min", "max", "countdistinct"}:
-            unfiltered = clone_expr(node, clear_types=False)
-            unfiltered.filter_expr = None
-            return f"{self.visit_call(unfiltered)} FILTER (WHERE {self._visit_predicate(node.filter_expr)})"
+        filtered = self._visit_filtered_aggregate(node, name)
+        if filtered is not None:
+            return filtered
         if find_hogql_aggregation(node.name) is None and (
             node.distinct or node.within_group is not None or node.order_by is not None or node.filter_expr is not None
         ):
@@ -932,13 +976,27 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"if", "multiif"}:
             if len(node.args) < 3 or len(node.args) % 2 == 0 or (name == "if" and len(node.args) != 3):
                 self._invalid_function_arguments(node, f"{node.name} expects condition/value pairs and a default.")
+            values_as_integers = self._mixes_boolean_and_numeric(_branch_values(node) or [])
             cases = [
-                f"WHEN {self._visit_predicate(node.args[index])} THEN {self.visit(node.args[index + 1])}"
+                f"WHEN {self._visit_predicate(node.args[index])} "
+                f"THEN {self._visit_branch_value(node.args[index + 1], values_as_integers)}"
                 for index in range(0, len(node.args) - 1, 2)
             ]
-            return f"CASE {' '.join(cases)} ELSE {self.visit(node.args[-1])} END"
+            return f"CASE {' '.join(cases)} ELSE {self._visit_branch_value(node.args[-1], values_as_integers)} END"
         if (
-            name in {"countif", "countdistinctif", "uniqif", "uniqexactif", "sumif", "avgif", "minif", "maxif", "anyif"}
+            name
+            in {
+                "countif",
+                "countdistinctif",
+                "uniqif",
+                "uniqexactif",
+                "sumif",
+                "avgif",
+                "minif",
+                "maxif",
+                "anyif",
+                "anylastif",
+            }
             and node.args
         ):
             if self._is_numeric(node.args[-1]) or self._is_dynamic_property(node.args[-1]):
@@ -956,17 +1014,8 @@ class TrinoPrinter(PostgresPrinter):
                 for arg in lowered.args
             ]
             return self.visit_call(lowered)
-        if (
-            name in {"coalesce", "ifnull", "nullif"}
-            and any(isinstance(self._resolve_type(arg), ast.BooleanType) for arg in node.args)
-            and any(self._is_numeric(arg) for arg in node.args)
-        ):
-            coerced_args = [
-                f"CAST({self.visit(arg)} AS INTEGER)"
-                if isinstance(self._resolve_type(arg), ast.BooleanType)
-                else self.visit(arg)
-                for arg in node.args
-            ]
+        if name in {"coalesce", "ifnull", "nullif"} and self._mixes_boolean_and_numeric(node.args):
+            coerced_args = [self._visit_branch_value(arg, as_integer=True) for arg in node.args]
             function = "nullif" if name == "nullif" else "coalesce"
             return f"{function}({', '.join(coerced_args)})"
         if (
@@ -1178,7 +1227,7 @@ class TrinoPrinter(PostgresPrinter):
             value = self._visit_unary_arg(node)
             labels = f"filter(split(lower(trim(TRAILING '.' FROM {value})), '.'), __hogql_label -> __hogql_label <> '')"
             return f"IF(cardinality({labels}) < 2, '', array_join(slice({labels}, cardinality({labels}) - 1, 2), '.'))"
-        if name in {"stddevsamp", "stddevsampif", "varsamp", "varsampif", "covarsamp", "covarsampif", "corr"}:
+        if name in _TRINO_SAMPLE_STATISTICS:
             return self._visit_sample_statistic(node)
         if name in {"percentile_cont", "percentile_disc"}:
             return self._visit_percentile_within_group(node, continuous=name == "percentile_cont")
@@ -1441,20 +1490,8 @@ class TrinoPrinter(PostgresPrinter):
             return (
                 f"{target}({rendered_args[0]}, {rendered_args[1]}) FILTER (WHERE {self._visit_predicate(node.args[2])})"
             )
-        if name == "groupuniqarray":
-            if len(node.args) != 1:
-                self._invalid_function_arguments(node, "groupUniqArray expects exactly 1 argument in Trino mode.")
-            return f"array_agg(DISTINCT {self.visit(node.args[0])})"
-        if name == "grouparrayif":
-            if len(node.args) != 2:
-                self._invalid_function_arguments(node, "groupArrayIf expects exactly 2 arguments in Trino mode.")
-            return f"array_agg({self.visit(node.args[0])}) FILTER (WHERE {self._visit_predicate(node.args[1])})"
-        if name == "groupuniqarrayif":
-            if len(node.args) != 2:
-                self._invalid_function_arguments(node, "groupUniqArrayIf expects exactly 2 arguments in Trino mode.")
-            return (
-                f"array_agg(DISTINCT {self.visit(node.args[0])}) FILTER (WHERE {self._visit_predicate(node.args[1])})"
-            )
+        if name in _TRINO_GROUP_ARRAY_FUNCTIONS:
+            return self._visit_group_array(node)
         if name == "countdistinct":
             return self._visit_count_distinct(node)
         if name == "first_value":
@@ -1578,6 +1615,17 @@ class TrinoPrinter(PostgresPrinter):
             for key in added:
                 del hoisted[key]
         return f"element_at(transform(ARRAY[ROW({', '.join(values)})], {variable} -> {body}), 1)"
+
+    def _mixes_boolean_and_numeric(self, values: Sequence[ast.Expr]) -> bool:
+        return any(isinstance(self._resolve_type(value), ast.BooleanType) for value in values) and any(
+            self._is_numeric(value) for value in values
+        )
+
+    def _visit_branch_value(self, node: ast.Expr, as_integer: bool) -> str:
+        rendered = self.visit(node)
+        if as_integer and isinstance(self._resolve_type(node), ast.BooleanType):
+            return f"CAST({rendered} AS INTEGER)"
+        return rendered
 
     def _visit_predicate(self, node: ast.Expr) -> str:
         rendered = self.visit(node)
@@ -2385,7 +2433,7 @@ class TrinoPrinter(PostgresPrinter):
                 valid = f"{value} = trim({value}) AND {valid}"
             converted = f"CAST({decimal_value} AS {trino_type})"
         elif decimal_match is not None and decimal_bits in CLICKHOUSE_DECIMAL_INT_BACKED_BITS:
-            converted = f"TRY_CAST({value} AS {trino_type})"
+            converted = _truncated_decimal_cast(value, source_type, scale, trino_type)
             decimal_minimum, decimal_maximum = (
                 Decimal(bound).scaleb(-scale) for bound in integer_bounds[f"int{decimal_bits}"]
             )
@@ -2478,6 +2526,8 @@ class TrinoPrinter(PostgresPrinter):
             return self._field_decimal_scale(node)
         if isinstance(node, ast.Call):
             return self._call_decimal_scale(node)
+        if isinstance(node, ast.ArithmeticOperation) and node.op in SCALE_KEEPING_ARITHMETIC_OPS:
+            return self._max_decimal_scale([node.left, node.right])
         return None
 
     def _call_decimal_scale(self, node: ast.Call) -> int | None:
@@ -2492,6 +2542,10 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"multiplydecimal", "dividedecimal"} and len(node.args) in {2, 3}:
             if len(node.args) == 3:
                 return constant_integer(node.args[2])
+            return self._max_decimal_scale(node.args)
+        if name in DECIMAL_ROUNDING_FUNCTIONS and node.args:
+            return self._known_decimal_scale(node.args[0])
+        if name in LARGEST_SCALE_FUNCTIONS:
             return self._max_decimal_scale(node.args)
         branch_values = _branch_values(node)
         if branch_values is not None:
@@ -3776,6 +3830,41 @@ class TrinoPrinter(PostgresPrinter):
             result = f"IF(any_match(__hogql_arg_rows, __hogql_arg_row -> coalesce(is_nan(__hogql_arg_row[1]), false)), fail('NaN argument-selection values are not supported'), {result})"
         return f"element_at(transform(ARRAY[{rows}], __hogql_arg_rows -> {result}), 1)"
 
+    def _visit_filtered_aggregate(self, node: ast.Call, name: str) -> str | None:
+        if node.filter_expr is None:
+            return None
+        if name in _TRINO_NATIVE_FILTER_AGGREGATES:
+            unfiltered = clone_expr(node, clear_types=False)
+            unfiltered.filter_expr = None
+            return f"{self.visit_call(unfiltered)} FILTER (WHERE {self._visit_predicate(node.filter_expr)})"
+        if name in _TRINO_FILTER_AWARE_AGGREGATES or find_hogql_aggregation(node.name) is None:
+            return None
+        return self.visit_call(self._filter_as_if_combinator(node, node.filter_expr))
+
+    def _filter_as_if_combinator(self, node: ast.Call, filter_expr: ast.Expr) -> ast.Call:
+        conditional = node.name.lower().endswith("if")
+        if_name = node.name if conditional else f"{node.name}If"
+        if (
+            (conditional and not node.args)
+            or node.distinct
+            or node.order_by
+            or node.within_group is not None
+            or find_hogql_aggregation(if_name) is None
+            or if_name.lower() not in TRINO_SUPPORTED_CALLS
+        ):
+            self._unsupported(
+                "TRINO_AGGREGATE_FILTER_UNSUPPORTED",
+                f"{node.name} does not support this FILTER clause in Trino mode.",
+                node,
+            )
+        folded = clone_expr(node, clear_types=False)
+        values = folded.args[:-1] if conditional else folded.args
+        conditions = folded.args[-1:] if conditional else []
+        folded.name = if_name
+        folded.filter_expr = None
+        folded.args = [*values, ast.And(exprs=[*conditions, filter_expr])]
+        return folded
+
     def _visit_aggregate_combinator(self, node: ast.Call, *, over: str = "") -> str:
         base, array, empty, conditional = TRINO_AGGREGATE_COMBINATORS[node.name.lower()]
         if node.params or node.distinct or node.order_by or node.within_group:
@@ -4512,6 +4601,34 @@ class TrinoPrinter(PostgresPrinter):
             result = f"IF(cardinality(__hogql_stat_rows) = 0, NULL, {result})"
         return f"element_at(transform(ARRAY[{rows}], __hogql_stat_rows -> {result}), 1)"
 
+    def _visit_group_array(self, node: ast.Call) -> str:
+        conditional = node.name.lower().endswith("if")
+        if len(node.args) != (2 if conditional else 1) or node.within_group is not None:
+            self._invalid_function_arguments(
+                node, f"{node.name} expects one value{' and a condition' if conditional else ''} in Trino mode."
+            )
+        predicates = [self._visit_predicate(node.args[1])] if conditional else []
+        if node.filter_expr is not None:
+            predicates.append(self._visit_predicate(node.filter_expr))
+        distinct = "DISTINCT " if node.distinct or node.name.lower().startswith("groupuniq") else ""
+        order_by = f" ORDER BY {', '.join(self.visit(order) for order in node.order_by)}" if node.order_by else ""
+        aggregate_filter = (
+            f" FILTER (WHERE {' AND '.join(f'({predicate})' for predicate in predicates)})" if predicates else ""
+        )
+        values = trino_group_array(f"array_agg({distinct}{self.visit(node.args[0])}{order_by}){aggregate_filter}")
+        if not node.params:
+            return values
+        max_size = node.params[0]
+        if (
+            len(node.params) != 1
+            or not isinstance(max_size, ast.Constant)
+            or isinstance(max_size.value, bool)
+            or not isinstance(max_size.value, int)
+            or max_size.value <= 0
+        ):
+            self._invalid_function_arguments(node, f"{node.name} expects one positive integer max size in Trino mode.")
+        return f"slice({values}, 1, {max_size.value})"
+
     def _visit_unique_array_aggregate(self, node: ast.Call, *, over: str = "") -> str:
         filtered = node.name.lower().endswith("if")
         if len(node.args) != (2 if filtered else 1) or node.distinct or node.order_by or node.within_group:
@@ -5098,10 +5215,12 @@ class TrinoPrinter(PostgresPrinter):
         container_type = self._resolve_type(container)
         printed_container = self.visit(container)
         printed_key = self.visit(key)
+        if isinstance(container_type, ast.MapType):
+            return self._map_read(container, key, container_type, printed_container, printed_key)
         if not isinstance(container_type, ast.ArrayType):
             return f"element_at({printed_container}, {printed_key})"
         is_literal_index = isinstance(key, ast.Constant) and isinstance(key.value, int)
-        item_type = self._array_read_item_type(container, container_type)
+        item_type = self._read_item_type(container, container_type.item_type)
         default = _array_read_default(item_type) if item_type is not None else None
         if default is None:
             if not is_literal_index:
@@ -5109,17 +5228,36 @@ class TrinoPrinter(PostgresPrinter):
             return f"element_at({printed_container}, {printed_key})"
         return self._array_read_with_default(printed_container, printed_key, default, literal_index=is_literal_index)
 
-    def _array_read_item_type(self, container: ast.Expr, container_type: ast.ArrayType) -> ast.ConstantType | None:
+    def _map_read(
+        self, container: ast.Expr, key: ast.Expr, container_type: ast.MapType, printed_map: str, printed_key: str
+    ) -> str:
+        value_type = self._read_item_type(container, container_type.value_type)
+        default = _array_read_default(value_type) if value_type is not None else None
+        if default is None:
+            return f"element_at({printed_map}, {printed_key})"
+        key_prints_once = isinstance(key, ast.Constant) or _PRINTED_IDENTIFIER.fullmatch(printed_key)
+        if _PRINTED_IDENTIFIER.fullmatch(printed_map) and key_prints_once:
+            return _defaulted_map_read(printed_map, printed_key, default)
+        read = _defaulted_map_read(f"{_MAP_READ}[1]", f"{_MAP_READ}[2]", default)
+        return f"element_at(transform(ARRAY[ROW({printed_map}, {printed_key})], {_MAP_READ} -> {read}), 1)"
+
+    def _read_item_type(self, container: ast.Expr, item_type: ast.ConstantType | None) -> ast.ConstantType | None:
         while isinstance(container, ast.Alias):
             container = container.expr
         if self._reads_stored_column(container):
-            return container_type.item_type
-        item_type: ast.ConstantType | None = container_type.item_type
+            return item_type
         values: Sequence[ast.Expr] | None = None
+        if isinstance(container, ast.Call) and container.name.lower() == "mapfromarrays" and len(container.args) == 2:
+            values_type = self._resolve_type(container.args[1])
+            values_item_type = values_type.item_type if isinstance(values_type, ast.ArrayType) else None
+            return self._read_item_type(container.args[1], values_item_type)
         if isinstance(container, ast.Call) and container.name.lower() == "grouparray" and len(container.args) == 1:
             argument_type = self._resolve_type(container.args[0])
             item_type = replace(argument_type, nullable=False) if argument_type is not None else None
             values = container.args
+        elif isinstance(container, ast.Call) and container.name.lower() == "map":
+            values = container.args[1::2]
+            item_type = self._printed_values_type(values, item_type)
         elif isinstance(container, ast.Array):
             values = container.exprs
         if not isinstance(item_type, _RESOLVER_UNSAFE_ITEM_TYPES):
@@ -5127,6 +5265,18 @@ class TrinoPrinter(PostgresPrinter):
         if values is None or not all(self._prints_resolved_type(value) for value in values):
             return None
         return item_type
+
+    def _printed_values_type(
+        self, values: Sequence[ast.Expr], resolver_type: ast.ConstantType | None
+    ) -> ast.ConstantType | None:
+        value_types = [self._resolve_type(value) for value in values]
+        first_type = value_types[0] if value_types else None
+        if first_type is None or any(type(value_type) is not type(first_type) for value_type in value_types):
+            return None
+        nullable = (resolver_type is not None and resolver_type.nullable) or any(
+            value_type is not None and value_type.nullable for value_type in value_types
+        )
+        return replace(first_type, nullable=nullable)
 
     def _prints_resolved_type(self, node: ast.Expr) -> bool:
         cache: dict[int, tuple[ast.Expr, bool]] = self.__dict__.setdefault("_printed_type_proofs", {})
@@ -5357,6 +5507,9 @@ class TrinoPrinter(PostgresPrinter):
                 f"Window function '{node.name}' requires ORDER BY in Trino mode.",
                 node,
             )
+        framed_ranking = self._visit_framed_ranking_window(call, target, window_expr)
+        if framed_ranking is not None:
+            return framed_ranking
         if node.over_expr:
             over = f"({self.visit(node.over_expr)})"
         elif node.over_identifier:
@@ -5364,10 +5517,17 @@ class TrinoPrinter(PostgresPrinter):
         else:
             over = "()"
         windowed_call = f"{call} OVER {over}"
-        if name == "grouparrayif":
-            value = self._print_identifier("__hogql_group_array_value")
-            return f"filter({windowed_call}, {value} -> {value} IS NOT NULL)"
+        if name in _TRINO_GROUP_ARRAY_FUNCTIONS:
+            return trino_group_array(windowed_call)
         return windowed_call
+
+    def _visit_framed_ranking_window(self, call: str, target: str, window_expr: ast.WindowExpr | None) -> str | None:
+        if window_expr is None or not window_expr.frame_method or target not in _TRINO_RANKING_WINDOW_FUNCTIONS:
+            return None
+        if target in _TRINO_PEER_RANKING_WINDOW_FUNCTIONS and window_expr.frame_method == "ROWS":
+            call = "row_number()"
+        frameless = replace(window_expr, frame_method=None, frame_start=None, frame_end=None)
+        return f"{call} OVER ({self.visit(frameless)})"
 
     @staticmethod
     def _window_frame_boundary_offset(boundary: ast.WindowFrameExpr) -> float | int | None:
