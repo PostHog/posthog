@@ -8,6 +8,8 @@ on:
             - Build and deploy rust container images
             - Credentials Service Container Image CD
             - LLM Analytics Container Image CD
+            - MCP Container Image CD
+            - Agent Proxy Container Image CD
             - AEO Container Image CD
         types: [completed]
         branches: [master]
@@ -23,7 +25,7 @@ jobs:
             vars.CD_DEPLOY_ENABLED == 'true'
             && github.event.workflow_run.event == 'push'
             && github.event.workflow_run.head_repository.full_name == github.repository
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
