@@ -304,6 +304,22 @@ class TestScannerScope(_VisionAPITestCase):
         self.assertIsNone(resp.json()["scope"])
         self.assertEqual(resp.json()["scope_summary"], "An experiment")
 
+    def test_a_denied_caller_is_not_told_whether_the_experiment_has_launched(self) -> None:
+        draft = create_experiment(self.team, "unlaunched-flag", variants=["control", "test"])
+        scanner = self._create_scanner(
+            name="waiting",
+            scope={"kind": "experiment", "experiment_id": draft.id, "variants": ["control"], "start_on_launch": True},
+            enabled=False,
+        )
+
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
+            return_value=False,
+        ):
+            resp = self.client.patch(f"{self.scanners_url}{scanner.id}/", data={"enabled": True}, format="json")
+
+        self.assertNotIn("hasn't launched", str(resp.json()))
+
     def test_an_allowed_caller_reads_the_variant_count(self) -> None:
         scanner = self._create_scanner(name="visible", scope=self.scope)
 

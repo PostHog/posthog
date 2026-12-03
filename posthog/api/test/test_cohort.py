@@ -9713,6 +9713,7 @@ _REALTIME_PAGEVIEW_LEAF = {
     "conditionHash": "pageview00000000",
     "bytecode": _REALTIME_BYTECODE,
 }
+_NEGATED_PAGEVIEW_LEAF = {**_REALTIME_PAGEVIEW_LEAF, "negation": True}
 _HOURS_RANGE = {
     "value": "performed_event_multiple",
     "operator": "gte",
@@ -9743,13 +9744,13 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             save_triggers_backfill=True,
         )
 
-    def _cohort(self, *leaves: dict, enabled: bool = False) -> Cohort:
+    def _cohort(self, *leaves: dict, enabled: bool = False, root: str = "AND") -> Cohort:
         return Cohort.objects.create(
             team=self.team,
             name="Realtime",
             cohort_type=CohortType.REALTIME,
             realtime_enabled_at=timezone.now() if enabled else None,
-            filters={"properties": {"type": "AND", "values": list(leaves)}},
+            filters={"properties": {"type": root, "values": list(leaves)}},
         )
 
     def _switch(self, cohort: Cohort, enabled: bool) -> Any:
@@ -10097,25 +10098,35 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("window_in_days", {}, None, 200),
+            ("window_in_days", [_REALTIME_PAGEVIEW_LEAF], "AND", None, 200),
             (
                 "counted_since_a_date",
-                {"value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+                [{**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "2026-11-01"}],
+                "AND",
                 "unsupported_time_range",
                 400,
             ),
             (
                 "counted_in_hours",
-                {"value": "performed_event_multiple", "explicit_datetime": "-24h"},
+                [{**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "-24h"}],
+                "AND",
                 "unsupported_time_range",
+                400,
+            ),
+            ("negated_only", [_NEGATED_PAGEVIEW_LEAF], "AND", "negated_criteria", 400),
+            (
+                "or_with_a_negated_alternative",
+                [_REALTIME_PAGEVIEW_LEAF, _NEGATED_PAGEVIEW_LEAF],
+                "OR",
+                "negated_criteria",
                 400,
             ),
         ]
     )
-    def test_an_off_cohort_names_the_time_range_a_turn_on_refuses(
-        self, _name: str, overrides: dict, reason: str | None, turn_on_status: int
+    def test_an_off_cohort_names_the_criteria_a_turn_on_refuses(
+        self, _name: str, leaves: list[dict], root: str, reason: str | None, turn_on_status: int
     ) -> None:
-        cohort = self._cohort({**_REALTIME_PAGEVIEW_LEAF, **overrides})
+        cohort = self._cohort(*leaves, root=root)
 
         realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
         turned_on = self._switch(cohort, True)
@@ -10128,15 +10139,24 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             refusal_code,
         )
 
-    def test_a_cohort_that_is_on_names_the_time_range_nothing_can_prepare(self) -> None:
-        cohort = self._cohort(
-            {**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
-            enabled=True,
-        )
+    @parameterized.expand(
+        [
+            (
+                "counted_since_a_date",
+                {"value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+                "unsupported_time_range",
+            ),
+            ("negated_only", {"negation": True}, "negated_criteria"),
+        ]
+    )
+    def test_a_cohort_that_is_on_names_the_criteria_nothing_can_prepare(
+        self, _name: str, overrides: dict, reason: str
+    ) -> None:
+        cohort = self._cohort({**_REALTIME_PAGEVIEW_LEAF, **overrides}, enabled=True)
 
         realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
 
-        assert (realtime["state"], realtime["reason"]) == ("needs_attention", "unsupported_time_range")
+        assert (realtime["state"], realtime["reason"]) == ("needs_attention", reason)
 
     @parameterized.expand(
         [
@@ -10329,12 +10349,8 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             param(
                 "negated_only_criterion_the_backfill_refuses",
                 edit="negation",
-                expected=(
-                    400,
-                    "realtime_criteria_unsupported",
-                    "has a shape the realtime catalog will not compose (excluded_top_level_negation)",
-                ),
-                sentence="Change that criterion, or turn realtime off first.",
+                expected=(400, "realtime_criteria_unsupported", "negated_criteria"),
+                sentence="Put each negated criterion in a group that matches all criteria",
             ),
             param("test_account_filter_outside_the_realtime_gate", edit="test_account_filter", inside_gate=False),
             param("time_range_outside_the_realtime_gate", edit="time_range", inside_gate=False, saved_type="realtime"),

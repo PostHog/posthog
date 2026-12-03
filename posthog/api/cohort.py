@@ -1462,14 +1462,22 @@ _REALTIME_EDIT_REFUSAL_REASONS: dict[str, str] = {
 }
 
 
+_BACKFILL_REFUSAL_MESSAGES: dict[CohortRealtimeUnavailableReason | None, str] = {
+    CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE: (
+        "Realtime is on for this cohort, and one of its event criteria uses a time range realtime cohorts "
+        "don't support. Use a range of whole days back from today, such as the last 7 days, or turn realtime "
+        "off first."
+    ),
+    CohortRealtimeUnavailableReason.NEGATED_CRITERIA: (
+        "Realtime is on for this cohort, and some people would match it only through negated criteria, such as "
+        '"Did not complete event". Put each negated criterion in a group that matches all criteria and includes one '
+        "that isn't negated, or turn realtime off first."
+    ),
+}
+
+
 def _backfill_refusal_message(reason: CohortRealtimeUnavailableReason | None) -> str:
-    if reason == CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE:
-        return (
-            "Realtime is on for this cohort, and one of its event criteria uses a time range realtime cohorts "
-            "don't support. Use a range of whole days back from today, such as the last 7 days, or turn realtime "
-            "off first."
-        )
-    return REALTIME_CRITERIA_UNSUPPORTED_MESSAGE
+    return _BACKFILL_REFUSAL_MESSAGES.get(reason, REALTIME_CRITERIA_UNSUPPORTED_MESSAGE)
 
 
 def _typed_off_realtime_message(reason: CohortRealtimeUnavailableReason | None) -> str:
@@ -1553,11 +1561,13 @@ class CohortRealtimeReadinessSerializer(serializers.Serializer):
         "`history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it "
         "matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test "
         "users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, "
-        "one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria "
+        "one of its event criteria uses a time range realtime cohorts don't support. `negated_criteria`, some people "
+        "match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria "
         "look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: "
         "`too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. "
         "`unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so "
-        "PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't "
+        "PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog "
+        "can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't "
         "show why.",
     )
     history_limit_days = serializers.IntegerField(

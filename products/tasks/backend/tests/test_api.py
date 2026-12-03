@@ -9026,6 +9026,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "stream_presence_gated": False,
                     "stream_thin_tail": False,
                     "snapshot_external_id": "im-attacker",
+                    "snapshot_pending_delete_external_id": "im-another-teams-image",
                     "snapshot_kind": "directory",
                     "snapshot_mount_path": "/tmp/workspace",
                     "same_run_resume": False,
@@ -9106,6 +9107,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["stream_presence_gated"] is True
         assert run.state["stream_thin_tail"] is True
         assert run.state["snapshot_external_id"] == "im-real"
+        assert "snapshot_pending_delete_external_id" not in run.state
         assert run.state["snapshot_kind"] == "directory"
         assert run.state["snapshot_mount_path"] == "/tmp"
         assert run.state["same_run_resume"] is True

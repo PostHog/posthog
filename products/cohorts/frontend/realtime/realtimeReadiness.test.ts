@@ -22,6 +22,12 @@ describe('unpreparableExplanation', () => {
                 /^Realtime can't be turned on for this cohort, so feature flags can't target it\. One of its event criteria uses a time range/,
         },
         {
+            name: 'off with negated criteria',
+            realtime: readiness('off', { reason: 'negated_criteria' }),
+            explains:
+                /^Realtime can't be turned on for this cohort, so feature flags can't target it\. Some people match it only through negated criteria/,
+        },
+        {
             name: 'off past the plan history limit',
             realtime: readiness('off', { reason: 'history_over_limit', history_limit_days: 30 }),
             explains:

@@ -12,7 +12,7 @@ import {
     KAFKA_MESSAGE_ASSETS,
     KAFKA_WAREHOUSE_SOURCE_WEBHOOKS,
 } from '~/common/config/kafka-topics'
-import { isDevEnv, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
+import { isDevEnv, isHostedCloud, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
 
 import { ClickhouseConfig, getDefaultClickhouseConfig } from '../common/clickhouse-config'
 import {
@@ -292,8 +292,6 @@ export type CdpConfig = ClickhouseConfig & {
     // Comma-separated team ids, or "*", whose code sends may set headers and tags. Every other team's send with them answers
     // as an older pipeline would, so Django refuses the field instead of an old worker dropping it mid-deploy.
     CDP_EMAIL_CALLER_FIELDS_TEAMS: string
-    // Comma-separated team ids, or "*", whose internal events go to capture v1 instead of legacy capture.
-    CDP_CAPTURE_V1_TEAMS: string
     CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: number
     CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS: string
 
@@ -339,6 +337,7 @@ export type CdpConfig = ClickhouseConfig & {
     // workflow step). Its own key: the Celery and Temporal workers mint it, no other tier does.
     // Same comma-separated rotation and fail-closed-when-empty semantics.
     WORKFLOWS_STEP_RESUME_JWT_SECRET: string
+    CDP_LIQUID_VALIDATE_JWT_SECRET: string
     // Scoped JWT keys verifying Django's transactional email sends. Its own key: only Django
     // mints it. Same comma-separated rotation and fail-closed-when-empty semantics.
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: string
@@ -358,6 +357,7 @@ export type CdpConfig = ClickhouseConfig & {
     WORKFLOW_ADD_TO_STATIC_COHORT_JWT_SECRET: string
     // Scoped JWT keys signing the workflow engine's "Opt out of messages" calls to Django. Its own key, for the same reason.
     WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET: string
+    WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET: string
     CYCLOTRON_NODE_RESCHEDULE_FLOOR_SECONDS: number
     CYCLOTRON_NODE_RESCHEDULE_WAKE_RATE_PER_SECOND: number
     CYCLOTRON_NODE_RESCHEDULE_MIN_WINDOW_SECONDS: number
@@ -594,7 +594,6 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_EMAIL_ATTACHMENTS_MEMORY_BUDGET_FRACTION: 0.5,
         CDP_EMAIL_ATTACHMENTS_TEAMS: '',
         CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
-        CDP_CAPTURE_V1_TEAMS: '',
         CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY: 50_000_000_000,
         CDP_EMAIL_SOFT_BOUNCE_EVENT_TIME_TEAMS: '',
 
@@ -636,6 +635,9 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_STEP_RESUME_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflows-step-resume-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
+        CDP_LIQUID_VALIDATE_JWT_SECRET:
+            (isTestEnv() || isDevEnv()) && !isHostedCloud() ? 'local-dev-cdp-liquid-validate-jwt' : '',
+        // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET:
             isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-email-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
@@ -650,6 +652,8 @@ export function getDefaultCdpConfig(): CdpConfig {
             isTestEnv() || isDevEnv() ? 'local-dev-workflow-add-to-static-cohort-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-message-opt-out-jwt' : '',
+        WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET:
+            isTestEnv() || isDevEnv() ? 'local-dev-workflow-slack-dm-team-member-jwt' : '',
         CYCLOTRON_NODE_RESCHEDULE_FLOOR_SECONDS: 600,
         CYCLOTRON_NODE_RESCHEDULE_WAKE_RATE_PER_SECOND: 200,
         CYCLOTRON_NODE_RESCHEDULE_MIN_WINDOW_SECONDS: 300,

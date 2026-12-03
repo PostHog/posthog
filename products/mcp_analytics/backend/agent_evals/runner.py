@@ -49,6 +49,11 @@ class RunConfig:
     model: str
     effort: Effort | None
     max_turns: int
+    tool_allowlist: tuple[str, ...] | None = None
+
+
+class UnknownTools(ValueError):
+    pass
 
 
 @frozen
@@ -77,7 +82,9 @@ class AgentRunReport:
 async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -> AgentRunReport:
     started_at = _now_iso()
     async with _mcp_session(config) as (catalog, server_instructions):
-        tools = await _list_all_tools(catalog)
+        listed = await _list_all_tools(catalog)
+    # Outside the session, whose task group would wrap UnknownTools in an ExceptionGroup.
+    tools = _allowed_tools(listed, config.tool_allowlist)
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
     system_prompt = f"{SYSTEM_PROMPT}\n\n{server_instructions}" if server_instructions else SYSTEM_PROMPT
     # A breakpoint on the system block caches the tools and system prompt, which every scenario
@@ -116,6 +123,15 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
     )
 
 
+def _allowed_tools(tools: list[Tool], allowlist: tuple[str, ...] | None) -> list[Tool]:
+    if allowlist is None:
+        return tools
+    listed = {tool.name for tool in tools}
+    if unknown := sorted(set(allowlist) - listed):
+        raise UnknownTools(f"tools the server does not list: {', '.join(unknown)}")
+    return [tool for tool in tools if tool.name in allowlist]
+
+
 async def _run_scenario(
     config: RunConfig,
     client: anthropic.AsyncAnthropic,
@@ -138,6 +154,8 @@ async def _run_scenario(
         ) as stream:
             return await stream.get_final_message()
 
+    # A model can name a tool it was never offered, and the server would still run it.
+    offered = {tool["name"] for tool in tools}
     finished: AgentTrial | None = None
     try:
         # A session per trial, so state a server keeps per session cannot leak between trials.
@@ -146,6 +164,8 @@ async def _run_scenario(
             await _list_all_tools(session)
 
             async def call_tool(name: str, tool_input: object) -> ToolOutcome:
+                if name not in offered:
+                    return ToolOutcome(text=f"No tool named {name} is available.", is_error=True)
                 if not isinstance(tool_input, dict):
                     return ToolOutcome(text="Tool input must be a JSON object.", is_error=True)
                 try:
