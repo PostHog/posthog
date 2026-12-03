@@ -15,7 +15,7 @@ from django.db import transaction
 
 from posthog.dataclasses import frozen
 
-from products.metrics.backend.models import MetricsDashboardTemplate
+from products.metrics.backend.models import MetricsDashboardSuggestion, MetricsDashboardTemplate
 from products.metrics.backend.suggested_dashboards.matching import template_metric_names
 from products.metrics.backend.suggested_dashboards.spec import TemplateDefinition
 
@@ -44,6 +44,28 @@ def curated_templates() -> tuple[CuratedTemplate, ...]:
     return tuple(templates)
 
 
+def _merge_suggestions(source: MetricsDashboardTemplate, target: MetricsDashboardTemplate) -> int:
+    """Move the suggestions of `source` to `target`, so that a dismissal or a created dashboard stays."""
+    moved = 0
+    kept = {
+        suggestion.team_id: suggestion
+        for suggestion in MetricsDashboardSuggestion.objects.unscoped().select_for_update().filter(template=target)
+    }
+    for suggestion in MetricsDashboardSuggestion.objects.unscoped().select_for_update().filter(template=source):
+        moved += 1
+        current = kept.get(suggestion.team_id)
+        if current is None:
+            suggestion.template = target
+            suggestion.save(update_fields=["template", "updated_at"])
+            kept[suggestion.team_id] = suggestion
+            continue
+        current.dismissed_at = current.dismissed_at or suggestion.dismissed_at
+        current.dashboard_id = current.dashboard_id or suggestion.dashboard_id
+        current.save(update_fields=["dismissed_at", "dashboard_id", "updated_at"])
+        suggestion.delete()
+    return moved
+
+
 def sync_curated_templates() -> int:
     """Bring the template table in line with the bank files. Returns how many rows changed."""
     curated = {template.key: template for template in curated_templates()}
@@ -56,31 +78,48 @@ def sync_curated_templates() -> int:
             )
         }
         for key, template in curated.items():
-            row = existing.get(key)
-            if (
-                row is not None
-                and row.content_hash == template.content_hash
-                and row.status == MetricsDashboardTemplate.Status.APPROVED
-            ):
-                continue
             definition = template.definition
-            values = {
-                "name": definition.name,
-                "description": definition.description,
-                "source": MetricsDashboardTemplate.Source.CURATED,
-                "status": MetricsDashboardTemplate.Status.APPROVED,
-                "panels": [panel.model_dump(mode="json") for panel in definition.panels],
-                "variables": definition.variables,
-                "metric_names": template_metric_names(definition.panels),
-                "content_hash": template.content_hash,
+            replaced = {
+                row.key: row
+                for row in MetricsDashboardTemplate.objects.select_for_update().filter(
+                    source=MetricsDashboardTemplate.Source.GENERATED, key__in=definition.replaces
+                )
             }
-            if row is None:
-                MetricsDashboardTemplate.objects.create(key=key, **values)
-            else:
-                for field, value in values.items():
-                    setattr(row, field, value)
-                row.save()
-            changed += 1
+            # The first replaced template becomes the file's row, so it keeps its id and its suggestions.
+            row = existing.get(key) or next(
+                (replaced.pop(name) for name in definition.replaces if name in replaced), None
+            )
+            if (
+                row is None
+                or row.source != MetricsDashboardTemplate.Source.CURATED
+                or row.content_hash != template.content_hash
+                or row.status != MetricsDashboardTemplate.Status.APPROVED
+            ):
+                values = {
+                    "key": key,
+                    "name": definition.name,
+                    "description": definition.description,
+                    "source": MetricsDashboardTemplate.Source.CURATED,
+                    "status": MetricsDashboardTemplate.Status.APPROVED,
+                    "panels": [panel.model_dump(mode="json") for panel in definition.panels],
+                    "variables": definition.variables,
+                    "metric_names": template_metric_names(definition.panels),
+                    "content_hash": template.content_hash,
+                    "source_team_id": None,
+                }
+                if row is None:
+                    row = MetricsDashboardTemplate.objects.create(**values)
+                else:
+                    for field, value in values.items():
+                        setattr(row, field, value)
+                    row.save()
+                changed += 1
+            for old in replaced.values():
+                moved = _merge_suggestions(old, row)
+                if moved or old.status != MetricsDashboardTemplate.Status.REJECTED:
+                    old.status = MetricsDashboardTemplate.Status.REJECTED
+                    old.save(update_fields=["status", "updated_at"])
+                    changed += 1
         # A file that left the bank stops being suggested, but its row stays for the suggestions that point at it.
         changed += (
             MetricsDashboardTemplate.objects.filter(source=MetricsDashboardTemplate.Source.CURATED)

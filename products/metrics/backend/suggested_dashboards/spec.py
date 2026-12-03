@@ -42,6 +42,8 @@ class TemplateDefinition(_Model):
     panels: list[TemplatePanel]
     # MetricsDashboardVariable JSON. A panel refers to a variable with a filter value such as `$service`.
     variables: list[dict[str, Any]] = Field(default_factory=list)
+    # The keys of generated templates that this file replaces. The sync moves their suggestions here.
+    replaces: list[str] = Field(default_factory=list)
 
 
 # The AI answers. Field descriptions are part of the prompt, so they stay short and exact.

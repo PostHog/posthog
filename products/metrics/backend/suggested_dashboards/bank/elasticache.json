@@ -1,0 +1,545 @@
+{
+    "name": "ElastiCache overview",
+    "description": "CPU, memory, connections, evictions, command latency and network limits of ElastiCache nodes.",
+    "replaces": [
+        "generated-95b58f98585b4b81"
+    ],
+    "variables": [
+        {
+            "name": "cluster",
+            "label": "Cache cluster",
+            "source": "sql",
+            "query": "SELECT DISTINCT attribute_value FROM posthog.metric_attributes WHERE attribute_key = 'cache_cluster_id' AND time_bucket >= toStartOfHour($__from) AND time_bucket < $__to",
+            "multi": true,
+            "includeAll": true,
+            "current": {
+                "values": [],
+                "all": true
+            }
+        }
+    ],
+    "panels": [
+        {
+            "key": "cpu_peak",
+            "title": "Peak CPU utilization",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_cpuutilization_average",
+                        "aggregation": "max",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "%",
+                    "yAxis": {
+                        "min": 0.0,
+                        "max": 100.0,
+                        "startAtZero": true
+                    },
+                    "reduce": "last",
+                    "thresholds": [
+                        {
+                            "color": "success",
+                            "value": 0.0
+                        },
+                        {
+                            "color": "warning",
+                            "value": 70.0
+                        },
+                        {
+                            "color": "danger",
+                            "value": 90.0
+                        }
+                    ]
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "engine_cpu_peak",
+            "title": "Peak engine CPU utilization",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_engine_cpuutilization_average",
+                        "aggregation": "max",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "%",
+                    "yAxis": {
+                        "min": 0.0,
+                        "max": 100.0,
+                        "startAtZero": true
+                    },
+                    "reduce": "last",
+                    "thresholds": [
+                        {
+                            "color": "success",
+                            "value": 0.0
+                        },
+                        {
+                            "color": "warning",
+                            "value": 60.0
+                        },
+                        {
+                            "color": "danger",
+                            "value": 85.0
+                        }
+                    ]
+                }
+            },
+            "layout": {
+                "x": 3,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "connections_peak",
+            "title": "Peak connections",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_curr_connections_maximum",
+                        "aggregation": "max",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "memory_peak",
+            "title": "Peak memory usage",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_database_memory_usage_percentage_average",
+                        "aggregation": "max",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "%",
+                    "yAxis": {
+                        "min": 0.0,
+                        "max": 100.0,
+                        "startAtZero": true
+                    },
+                    "reduce": "last",
+                    "thresholds": [
+                        {
+                            "color": "success",
+                            "value": 0.0
+                        },
+                        {
+                            "color": "warning",
+                            "value": 75.0
+                        },
+                        {
+                            "color": "danger",
+                            "value": 90.0
+                        }
+                    ]
+                }
+            },
+            "layout": {
+                "x": 9,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "cpu",
+            "title": "CPU utilization by cluster",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_cpuutilization_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "cache_cluster_id"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "%",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 2,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "engine_cpu",
+            "title": "Engine CPU utilization by cluster",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_engine_cpuutilization_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "cache_cluster_id"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "%",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 2,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "connections",
+            "title": "Connections by cluster",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_curr_connections_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "cache_cluster_id"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 6,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "memory",
+            "title": "Memory usage by cluster",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_database_memory_usage_percentage_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "cache_cluster_id"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "%",
+                    "yAxis": {
+                        "min": 0.0,
+                        "max": 100.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 6,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "items",
+            "title": "Items stored by cluster",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_curr_items_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "cache_cluster_id"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 10,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "evictions",
+            "title": "Evictions and reclaimed keys",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_evictions_sum",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "aws_elasticache_reclaimed_sum",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "bar",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 10,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "bandwidth_exceeded",
+            "title": "Bandwidth allowance exceeded",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_network_bandwidth_in_allowance_exceeded_sum",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "aws_elasticache_network_bandwidth_out_allowance_exceeded_sum",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "bar",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 14,
+                "w": 12,
+                "h": 4
+            }
+        },
+        {
+            "key": "command_latency",
+            "title": "Command latency by command type",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "aws_elasticache_string_based_cmds_latency_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "aws_elasticache_hash_based_cmds_latency_average",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "cache_cluster_id",
+                                "op": "eq",
+                                "value": "$cluster"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "us",
+                    "yAxis": {
+                        "min": 0.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 18,
+                "w": 12,
+                "h": 4
+            }
+        }
+    ]
+}

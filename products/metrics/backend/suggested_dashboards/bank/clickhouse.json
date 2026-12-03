@@ -1,0 +1,489 @@
+{
+    "name": "ClickHouse server resources",
+    "description": "Jemalloc memory use, TCP socket states and CPU, IO and memory pressure stalls for ClickHouse servers.",
+    "replaces": [
+        "generated-27752f4927359265"
+    ],
+    "variables": [
+        {
+            "name": "service",
+            "label": "Service",
+            "source": "sql",
+            "query": "SELECT DISTINCT service_name FROM posthog.metric_names WHERE time_bucket >= toStartOfHour($__from) AND time_bucket < $__to AND metric_name IN ('ClickHouseAsyncMetrics_NetworkTCPSockets', 'ClickHouseAsyncMetrics_NetworkTCPSockets_CLOSE_WAIT', 'ClickHouseAsyncMetrics_NetworkTCPSockets_ESTABLISHED', 'ClickHouseAsyncMetrics_NetworkTCPSockets_TIME_WAIT', 'ClickHouseAsyncMetrics_PSI_CPU_some', 'ClickHouseAsyncMetrics_PSI_IO_full', 'ClickHouseAsyncMetrics_PSI_IO_some', 'ClickHouseAsyncMetrics_PSI_MEM_some', 'ClickHouseAsyncMetrics_jemalloc_active', 'ClickHouseAsyncMetrics_jemalloc_allocated', 'ClickHouseAsyncMetrics_jemalloc_mapped', 'ClickHouseAsyncMetrics_jemalloc_metadata', 'ClickHouseAsyncMetrics_jemalloc_resident', 'ClickHouseAsyncMetrics_jemalloc_retained')",
+            "multi": false,
+            "includeAll": true,
+            "current": {
+                "values": [],
+                "all": true
+            }
+        }
+    ],
+    "panels": [
+        {
+            "key": "allocated",
+            "title": "Allocated memory",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_allocated",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "By",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "resident",
+            "title": "Resident memory",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_resident",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "By",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 3,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "established",
+            "title": "Established connections",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_NetworkTCPSockets_ESTABLISHED",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "cpu_pressure",
+            "title": "CPU pressure",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_PSI_CPU_some",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 9,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "jemalloc",
+            "title": "Jemalloc memory breakdown",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_allocated",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_active",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "c",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_resident",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "d",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_mapped",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "By"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 2,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "resident_ratio",
+            "title": "Resident to allocated ratio",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_resident",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_allocated",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "formula": "a / b * 100",
+                "display": {
+                    "type": "line",
+                    "unit": "%"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 2,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "retained",
+            "title": "Retained and metadata memory",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_retained",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "ClickHouseAsyncMetrics_jemalloc_metadata",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "By"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 6,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "tcp_sockets",
+            "title": "Total TCP sockets",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_NetworkTCPSockets",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 6,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "tcp_states",
+            "title": "TCP socket states",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_NetworkTCPSockets_ESTABLISHED",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "ClickHouseAsyncMetrics_NetworkTCPSockets_TIME_WAIT",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "c",
+                        "metricName": "ClickHouseAsyncMetrics_NetworkTCPSockets_CLOSE_WAIT",
+                        "aggregation": "sum",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "area"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 10,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "cpu_stalls",
+            "title": "CPU stalls",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_PSI_CPU_some",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 10,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "io_stalls",
+            "title": "IO stalls, some against full",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_PSI_IO_some",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "ClickHouseAsyncMetrics_PSI_IO_full",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 14,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "memory_stalls",
+            "title": "Memory stalls",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "ClickHouseAsyncMetrics_PSI_MEM_some",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 14,
+                "w": 6,
+                "h": 4
+            }
+        }
+    ]
+}

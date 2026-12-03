@@ -1,0 +1,793 @@
+{
+    "name": "Kubernetes API server",
+    "description": "Request rate, errors, latency, flow control, authorization and audit health of the Kubernetes API server.",
+    "replaces": [
+        "generated-e5abe30384ecbfc0",
+        "generated-2172cd3139b0c4a8"
+    ],
+    "variables": [
+        {
+            "name": "service",
+            "label": "Service",
+            "source": "sql",
+            "query": "SELECT DISTINCT service_name FROM posthog.metric_names WHERE time_bucket >= toStartOfHour($__from) AND time_bucket < $__to AND metric_name IN ('apiserver_audit_event_total', 'apiserver_audit_requests_rejected_total', 'apiserver_current_inflight_requests', 'apiserver_delegated_authz_request_duration_seconds', 'apiserver_flowcontrol_read_vs_write_current_requests', 'apiserver_flowcontrol_seat_fair_frac', 'apiserver_request_aborts_total', 'apiserver_request_duration_seconds', 'apiserver_request_filter_duration_seconds', 'apiserver_request_sli_duration_seconds', 'apiserver_request_terminations_total', 'apiserver_request_total', 'apiserver_storage_data_key_generation_failures_total', 'apiserver_storage_envelope_transformation_cache_misses_total', 'apiserver_tls_handshake_errors_total', 'authentication_attempts', 'authorization_duration_seconds')",
+            "multi": false,
+            "includeAll": true,
+            "current": {
+                "values": [],
+                "all": true
+            }
+        }
+    ],
+    "panels": [
+        {
+            "key": "request_rate",
+            "title": "Request rate",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "{req}/s",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "error_ratio",
+            "title": "Server error ratio",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            },
+                            {
+                                "key": "code",
+                                "op": "regex",
+                                "value": "5.."
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "apiserver_request_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "formula": "a / b * 100",
+                "display": {
+                    "type": "stat",
+                    "unit": "%",
+                    "reduce": "last",
+                    "thresholds": [
+                        {
+                            "color": "success",
+                            "value": 0.0
+                        },
+                        {
+                            "color": "warning",
+                            "value": 1.0
+                        },
+                        {
+                            "color": "danger",
+                            "value": 5.0
+                        }
+                    ]
+                }
+            },
+            "layout": {
+                "x": 3,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "latency_p99",
+            "title": "Request latency p99",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.99,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "unit": "s",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "inflight",
+            "title": "Requests in flight",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_current_inflight_requests",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "stat",
+                    "reduce": "last"
+                }
+            },
+            "layout": {
+                "x": 9,
+                "y": 0,
+                "w": 3,
+                "h": 2
+            }
+        },
+        {
+            "key": "rate_by_verb",
+            "title": "Request rate by verb",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "verb"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "{req}/s"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 2,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "rate_by_code",
+            "title": "Request rate by response code",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "code"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "area",
+                    "unit": "{req}/s"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 2,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "latency_by_verb",
+            "title": "Request latency p99 by verb",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.99,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "verb"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "s"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 6,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "sli_latency",
+            "title": "Service level latency p95 by scope",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_sli_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.95,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "scope"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "s"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 6,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "inflight_by_kind",
+            "title": "In-flight requests by kind",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_current_inflight_requests",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "request_kind"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "{req}"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 10,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "filter_latency",
+            "title": "Filter latency p95 by filter",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_filter_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.95,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "filter"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "s"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 10,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "terminations",
+            "title": "Terminations by code",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_terminations_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "code"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "bar",
+                    "unit": "1/s"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 14,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "aborts",
+            "title": "Request aborts by verb",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_request_aborts_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "verb"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "bar",
+                    "unit": "1/s"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 14,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "authz_latency",
+            "title": "Authorization latency quantiles",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "authorization_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.5,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "authorization_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.95,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "c",
+                        "metricName": "authorization_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.99,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "s"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 18,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "delegated_authz",
+            "title": "Delegated authz latency",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_delegated_authz_request_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.95,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "apiserver_delegated_authz_request_duration_seconds",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.99,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "s"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 18,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "seat_fairness",
+            "title": "Flow control seat fairness",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_flowcontrol_seat_fair_frac",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "1",
+                    "yAxis": {
+                        "min": 0.0,
+                        "max": 1.0,
+                        "startAtZero": true
+                    }
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 22,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "read_vs_write",
+            "title": "Flow control read versus write load",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_flowcontrol_read_vs_write_current_requests",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.5,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "apiserver_flowcontrol_read_vs_write_current_requests",
+                        "aggregation": "histogram_quantile",
+                        "quantile": 0.95,
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "{req}"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 22,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "audit",
+            "title": "Audit events and rejections",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_audit_event_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "apiserver_audit_requests_rejected_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "1/s"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 26,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "tls_errors",
+            "title": "Encryption and TLS errors",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "apiserver_storage_data_key_generation_failures_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "b",
+                        "metricName": "apiserver_storage_envelope_transformation_cache_misses_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    },
+                    {
+                        "name": "c",
+                        "metricName": "apiserver_tls_handshake_errors_total",
+                        "aggregation": "rate",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "1/s"
+                }
+            },
+            "layout": {
+                "x": 6,
+                "y": 26,
+                "w": 6,
+                "h": 4
+            }
+        },
+        {
+            "key": "authentication",
+            "title": "Authentication attempts by result",
+            "query": {
+                "kind": "MetricsQuery",
+                "clauses": [
+                    {
+                        "name": "a",
+                        "metricName": "authentication_attempts",
+                        "aggregation": "avg",
+                        "filters": [
+                            {
+                                "key": "service_name",
+                                "op": "eq",
+                                "value": "$service"
+                            }
+                        ],
+                        "groupBy": [
+                            {
+                                "key": "result"
+                            }
+                        ]
+                    }
+                ],
+                "display": {
+                    "type": "line",
+                    "unit": "1"
+                }
+            },
+            "layout": {
+                "x": 0,
+                "y": 30,
+                "w": 12,
+                "h": 4
+            }
+        }
+    ]
+}
