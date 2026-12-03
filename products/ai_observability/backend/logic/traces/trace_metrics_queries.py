@@ -2,6 +2,8 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from posthog.schema import PersonsOnEventsMode
+
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
@@ -29,17 +31,19 @@ from products.ai_observability.backend.logic.instrumentation.signal_queries impo
 
 from .trace_expression_queries import (
     EVENTS_COLUMNS,
+    Aggregate,
     event_is_otel,
-    grouped,
     trace_cost,
     trace_errored,
+    trace_first_timestamp,
+    trace_has,
     trace_identified_person_id,
     trace_latency,
-    trace_session_id,
+    trace_session_key,
 )
 from .trace_metrics import NO_TRACES, BucketSize, MetricKey, PeriodTotals, bucket_starts, previous_window
 from .trace_selection import TraceSelection, TraceWindow, shift
-from .trace_selection_queries import grouped_traces, selection_database
+from .trace_selection_queries import period_traces, selection_database, trace_hash
 
 METRICS_QUERY_NAME = "ai_trace_metrics"
 _METRICS_QUERY_SECONDS = 30
@@ -50,17 +54,17 @@ _TOTALS = {
     "traces": "count()",
     "errored": "countIf(has_error)",
     "cost": "sum(ifNull(trace_cost, 0))",
-    "sessions": "uniqIf(trace_session_id, isNotNull(trace_session_id))",
+    "sessions": "uniqIf(trace_session_key, isNotNull(trace_session_key))",
     "users": "uniqIf(trace_user_id, isNotNull(trace_user_id))",
     "p50_latency_s": "quantile(0.5)(trace_latency_s)",
     "p95_latency_s": "quantile(0.95)(trace_latency_s)",
     "p99_latency_s": "quantile(0.99)(trace_latency_s)",
     "traces_with_cost": "countIf(isNotNull(trace_cost))",
     "traces_with_latency": "countIf(isNotNull(trace_latency_s))",
-    "traces_with_session": "countIf(isNotNull(trace_session_id))",
-    "session_declines": "sum(trace_session_declines)",
-    "identified_generations": "sum(trace_identified_generations)",
-    "non_otel_generations": "sum(trace_non_otel_generations)",
+    "traces_with_session": "countIf(isNotNull(trace_session_key))",
+    "traces_declining_session": "countIf(declines_session)",
+    "traces_with_identified_generation": "countIf(has_identified_generation)",
+    "traces_with_non_otel_generation": "countIf(has_non_otel_generation)",
 }
 _SERIES = {
     MetricKey.COST: _TOTALS["cost"],
@@ -84,54 +88,90 @@ class TraceMetricsTooHeavyError(Exception):
     pass
 
 
-def _per_trace_values() -> dict[str, ast.Expr]:
+_OVERRIDDEN_PERSON_MODES = frozenset(
+    {
+        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS,
+        PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED,
+    }
+)
+_RAW_PERSON_ID = "identified_event_person_id"
+_RAW_DISTINCT_ID_HASH = "identified_distinct_id_hash"
+
+
+def _overrides_persons_after_grouping(team: Team) -> bool:
+    # In these modes HogQL reads an event's person through a join on the overrides of its distinct id, and a join under
+    # the per-trace grouping makes ClickHouse gather every shard's events on one node, which runs out of memory on long
+    # ranges. A trace needs only one person, so the read keeps the person its earliest identified event stored, and the
+    # hash of that event's distinct id, and applies the override once per trace.
+    return team.person_on_events_mode in _OVERRIDDEN_PERSON_MODES
+
+
+def _trace_user_values(team: Team, aggregate: Aggregate) -> dict[str, ast.Expr]:
+    if not _overrides_persons_after_grouping(team):
+        return {"trace_user_id": trace_identified_person_id(EVENTS_COLUMNS, aggregate)}
+    stored_person = replace(EVENTS_COLUMNS, person=ast.Field(chain=["event_person_id"]))
+    distinct_id_hash = replace(EVENTS_COLUMNS, person=ast.Call(name="cityHash64", args=[EVENTS_COLUMNS.distinct_id]))
     return {
-        "trace_latency_s": trace_latency(EVENTS_COLUMNS, grouped),
-        "trace_cost": trace_cost(EVENTS_COLUMNS, grouped),
-        "has_error": trace_errored(EVENTS_COLUMNS, grouped),
-        "trace_session_id": trace_session_id(EVENTS_COLUMNS, grouped),
-        "trace_session_declines": ast.Call(name="countIf", args=[event_declines_session(EVENTS_COLUMNS)]),
-        "trace_user_id": trace_identified_person_id(EVENTS_COLUMNS, grouped),
-        "trace_identified_generations": ast.Call(name="countIf", args=[sdk_generation_identified(EVENTS_COLUMNS)]),
-        "trace_non_otel_generations": parse_expr(
-            "countIf(event = '$ai_generation' AND NOT {otel})", placeholders={"otel": event_is_otel(EVENTS_COLUMNS)}
-        ),
+        _RAW_PERSON_ID: trace_identified_person_id(stored_person, aggregate),
+        _RAW_DISTINCT_ID_HASH: trace_identified_person_id(distinct_id_hash, aggregate),
     }
 
 
-def _period_read(team: Team, selection: TraceSelection, *, current: bool) -> ast.SelectQuery:
-    return grouped_traces(team, selection, {"current_read": ast.Constant(value=current), **_per_trace_values()})
+def _per_trace_values(team: Team, aggregate: Aggregate) -> dict[str, ast.Expr]:
+    return {
+        "first_timestamp": trace_first_timestamp(EVENTS_COLUMNS, aggregate),
+        "trace_latency_s": trace_latency(EVENTS_COLUMNS, aggregate),
+        "trace_cost": trace_cost(EVENTS_COLUMNS, aggregate),
+        "has_error": trace_errored(EVENTS_COLUMNS, aggregate),
+        "trace_session_key": trace_session_key(EVENTS_COLUMNS, aggregate),
+        "declines_session": trace_has(aggregate, event_declines_session(EVENTS_COLUMNS)),
+        "has_identified_generation": trace_has(aggregate, sdk_generation_identified(EVENTS_COLUMNS)),
+        "has_non_otel_generation": trace_has(
+            aggregate,
+            parse_expr("event = '$ai_generation' AND NOT {otel}", placeholders={"otel": event_is_otel(EVENTS_COLUMNS)}),
+        ),
+        **_trace_user_values(team, aggregate),
+    }
 
 
-def _period_traces(team: Team, selection: TraceSelection) -> ast.SelectQuery:
-    # Each period reads its traces exactly as the list reads that range, so the current Traces and Errors equal the
-    # list's counts. One read over both ranges would also see a current trace's events from before the current read
-    # bounds, which the list never reads, and count that trace or its error where the list does not.
-    # A trace in both reads keeps only its current row, so the periods never share a trace.
-    previous = replace(selection, window=previous_window(selection.window))
-    both_periods = ast.SelectSetQuery.create_from_queries(
-        [_period_read(team, selection, current=True), _period_read(team, previous, current=False)],
-        "UNION ALL",
+def _with_trace_users(team: Team, traces: ast.SelectQuery) -> ast.SelectQuery:
+    """`traces` with `trace_user_id` in place of the identified event's stored person and distinct id hash."""
+    if not _overrides_persons_after_grouping(team):
+        return traces
+    # Under `join_use_nulls = 0` a trace with no override joins an empty distinct id, the same test HogQL's own
+    # `person_id` makes.
+    query = parse_select(
+        f"""
+        SELECT if(notEmpty(overrides.distinct_id), overrides.person_id, traces.{_RAW_PERSON_ID}) AS trace_user_id
+        FROM {{traces}} AS traces
+        LEFT JOIN (SELECT distinct_id, person_id FROM person_distinct_id_overrides) AS overrides
+            ON traces.{_RAW_DISTINCT_ID_HASH} = cityHash64(overrides.distinct_id)
+        """,
+        placeholders={"traces": traces},
     )
-    # Grouping by trace keeps the current row without sorting every trace. argMax skips a NULL value, so each value is
-    # wrapped in a tuple, or a NULL in the current row would hand over the previous row's value.
-    return ast.SelectQuery(
-        select=[
-            ast.Field(chain=["trace_id"]),
-            ast.Alias(alias="in_current", expr=parse_expr("max(current_read)")),
-            *(
-                ast.Alias(
-                    alias=name,
-                    expr=parse_expr(
-                        "tupleElement(argMax(tuple({value}), current_read), 1)",
-                        placeholders={"value": ast.Field(chain=[name])},
-                    ),
-                )
-                for name in ("first_timestamp", *_per_trace_values())
-            ),
-        ],
-        select_from=ast.JoinExpr(table=both_periods),
-        group_by=[ast.Field(chain=["trace_id"])],
+    assert isinstance(query, ast.SelectQuery)
+    query.select.extend(
+        ast.Alias(alias=column.alias, expr=ast.Field(chain=["traces", column.alias]))
+        for column in traces.select
+        if isinstance(column, ast.Alias) and column.alias not in (_RAW_PERSON_ID, _RAW_DISTINCT_ID_HASH)
+    )
+    return query
+
+
+def _period_traces(team: Team, selection: TraceSelection, previous: TraceWindow | None) -> ast.SelectQuery:
+    # Each period holds its traces as the list holds them for that range, so the current Traces and Errors equal the
+    # list's counts, and a trace in both periods counts for the current one. One grouping over both periods, keyed by a
+    # 64-bit hash of the trace id, holds one small state per trace where a read per period would hold two, and regroup.
+    return _with_trace_users(
+        team,
+        period_traces(
+            team,
+            selection,
+            previous,
+            key=ast.Alias(alias="trace_hash", expr=trace_hash()),
+            holding=None,
+            values=lambda aggregate: _per_trace_values(team, aggregate),
+        ),
     )
 
 
@@ -183,7 +223,7 @@ def _metrics_query(team: Team, selection: TraceSelection, size: BucketSize) -> a
         placeholders={
             "bucket": period_bucket(size, ast.Field(chain=["first_timestamp"]), period_start, period_last_moment),
             "most_rows": ast.Constant(value=most_rows),
-            "traces": _period_traces(team, selection),
+            "traces": _period_traces(team, selection, previous),
         },
     )
     assert isinstance(query, ast.SelectQuery)
@@ -211,7 +251,7 @@ def _series_query(team: Team, selection: TraceSelection, size: BucketSize, key: 
                 size, ast.Field(chain=["first_timestamp"]), ast.Constant(value=window.start), last_moment(window)
             ),
             "value": parse_expr(_SERIES[key]),
-            "traces": grouped_traces(team, selection, _per_trace_values()),
+            "traces": _period_traces(team, selection, None),
             "first_bucket": ast.Call(name=floor, args=[ast.Constant(value=window.start)]),
             "last_bucket": ast.Call(name=floor, args=[ast.Constant(value=window.end)]),
             "step": parse_expr(_BUCKET_STEPS[size]),
@@ -281,7 +321,7 @@ def _totals(row: dict[str, Any]) -> PeriodTotals:
 
 def load_trace_metrics(team: Team, user: User | None, selection: TraceSelection, size: BucketSize) -> TraceMetricsRows:
     """ClickHouse floors buckets in the project's zone, so the selection's window must be in that zone too for
-    `bucket_starts` to match them. The buckets are keyed by their start in UTC."""
+    `bucket_starts` to match them. The buckets are keyed by their start in UTC. Leaves out the trace search."""
     rows = _execute(team, user, selection, _metrics_query(team, selection, size))
     periods = {bool(row["in_current"]): _totals(row) for row in rows if row["is_period_total"]}
     return TraceMetricsRows(

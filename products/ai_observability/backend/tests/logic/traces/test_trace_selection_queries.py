@@ -24,6 +24,7 @@ from posthog.models import Organization, Team
 from posthog.models.ai_events.test_util import bulk_create_ai_events
 from posthog.models.event.util import bulk_create_events
 from posthog.models.group.util import create_group
+from posthog.test.persons import create_person
 
 from products.ai_observability.backend.logic.traces.trace_expression_queries import EVENTS_COLUMNS, event_errored
 from products.ai_observability.backend.logic.traces.trace_metrics import previous_window
@@ -53,6 +54,7 @@ from products.ai_observability.backend.logic.traces.trace_selection_queries impo
     load_rows_before,
     period_membership,
 )
+from products.cohorts.backend.facade.api import add_person_to_static_cohort, create_empty_static_cohort
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
 
@@ -449,6 +451,77 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         page = load_rows_after(self.team, self.user, selection, after=None, take=10)
 
         assert [position.trace_id for position in page.rows.positions] == ["term-in-enterprise"]
+
+    @parameterized.expand(
+        [
+            (
+                "a group key",
+                {"type": "group", "key": "$group_key", "value": "org-a", "operator": "is_not", "group_type_index": 0},
+                ["cohort-member", "no-group", "other-group", "unknown-group"],
+            ),
+            (
+                "the key of a group the groups table lacks",
+                {"type": "group", "key": "$group_key", "value": "org-c", "operator": "exact", "group_type_index": 0},
+                [],
+            ),
+            (
+                "a cohort",
+                {"type": "cohort", "key": "id", "operator": "not_in"},
+                ["known-group", "no-group", "other-group", "unknown-group"],
+            ),
+        ]
+    )
+    def test_a_test_account_filter_on_a_group_key_or_a_cohort_keeps_the_traces_its_join_keeps(
+        self, _name: str, test_account_filter: dict[str, Any], expected_trace_ids: list[str]
+    ) -> None:
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="org-a", properties={})
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="org-b", properties={})
+        member = create_person(team=self.team, distinct_ids=["member"])
+        cohort = create_empty_static_cohort(
+            team_id=self.team.pk, name="Members", description="", created_by_id=self.user.pk
+        )
+        add_person_to_static_cohort(team_id=self.team.pk, cohort_id=cohort.id, person_uuid=str(member.uuid))
+        seed(
+            self.team,
+            [
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "known-group",
+                    "minutes": 0,
+                    "properties": {"$group_0": "org-a"},
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "other-group",
+                    "minutes": 1,
+                    "properties": {"$group_0": "org-b"},
+                },
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "unknown-group",
+                    "minutes": 2,
+                    "properties": {"$group_0": "org-c"},
+                },
+                {"event": "$ai_generation", "trace_id": "no-group", "minutes": 3},
+                {
+                    "event": "$ai_generation",
+                    "trace_id": "cohort-member",
+                    "minutes": 4,
+                    "distinct_id": "member",
+                    "person_id": str(member.uuid),
+                },
+            ],
+        )
+        self.team.test_account_filters = [
+            {**test_account_filter, "value": cohort.id}
+            if test_account_filter["type"] == "cohort"
+            else test_account_filter
+        ]
+        self.team.save()
+
+        page = load_rows_after(self.team, self.user, self._selection(filter_test_accounts=True), after=None, take=10)
+
+        assert sorted(position.trace_id for position in page.rows.positions) == expected_trace_ids
 
     def test_a_person_scoped_search_keeps_traces_stored_under_a_merged_person(self) -> None:
         identified, anonymous, other = (
