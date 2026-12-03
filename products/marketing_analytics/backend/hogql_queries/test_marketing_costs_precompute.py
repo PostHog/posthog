@@ -1,5 +1,6 @@
 import uuid
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -121,9 +122,10 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
     def _col(self, columns: list[str], name: str) -> int:
         return columns.index(name)
 
-    def _read_table(
+    @contextmanager
+    def _table_runner(
         self, now: datetime, *, warmer: bool, compare: bool = False, execution_mode: str | None = None
-    ) -> MarketingAnalyticsTableQueryResponse:
+    ) -> Iterator[MarketingAnalyticsTableQueryRunner]:
         with time_machine.travel(now, tick=False):
             runner = MarketingAnalyticsTableQueryRunner(
                 query=MarketingAnalyticsTableQuery(
@@ -136,14 +138,23 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
                 team=self.team,
             )
             runner.config.costs_precomputation_enabled = True
-            self._runner = runner
             with (
-                patch.object(MarketingSourceFactory, "create_adapters", lambda _self: [self._adapter()]),
+                patch.object(
+                    MarketingSourceFactory,
+                    "create_adapters",
+                    lambda factory: [self._adapter(factory.context.date_range)],
+                ),
                 patch.object(MarketingSourceFactory, "get_valid_adapters", lambda _self, adapters: adapters),
                 tags_context(feature=Feature.CACHE_WARMUP) if warmer else nullcontext(),
                 tags_context(execution_mode=execution_mode) if execution_mode else nullcontext(),
             ):
-                return runner.calculate()
+                yield runner
+
+    def _read_table(
+        self, now: datetime, *, warmer: bool, compare: bool = False
+    ) -> MarketingAnalyticsTableQueryResponse:
+        with self._table_runner(now, warmer=warmer, compare=compare) as runner:
+            return runner.calculate()
 
     def test_materialization_total_matches_direct_read(self):
         adapter = self._adapter()
@@ -484,22 +495,57 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("plain_read_serves_the_young_window", None, False, True),
-            ("forced_refresh_skips_the_young_window", "force_blocking", False, False),
-            ("async_forced_refresh_skips_the_young_window", "force_async", False, False),
-            ("forced_warmer_keeps_the_refresher_path", "force_blocking", True, True),
+            ("plain_read", None, False, False),
+            ("forced_refresh", "force_blocking", False, True),
+            ("async_forced_refresh", "force_async", False, True),
+            ("forced_warmer", "force_blocking", True, False),
         ]
     )
-    def test_forced_refresh_does_not_serve_a_young_cost_window_from_the_precompute(
-        self, _name, execution_mode, warmer, served_from_precompute
+    def test_forced_refresh_reads_only_the_revisable_cost_days_live(
+        self, _name, execution_mode, warmer, recent_day_read_live
     ):
-        warmed_at = datetime(2024, 3, 20, 12, tzinfo=UTC)
-
+        warmed_at = datetime(2024, 3, 24, 12, tzinfo=UTC)
+        old_day, recent_day = date(2024, 3, 16), date(2024, 3, 23)
         self._read_table(warmed_at, warmer=True)
-        response = self._read_table(warmed_at + timedelta(hours=1), warmer=warmer, execution_mode=execution_mode)
+        precomputed_cost = {old_day: 1000.0, recent_day: 9999.0}
+        sync_execute(
+            f"INSERT INTO {DISTRIBUTED_MARKETING_COSTS_TABLE()} "
+            "(team_id, job_id, source_id, source_name, grain, match_key, campaign_id, campaign_name, "
+            "ad_group_id, ad_group_name, ad_id, ad_name, cost_date, cost, clicks, impressions, "
+            "reported_conversions, reported_conversion_value, computed_at, expires_at) VALUES",
+            [
+                (
+                    *(self.team.pk, str(uuid.uuid4()), "google_test", "google", "campaign", "1023", "1023", "Camp"),
+                    # computed_at past any real clock, so these rows beat whatever the warm wrote in the view's argMax.
+                    *("", "", "", "", day, cost, 0.0, 0.0, 0.0, 0.0, datetime(2099, 1, 1), date(2099, 1, 1)),
+                )
+                for day, cost in precomputed_cost.items()
+            ],
+        )
 
-        assert response.latestDayComputedAt == (warmed_at.isoformat() if served_from_precompute else None)
-        assert self._runner._costs_precompute_outcome == ("used" if served_from_precompute else "fallback_no_jobs")
+        with self._table_runner(warmed_at + timedelta(hours=1), warmer=warmer, execution_mode=execution_mode) as runner:
+            costs = runner._build_costs_from_precompute(runner.query_date_range)
+            assert costs is not None
+            rows, cols = self._execute(costs)
+        total_cost = sum(float(r[self._col(cols, MarketingSourceAdapter.cost_field)]) for r in rows)
+
+        live_recent_day_cost = self._live_cost_for_day(recent_day)
+        assert live_recent_day_cost != precomputed_cost[recent_day]
+        recent_day_cost = live_recent_day_cost if recent_day_read_live else precomputed_cost[recent_day]
+        assert total_cost == precomputed_cost[old_day] + recent_day_cost
+
+    def _live_cost_for_day(self, day: date) -> float:
+        query = self._adapter(
+            QueryDateRange(
+                date_range=DateRange(date_from=day.isoformat(), date_to=day.isoformat()),
+                team=self.team,
+                interval=None,
+                now=datetime(2025, 1, 1),
+            )
+        ).build_query()
+        assert query is not None
+        rows, cols = self._execute(query)
+        return sum(float(r[self._col(cols, "cost")]) for r in rows)
 
     @parameterized.expand([("user_read", None, True), ("on_demand_revalidation", REVALIDATION_TRIGGER, False)])
     def test_on_demand_revalidation_never_builds_costs(self, _name, trigger, expect_costs_build):
