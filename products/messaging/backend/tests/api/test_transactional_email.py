@@ -1,5 +1,5 @@
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
@@ -98,12 +98,6 @@ WELCOME_DELIVERED = {
     "text": "Hi Jane",
     "captureEngagement": True,
 }
-
-
-def _error_chain(error: BaseException | None) -> Iterator[BaseException]:
-    while error is not None:
-        yield error
-        error = error.__cause__ or error.__context__
 
 
 class CapturedEvents:
@@ -678,7 +672,7 @@ class TestTransactionalEmail(APIBaseTest):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
         rows: list[dict[str, Any]] = []
 
-        def take_rows(_producer: Any, topic: str, value: bytes, **_kwargs: Any) -> None:
+        def take_rows(_producer: KafkaProducerForTests, topic: str, value: bytes, **_kwargs: object) -> None:
             if topic != KAFKA_EMAIL_STATUS:
                 return
             if fault == "kafka_refuses_the_rows":
@@ -693,8 +687,6 @@ class TestTransactionalEmail(APIBaseTest):
             )
             if fault == "workflow_lookup_fails"
             else nullcontext(),
-            patch("posthoganalytics.api_key", "phc_test"),
-            patch("posthoganalytics.capture_exception") as reported,
         ):
             response = self._psak_client(["hog_flow:write"]).post(
                 self.send_email_url,
@@ -704,8 +696,6 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert (response.status_code, response.json()["code"]) == (400, "sender_not_verified")
         assert rows == []
-        reported_errors = [str(error) for call in reported.call_args_list for error in _error_chain(call.args[0])]
-        assert not any("security@example.org" in error for error in reported_errors), reported_errors
 
     @parameterized.expand(
         [

@@ -207,7 +207,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         rows: list[dict[str, Any]] = []
         recipients = [*self._recipients(2), {"to": "{{person.email}}@example.com", "idempotency_key": "key-2"}]
 
-        def take_rows(_producer: Any, topic: str, value: bytes, **_kwargs: Any) -> None:
+        def take_rows(_producer: KafkaProducerForTests, topic: str, value: bytes, **_kwargs: object) -> None:
             if topic != KAFKA_EMAIL_STATUS:
                 return
             message = [json.loads(row) for row in value.splitlines()]

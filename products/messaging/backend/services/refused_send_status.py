@@ -2,7 +2,7 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from time import time
-from typing import Any
+from typing import TypedDict
 from uuid import UUID
 
 import structlog
@@ -16,6 +16,19 @@ logger = structlog.get_logger(__name__)
 _STATUS_AT_BITS = 48
 _QUEUED_RANK = 0
 _FAILED_RANK = 2
+
+
+class _StatusRow(TypedDict):
+    team_id: int
+    message_id: str
+    status: str
+    version: str
+    created_at: str
+    status_at: str
+    reason: str
+    recipient: str
+    function_id: str
+    sending_domain: str
 
 
 def record_refused_sends(team_id: int, workflow_id: UUID, recipients: Sequence[str], reason: str) -> None:
@@ -38,7 +51,7 @@ def record_refused_sends(team_id: int, workflow_id: UUID, recipients: Sequence[s
 
 def _refused_send_rows(
     team_id: int, workflow_id: UUID, recipient: str, reason: str, *, now_ms: int
-) -> list[dict[str, Any]]:
+) -> list[_StatusRow]:
     message_id = str(UUIDT(unix_time_ms=now_ms))
     at = _clickhouse_time(now_ms)
     return [
@@ -60,7 +73,7 @@ def _refused_send_rows(
 
 # ClickHouse reads a JSONEachRow message of two rows as both rows, so a refused send's failed and queued rows land
 # together or not at all, and the log never lists a refused send as queued.
-def _json_each_row(rows: list[dict[str, Any]]) -> bytes:
+def _json_each_row(rows: list[_StatusRow]) -> bytes:
     return b"\n".join(json.dumps(row).encode() for row in rows)
 
 
