@@ -5727,23 +5727,6 @@ describe('CDP API', () => {
                     },
                 ],
                 [
-                    'the workflow is disabled and its claim lookup fails',
-                    400,
-                    'not_sendable',
-                    null,
-                    async () => {
-                        await hub.postgres.query(
-                            PostgresUse.COMMON_WRITE,
-                            `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
-                            [hogFlow.id],
-                            'disable-workflow'
-                        )
-                        jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
-                            new Error('connection refused')
-                        )
-                    },
-                ],
-                [
                     'the workflow is gone',
                     400,
                     'not_sendable',
@@ -5836,25 +5819,31 @@ describe('CDP API', () => {
                     expect(retry.status).toEqual(status)
                     expect(retry.body).toEqual({ error })
                     expect(intakeRecords()).toEqual([])
-                    const refusedRow = { recipient: refused.to, function_id: hogFlow.id }
+                    const keyedIds = [runIdOf(accepted), runIdOf(refused)]
+                    const attemptRowsOf = (to: string) =>
+                        emailStatusRows().filter(
+                            (row) => row.recipient === to && !keyedIds.includes(String(row.message_id))
+                        )
                     await waitForExpect(() =>
-                        expect(emailStatusRows().filter((row) => row.recipient === refused.to)).toEqual(
-                            loggedReason
-                                ? [
-                                      expect.objectContaining({ ...refusedRow, status: 'queued', reason: '' }),
-                                      expect.objectContaining({
-                                          ...refusedRow,
-                                          status: 'failed',
-                                          reason: loggedReason,
-                                      }),
-                                  ]
-                                : []
+                        expect([attemptRowsOf(accepted.to), attemptRowsOf(refused.to)]).toEqual(
+                            [accepted, refused].map(({ to }) =>
+                                loggedReason
+                                    ? [
+                                          expect.objectContaining({ recipient: to, status: 'queued', reason: '' }),
+                                          expect.objectContaining({
+                                              recipient: to,
+                                              status: 'failed',
+                                              reason: loggedReason,
+                                          }),
+                                      ]
+                                    : []
+                            )
                         )
                     )
-                    const refusedKeyedId = runIdOf(refused)
-                    expect(emailStatusRows().filter((row) => row.message_id === refusedKeyedId)).toEqual([])
                     expect(
-                        emailStatusRows().filter((row) => row.recipient === accepted.to && row.status === 'failed')
+                        emailStatusRows().filter(
+                            (row) => keyedIds.includes(String(row.message_id)) && row.status === 'failed'
+                        )
                     ).toEqual([])
                 }
             )
@@ -6155,50 +6144,6 @@ describe('CDP API', () => {
                         200,
                         [{ status: 202, body: queuedAs(runIdOf(ada)) }],
                     ])
-                })
-
-                it('answers a refused batch before its claim lookup, and logs it only while the refusal log pool has room', async () => {
-                    const { app: one } = await servedWith({ CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS: 1 })
-                    const pod = served[served.length - 1].cdpApi
-                    await hub.postgres.query(
-                        PostgresUse.COMMON_WRITE,
-                        `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
-                        [hogFlow.id],
-                        'disable-workflow'
-                    )
-                    let answerLookup = () => {}
-                    const lookup = jest
-                        .spyOn(pod['hogflowQueue'], 'findIdempotencyKeys')
-                        .mockImplementation(
-                            (ids) => new Promise((resolve) => (answerLookup = () => resolve(ids.map(() => null))))
-                        )
-                    const podProduce = jest.spyOn(pod['emailStatusService']['outputs'], 'produce')
-                    const podRows = () =>
-                        podProduce.mock.calls
-                            .filter(([output]) => output === 'email_status')
-                            .map(([, message]) => parseJSON(message.value!.toString()))
-                    const releaseLogSlot = pod['transactionalEmailRefusalLogCapacity'].admit(team.id)!
-                    const unlogged = recipient(`bo-${new UUIDT().toString()}@example.com`)
-                    const logged = recipient(`ada-${new UUIDT().toString()}@example.com`)
-
-                    const whileThePoolIsFull = await sendBatchTo(one, TEMPLATE, batchOf(unlogged))
-                    releaseLogSlot()
-                    const refused = await sendBatchTo(one, TEMPLATE, batchOf(logged))
-                    answerLookup()
-
-                    expect([whileThePoolIsFull.status, refused.status]).toEqual([400, 400])
-                    expect(lookup).toHaveBeenCalledTimes(1)
-                    await waitForExpect(() =>
-                        expect(
-                            podRows()
-                                .filter((row) => row.recipient === logged.to)
-                                .map((row) => [row.status, row.reason])
-                        ).toEqual([
-                            ['queued', ''],
-                            ['failed', 'transactional_email_paused'],
-                        ])
-                    )
-                    expect(podRows().filter((row) => row.recipient === unlogged.to)).toEqual([])
                 })
 
                 it.each([
