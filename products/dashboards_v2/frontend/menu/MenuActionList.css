@@ -68,3 +68,15 @@
     min-width: 0;
     font-family: var(--font-mono, ui-monospace, monospace);
 }
+
+.MenuActionList__icon-label {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.MenuActionList__icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    font-size: 1rem;
+}
