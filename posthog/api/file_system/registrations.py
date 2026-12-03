@@ -148,7 +148,7 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
     # Deferred: session_recording_playlist_api pulls session_recording_api -> the session_summary
     # temporal workflow (-> google-genai). This module is imported from AppConfig.ready(), so a
     # module-level import would drag all of that onto every process's startup path.
-    from products.session_replay.backend.presentation.session_recording_playlist_api import (
+    from products.session_replay.backend.api.session_recording_playlist_api import (
         log_playlist_activity,  # noqa: PLC0415
     )
 
@@ -187,7 +187,7 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
 
 
 def _playlist_post_delete(context: DeletionContext, playlist: Any) -> None:
-    from products.session_replay.backend.presentation.session_recording_playlist_api import (
+    from products.session_replay.backend.api.session_recording_playlist_api import (
         log_playlist_activity,  # noqa: PLC0415
     )
 

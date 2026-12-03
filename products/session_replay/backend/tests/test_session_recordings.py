@@ -38,9 +38,9 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.test.persons import create_person
 
+from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.presentation.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
@@ -308,7 +308,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert results_[1]["distinct_id"] in twelve_distinct_ids
 
     @patch("posthoganalytics.capture")
-    @patch("products.session_replay.backend.presentation.session_recording_api.list_recordings_from_query")
+    @patch("products.session_replay.backend.api.session_recording_api.list_recordings_from_query")
     def test_console_log_filters_are_correctly_passed_to_listing(self, mock_query_lister, mock_capture):
         mock_query_lister.return_value = RecordingsListingResult(
             recordings=[], more_recordings_available=False, timings_header="", next_cursor=None
@@ -1026,7 +1026,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         produce_replay_summary(session_id=session_recording_id, team_id=self.team.pk, distinct_id="d1")
 
         with patch(
-            "products.session_replay.backend.presentation.session_recording_api.get_latest_session_event_properties",
+            "products.session_replay.backend.api.session_recording_api.get_latest_session_event_properties",
             side_effect=Exception("Connection refused"),
         ):
             response = self.client.get(
@@ -1233,7 +1233,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
     )
     @patch("posthoganalytics.capture")
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_delete_session_recording(
@@ -1333,7 +1333,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
             'events=[{"id": "$pageview", "type": "events", "order": 0, "name": "$pageview"}]',
         ]
         with patch(
-            "products.session_replay.backend.presentation.session_recording_api.ReplayFiltersEventsSubQuery.get_event_ids_for_session",
+            "products.session_replay.backend.api.session_recording_api.ReplayFiltersEventsSubQuery.get_event_ids_for_session",
             side_effect=wrap_clickhouse_query_error(ServerException("ClickHouse failed", code=code)),
         ):
             response = self.client.get(
@@ -1634,10 +1634,10 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
 
         with (
             patch(
-                "products.session_replay.backend.presentation.session_recording_api.list_blocks", side_effect=exception
+                "products.session_replay.backend.api.session_recording_api.list_blocks", side_effect=exception
             ) as list_blocks,
             patch(
-                "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._gather_session_recording_sources.retry.sleep"
+                "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._gather_session_recording_sources.retry.sleep"
             ),
         ):
             session_id = str(uuid7())
@@ -1654,7 +1654,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
 
     @patch("posthoganalytics.capture")
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_session_recordings(self, _mock_delete_via_recording_api, mock_capture):
@@ -1723,7 +1723,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert response.json()["detail"] == expected_error_message
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_sends_all_accessible_recordings_to_recording_api(self, mock_delete_via_recording_api):
@@ -1755,7 +1755,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert called_ids == sorted(session_ids)
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_batch_larger_than_default_query_limit(self, mock_delete_via_recording_api):
@@ -1793,7 +1793,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert response_data["total_requested"] == 2
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_mixed_existing_and_nonexistent(self, _mock_delete_via_recording_api):
@@ -1823,7 +1823,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert response_data["total_requested"] == 2
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_works_for_clickhouse_only_recordings(self, _mock_delete_via_recording_api):
@@ -1851,10 +1851,10 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert response_data["deleted_count"] == 1
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.logger")
+    @patch("products.session_replay.backend.api.session_recording_api.logger")
     def test_bulk_delete_logging(self, mock_logger, _mock_delete_via_recording_api):
         create_person(
             team=self.team,
@@ -2155,7 +2155,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         ]
     )
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_recordings_older_than_7_days(
@@ -2204,7 +2204,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert response_data["total_requested"] == 2
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_with_date_from_parameter(self, _mock_delete_via_recording_api):
@@ -2543,7 +2543,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert cached_value is None
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_delete_session_recording_with_recording_api_enabled(self, mock_delete_via_recording_api):
@@ -2558,7 +2558,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert called_ids == [session_id]
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=["delete_api_failure_test"],
     )
     def test_delete_recording_fails_when_recording_api_fails(self, mock_delete_via_recording_api):
@@ -2572,7 +2572,7 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         assert not ActivityLog.objects.filter(team_id=self.team.id, scope="Replay", activity="deleted").exists()
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     def test_bulk_delete_with_recording_api_enabled(self, mock_bulk_delete):
@@ -2603,9 +2603,9 @@ class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest)
         called_ids = mock_bulk_delete.call_args[0][0]
         assert set(called_ids) == set(session_ids)
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.logger")
+    @patch("products.session_replay.backend.api.session_recording_api.logger")
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=["bulk_partial_3"],
     )
     def test_bulk_delete_with_recording_api_partial_failure_logs_warning(self, mock_bulk_delete, mock_logger):

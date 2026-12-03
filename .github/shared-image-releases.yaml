@@ -1952,8 +1952,8 @@ filters:
         - '!products/session_replay/backend/queries/test/**'
         - products/session_replay/backend/data_retention.py
         - products/session_replay/backend/playlist_filters.py
-        - products/session_replay/backend/presentation/session_recording_api.py
-        - products/session_replay/backend/presentation/session_recording_playlist_api.py
+        - products/session_replay/backend/api/session_recording_api.py
+        - products/session_replay/backend/api/session_recording_playlist_api.py
         - products/session_replay/backend/utils.py
         - products/session_replay/backend/models/metadata.py
         - products/session_replay/backend/models/__init__.py
@@ -2325,7 +2325,7 @@ filters:
         - 'products/warehouse_sources/backend/models/**'
         - 'products/session_replay/backend/queries/**'
         - '!products/session_replay/backend/queries/test/**'
-        - products/session_replay/backend/presentation/session_recording_playlist_api.py
+        - products/session_replay/backend/api/session_recording_playlist_api.py
         - products/session_replay/backend/models/session_recording_playlist.py
         - posthog/helpers/session_recording_playlist_templates.py
         - posthog/email.py

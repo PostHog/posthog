@@ -11,8 +11,8 @@ from posthog.models.user import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
+from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.presentation.session_recording_api import RecordingsListingResult
 
 
 @pytest.mark.ee
@@ -86,7 +86,7 @@ class TestSessionRecordingAccessControl(APIBaseTest):
         self.assertIn("You do not have editor access", response.json()["detail"])
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     @patch("products.session_replay.backend.models.session_recording.SessionRecording.load_metadata", return_value=True)
@@ -100,10 +100,10 @@ class TestSessionRecordingAccessControl(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.list_recordings_from_query")
+    @patch("products.session_replay.backend.api.session_recording_api.list_recordings_from_query")
     def test_editor_can_bulk_delete_recordings(self, mock_list_recordings, _mock_delete_via_recording_api):
         """Test that a user with editor access can bulk delete recordings"""
         # Create additional recordings
@@ -169,7 +169,7 @@ class TestSessionRecordingAccessControl(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     @patch("products.session_replay.backend.models.session_recording.SessionRecording.load_metadata", return_value=True)
@@ -187,7 +187,7 @@ class TestSessionRecordingAccessControl(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
 
     @patch(
-        "products.session_replay.backend.presentation.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
+        "products.session_replay.backend.api.session_recording_api.SessionRecordingViewSet._delete_via_recording_api",
         return_value=[],
     )
     @patch("products.session_replay.backend.models.session_recording.SessionRecording.load_metadata", return_value=True)

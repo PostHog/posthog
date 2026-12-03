@@ -32,13 +32,7 @@ from posthog.settings import (
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
-from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.models.session_recording_playlist import (
-    SessionRecordingPlaylist,
-    SessionRecordingPlaylistViewed,
-)
-from products.session_replay.backend.presentation.session_recording_playlist_api import (
+from products.session_replay.backend.api.session_recording_playlist_api import (
     MAX_SAVED_FILTER_SESSION_IDS_PER_PLAYLIST,
     PLAYLIST_COUNT_REDIS_PREFIX,
     PLAYLIST_LIST_MAX_LIMIT,
@@ -46,6 +40,12 @@ from products.session_replay.backend.presentation.session_recording_playlist_api
     _empty_saved_filters_counts,
     count_collection_recordings,
     precompute_recordings_counts,
+)
+from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylistItem
+from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.models.session_recording_playlist import (
+    SessionRecordingPlaylist,
+    SessionRecordingPlaylistViewed,
 )
 from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource
@@ -1920,9 +1920,7 @@ class TestPrecomputeRecordingsCounts(APIBaseTest):
     def test_redis_mget_failure_degrades_without_raising(self) -> None:
         playlist = self._make_playlist("redis down")
 
-        with patch(
-            "products.session_replay.backend.presentation.session_recording_playlist_api.get_client"
-        ) as mock_get_client:
+        with patch("products.session_replay.backend.api.session_recording_playlist_api.get_client") as mock_get_client:
             mock_redis = MagicMock()
             mock_redis.mget.side_effect = RuntimeError("redis unavailable")
             mock_get_client.return_value = mock_redis

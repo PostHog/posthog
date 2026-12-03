@@ -89,7 +89,7 @@ from products.error_tracking.backend.facade.api import get_new_issues_for_team
 from products.experiments.backend.facade import api as experiments_api
 from products.experiments.backend.facade.contracts import DigestCompletedExperiment, DigestLaunchedExperiment
 from products.growth.backend.product_push.selection import project_uses_product, resolve_product_path
-from products.session_replay.backend.presentation.session_recording_playlist_api import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.api.session_recording_playlist_api import PLAYLIST_COUNT_REDIS_PREFIX
 from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 # Every activity below is a sync body behind `@asyncify`, which runs it on the worker's thread pool.

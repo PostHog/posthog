@@ -15,8 +15,8 @@ from products.dashboards.backend.widget_specs.registry import validate_widget_co
 from products.dashboards.backend.widgets.config import resolve_filter_test_accounts
 from products.dashboards.backend.widgets.list_widget import ListWidgetPage, run_list_widget
 from products.dashboards.backend.widgets.widget_filters import build_event_property_filters_from_widget_filters
+from products.session_replay.backend.api.session_recording_api import run_recordings_list_query
 from products.session_replay.backend.facade import api as session_replay_api
-from products.session_replay.backend.presentation.session_recording_api import run_recordings_list_query
 from products.session_replay.backend.utils import filter_from_params_to_query, recordings_query_has_event_filters
 
 logger = logging.getLogger(__name__)

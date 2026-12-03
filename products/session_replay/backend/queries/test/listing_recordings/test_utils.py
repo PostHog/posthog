@@ -6,7 +6,7 @@ from posthog.schema import RecordingsQuery
 
 from posthog.models import Element, Team, User
 
-from products.session_replay.backend.presentation.session_recording_api import query_as_params_to_dict
+from products.session_replay.backend.api.session_recording_api import query_as_params_to_dict
 from products.session_replay.backend.queries.session_recording_list_from_query import (
     SessionRecordingListFromQuery,
     SessionRecordingQueryResult,

@@ -417,7 +417,7 @@ class SessionRecordingSerializer(serializers.ModelSerializer, UserAccessControlS
         if view and getattr(view, "action", None) == "list":
             return []
 
-        from products.session_replay.backend.presentation.session_recording_external_reference_api import (
+        from products.session_replay.backend.api.session_recording_external_reference_api import (
             SessionRecordingExternalReferenceSerializer,
         )
 

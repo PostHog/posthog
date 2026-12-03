@@ -92,8 +92,8 @@ from products.notebooks.backend.presentation.views.notebook import NotebookSeria
 from products.product_analytics.backend.facade.api import insight_variables_for_team, record_insight_view
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
+from products.session_replay.backend.api.session_recording_api import SessionRecordingSerializer
 from products.session_replay.backend.models import SessionRecording
-from products.session_replay.backend.presentation.session_recording_api import SessionRecordingSerializer
 
 logger = structlog.get_logger(__name__)
 

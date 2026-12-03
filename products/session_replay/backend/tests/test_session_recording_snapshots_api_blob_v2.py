@@ -19,9 +19,9 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.session_replay.backend.api.session_recording_api import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.presentation.session_recording_api import SNAPSHOT_BLOCK_FETCH_CONCURRENCY
 from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 from products.session_replay.backend.recordings.errors import RecordingDeletedError
 from products.session_replay.backend.session_recording_v2_service import RecordingBlock, listing_cache_key
@@ -69,7 +69,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_snapshots_source_parameter_validation(
         self,
         source,
@@ -94,11 +94,9 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
     def test_blob_v2_with_blob_keys_works(
         self,
         mock_recording_api_client,
@@ -161,11 +159,9 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
     def test_blob_v2_bounds_concurrent_block_fetches(
         self,
         mock_recording_api_client,
@@ -230,8 +226,8 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
-    @patch("products.session_replay.backend.presentation.session_recording_api.list_blocks")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks")
     @patch("products.session_replay.backend.recordings.replay_blocks_jwt.posthoganalytics.feature_enabled")
     def test_sources_listing_gives_player_tokens_only_to_the_player(
         self,
@@ -336,10 +332,8 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     def test_blob_v2_must_send_end_key_if_sending_start_key(
         self,
         start_key,
@@ -375,7 +369,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_with_non_integer_blob_keys_returns_400(
         self,
         start_key,
@@ -396,7 +390,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_with_too_many_blob_keys_returns_400(
         self,
         mock_get_session_recording,
@@ -423,7 +417,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_blob_key_limit_by_auth(
         self,
         auth: str,
@@ -475,7 +469,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_cannot_provide_both_blob_key_and_blob_keys(
         self,
         mock_get_session_recording,
@@ -496,10 +490,8 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     def test_blob_v2_block_index_out_of_range_returns_404(
         self,
         mock_list_blocks,
@@ -541,15 +533,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
             (False, "application/octet-stream"),
         ]
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_parameter(
         self,
         decompress,
@@ -605,15 +595,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         for call in mock_storage.fetch_block.await_args_list:
             assert call.kwargs["decompress"] == decompress
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_defaults_to_true(
         self,
         mock_get_session_recording,
@@ -648,15 +636,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         assert mock_storage.fetch_block.call_count == 1
         assert mock_storage.fetch_block.await_args.kwargs["decompress"] is True
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompressed_blocks_with_trailing_newlines_concatenate_cleanly(
         self,
         mock_get_session_recording,
@@ -700,15 +686,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         assert response.status_code == status.HTTP_200_OK
         assert response.content == b'{"timestamp": 1000}\n{"timestamp": 2000}\n{"timestamp": 3000}\n{"timestamp": 4000}'
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_false_returns_length_prefixed_format(
         self,
         mock_get_session_recording,
@@ -804,11 +788,9 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
     def test_blob_v2_with_blob_keys_works_via_recording_api(
         self,
         mock_recording_api_client,
@@ -873,15 +855,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
             (False, "application/octet-stream"),
         ]
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_parameter_via_recording_api(
         self,
         decompress,
@@ -937,15 +917,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         for call in mock_storage.fetch_block.await_args_list:
             assert call.kwargs["decompress"] == decompress
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_defaults_to_true_via_recording_api(
         self,
         mock_get_session_recording,
@@ -980,15 +958,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         assert mock_storage.fetch_block.call_count == 1
         assert mock_storage.fetch_block.await_args.kwargs["decompress"] is True
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_decompress_false_returns_length_prefixed_format_via_recording_api(
         self,
         mock_get_session_recording,
@@ -1080,15 +1056,13 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
 
     # Tests for 410 Gone response when recording is deleted
 
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_returns_410_when_recording_deleted(
         self,
         mock_get_session_recording,
@@ -1126,18 +1100,14 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
     @parameterized.expand(
         [("enforced", True, status.HTTP_429_TOO_MANY_REQUESTS), ("log_only", False, status.HTTP_200_OK)]
     )
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.is_rate_limit_enabled", return_value=True
-    )
-    @patch("products.session_replay.backend.presentation.session_recording_api.recording_api_client")
-    @patch(
-        "products.session_replay.backend.presentation.session_recording_api.list_blocks_async", new_callable=AsyncMock
-    )
+    @patch("products.session_replay.backend.api.session_recording_api.is_rate_limit_enabled", return_value=True)
+    @patch("products.session_replay.backend.api.session_recording_api.recording_api_client")
+    @patch("products.session_replay.backend.api.session_recording_api.list_blocks_async", new_callable=AsyncMock)
     @patch(
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_blob_v2_user_quota(
         self,
         _name,
@@ -1180,7 +1150,7 @@ class TestSessionRecordingSnapshotsAPI(APIBaseTest, ClickhouseTestMixin, QueryMa
         "products.session_replay.backend.queries.session_replay_events.SessionReplayEvents.exists",
         return_value=True,
     )
-    @patch("products.session_replay.backend.presentation.session_recording_api.SessionRecording.get_or_build")
+    @patch("products.session_replay.backend.api.session_recording_api.SessionRecording.get_or_build")
     def test_sources_listing_reports_a_deletion_despite_a_cached_listing(
         self,
         mock_get_session_recording,

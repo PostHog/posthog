@@ -46,6 +46,12 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.session_replay.backend.api.session_recording_api import (
+    current_user_viewed,
+    list_recordings_from_query,
+    list_recordings_response,
+    query_as_params_to_dict,
+)
 from products.session_replay.backend.data_retention import retention_period_in_days
 from products.session_replay.backend.models import (
     SessionRecording,
@@ -53,12 +59,6 @@ from products.session_replay.backend.models import (
     SessionRecordingPlaylistItem,
 )
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylistViewed
-from products.session_replay.backend.presentation.session_recording_api import (
-    current_user_viewed,
-    list_recordings_from_query,
-    list_recordings_response,
-    query_as_params_to_dict,
-)
 from products.session_replay.backend.synthetic_playlists import (
     SyntheticPlaylistDefinition,
     get_all_synthetic_playlists,

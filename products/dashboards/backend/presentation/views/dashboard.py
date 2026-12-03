@@ -263,7 +263,7 @@ from products.product_analytics.backend.presentation.insight import (
     memoize_last_call,
     viewable_insight_or_404,
 )
-from products.session_replay.backend.presentation.session_recording_api import get_replay_listing_throttle_error
+from products.session_replay.backend.api.session_recording_api import get_replay_listing_throttle_error
 from products.subscriptions.backend.facade.api import dashboard_ids_with_subscriptions
 
 from ee.hogai.utils.aio import async_to_sync
