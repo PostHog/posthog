@@ -193,7 +193,6 @@ describe('CLI skills library', () => {
 
         expect(listing.ok && listing.value.skills.map(({ name }) => name)).toEqual([
             'funnels',
-            'scout-guide',
             'audit',
             'instrument-integration',
         ])
