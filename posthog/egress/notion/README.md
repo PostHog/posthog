@@ -4,34 +4,39 @@ Calls to the Notion REST API at `https://api.notion.com`.
 
 ## Identity
 
-None in the metrics.
-Every call sends a customer's own Notion token, so `notion_request` passes no scope, and the counter keeps one series per endpoint instead of one per customer.
+The budget owner is the Notion connection behind one token.
+Notion meters requests per connection, and a connection is the Notion principal behind one token, not a PostHog row.
+Business knowledge stores one token per source and claims syncs per team, so two sources in different projects can hold the same token and sync at the same time.
+`notion_request` keys the gate on `scope_fingerprint(token)`, so those syncs draw on one budget, and a rotated token gets a new key.
+The same fingerprint is the `scope` label on `egress_api_requests_total`, so the counter keeps one hashed series set per connected token.
 
-Notion meters requests per connection, and also on a separate limit that all connections of one workspace share.
-A connection is the Notion principal behind one token, not a PostHog row.
-The token is the closest identity PostHog holds, so a future gate would key on `scope_fingerprint(token)`.
-That key covers the connection limit only, because the workspace limit also counts traffic from connections that PostHog never sees.
+Notion also meters every connection of a workspace on a separate shared limit.
+The key covers the connection limit only, because the workspace limit also counts traffic from connections that PostHog never sees.
 
 ## Budget
 
-None: calls are recorded, never gated (`RecordedEgressClient`).
-Notion does publish a limit, but a PostHog budget cannot model it:
+`notion:connection:<fingerprint>` allows 180 requests per minute, set by `NOTION_EGRESS_PER_MINUTE_BUDGET` (`limiter.py`).
+Notion has no hourly limit, so the policy has no hourly window.
 
-- The connection limit depends on the customer's Notion plan: 600 requests per minute on Business and Enterprise, 180 on every other plan. PostHog does not know the plan.
-- The workspace limit is shared with every other connection in the customer's workspace, including the customer's own tools.
-- The data warehouse Notion source (`products/warehouse_sources/sources/notion/`) can use the same internal integration token as a business knowledge source, so both can draw on one connection limit at the same time. Warehouse sources stay outside egress, so a gate here would not see that traffic either.
+- 180 is the per-connection limit on every plan below Business. Business and Enterprise allow 600. PostHog cannot see the customer's plan, so the budget assumes the lowest one.
+- The workspace limit is shared with every other connection in the customer's workspace, including the customer's own tools. The gate cannot see that traffic.
+- The data warehouse Notion source (`products/warehouse_sources/sources/notion/`) can use the same internal integration token as a business knowledge source. Warehouse sources stay outside egress, so the gate does not see that traffic either.
 
-The caller paces itself and honors `Retry-After`, which is the backstop Notion asks every client to have.
-Add a gate keyed on `scope_fingerprint(token)` if production shows 429s from PostHog syncs that share one token.
+So the caller still paces itself and honors `Retry-After` on a 429.
 
 ## Lanes and callers
 
-No lanes, because nothing is gated.
-The caller is the business knowledge Notion source (`products/business_knowledge/backend/notion.py`, `source="business_knowledge"`).
-It checks a token while the customer connects it and reads pages in a background sync, through `GET /v1/users/me`, `POST /v1/search` and `GET /v1/blocks/{id}/children`.
-It paces itself, retries 429 and 5xx responses, and stops at the sync's deadline.
+The default reserve applies. No call runs `CRITICAL`, because every call sends a customer's token and a never-shed lane would make the budget advisory.
 
-`.semgrep/rules/devex/notion-api-calls-go-through-egress.yaml` fails a raw call to `api.notion.com` outside this package.
+The caller is the business knowledge Notion source (`products/business_knowledge/backend/notion.py`, `source="business_knowledge"`):
+
+- `BATCH`: the background sync, through `POST /v1/search` and `GET /v1/blocks/{id}/children`.
+- `NORMAL`: the token check through `GET /v1/users/me`, which runs inside an API request while the customer connects the token.
+
+The caller paces itself, retries 429 and 5xx responses, and stops at the sync's deadline.
+It treats `NotionEgressBudgetExhausted` like a 429 without `Retry-After`: it backs off and retries, and the last attempt fails as Notion being unavailable.
+
+`.semgrep/rules/devex/notion-api-calls-go-through-egress.yaml` fails a raw call to `api.notion.com` outside this package, and any other string that names the host.
 The data warehouse Notion source is excluded, because warehouse sources keep their own clients.
 
 ## Rate-limit headers
@@ -42,13 +47,14 @@ So the domain has no header parser, and its gauges stay empty.
 A 429 body carries `"code": "rate_limited"` and `additional_data.rate_limit_reason`, which names the limit that was hit.
 A 529 with `"code": "service_overload"` is retryable in the same way.
 
-The domain records on the shared family: `egress_api_requests_total{domain="notion"}`, with an empty `scope`.
-The endpoint label templates page, block and database ids to `{id}`.
+The domain records on the shared family: `egress_api_requests_total{domain="notion"}`, with the token's fingerprint as `scope`.
+The endpoint label templates the segment after `pages`, `blocks`, `databases` and `users` (except `users/me`) to `{id}`, whatever its shape, and any other UUID segment too.
 
 ## Auth
 
 `notion_request` sends `Authorization: Bearer <token>` and the `Notion-Version` header, which Notion requires on every request.
 The caller passes both the token and the version, because the version decides the response shape that the caller parses.
+`notion_request` refuses a path that does not start with `/v1/`, and never follows a redirect, because the token header would go to the redirect target.
 The token is the customer's internal integration token. Token storage stays in the product.
 
 ## Sources

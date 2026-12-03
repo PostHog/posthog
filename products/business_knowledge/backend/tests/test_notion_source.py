@@ -133,6 +133,16 @@ class TestNotionClient(SimpleTestCase):
         assert 300.0 in self.sleeps
         assert responses.calls[0].request.headers["Authorization"] == f"Bearer {_TOKEN}"
 
+    @responses.activate
+    def test_request_shed_by_the_connection_budget_backs_off_then_succeeds(self) -> None:
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
+
+        with patch("posthog.egress.notion.transport.consume_notion_sync", side_effect=[False, True]):
+            assert self.notion_client.page_markdown("page-1") == "Hello"
+        assert 2.0 in self.sleeps
+        assert len(responses.calls) == 1
+
     @parameterized.expand(
         [
             (401, notion.INVALID_TOKEN_MESSAGE),

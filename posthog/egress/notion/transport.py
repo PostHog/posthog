@@ -1,24 +1,38 @@
-"""Recorded transport for the Notion REST API.
+"""Gated transport for the Notion REST API.
 
-The caller sends the customer's own Notion token, and Notion meters each connection and each workspace
-on a budget that depends on the customer's plan. PostHog cannot see that plan or the other traffic on
-the workspace, so these calls are recorded but not gated. The caller paces itself and waits for
-``Retry-After`` on a 429.
+The caller sends the customer's own Notion token. Notion meters each connection, so every call is
+gated on the budget of the connection behind that token, which PostHog jobs holding the same token
+share. Notion also meters each workspace on a limit that counts traffic PostHog cannot see, so the
+caller still paces itself and waits for ``Retry-After`` on a 429.
 """
 
 import requests
 
+from posthog.egress.limiter.policies import Priority
+from posthog.egress.notion.limiter import consume_notion_sync
 from posthog.egress.notion.observability import notion_egress
-from posthog.egress.transport.transport import RecordedEgressClient
+from posthog.egress.observability.observability import scope_fingerprint
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
 
 NOTION_API_URL = "https://api.notion.com"
 
 type NotionJSON = str | int | float | bool | None | list[NotionJSON] | dict[str, NotionJSON]
 
 
-class NotionClient(RecordedEgressClient):
+class NotionEgressBudgetExhausted(EgressBudgetExhausted):
+    """A sheddable Notion call was shed by the egress limiter before it was sent, because the
+    connection's budget is spent. The caller backs off and retries."""
+
+
+class NotionClient(EgressClient):
     observability = notion_egress
     egress_domain = "notion"
+
+    def _consume(self, scope: str, priority: Priority, source: str, url: str) -> bool:
+        return consume_notion_sync(scope, priority=priority, source=source)
+
+    def _budget_exhausted_error(self, scope: str) -> NotionEgressBudgetExhausted:
+        return NotionEgressBudgetExhausted("Notion egress budget exhausted for this connection", scope=scope)
 
 
 _notion_client = NotionClient()
@@ -31,34 +45,46 @@ def notion_request(
     token: str,
     notion_version: str,
     source: str,
+    priority: Priority,
+    timeout: float | tuple[float, float],
     params: dict[str, str | int] | None = None,
     json_body: dict[str, NotionJSON] | None = None,
-    timeout: float | tuple[float, float] | None = None,
     session: requests.Session | None = None,
     stream: bool = False,
 ) -> requests.Response:
-    """Send one recorded request to ``NOTION_API_URL + path``, for example ``/v1/search``.
+    """Send one gated request to ``NOTION_API_URL + path``, for example ``/v1/search``.
 
     The caller picks ``notion_version`` because the version decides the response shape that the
-    caller parses. Response handling, including a 429, stays with the caller.
+    caller parses. Response handling, including a 429, stays with the caller. Raises
+    ``NotionEgressBudgetExhausted`` when the connection's budget sheds the call.
+
+    The request never follows a redirect, because the token header would go to the redirect target.
     """
-    # No scope: the token belongs to a customer, and a per-customer label value would add a series per customer.
+    if not path.startswith("/v1/"):
+        raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
     return _notion_client.request(
         method,
         f"{NOTION_API_URL}{path}",
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
+        scope=scope_fingerprint(token),
+        priority=priority,
         params=params,
         json=json_body,
         timeout=timeout,
         session=session,
         stream=stream,
+        allow_redirects=False,
     )
 
 
 def notion_retry_after_seconds(response: requests.Response) -> int | None:
     """The wait that Notion asks for on a 429, from ``Retry-After``, which Notion documents as whole seconds."""
     value = response.headers.get("Retry-After")
-    if value is None or not value.strip().isdigit():
+    if value is None:
+        return None
+    value = value.strip()
+    # str.isdigit also accepts characters such as "²" that int() refuses.
+    if not (value.isascii() and value.isdigit()):
         return None
     return int(value)

@@ -13,7 +13,8 @@ from typing import Any
 import requests
 
 from posthog.dataclasses import frozen
-from posthog.egress.notion.transport import notion_request, notion_retry_after_seconds
+from posthog.egress.limiter.policies import Priority
+from posthog.egress.notion.transport import NotionEgressBudgetExhausted, notion_request, notion_retry_after_seconds
 
 NOTION_API_VERSION = "2026-03-11"
 NOTION_PAGE_SIZE = 100
@@ -232,7 +233,13 @@ class NotionClient:
 
         Raise `NotionAuthError` when Notion refuses the token. One attempt, so an API request can call it.
         """
-        data, _size = self._request("GET", "/v1/users/me", max_attempts=1, timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS)
+        data, _size = self._request(
+            "GET",
+            "/v1/users/me",
+            priority=Priority.NORMAL,
+            max_attempts=1,
+            timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS,
+        )
         bot = data.get("bot")
         for name in ((bot.get("workspace_name") if isinstance(bot, dict) else None), data.get("name")):
             if isinstance(name, str) and name.strip():
@@ -251,7 +258,7 @@ class NotionClient:
             }
             if cursor:
                 body["start_cursor"] = cursor
-            data, _size = self._request("POST", "/v1/search", json_body=body)
+            data, _size = self._request("POST", "/v1/search", priority=Priority.BATCH, json_body=body)
             for result in data.get("results") or []:
                 if not isinstance(result, dict) or not result.get("id"):
                     continue
@@ -281,7 +288,7 @@ class NotionClient:
             params: dict[str, Any] = {"page_size": NOTION_PAGE_SIZE}
             if cursor:
                 params["start_cursor"] = cursor
-            data, size = self._request("GET", f"/v1/blocks/{block_id}/children", params=params)
+            data, size = self._request("GET", f"/v1/blocks/{block_id}/children", priority=Priority.BATCH, params=params)
             budget.bytes -= size
             if budget.bytes < 0:
                 raise NotionPageTooLargeError("This Notion page is too large to index.")
@@ -320,6 +327,7 @@ class NotionClient:
         method: str,
         path: str,
         *,
+        priority: Priority,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         max_attempts: int = NOTION_MAX_ATTEMPTS,
@@ -335,6 +343,7 @@ class NotionClient:
                     token=self._token,
                     notion_version=NOTION_API_VERSION,
                     source="business_knowledge",
+                    priority=priority,
                     params=params,
                     json_body=json_body,
                     timeout=timeout,
@@ -344,6 +353,11 @@ class NotionClient:
             except requests.exceptions.InvalidHeader:
                 # The token cannot go in a header, so no retry can succeed.
                 raise NotionAuthError(INVALID_TOKEN_MESSAGE) from None
+            except NotionEgressBudgetExhausted:
+                if attempt == max_attempts:
+                    raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
+                self._wait(min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS))
+                continue
             except requests.RequestException:
                 if attempt == max_attempts:
                     raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
@@ -386,4 +400,4 @@ class NotionClient:
         retry_after = notion_retry_after_seconds(response)
         if retry_after is None:
             return min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS)
-        return min(float(retry_after), NOTION_MAX_RETRY_AFTER_SECONDS)
+        return float(min(retry_after, NOTION_MAX_RETRY_AFTER_SECONDS))
