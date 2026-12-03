@@ -85,10 +85,10 @@ export interface warehouseQueriesLogicValues {
     currentTeamId: number | null // teamLogic
     user: UserType | null // userLogic
     consoleState: WarehouseConsoleState // warehouseConsoleLogic
+    cancelRequestedIds: string[]
     cancelTarget: RunningQueryRow | null
     cancelTargetGone: boolean
     cancelTargetId: string | null
-    cancelRequestedIds: string[]
     cancelingIds: string[]
     expandedRowIds: number[]
     hasMoreHistory: boolean
