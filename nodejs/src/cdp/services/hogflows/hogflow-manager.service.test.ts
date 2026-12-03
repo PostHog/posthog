@@ -85,7 +85,9 @@ describe('HogFlowManager', () => {
         rows.filter((row) => row.id === id && 'actions' in row)
 
     const hasPayload = (row: Record<string, unknown>): boolean =>
-        ['name', 'description', 'trigger', 'edges', 'actions', 'variables'].some((column) => row[column] !== null)
+        Object.entries(row).some(
+            ([column, value]) => !['id', 'row_version', 'unchanged'].includes(column) && value !== null
+        )
 
     // Polls on performance.now(), because these tests freeze Date.now()
     async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
@@ -152,6 +154,12 @@ describe('HogFlowManager', () => {
         // Own timeout: the polling window below plus DB round-trips can exceed the suite's 2s default
         it('picks up an edit without a reload notification once the background refresh age passes', async () => {
             const baseNow = Date.now()
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                `UPDATE posthog_hogflow SET action_redirects = '{"removed-action": "exit"}', encrypted_inputs = $2 WHERE id = $1`,
+                [hogFlows[1].id, hub.encryptedFields.encrypt(JSON.stringify({}))],
+                'testKey'
+            )
             try {
                 let items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
