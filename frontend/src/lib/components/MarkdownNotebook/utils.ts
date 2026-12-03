@@ -10,6 +10,12 @@ import {
 
 const nodeFingerprintCache = new WeakMap<NotebookBlockNode, string>()
 
+export function withNotebookAIQueryVisibility(node: NotebookBlockNode): NotebookBlockNode {
+    return node.type === 'component' && node.tagName === 'SQLV2' && node.props.hideInput === undefined
+        ? { ...node, props: { ...node.props, hideInput: true } }
+        : node
+}
+
 export function hashString(value: string): string {
     let hash = 5381
     for (let index = 0; index < value.length; index++) {

@@ -1,7 +1,6 @@
-import { withNotebookAIQueryVisibility } from './componentPanels'
 import { parseMarkdownNotebook, serializeMarkdownNotebook } from './markdown'
 import type { NotebookBlockNode } from './types'
-import { getNodeFingerprint, getNodeSignature, getNodeText } from './utils'
+import { getNodeFingerprint, getNodeSignature, getNodeText, withNotebookAIQueryVisibility } from './utils'
 
 export const NOTEBOOK_AI_WRITING_PLACEHOLDER = 'Thinking...'
 

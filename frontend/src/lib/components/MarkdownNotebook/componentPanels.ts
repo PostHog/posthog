@@ -1,15 +1,4 @@
-import {
-    NotebookBlockNode,
-    NotebookComponentBlockNode,
-    NotebookComponentDefinition,
-    NotebookComponentProps,
-} from './types'
-
-export function withNotebookAIQueryVisibility(node: NotebookBlockNode): NotebookBlockNode {
-    return node.type === 'component' && node.tagName === 'SQLV2' && node.props.hideInput === undefined
-        ? { ...node, props: { ...node.props, hideInput: true } }
-        : node
-}
+import { NotebookComponentBlockNode, NotebookComponentDefinition, NotebookComponentProps } from './types'
 
 export type ComponentPanel = 'filters' | 'results'
 

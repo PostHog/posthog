@@ -1,4 +1,3 @@
-import { withNotebookAIQueryVisibility } from 'lib/components/MarkdownNotebook/componentPanels'
 import {
     escapeCodeSpanText,
     escapeInlineMarkdownText,
@@ -16,7 +15,12 @@ import {
     NotebookComponentProps,
     NotebookPropValue,
 } from 'lib/components/MarkdownNotebook/types'
-import { getInlineText, isNotebookPropValue, toSerializablePropValue } from 'lib/components/MarkdownNotebook/utils'
+import {
+    getInlineText,
+    isNotebookPropValue,
+    toSerializablePropValue,
+    withNotebookAIQueryVisibility,
+} from 'lib/components/MarkdownNotebook/utils'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
