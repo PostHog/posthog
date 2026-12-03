@@ -117,7 +117,8 @@ def _redact_assignments(text: str) -> str:
         if custom_scheme:
             position = _second_word_end(text, value.end())
         elif name in _COOKIE_NAMES and not _is_url_parameter(text, match):
-            position = _COOKIE_REST.match(text, value.end()).end()
+            rest = _COOKIE_REST.match(text, value.end())
+            position = rest.end() if rest else value.end()
         else:
             position = value.end()
     parts.append(text[position:])
