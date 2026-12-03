@@ -10,8 +10,10 @@ from django.db import connections, router
 from django.test import override_settings
 
 from cryptography.fernet import Fernet
+from parameterized import parameterized
 
 from posthog.models.integration import Integration
+from posthog.settings.access import DEFAULT_ENCRYPTION_SALT_KEY
 
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 
@@ -110,9 +112,16 @@ class TestReencryptEncryptedFields(BaseTest):
         assert raw["unreadable"] == unreadable
         assert "after: primary=0 key1=0 legacy=0 unreadable=1" in output
 
-    def test_rejects_a_batch_size_that_would_scan_nothing(self):
-        with self.assertRaisesMessage(CommandError, "--batch-size must be at least 1"):
-            self._run("--batch-size", "0")
+    @parameterized.expand(
+        [
+            ("batch_size_that_scans_nothing", [PRIMARY_KEY, OLD_KEY], ["--batch-size", "0"], "--batch-size"),
+            ("public_default_key_as_primary", [DEFAULT_ENCRYPTION_SALT_KEY, OLD_KEY], ["--live-run"], "public default"),
+        ]
+    )
+    def test_refuses_a_run_that_would_mislead_or_downgrade(self, _name, keys, args, message):
+        with override_settings(ENCRYPTION_SALT_KEYS=keys, DEBUG=False):
+            with self.assertRaisesMessage(CommandError, message):
+                self._run(*args)
 
     def test_dry_run_writes_nothing(self):
         raw = {"access_token": _token(OLD_KEY)}

@@ -31,8 +31,9 @@ class _Column(NamedTuple):
 
 class Command(BaseCommand):
     help = (
-        "Re-encrypt every Django encrypted field with the primary key in ENCRYPTION_SALT_KEYS. Run after "
-        "prepending a new key (keeping the old one in the list) and before dropping the old key. Rewraps each "
+        "Re-encrypt every Django encrypted field with the primary key in ENCRYPTION_SALT_KEYS. Run once every "
+        "process runs with a new key prepended (keeping the old one in the list), and before dropping the old key. "
+        "The counts cover Django encrypted columns only, not other users of these keys. Rewraps each "
         "Fernet token in place, every nested layer included, and leaves plaintext and tokens no key can open alone. "
         "Prints rows per field by the oldest key they need. Includes soft-deleted rows. Dry run by default; idempotent."
     )
@@ -47,6 +48,11 @@ class Command(BaseCommand):
             raise CommandError("ENCRYPTION_SALT_KEYS is empty")
         if options["batch_size"] < 1:
             raise CommandError("--batch-size must be at least 1")
+        live_run = options["live_run"]
+        if live_run and settings.ENCRYPTION_SALT_KEYS[0] == settings.DEFAULT_ENCRYPTION_SALT_KEY and not settings.DEBUG:
+            raise CommandError(
+                "The primary ENCRYPTION_SALT_KEYS entry is the public default key; set a private one first"
+            )
         # A fresh mixin, because each model field caches its ring. Salt keys come first, then SECRET_KEY-derived ones.
         self.fernets = [Fernet(key) for key in EncryptedFieldMixin().keys]
         self.salt_key_count = len(settings.ENCRYPTION_SALT_KEYS)
@@ -63,10 +69,17 @@ class Command(BaseCommand):
         if not fields:
             raise CommandError(f"No encrypted field matches {options['field']!r}")
 
-        live_run = options["live_run"]
         self.stdout.write(f"Starting reencrypt_encrypted_fields ({'LIVE RUN' if live_run else 'DRY RUN'})")
+        failed = []
         for model, model_field in fields:
-            self._rewrap_field(model, model_field, options["batch_size"], live_run)
+            # One field's error, such as a table missing on a partly migrated database, must not stop the others.
+            try:
+                self._rewrap_field(model, model_field, options["batch_size"], live_run)
+            except Exception as error:
+                failed.append(self._label(model, model_field))
+                self.stderr.write(f"{failed[-1]}: error: {error}")
+        if failed:
+            raise CommandError(f"{len(failed)} field(s) failed: {', '.join(failed)}")
 
     @staticmethod
     def _label(model, model_field) -> str:
