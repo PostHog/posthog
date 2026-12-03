@@ -24,7 +24,7 @@ import {
 } from './testFixtures'
 
 const LIST_PATH = urls.aiObservabilityErrors()
-const SELECTION_PARAMS = { date_from: '-7d', filter_test_accounts: 'false' }
+const SELECTION_PARAMS = { date_from: '-24h', filter_test_accounts: 'false' }
 type FirstSeenAnswer = [number, ErrorFirstSeenListApi | { detail: string }]
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {

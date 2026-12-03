@@ -7,6 +7,8 @@ import { LemonLabel } from 'lib/lemon-ui/LemonLabel'
 import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariables'
 
 import type { NotebookAppBlockApi, NotebookAppLayoutApi } from '../generated/api.schemas'
+import { NotebookAppBindingSettings } from './NotebookAppBindingSettings'
+import { NotebookAppChoiceSettings } from './NotebookAppChoiceSettings'
 import { appCellTitle } from './notebookAppLayout'
 import { NotebookAppSizeControls } from './NotebookAppSizeControls'
 
@@ -35,6 +37,7 @@ export function NotebookAppInspector({
     onClose: () => void
     onSource: (id: string) => void
 }): JSX.Element {
+    const source = cells.find((cell) => cell.id === block?.node_id)
     const variableType = variables.find((variable) => variable.name === block?.variable)?.type
     return (
         <aside
@@ -136,9 +139,22 @@ export function NotebookAppInspector({
                                 ]}
                                 onChange={(display) => onBlock(block.id, { display })}
                             />
+                            {source?.type === 'component' &&
+                                source.tagName === 'SQLV2' &&
+                                block.display !== 'source' && (
+                                    <NotebookAppBindingSettings
+                                        cell={source}
+                                        block={block}
+                                        layout={layout}
+                                        onChange={(selection) => onBlock(block.id, { selection })}
+                                    />
+                                )}
                             <LemonButton size="small" type="secondary" onClick={() => onSource(block.node_id || '')}>
                                 Open source cell
                             </LemonButton>
+                            <p className="text-xs text-secondary m-0">
+                                Change the component’s title and layout here. Open the notebook to edit its source.
+                            </p>
                         </>
                     )}
                     {block.kind === 'input' && (
@@ -163,11 +179,18 @@ export function NotebookAppInspector({
                                 value={block.input_kind ?? 'auto'}
                                 options={[
                                     { value: 'auto', label: 'Match variable type' },
+                                    { value: 'query_select', label: 'Dropdown from query' },
                                     {
                                         value: 'table',
                                         label: 'Editable table',
                                         disabledReason:
                                             variableType !== 'list' ? 'Choose a list variable first' : undefined,
+                                    },
+                                    {
+                                        value: 'date_range',
+                                        label: 'Date range',
+                                        disabledReason:
+                                            variableType !== 'date' ? 'Choose a date variable first.' : undefined,
                                     },
                                     {
                                         value: 'select',
@@ -207,19 +230,25 @@ export function NotebookAppInspector({
                                     </p>
                                 </>
                             )}
-                            {block.input_kind === 'select' && (
+                            <NotebookAppChoiceSettings
+                                cells={cells}
+                                block={block}
+                                variableType={variableType}
+                                onChange={(patch) => onBlock(block.id, patch)}
+                            />
+                            {block.input_kind === 'date_range' && (
                                 <>
-                                    <LemonLabel>Options (one per line)</LemonLabel>
-                                    <LemonTextArea
-                                        value={(block.options ?? []).join('\n')}
-                                        onChange={(text) => onBlock(block.id, { options: text.split('\n') })}
-                                        aria-label="Dropdown options"
+                                    <LemonLabel>End date variable</LemonLabel>
+                                    <LemonSelect
+                                        fullWidth
+                                        aria-label="End date variable"
+                                        value={block.end_variable || undefined}
+                                        placeholder="Choose a second date variable"
+                                        options={variables
+                                            .filter((item) => item.type === 'date' && item.name !== block.variable)
+                                            .map((item) => ({ value: item.name, label: item.name }))}
+                                        onChange={(end_variable) => onBlock(block.id, { end_variable })}
                                     />
-                                    {variableType !== 'list' && (
-                                        <span className="text-xs text-secondary">
-                                            To allow multiple selections, choose List of text in the notebook variables.
-                                        </span>
-                                    )}
                                 </>
                             )}
                             {block.input_kind === 'slider' &&

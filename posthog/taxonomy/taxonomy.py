@@ -2663,6 +2663,11 @@ CORE_FILTER_DEFINITIONS_BY_GROUP: dict[str, dict[str, CoreFilterDefinition]] = {
             "description": "The LLM provider used as the judge (e.g., openai, anthropic, gemini).",
             "examples": ["openai", "anthropic", "gemini"],
         },
+        "$ai_evaluation_judge_method": {
+            "label": "AI evaluation judge method",
+            "description": "How the judge ran: decision for a decision model, llm for a chat completion. Set on completed judge calls.",
+            "examples": ["decision", "llm"],
+        },
         "$ai_evaluation_allows_na": {
             "label": "AI Evaluation Allows N/A (LLM)",
             "description": "Whether the evaluation allows N/A responses when the criteria doesn't apply.",

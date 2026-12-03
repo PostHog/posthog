@@ -35,6 +35,10 @@ export function calculateDaysElapsed(startDate: string | null): number | null {
 export const MINIMUM_DETECTABLE_EFFECT_MIN = 1
 export const MINIMUM_DETECTABLE_EFFECT_MAX = 100
 
+export function validMinimumDetectableEffect(value: unknown): number | undefined {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
 /**
  * The target sample for another minimum detectable effect, by the rule the target endpoint documents: the variances come
  * from the results, so the sample scales with 1 / effect². The settings rescale locally, which lets every value of the

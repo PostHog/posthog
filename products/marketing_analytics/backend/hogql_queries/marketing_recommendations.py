@@ -816,7 +816,8 @@ class _Recommender:
             linkText="search terms",
         )
         detected_change: DetectedChange | None = None
-        # Performance Max takes no negative keywords; brand exclusions are its equivalent.
+        # Performance Max accepts negative keywords, but Google recommends brand exclusions for brand traffic because
+        # they also block misspellings and other scripts of the brand that a phrase-match negative misses.
         if campaign.channel_type == "PERFORMANCE_MAX":
             action = f'Add a brand exclusion for "{brand}"'
             steps = (

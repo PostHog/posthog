@@ -8,9 +8,8 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, QuerySet, Value, When
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -18,6 +17,7 @@ import requests
 import structlog
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -45,6 +45,7 @@ from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
@@ -57,11 +58,13 @@ from products.replay_vision.backend.api.filters import (
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
 from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
+from products.replay_vision.backend.consent import is_ai_data_processing_approved, require_ai_consent
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
+from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES, current_ranks
+from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
     ObservationStatus,
@@ -69,7 +72,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
     annotate_output_number,
     hydrate_for_serialization,
-    jsonb_typeof,
+    snapshot_version,
 )
 from products.replay_vision.backend.models.replay_observation_feed_dismissal import (
     FeedDismissalReason,
@@ -91,10 +94,9 @@ from products.replay_vision.backend.observation_stats import compute_observation
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
-    can_read_targeted_experiment,
     readable_observation_scanner_ids,
     readable_scanner_ids_in_scope,
-    scanner_for_reading_observations,
+    scanner_for_recording_derived_read,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
@@ -111,8 +113,6 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
-from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES, current_ranks
-from products.replay_vision.backend.watch_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -701,17 +701,7 @@ class _ObservationOrderByFilter(OrderByFilter):
                 annotate_output_number(qs, "confidence", "_order_confidence"), "_order_confidence", descending
             )
         if key == "scanner_version":
-            version_jsonb = KeyTransform("scanner_version", "scanner_snapshot")
-            version_text = KeyTextTransform("scanner_version", "scanner_snapshot")
-            qs = qs.annotate(
-                _version_type=jsonb_typeof(version_jsonb),
-                _order_version=Case(
-                    When(_version_type="number", then=Cast(version_text, IntegerField())),
-                    default=Value(None),
-                    output_field=IntegerField(),
-                ),
-            )
-            return self._order_nulls_last(qs, "_order_version", descending)
+            return self._order_nulls_last(qs.annotate(_order_version=snapshot_version()), "_order_version", descending)
         qs = qs.annotate(
             _order_verdict=KeyTextTransform("verdict", KeyTextTransform("model_output", "scanner_result")),
         )
@@ -723,6 +713,10 @@ class _TeamAwareFilterBackend(DjangoFilterBackend):
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
         return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
+
+
+# Old filter names, each mapped to the name that replaced it. When a request sends both, the new name wins.
+_DEPRECATED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -782,19 +776,27 @@ class ReplayObservationFilter(django_filters.FilterSet):
         lookup_expr="icontains",
         help_text="Filter to observations whose person email contains this value (case-insensitive).",
     )
-    watch_group = django_filters.UUIDFilter(
-        method="_filter_watch_group",
+    highlight_group = django_filters.UUIDFilter(
+        method="_filter_highlight_group",
         help_text=(
             "Only observations the highlight feed groups with this observation as near duplicates, including itself. "
             "Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     )
-    watch_category = django_filters.CharFilter(
-        method="_filter_watch_category",
+    highlight_category = django_filters.CharFilter(
+        method="_filter_highlight_category",
         help_text=(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: "
-            "failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: "
+            "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
+    )
+    watch_group = django_filters.UUIDFilter(
+        method="_filter_highlight_group",
+        help_text="Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.",
+    )
+    watch_category = django_filters.CharFilter(
+        method="_filter_highlight_category",
+        help_text="Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.",
     )
     theme = django_filters.UUIDFilter(
         method="_filter_theme",
@@ -853,6 +855,10 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
         self._team = team
         super().__init__(*args, **kwargs)
+        # Dropping the superseded filter skips its validation too, so a bad old value next to a good new one passes.
+        for deprecated, replacement in _DEPRECATED_FILTER_NAMES.items():
+            if self.data.get(replacement):
+                del self.filters[deprecated]
 
     @property
     def _timezone_info(self) -> ZoneInfo:
@@ -875,6 +881,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
                 OpenApiParameter.QUERY,
                 required=False,
                 description=str(field.extra.get("help_text", "")),
+                deprecated=name in _DEPRECATED_FILTER_NAMES,
             )
             for name, field in cls.declared_filters.items()
             if name != "order_by"
@@ -955,7 +962,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # Read by `_filter_group`; on its own it narrows nothing.
         return queryset
 
-    def _filter_watch_group(
+    def _filter_highlight_group(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
     ) -> QuerySet[ReplayObservation]:
         if self._team is None:
@@ -972,10 +979,10 @@ class ReplayObservationFilter(django_filters.FilterSet):
         )
         return queryset.filter(id__in=members.values("observation_id"))
 
-    def _filter_watch_category(
-        self, queryset: QuerySet[ReplayObservation], _name: str, value: str
+    def _filter_highlight_category(
+        self, queryset: QuerySet[ReplayObservation], name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "watch_category")
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), name)
         if not categories:
             return queryset
         if self._team is None:
@@ -997,6 +1004,20 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # `->>` reads a missing key and a JSON null alike as SQL NULL, so both count as unattributed.
         return queryset.alias(_variant=KeyTextTransform("experiment_variant", "scanner_result")).filter(q)
 
+
+# The list endpoint's filters are discovered from the filterset, which has no way to flag one as deprecated.
+_DEPRECATED_LIST_PARAMETERS = [
+    OpenApiParameter(
+        name,
+        OpenApiTypes.UUID if isinstance(field, django_filters.UUIDFilter) else str,
+        OpenApiParameter.QUERY,
+        required=False,
+        description=str(field.extra.get("help_text", "")),
+        deprecated=True,
+    )
+    for name, field in ReplayObservationFilter.declared_filters.items()
+    if name in _DEPRECATED_FILTER_NAMES
+]
 
 # OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
 # string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
@@ -1070,7 +1091,7 @@ def _observation_task_content(observation: ReplayObservation, scanner: ReplaySca
 
 
 @extend_schema_view(
-    list=extend_schema(parameters=[_ORDER_BY_PARAMETER]),
+    list=extend_schema(parameters=[_ORDER_BY_PARAMETER, *_DEPRECATED_LIST_PARAMETERS]),
     retrieve=extend_schema(
         parameters=[*ReplayObservationFilter.schema_parameters(), _ORDER_BY_PARAMETER],
         description=(
@@ -1109,22 +1130,7 @@ class ReplayObservationViewSet(
         cached = getattr(self, "_scanner_for_url_cache", None)
         if cached is not None:
             return cached
-        try:
-            scanner_id = uuid.UUID(self.kwargs["parent_lookup_scanner_id"])
-        except (KeyError, ValueError):
-            raise NotFound()
-        scanner = scanner_for_reading_observations(self.team_id, scanner_id)
-        if scanner is None:
-            raise NotFound()
-        # Observations expose recording-derived output, so they inherit the scanner's RBAC and also require session_recording read.
-        self.check_object_permissions(self.request, scanner)
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
-        # An experiment scanner's observations are that experiment's exposed sessions, so reading them
-        # needs experiment access too. Not-found, not 403: a denied experiment scanner reads as if it
-        # doesn't exist, matching the serializer's targeting redaction.
-        if not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner):
-            raise NotFound()
+        scanner = scanner_for_recording_derived_read(self)
         self._scanner_for_url_cache = scanner
         return scanner
 
@@ -1460,11 +1466,7 @@ class ReplayObservationViewSet(
         # Consent is gated before the row is touched: the replacement workflow fails closed at create
         # time when consent is off, and the sweep never revisits past sessions, so a delete would leave
         # nothing behind.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "AI data processing is turned off for this organization, so the scan can't run. "
-                "An organization admin can turn it on in organization settings."
-            )
+        require_ai_consent(self.team.id, "retry a Replay Vision scan")
         outcome, workflow_id = retry_observation(observation=observation, user=cast(User, request.user))
         if outcome is RetryOutcome.NOT_RETRYABLE:
             # Re-read under the row lock disagreed with the check above; a racing retry won.
@@ -1689,7 +1691,9 @@ def _csv_values(raw: str | None) -> list[str] | None:
                 OpenApiParameter.QUERY,
                 required=True,
                 description="Session recording id to return observations for.",
-            )
+            ),
+            # This list runs no filterset, so it drops the deprecated filters the base list declares.
+            *[OpenApiParameter(name, exclude=True) for name in _DEPRECATED_FILTER_NAMES],
         ]
     ),
 )
@@ -1702,9 +1706,7 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
     filter_backends: list = []
 
     def safely_get_queryset(self, queryset: QuerySet[ReplayObservation]) -> QuerySet[ReplayObservation]:
-        # Observations expose recording-derived output, so reading them requires session_recording read.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-            raise PermissionDenied("Reading replay observations requires session_recording read access.")
+        require_recording_access(self, "Reading replay observations")
         # Observations inherit their scanner's RBAC. The generic access filter keys on the ReplayObservation
         # row rather than its scanner, so scope explicitly to the scanners this caller can read (current
         # targeting included), then gate each row against the experiment in its own snapshot so a
@@ -1752,12 +1754,7 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
         if not scanner_ids:
             return self._search_response([])
         # Gate before the embedding call so an opted-out org gets an actionable 400, not an opaque failure.
-        if not is_ai_data_processing_approved(self.team.id):
-            raise ValidationError(
-                "AI data processing is turned off for your organization. Turn it on in organization settings "
-                "to search Replay Vision observations.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.team.id, "search Replay Vision observations")
         filters = ObservationSearchFilters.from_raw(
             verdict=_csv_values(validated.get("verdict")),
             tags=_csv_values(validated.get("tags")),

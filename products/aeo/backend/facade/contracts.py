@@ -75,6 +75,9 @@ class CheckFrequency(LabeledStrEnum):
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
+# A list page holds up to 100 checks, and an answer can run to tens of thousands of characters, so lists
+# carry this much of each answer, stored when the check is written.
+ANSWER_SNIPPET_CHARS = 300
 PROMPT_LIMIT_ERROR_CODE = "prompt_limit_reached"
 
 OUT_OF_AI_CREDITS_MESSAGE = (
@@ -178,7 +181,11 @@ class PromptCheck:
     target_best_position: int | None
     top_cited_domains: tuple[str, ...]
     search_queries: tuple[str, ...]
+    # The whole answer, only on a single check's read. Lists carry the snippet alone.
     answer_text: str | None
+    # The first ANSWER_SNIPPET_CHARS characters of the answer, and whether the answer goes on past them.
+    answer_snippet: str | None
+    answer_truncated: bool
     prompt_version: int | None
     # Sentiment of the sentences that name the brand. None until scored, and when the brand is not named.
     brand_sentiment: str | None = None
@@ -597,6 +604,10 @@ class PromptNotFoundError(Exception):
     pass
 
 
+class PromptCheckNotFoundError(Exception):
+    pass
+
+
 @frozen
 class PromptLimit:
     max_active_prompts: int
@@ -754,6 +765,13 @@ class EngineSetting:
     available: bool
     enabled: bool
     frequency: CheckFrequency
+
+
+@frozen
+class LastRun:
+    """When the project's latest finished run ended. None before any run has ended."""
+
+    ended_at: dt.datetime | None
 
 
 @frozen
@@ -915,6 +933,51 @@ class RankedPage:
 
 
 @frozen
+class RankedTopicBrand:
+    """One brand's visibility and mention order in the answers to one topic's prompts."""
+
+    topic: str
+    domain: str
+    answers: int
+    answers_mentioning: int
+    visibility: float | None
+    # Answers whose text names the brand: the base of `average_place`. An answer that only cites it has no place.
+    answers_placed: int
+    average_place: float | None
+
+
+@frozen
+class TopicBrandPrompt:
+    """One prompt of a topic, with the project's visibility and mention order next to one brand's."""
+
+    prompt_id: str
+    prompt: str
+    answers: int
+    target_answers_mentioning: int
+    target_visibility: float | None
+    target_average_place: float | None
+    brand_answers_mentioning: int
+    brand_visibility: float | None
+    brand_average_place: float | None
+
+
+@frozen
+class PromptSetTopicBrandPrompts:
+    """The prompts of one topic, comparing the project with one ranked brand, from `window_from` to `window_to`."""
+
+    days: int
+    window_from: dt.date
+    window_to: dt.date
+    branded: BrandedSegment
+    engine: str | None
+    topic: str
+    domain: str
+    name: str
+    is_target: bool
+    prompts: tuple[TopicBrandPrompt, ...]
+
+
+@frozen
 class PromptSetRankings:
     """Brand visibility against competitors, and the domains and pages the engines cite, from
     `window_from` to `window_to`."""
@@ -931,6 +994,7 @@ class PromptSetRankings:
     daily: tuple[RankedBrandDay, ...]
     top_domains: tuple[RankedDomain, ...]
     top_pages: tuple[RankedPage, ...]
+    topic_brands: tuple[RankedTopicBrand, ...]
 
 
 @frozen

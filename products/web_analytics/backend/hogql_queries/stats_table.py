@@ -2,7 +2,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Literal, Optional, Union, cast
+from typing import Any, Literal, Optional, Union, cast
 
 import structlog
 
@@ -116,6 +116,23 @@ class ResolvedStatsTableStrategy:
     uses_preaggregated_tables: bool = False
 
 
+# Strategies whose sessions side is read only for the sessions of matching events: the lazy events-to-sessions
+# join, and the two-phase channel query's LEFT JOIN. The no-join strategies read no sessions, or count sessions
+# on their own, so restricting them would change results.
+SESSION_RESTRICTABLE_STRATEGIES = frozenset(
+    {
+        "stats_table_channel_type",
+        "stats_table_channel_type_two_phase",
+        "stats_table_entry_bounce",
+        "stats_table_first_pageview_attribution",
+        "stats_table_frustration_metrics",
+        "stats_table_path_bounce",
+        "stats_table_path_bounce_and_avg_time",
+        "stats_table_simple_breakdown",
+    }
+)
+
+
 class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryResponse]):
     query: WebStatsTableQuery
     cached_response: CachedWebStatsTableQueryResponse
@@ -123,14 +140,13 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
     preaggregated_query_builder: StatsTablePreAggregatedQueryBuilder
     used_preaggregated_tables: bool
 
-    def __init__(self, *args, use_v2_tables: bool = True, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # Determine table version from team property, fallback to parameter for compatibility
-        team_version = getattr(self.team, "web_analytics_pre_aggregated_tables_version", None)
-        self.use_v2_tables = team_version == "v2" if team_version is not None else use_v2_tables
         self.used_preaggregated_tables = False
         # None = not yet checked (e.g. EXPLAIN paths); set by `_calculate` before execution.
         self._session_id_set_selectivity_ok: Optional[bool] = None
+        # Set by `_calculate_from_query` before the query is built, so EXPLAIN paths keep the unrestricted shape.
+        self.restrict_sessions = False
 
         limit = self.query.limit if self.query.limit else None
         offset = self.query.offset if self.query.offset else None
@@ -151,11 +167,6 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
             and self.preaggregated_query_builder.can_use_preaggregated_tables()
         )
 
-    def _can_serve_preaggregated(self) -> bool:
-        return bool(
-            self.modifiers and self.modifiers.useWebAnalyticsPreAggregatedTables and self._is_preaggregated_shape()
-        )
-
     def _preaggregated_strategy(
         self, builder: StatsTablePreAggregatedQueryBuilder, prefix: str
     ) -> ResolvedStatsTableStrategy:
@@ -174,8 +185,6 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
     def _resolve_strategy(self) -> ResolvedStatsTableStrategy:
         if self.dimensional_query_builder is not None:
             return self._preaggregated_strategy(self.dimensional_query_builder, "stats_table_dimensional")
-        if self._can_serve_preaggregated():
-            return self._preaggregated_strategy(self.preaggregated_query_builder, "stats_table_preaggregated")
 
         strategy = self._get_strategy()
         return ResolvedStatsTableStrategy(
@@ -830,7 +839,7 @@ WHERE and(
                 field = "bounce_rate"
         return field, direction
 
-    def _calculate(self):
+    def _calculate(self) -> WebStatsTableQueryResponse:
         self.dimensional_query_builder = None
         live_blocking_error: Exception | None = None
         if self._is_preaggregated_shape():
@@ -868,23 +877,22 @@ WHERE and(
             if lazy_result is not None:
                 return self._build_response_from_lazy(lazy_result)
 
-        if live_blocking_error is not None and not self._can_serve_preaggregated():
+        if live_blocking_error is not None:
             raise live_blocking_error
         return self._calculate_from_query()
 
     def _calculate_from_query(self) -> WebStatsTableQueryResponse:
         # Preflight only when the live query will actually run as the id-set
         # shape — pre-aggregated serving must not pay a discarded events scan.
-        if (
-            self.should_use_session_id_set
-            and self.dimensional_query_builder is None
-            and not self._can_serve_preaggregated()
-        ):
+        if self.should_use_session_id_set and self.dimensional_query_builder is None:
             self._session_id_set_selectivity_ok = self._check_session_id_set_selectivity()
 
         builder = self.dimensional_query_builder
         if builder is not None and builder.wants_top_k_paths():
             self._run_top_k_candidates(builder)
+
+        if self.query_strategy() in SESSION_RESTRICTABLE_STRATEGIES and self.dimensional_query_builder is None:
+            self.restrict_sessions = self.restricts_sessions_to_event_sessions
 
         query = self.to_query()
 
@@ -898,6 +906,11 @@ WHERE and(
             # The id-set shape relies on `build_direct_session_id_in_pushdown`
             # rewriting the bounce side's id filter below the sessions GROUP BY;
             # that rewrite is gated on the sessionIdPushdown modifier.
+            modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+            modifiers.sessionIdPushdown = True
+        elif self.restrict_sessions:
+            # The lazy events-to-sessions join and the two-phase channel query push the session id set below the
+            # sessions GROUP BY only with this modifier on.
             modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
             modifiers.sessionIdPushdown = True
 

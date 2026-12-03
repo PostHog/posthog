@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{MatchedPath, RawQuery, State};
-use axum::http::{HeaderMap, Method};
+use axum::http::{header, HeaderMap, Method};
 use axum::response::IntoResponse;
 use axum_client_ip::InsecureClientIp;
 
@@ -10,6 +10,8 @@ use super::lenient::parse_batch;
 use super::types::Batch;
 use tracing::Level;
 
+use crate::token::LoggableToken;
+use crate::utils::forwarded_for_for_logs;
 use crate::v1::constants::*;
 use crate::{ctx_log, log_stat_error, router, v1};
 
@@ -130,6 +132,8 @@ fn log_and_return_header_error(
     method: &Method,
     path: &MatchedPath,
 ) -> v1::Error {
+    let token = LoggableToken(bearer_token(headers));
+    let forwarded_for = forwarded_for_for_logs(headers);
     let request_id = raw_header_str(headers, POSTHOG_REQUEST_ID);
     let sdk_info = raw_header_str(headers, POSTHOG_SDK_INFO);
     let attempt = raw_header_str(headers, POSTHOG_ATTEMPT);
@@ -141,6 +145,7 @@ fn log_and_return_header_error(
     let msg = format!("{}: {err:#}", err.tag());
     match err.log_level() {
         Level::WARN => tracing::warn!(
+            token = %token,
             request_id = %request_id,
             sdk_info = %sdk_info,
             attempt = %attempt,
@@ -149,11 +154,13 @@ fn log_and_return_header_error(
             content_type = %content_type,
             content_encoding = %content_encoding,
             client_ip = %ip.0,
+            forwarded_for = %forwarded_for,
             method = %method,
             path = %path.as_str(),
             "{}", msg
         ),
         _ => tracing::error!(
+            token = %token,
             request_id = %request_id,
             sdk_info = %sdk_info,
             attempt = %attempt,
@@ -162,6 +169,7 @@ fn log_and_return_header_error(
             content_type = %content_type,
             content_encoding = %content_encoding,
             client_ip = %ip.0,
+            forwarded_for = %forwarded_for,
             method = %method,
             path = %path.as_str(),
             "{}", msg
@@ -169,6 +177,17 @@ fn log_and_return_header_error(
     }
     err.stat_error(None::<&crate::v1::context::RequestContext>);
     err
+}
+
+fn bearer_token(headers: &HeaderMap) -> &str {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    match auth.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("Bearer ") => auth[7..].trim(),
+        _ => auth,
+    }
 }
 
 fn raw_header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {

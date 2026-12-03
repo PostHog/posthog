@@ -17,8 +17,8 @@ from products.alerts.backend.platform_insight_alert import (
     moved_alert_settings,
     native_insight_alert_ids_by_insight,
     native_insight_alert_matches,
-    native_insight_alert_view,
     native_insight_alert_views,
+    rowless_insight_alert_view,
     subscribers_with_insight_access,
 )
 from products.alerts.backend.platform_ownership import (
@@ -33,6 +33,7 @@ from products.alerts.backend.platform_ownership import (
 )
 from products.alerts.backend.platform_subscribers import (
     platform_subscriber_ids,
+    set_moved_alert_subscribers,
     set_native_subscribers,
     sync_alert_subscriber_destinations,
 )
@@ -51,10 +52,11 @@ __all__ = [
     "moved_alert_statuses",
     "native_insight_alert_matches",
     "native_insight_alert_ids_by_insight",
-    "native_insight_alert_view",
     "native_insight_alert_views",
     "platform_takes_new_alert_with",
     "platform_subscriber_ids",
+    "rowless_insight_alert_view",
+    "set_moved_alert_subscribers",
     "set_native_subscribers",
     "subscribers_with_insight_access",
     "sync_alert_subscriber_destinations",

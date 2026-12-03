@@ -311,7 +311,7 @@ class TestDraftConsent(SimpleTestCase):
         with (
             patch.object(usage_uncovered, "_fold_window", AsyncMock(return_value=folded)),
             patch.object(usage_uncovered, "_proposed_metrics", return_value=[]),
-            patch.object(usage_uncovered, "write_payload_sections") as write,
+            patch.object(usage_uncovered, "write_uncovered_sections") as write,
             patch.object(usage_uncovered, "build_async_anthropic_client") as build_client,
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(return_value=draft)),
         ):
@@ -323,6 +323,7 @@ class TestDraftConsent(SimpleTestCase):
 
         assert build_client.called == may_draft
         assert [written.draft_name for written in write.call_args.kwargs["uncovered"]] == [expected_draft]
+        assert [(row.key, row.name) for row in write.call_args.kwargs["suggested_metrics"]] == [("a", expected_draft)]
 
     def test_a_failed_draft_keeps_its_group_and_only_shown_or_drafted_rows_keep_their_whole_query(self) -> None:
         long_sql = "SELECT count() FROM events WHERE " + "x = 1 AND " * 300 + "1"
@@ -355,7 +356,7 @@ class TestDraftConsent(SimpleTestCase):
                 AsyncMock(return_value=_FoldedWindow(groups=groups, folder=MeasureFolder(), may_draft=True)),
             ),
             patch.object(usage_uncovered, "_proposed_metrics", return_value=[]),
-            patch.object(usage_uncovered, "write_payload_sections") as write,
+            patch.object(usage_uncovered, "write_uncovered_sections") as write,
             patch.object(usage_uncovered, "build_async_anthropic_client"),
             patch.object(usage_uncovered, "draft_proposal", AsyncMock(side_effect=draft_or_fail)),
             patch.object(usage_uncovered, "readable_sql", lambda sql: f"readable {sql}"),

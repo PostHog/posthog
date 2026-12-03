@@ -203,13 +203,15 @@ def test_refresh_fills_checks_from_before_the_stored_values_and_then_stores_the_
 
     with (
         patch.object(tasks.recompute_aeo_own_citations_task, "delay", tasks.recompute_aeo_own_citations_task),
+        patch.object(tasks.backfill_aeo_answer_snippets_task, "delay", tasks.backfill_aeo_answer_snippets_task),
         patch.object(
             tasks.refresh_aeo_stored_results_for_team_task, "delay", tasks.refresh_aeo_stored_results_for_team_task
         ),
     ):
         tasks.refresh_aeo_stored_results_for_team_task(team.id)
 
-    assert AEOCitationCheck.objects.for_team(team.id).get(id=check_id).prompt_branded is True
+    check = AEOCitationCheck.objects.for_team(team.id).get(id=check_id)
+    assert (check.prompt_branded, check.answer_truncated) == (True, False)
     with CaptureQueriesContext(connection) as queries:
         overview = get_prompt_set_overview(team.id, timezone_name=team.timezone)
     assert overview.current.checks == 1

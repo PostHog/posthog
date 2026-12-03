@@ -911,6 +911,15 @@ describe('statusOf', () => {
             'cdp-ses-webhooks exited (code 1) without a valve causing it, while pg.failover on cyclotron was applied',
         ],
         [
+            'a role that never opens Cyclotron exited with an error while the writer was down',
+            {
+                timeline: [{ ...failedOver, valve: 'pg.writer_down' }],
+                exits: [exitedWithError('cdp-ses-webhooks', 15)],
+            },
+            'failed',
+            'cdp-ses-webhooks exited (code 1) without a valve causing it, while pg.writer_down on cyclotron was applied',
+        ],
+        [
             'a role that writes to Cyclotron was killed during the failover, and tsx reported the kill as an exit code',
             {
                 timeline: [failedOver],

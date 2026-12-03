@@ -52,6 +52,7 @@ pub fn test_context() -> RequestContext {
         request_id: Uuid::new_v4(),
         client_timestamp: Utc::now(),
         client_ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        forwarded_for: String::new(),
         raw_query: None,
         method: Method::POST,
         path: CAPTURE_V1_PATH,
@@ -111,6 +112,7 @@ pub fn wrapped_event(event_name: &str, distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -136,6 +138,7 @@ pub fn malformed_wrapped_event() -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -212,6 +215,7 @@ pub fn realistic_pageview(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -251,6 +255,7 @@ pub fn realistic_identify(distinct_id: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 
@@ -290,6 +295,7 @@ pub fn realistic_custom(distinct_id: &str, event_name: &str) -> WrappedEvent {
         force_disable_person_processing: false,
         spread_partitions: false,
         is_gateway_verified: false,
+        gateway_provenance: None,
     }
 }
 

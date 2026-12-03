@@ -29772,7 +29772,8 @@
                 "edit_exposure_criteria",
                 "adjust_distribution",
                 "use_first_seen_variant",
-                "move_start_date"
+                "move_start_date",
+                "show_setup_code"
             ],
             "type": "string"
         },
@@ -35409,6 +35410,7 @@
                 "google-pubsub",
                 "google-cloud-service-account",
                 "google-cloud-storage",
+                "google-admob",
                 "google-ads",
                 "google-analytics",
                 "google-calendar",
@@ -35450,6 +35452,7 @@
                 "s3-compatible",
                 "snowflake",
                 "motherduck",
+                "notion",
                 "youtube-analytics",
                 "twitter-ads"
             ],
@@ -64237,12 +64240,20 @@
                 "role_at_organization": {
                     "type": ["string", "null"]
                 },
+                "type": {
+                    "$ref": "#/definitions/UserTypeEnumApi"
+                },
                 "uuid": {
                     "type": "string"
                 }
             },
             "required": ["distinct_id", "email", "first_name", "id", "uuid"],
             "type": "object"
+        },
+        "UserTypeEnumApi": {
+            "description": "* `human` - Human\n* `service_account` - Service account",
+            "enum": ["human", "service_account"],
+            "type": "string"
         },
         "UserUIConfiguration": {
             "additionalProperties": {},

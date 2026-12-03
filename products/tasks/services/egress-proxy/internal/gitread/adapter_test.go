@@ -31,6 +31,14 @@ func registration() identity.Registration {
 		Authority: "run-example.egress.example.com", RelayKeySHA256: "example-relay-key", LeaseExpiresAt: time.Now().Add(time.Minute)}
 }
 
+func authorization(reg identity.Registration) identity.Authorization {
+	return identity.Authorization{Registration: reg, ExpiresAt: time.Now().Add(time.Minute)}
+}
+
+func authorize(reg identity.Registration) Authorize {
+	return func(*http.Request) (identity.Authorization, error) { return authorization(reg), nil }
+}
+
 func readGrant(reg identity.Registration) ReadGrant {
 	return ReadGrant{Identity: reg, Repository: "example/repo", Token: "synthetic-upstream-token",
 		CredentialVersion: "version-1", ExpiresAt: time.Now().Add(time.Minute)}
@@ -60,7 +68,7 @@ func transport(t *testing.T, upstream *httptest.Server) *http.Transport {
 
 func adapterServer(t *testing.T, reg identity.Registration, upstream *httptest.Server, lookup Lookup, observers ...func(*http.Request)) *httptest.Server {
 	t.Helper()
-	adapter, err := New(Config{Lookup: lookup, Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
+	adapter, err := New(Config{Authorize: authorize(reg), Lookup: lookup, Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +76,7 @@ func adapterServer(t *testing.T, reg identity.Registration, upstream *httptest.S
 		for _, observe := range observers {
 			observe(r)
 		}
-		op, err := adapter.Prepare(r, reg)
+		op, err := adapter.Prepare(r, authorization(reg))
 		if err == nil {
 			err = op.Forward(w)
 		}
@@ -204,12 +212,12 @@ func TestRejectBeforeDispatch(t *testing.T) {
 			grant := readGrant(reg)
 			r := httptest.NewRequest(http.MethodGet, "/v1/git/example/repo.git/info/refs?service=git-upload-pack", nil)
 			tc.mutate(r, &grant)
-			adapter, err := New(Config{Lookup: func(context.Context, LookupRequest) (ReadGrant, error) { return grant, tc.lookup },
+			adapter, err := New(Config{Authorize: authorize(reg), Lookup: func(context.Context, LookupRequest) (ReadGrant, error) { return grant, tc.lookup },
 				Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := adapter.Prepare(r, reg); !errors.Is(err, tc.want) {
+			if _, err := adapter.Prepare(r, authorization(reg)); !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 		})
@@ -331,7 +339,7 @@ func TestLookupAndTransferCancellation(t *testing.T) {
 	defer close(release)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	adapter, err := New(Config{Lookup: func(context.Context, LookupRequest) (ReadGrant, error) {
+	adapter, err := New(Config{Authorize: authorize(reg), Lookup: func(context.Context, LookupRequest) (ReadGrant, error) {
 		cancel()
 		return grant, nil
 	}, Transport: transport(t, upstream), LookupTimeout: time.Second, RequestTimeout: time.Minute})
@@ -339,7 +347,7 @@ func TestLookupAndTransferCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest(http.MethodGet, "/v1/git/example/repo.git/info/refs?service=git-upload-pack", nil).WithContext(ctx)
-	if _, err := adapter.Prepare(r, reg); !errors.Is(err, ErrUnavailable) {
+	if _, err := adapter.Prepare(r, authorization(reg)); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("late grant accepted: %v", err)
 	}
 	server := adapterServer(t, reg, upstream, func(context.Context, LookupRequest) (ReadGrant, error) { return grant, nil })

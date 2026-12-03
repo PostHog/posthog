@@ -1,10 +1,92 @@
 # hog
 
+## 1.0.2 — 2026-12-02
+
+### Patch changes
+
+- [d2fdfa5ba7c](https://github.com/PostHog/posthog/commit/d2fdfa5ba7c634f76f340938658f0115303d54c3) `hog api info`, `hog api schema` and `hog api call` now accept a tool name with the `posthog:` prefix that PostHog skills use, such as `posthog:project-get`. — Thanks @rafaeelaudibert!
+- Changes built into hog since v1.0.1, from these pull requests:
+
+  - [#145621](https://github.com/PostHog/posthog/pull/145621) chore(deps): Update posthog-node to 6.2.3
+  - [#145881](https://github.com/PostHog/posthog/pull/145881) fix(mcp): leave flag-gated skills out of hog
+  - [#146100](https://github.com/PostHog/posthog/pull/146100) feat(mcp): record refused learn skill names on the tool call event
+  - [#146105](https://github.com/PostHog/posthog/pull/146105) fix(mcp): run experiment-list when experiment-get-all is called
+  - [#146057](https://github.com/PostHog/posthog/pull/146057) chore(marketing-analytics): drop the setup plan mcp tool flag
+  - [#145346](https://github.com/PostHog/posthog/pull/145346) feat(mcp): move the analytics query tools to product analytics
+  - [#143434](https://github.com/PostHog/posthog/pull/143434) feat(conversations): add tags_mode to the ticket update endpoint
+  - [#145871](https://github.com/PostHog/posthog/pull/145871) fix(workflows): say when Email Impact can count a sensitive email's sessions
+  - [#131892](https://github.com/PostHog/posthog/pull/131892) feat(canvas): stop granting declared network origins to canvases
+  - [#146199](https://github.com/PostHog/posthog/pull/146199) feat(mcp): let a guidance rule run as an arm of a placement experiment
+  - [#144351](https://github.com/PostHog/posthog/pull/144351) perf(mcp): cut repeated work from the session handshake
+  - [#145934](https://github.com/PostHog/posthog/pull/145934) fix(notebooks): update the title when a tool edit changes the heading
+  - [#145675](https://github.com/PostHog/posthog/pull/145675) feat(signals): add goal presets to slack channel scout creation
+  - [#142653](https://github.com/PostHog/posthog/pull/142653) fix(mcp): keep query timeouts and bad tool input out of error tracking
+  - [#146202](https://github.com/PostHog/posthog/pull/146202) chore(business-knowledge): remove the product-business-knowledge flag
+  - [#144551](https://github.com/PostHog/posthog/pull/144551) feat(service-accounts): add detail page and api key management
+  - [#146253](https://github.com/PostHog/posthog/pull/146253) chore(deps): Update posthog-node to 6.3.0
+  - [#144515](https://github.com/PostHog/posthog/pull/144515) fix(mcp): keep the sessionless default project across token refreshes
+  - [#145579](https://github.com/PostHog/posthog/pull/145579) feat(today): make every rail item a custom place
+  - [#144811](https://github.com/PostHog/posthog/pull/144811) feat(data-catalog): search metrics by key terms in product prompts
+  - [#144810](https://github.com/PostHog/posthog/pull/144810) feat(data-catalog): tell agents to search metrics by key terms
+  - [#145733](https://github.com/PostHog/posthog/pull/145733) feat(signals): close inbox reports after 14 days without activity
+  - [#145932](https://github.com/PostHog/posthog/pull/145932) fix(engineering-analytics): reject bad dates and unknown keys
+  - [#145840](https://github.com/PostHog/posthog/pull/145840) fix(messaging): say email idempotency keys last 7 days, not 24 hours
+  - [#145790](https://github.com/PostHog/posthog/pull/145790) chore(metrics): say which PromQL form the quantile builder matches
+  - [#146191](https://github.com/PostHog/posthog/pull/146191) fix(signals): run canonical operational scouts at no charge
+  - [#142121](https://github.com/PostHog/posthog/pull/142121) feat(self-driving): point agents at the inbox list, with evals
+  - [#145844](https://github.com/PostHog/posthog/pull/145844) chore(web-analytics): split the web traffic guide out of its scout skill
+  - [#145900](https://github.com/PostHog/posthog/pull/145900) chore(cdp): split the data pipelines guide out of its scout skill
+  - [#145902](https://github.com/PostHog/posthog/pull/145902) chore(surveys): split the survey responses guide out of its scout skill
+  - [#145906](https://github.com/PostHog/posthog/pull/145906) chore(conversations): split the support inbox guide out of its scout skill
+  - [#145973](https://github.com/PostHog/posthog/pull/145973) chore(product-analytics): split the tracking coverage guide out of its scout skill
+  - [#140741](https://github.com/PostHog/posthog/pull/140741) fix(data-warehouse): derive source status from enabled tables everywhere
+  - [#146503](https://github.com/PostHog/posthog/pull/146503) chore(renovate): give each weekly group its own window
+  - [#145962](https://github.com/PostHog/posthog/pull/145962) chore(web-analytics): split the csp violations guide out of its scout skill
+  - [#146398](https://github.com/PostHog/posthog/pull/146398) fix(aeo): gate AI visibility skills on the access flag
+  - [#146365](https://github.com/PostHog/posthog/pull/146365) revert(messaging): remove message category support from code-sent emails
+  - [#124538](https://github.com/PostHog/posthog/pull/124538) fix(experiments): stop telling users about the setup context tool
+  - [#136057](https://github.com/PostHog/posthog/pull/136057) fix(dashboards): accept a json array for the tags list filter
+  - [#146642](https://github.com/PostHog/posthog/pull/146642) feat(dashboards): add a v2 dashboards list page with undoable delete
+
+- [1cc14fef256](https://github.com/PostHog/posthog/commit/1cc14fef256e80d2c346709e2626795f0244ac43) `hog setup --reviewed` counts only once setup has asked for the review, so an agent that passes it right after installing PostHog now reads the install rules again before setup finishes. — Thanks @rafaeelaudibert!
+- [331e5220aa5](https://github.com/PostHog/posthog/commit/331e5220aa518d9c69deb116839b60069764d30e) The install scripts now open by saying that they add PostHog to your project, and that the next step is to run `hog setup` in the project's folder. — Thanks @rafaeelaudibert!
+
+## 1.0.1 — 2026-12-01
+
+### Patch changes
+
+- [6dbb75ecefa](https://github.com/PostHog/posthog/commit/6dbb75ecefa3f265ddbf55e41928b0f9b05285f1) When the uploaded files aren't in a git repository, like Xcode's DerivedData, hog reads the commit and branch from the repository it runs in. — Thanks @rafaeelaudibert!
+- [1061a975995](https://github.com/PostHog/posthog/commit/1061a975995d45b875e230b317f3796dbea09da7) fix(replay-vision): read the variants gate and the scope rules off the scope — Thanks @ksvat!
+- [6dbb75ecefa](https://github.com/PostHog/posthog/commit/6dbb75ecefa3f265ddbf55e41928b0f9b05285f1) A dry run of `hog error-tracking upload` for Hermes maps no longer fails after a dry run of `hog error-tracking clone`, which writes no chunk ID. — Thanks @rafaeelaudibert!
+- Changes built into hog since v1.0.0, from these pull requests:
+
+  - [#143475](https://github.com/PostHog/posthog/pull/143475) fix(skills): page skill-file-get content for long bundled files
+  - [#145194](https://github.com/PostHog/posthog/pull/145194) fix(business-knowledge): stop two mcp tools failing for agents
+  - [#144618](https://github.com/PostHog/posthog/pull/144618) fix(mcp): scan quoted strings in log redaction in linear time
+  - [#144640](https://github.com/PostHog/posthog/pull/144640) chore(deps): Update @posthog/mcp to 1.10.0
+  - [#145292](https://github.com/PostHog/posthog/pull/145292) fix(signals): link scout config update and retrieve to the scout page
+  - [#145009](https://github.com/PostHog/posthog/pull/145009) chore(deps): Update posthog-js-lite to 4.14.2
+  - [#145221](https://github.com/PostHog/posthog/pull/145221) fix(billing): validate usage_types values in proxy and MCP schema
+  - [#144658](https://github.com/PostHog/posthog/pull/144658) fix(deps): upgrade vite to patched releases
+  - [#140298](https://github.com/PostHog/posthog/pull/140298) feat(error-tracking): let an issue be resolved until a new release
+  - [#145495](https://github.com/PostHog/posthog/pull/145495) feat(workflows): reuse the cached audience count for MCP previews
+  - [#143677](https://github.com/PostHog/posthog/pull/143677) feat(error-tracking): expose releases as mcp tools
+  - [#145437](https://github.com/PostHog/posthog/pull/145437) feat(billing): add mcp analytics events to the usage tab
+  - [#145085](https://github.com/PostHog/posthog/pull/145085) feat(customer-analytics): let scouts write feature requests
+  - [#144854](https://github.com/PostHog/posthog/pull/144854) feat(workflows): send custom headers on a code send
+  - [#144831](https://github.com/PostHog/posthog/pull/144831) fix(cohorts): correct what mcp tools say about realtime cohorts
+  - [#145720](https://github.com/PostHog/posthog/pull/145720) fix(dev): scope service file watchers
+  - [#144274](https://github.com/PostHog/posthog/pull/144274) feat(aio): count decision model evals in the usage report
+  - [#145683](https://github.com/PostHog/posthog/pull/145683) feat(signals): build a slack channel scout with an agent
+  - [#144855](https://github.com/PostHog/posthog/pull/144855) feat(workflows): tag a code send
+  - [#141582](https://github.com/PostHog/posthog/pull/141582) feat(mcp): serve context-mill skills by their own header
+  - [#141764](https://github.com/PostHog/posthog/pull/141764) feat(data-warehouse): add warehouse console pages to the data area
+
 ## 1.0.0 — 2026-11-30
 
 ### Major changes
 
-- [84b15f51775](https://github.com/PostHog/posthog/commit/84b15f51775cd8f249f450f9e1e251ed45d1f8d7) hog is now 1.0.0, the stable PostHog command line and the successor to posthog-cli. From here on, breaking changes only ship in a new major version, so `hog@^1` is safe to depend on. Moving from posthog-cli? Follow the [migration guide](https://github.com/PostHog/posthog/blob/master/hog/MIGRATING.md). — Thanks @rafaeelaudibert!
+- [84b15f51775](https://github.com/PostHog/posthog/commit/84b15f51775cd8f249f450f9e1e251ed45d1f8d7) hog is now 1.0.0, the stable PostHog command line and the successor to posthog-cli. From here on, breaking changes only ship in a new major version, so `hog@^1` is safe to depend on. Moving from posthog-cli? Follow the [migration guide](https://posthog.com/docs/cli/migrating). — Thanks @rafaeelaudibert!
 
 ### Minor changes
 

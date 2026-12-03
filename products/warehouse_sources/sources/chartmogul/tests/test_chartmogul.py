@@ -48,7 +48,12 @@ class TestPagination:
     # so it paginates through a different data selector.
     @pytest.mark.parametrize(
         "endpoint,data_key",
-        [("customers", "entries"), ("subscription_events", "subscription_events")],
+        [
+            ("customers", "entries"),
+            ("subscription_events", "subscription_events"),
+            ("contacts", "entries"),
+            ("tasks", "entries"),
+        ],
     )
     def test_paginates_across_cursors(self, endpoint: str, data_key: str) -> None:
         result = _driver().run(
@@ -141,6 +146,9 @@ class TestChartmogulSource:
             ("activities", ["uuid"], "date"),
             ("data_sources", ["uuid"], "created_at"),
             ("customer_subscriptions", ["customer_uuid", "uuid"], None),
+            ("plan_group_plans", ["plan_group_uuid", "uuid"], None),
+            ("contacts", ["uuid"], None),
+            ("tasks", ["task_uuid"], "created_at"),
             ("subscription_events", ["id"], "created_at"),
             ("opportunities", ["uuid"], "created_at"),
             ("metrics", ["date"], "date"),
@@ -148,8 +156,10 @@ class TestChartmogulSource:
         ],
     )
     def test_source_response_shape(self, endpoint: str, primary_keys: list[str], partition_key: str | None) -> None:
-        data_key = CHARTMOGUL_ENDPOINTS[endpoint].data_key
-        result = _driver().run(endpoint, [_page("entries" if endpoint == "customer_subscriptions" else data_key, [])])
+        config = CHARTMOGUL_ENDPOINTS[endpoint]
+        # A fan-out run starts with the parent listing, so the first page carries the parent's key.
+        data_key = CHARTMOGUL_ENDPOINTS[config.fanout.parent_name].data_key if config.fanout else config.data_key
+        result = _driver().run(endpoint, [_page(data_key, [])])
 
         assert result.raised is None
         assert result.response is not None
@@ -232,4 +242,32 @@ class TestCustomerSubscriptionsFanout:
         )
 
         assert result.saved_states[-1].completed == ["/v1/customers/cus_1/subscriptions"]
+        assert result.raised is None
+
+
+class TestPlanGroupPlansFanout:
+    def test_plans_are_listed_per_plan_group_and_keyed_by_the_group(self) -> None:
+        result = _driver().run(
+            "plan_group_plans",
+            [
+                _page("plan_groups", [{"uuid": "plg_1"}, {"uuid": "plg_2"}]),
+                _page("plans", [{"uuid": "pl_a"}], has_more=True, cursor="c1"),
+                _page("plans", [{"uuid": "pl_b"}]),
+                # The same plan in a second group must stay a separate row.
+                _page("plans", [{"uuid": "pl_a"}]),
+            ],
+        )
+
+        assert result.paths == [
+            "/v1/plan_groups",
+            "/v1/plan_groups/plg_1/plans",
+            "/v1/plan_groups/plg_1/plans",
+            "/v1/plan_groups/plg_2/plans",
+        ]
+        assert result.params("cursor") == [None, None, "c1", None]
+        assert result.rows == [
+            {"uuid": "pl_a", "plan_group_uuid": "plg_1"},
+            {"uuid": "pl_b", "plan_group_uuid": "plg_1"},
+            {"uuid": "pl_a", "plan_group_uuid": "plg_2"},
+        ]
         assert result.raised is None

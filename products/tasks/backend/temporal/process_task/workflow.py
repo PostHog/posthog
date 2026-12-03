@@ -154,9 +154,14 @@ DEAD_SANDBOX_ERROR_TYPES = ("SandboxNotRunningError", "SandboxNotFoundError")
 RESUME_SNAPSHOT_INVALID_ERROR_TYPES = (*DEAD_SANDBOX_ERROR_TYPES, "ResumeSnapshotCredentialScrubError")
 RUN_ENDING_FOLLOWUP_ERROR_TYPES = ("ActiveSessionCapError",)
 MAX_ACCEPTED_MESSAGE_IDS = 500
+# Keep in step with gitTransfersPerExecution in the egress proxy: a run that opens more
+# Git transfers than this is refused with 429 rather than queued.
+GIT_EGRESS_CLONE_CONCURRENCY = 4
 _PATCH_ID_FAIL_RUN_ON_PRIMARY_CLONE_FAILURE = "tasks-fail-run-on-primary-clone-failure"
+_PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY = "tasks-git-egress-clone-concurrency"
 _PATCH_ID_SHARED_STARTUP_TIMING = "tasks-shared-startup-timing"
 _PATCH_ID_BACKGROUND_SLACK_AND_TRACK = "tasks-background-slack-and-track"
+_PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME = "tasks-checkout-branch-on-unrestored-resume"
 
 
 class _TaskCompletedDuringSandboxCreation(Exception):
@@ -2329,9 +2334,24 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     )
                 return clone_output, clone_failed, should_release_after_clone
 
-            clone_outputs = await asyncio.gather(
-                *(clone_repository(repository) for repository in repositories_to_clone)
-            )
+            clone_outputs = []
+            if workflow.patched(_PATCH_ID_GIT_EGRESS_CLONE_CONCURRENCY) and self._git_egress_required():
+                # Start clones in waves capped at the proxy's per-execution Git transfer
+                # limit; direct clones keep starting together.
+                clone_limit = min(len(repositories_to_clone), GIT_EGRESS_CLONE_CONCURRENCY)
+                for start in range(0, len(repositories_to_clone), clone_limit):
+                    clone_outputs.extend(
+                        await asyncio.gather(
+                            *(
+                                clone_repository(repository)
+                                for repository in repositories_to_clone[start : start + clone_limit]
+                            )
+                        )
+                    )
+            else:
+                clone_outputs = await asyncio.gather(
+                    *(clone_repository(repository) for repository in repositories_to_clone)
+                )
             clone_durations: list[int] = []
             for repository, (clone_output, clone_failed, released_after_clone) in zip(
                 repositories_to_clone, clone_outputs
@@ -2369,8 +2389,12 @@ class ProcessTaskWorkflow(PostHogWorkflow):
 
         state = self.context.state or {}
         is_resume = bool(state.get("resume_from_run_id") or is_same_run_resume_state(state))
+        workspace_restored = is_resume and (
+            bool(used_snapshot and prepared.snapshot_external_id)
+            or not workflow.patched(_PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME)
+        )
         checkout_ms: int | None = None
-        if will_checkout and checkout_repository not in failed_repositories and not is_resume:
+        if will_checkout and checkout_repository not in failed_repositories and not workspace_restored:
             assert checkout_repository is not None
             assert prepared.branch is not None
             branch_label_active = f"Checking out branch {prepared.branch}"
@@ -3141,6 +3165,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
             "snapshot_external_id": snapshot.external_id,
             "snapshot_kind": RESUME_SNAPSHOT_KIND,
             "snapshot_mount_path": snapshot.snapshot_mount_path,
+            "snapshot_expires_at": snapshot.expires_at,
             "same_run_resume": True,
             "same_run_resume_idle": True,
         }
@@ -3614,6 +3639,7 @@ class ProcessTaskWorkflow(PostHogWorkflow):
                     run_id=self.context.run_id,
                     reason=reason,
                     allow_pruning=allow_pruning,
+                    ttl_days=self.context.resume_snapshot_ttl_days,
                 ),
                 start_to_close_timeout=timedelta(minutes=5),
                 retry_policy=RetryPolicy(maximum_attempts=3),

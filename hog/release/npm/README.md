@@ -96,4 +96,4 @@ hog skills add <skill...>       # add skills to this repository, in the folder y
 - `hog commands -o json` describes every command for agents and scripts.
 - `hog feedback "<message>"` sends feedback to the PostHog team.
 - The [hog README](https://github.com/PostHog/posthog/tree/master/hog#readme) covers every command, the exit codes and the settings.
-- Moving from `posthog-cli`? Follow the [migration guide](https://github.com/PostHog/posthog/blob/master/hog/MIGRATING.md).
+- Moving from `posthog-cli`? Follow the [migration guide](https://posthog.com/docs/cli/migrating).

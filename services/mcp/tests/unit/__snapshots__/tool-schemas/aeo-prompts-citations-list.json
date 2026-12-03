@@ -60,11 +60,6 @@
             ],
             "description": "Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine."
         },
-        "include_answer_text": {
-            "default": false,
-            "description": "Set to true to return each engine's answer in answer_text. Left out by default to keep pages small.",
-            "type": "boolean"
-        },
         "limit": {
             "description": "Number of results to return per page.",
             "maximum": 100,

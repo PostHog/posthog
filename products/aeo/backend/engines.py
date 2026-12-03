@@ -36,7 +36,7 @@ from posthog.security.llm_prompt_sanitization import (
 )
 
 from products.aeo.backend.brand import names_brand
-from products.aeo.backend.facade.contracts import CheckMode
+from products.aeo.backend.facade.contracts import ANSWER_SNIPPET_CHARS, CheckMode
 
 logger = structlog.get_logger(__name__)
 
@@ -580,6 +580,8 @@ def build_check_fields(
         "retrieved_urls": _safe_values(check.retrieved_urls),
         "search_queries": _safe_values(check.search_queries, limit=MAX_QUERIES_PER_CHECK),
         "answer_text": answer_text,
+        "answer_snippet": answer_text[:ANSWER_SNIPPET_CHARS] if answer_text else None,
+        "answer_truncated": len(answer_text or "") > ANSWER_SNIPPET_CHARS,
         "names_brand": None if check.error is not None else names_brand(answer_text, target_domains),
         "target_urls": _safe_values(target_urls),
         "target_best_position": target_position(check.cited_urls, target_domains),

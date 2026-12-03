@@ -728,9 +728,8 @@ class TestMetricRunThrottles(APIBaseTest):
             ("search_is_not_a_write", MetricWriteBurstRateThrottle, "get", {"search": "revenue"}, status.HTTP_200_OK),
         ]
     )
-    @patch("products.data_catalog.backend.logic.metric_embeddings.posthoganalytics.feature_enabled", return_value=False)
     def test_search_and_write_limits_apply_only_to_their_requests(
-        self, _name: str, throttle_class: type, method: str, data: dict[str, str], expected: int, _flag: MagicMock
+        self, _name: str, throttle_class: type, method: str, data: dict[str, str], expected: int
     ) -> None:
         deny, wait = self._denied(throttle_class)
         with deny, wait:

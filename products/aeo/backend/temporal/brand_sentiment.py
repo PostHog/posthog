@@ -19,11 +19,12 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
 import structlog
+from psycopg import errors as psycopg_errors
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -255,12 +256,21 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     rows read as "not scored yet" until the worker image carries the model."""
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
-    pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
-    brands = pending_brands.brands
-    if pending_brands.unscorable:
-        await database_sync_to_async(_mark_unscorable, thread_sensitive=False)(
-            inputs.team_id, pending_brands.unscorable
-        )
+    brands: list[_PendingBrand] = []
+    try:
+        pending_brands = await database_sync_to_async(_load_pending_brands, thread_sensitive=False)(inputs.team_id)
+        brands = pending_brands.brands
+        if pending_brands.unscorable:
+            await database_sync_to_async(_mark_unscorable, thread_sensitive=False)(
+                inputs.team_id, pending_brands.unscorable
+            )
+    except DatabaseError as error:
+        if not _is_permission_denied(error):
+            raise
+        # Stopgap until the worker's role can read and write the brand rows: skip the other brands, so the
+        # own brand's answers below are still scored.
+        _warn_brand_rows_denied(inputs, error)
+        brands = []
     if not pending and not brands:
         return {"scored": 0, "answers": 0, "brands_scored": 0}
 
@@ -322,9 +332,15 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
             position += len(brand.sentences)
             if sentiment is not None:
                 brand_scores[brand.check_brand_id] = sentiment
-        brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
-            inputs.team_id, brand_scores
-        )
+        try:
+            brands_written += await database_sync_to_async(_write_brand_scores, thread_sensitive=False)(
+                inputs.team_id, brand_scores
+            )
+        except DatabaseError as error:
+            if not _is_permission_denied(error):
+                raise
+            _warn_brand_rows_denied(inputs, error)
+            break
         brands_classified += len(group_brands)
         activity.heartbeat(classified + brands_classified)
 
@@ -339,6 +355,21 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         brands_remaining=len(brands) - brands_classified,
     )
     return {"scored": written, "answers": classified, "brands_scored": brands_written}
+
+
+def _is_permission_denied(error: DatabaseError) -> bool:
+    # Django wraps the driver's error, so the SQLSTATE 42501 class is on the cause.
+    return isinstance(error.__cause__, psycopg_errors.InsufficientPrivilege)
+
+
+def _warn_brand_rows_denied(inputs: AEOBrandSentimentInputs, error: DatabaseError) -> None:
+    logger.warning(
+        "aeo_brand_sentiment_brand_rows_denied",
+        team_id=inputs.team_id,
+        run_id=inputs.run_id,
+        error=str(error),
+        message="The worker's database role cannot use posthog_aeo_check_brand, so only the own brand was scored",
+    )
 
 
 def _model_unavailable(
