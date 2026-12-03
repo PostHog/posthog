@@ -5,6 +5,7 @@ from typing import Any, cast
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
 from django.test import override_settings
 
 import jwt
@@ -106,6 +107,23 @@ class TestAIGatewayReservations(BaseTest):
         token = billing.call_args.kwargs["headers"]["Authorization"].removeprefix("Bearer ")
         claims = jwt.decode(token, options={"verify_signature": False})
         assert (claims["service_action"], claims["organization_id"]) == ("ai_credit_reload", str(self.organization.id))
+
+    @parameterized.expand(ROUTES)
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @patch("posthog.rate_limit.BurstRateThrottle.rate", new="1/minute")
+    def test_the_api_rate_limits_never_hold_back_the_gateway(
+        self, _name, url, message_type, billing_path, fields, _rate_limits
+    ):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        answer = b'{"body":"{}","signed_at":"2026-12-02T18:04:06Z","key_id":"billing-us-1","signature":"7c2d41"}'
+        with patch(BILLING_POST, return_value=MagicMock(status_code=200, content=answer)):
+            responses = [
+                self._call(url, self._envelope(message_type, **{**fields, "operation_id": f"op-{index}"}))
+                for index in range(3)
+            ]
+
+        assert [response.status_code for response in responses] == [status.HTTP_200_OK] * 3
 
     @parameterized.expand(
         [
