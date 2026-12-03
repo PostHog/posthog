@@ -376,6 +376,55 @@ export const DashboardTemplatesCopyBetweenProjectsCreateBody = /* @__PURE__ */ z
 })
 
 /**
+ * Save a document as a new board at version 1.
+ */
+export const DashboardV2BoardsCreateBody = /* @__PURE__ */ zod.object({
+    spec: zod
+        .record(zod.string(), zod.unknown())
+        .describe(
+            'The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept.'
+        ),
+})
+
+/**
+ * Replace a board's document and add 1 to its version.
+ */
+export const dashboardV2BoardsUpdateBodyMessageMax = 1000
+
+export const DashboardV2BoardsUpdateBody = /* @__PURE__ */ zod.object({
+    spec: zod
+        .record(zod.string(), zod.unknown())
+        .describe(
+            'The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept.'
+        ),
+    message: zod
+        .string()
+        .max(dashboardV2BoardsUpdateBodyMessageMax)
+        .optional()
+        .describe('A note on what changed, kept in the history.'),
+    base_version: zod
+        .number()
+        .min(1)
+        .optional()
+        .describe(
+            'The `version` this save is based on. When the board is at another version, nothing is saved and the response is a 409. Leave it out to save over any version.'
+        ),
+})
+
+/**
+ * Save an earlier version's document as the board's next version. History is never rewritten.
+ */
+
+export const DashboardV2BoardsRestoreCreateBody = /* @__PURE__ */ zod.object({
+    version: zod.number().min(1).describe('The saved version whose document to restore.'),
+    base_version: zod
+        .number()
+        .min(1)
+        .optional()
+        .describe('The `version` this restore is based on. A board at another version answers 409.'),
+})
+
+/**
  * Run many panels' queries in one request and stream each result back as it is ready. Every query is read as the requesting user, keyed by its content, and cached hits come first.
  */
 export const dashboardV2QueryBatchCreateBodyQueriesItemTargetOneRefIdMax = 200
@@ -395,6 +444,16 @@ export const dashboardV2QueryBatchCreateBodyQueriesItemMaxDataPointsMax = 10000
 export const dashboardV2QueryBatchCreateBodyQueriesItemSwrDefault = false
 export const dashboardV2QueryBatchCreateBodyQueriesItemCacheOnlyDefault = false
 export const dashboardV2QueryBatchCreateBodyQueriesItemTileMax = 64
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax = 400
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemOperatorMax = 40
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueItemMax = 1000
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueMax = 100
+
+export const dashboardV2QueryBatchCreateBodyQueriesItemPropertiesMax = 50
 
 export const dashboardV2QueryBatchCreateBodyQueriesMax = 500
 
@@ -446,23 +505,29 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                     })
                     .describe('What to run.'),
                 time: zod
-                    .object({
-                        to: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
-                            .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
-                        from: zod
-                            .string()
-                            .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
-                            .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
-                    })
+                    .union([
+                        zod.object({
+                            to: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneToMax)
+                                .describe('End of the range: `now`, `now-1h`, or ISO 8601.'),
+                            from: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemTimeOneFromMax)
+                                .describe('Start of the range: `now-7d`, `now-30m`, or ISO 8601.'),
+                        }),
+                        zod.null(),
+                    ])
+                    .optional()
                     .describe(
-                        "The panel's time range. Relative expressions keep the cache key the same across reloads."
+                        "The panel's time range. Relative expressions keep the cache key the same across reloads. Left out, a query node runs over its own saved range, SQL has no date filter, and PromQL or LogQL covers the last hour."
                     ),
                 variables: zod
                     .record(zod.string(), zod.unknown())
                     .nullish()
-                    .describe('SQL variable values by variable ID, as `\/query` takes in `variables_override`.'),
+                    .describe(
+                        'Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as `\/query` takes in `variables_override`, pass through as they are.'
+                    ),
                 interval: zod
                     .string()
                     .max(dashboardV2QueryBatchCreateBodyQueriesItemIntervalMax)
@@ -493,6 +558,41 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
                     .max(dashboardV2QueryBatchCreateBodyQueriesItemTileMax)
                     .optional()
                     .describe("The tile this target belongs to. Only labels the query's run in the query log."),
+                properties: zod
+                    .array(
+                        zod.object({
+                            key: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemKeyMax)
+                                .describe("The property's name, such as `$browser`."),
+                            type: zod
+                                .enum(['event', 'person'])
+                                .describe('\* `event` - Event\n\* `person` - Person')
+                                .describe(
+                                    'Whether `key` is an event or a person property.\n\n\* `event` - Event\n\* `person` - Person'
+                                ),
+                            operator: zod
+                                .string()
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemOperatorMax)
+                                .describe('A PostHog property operator, such as `exact`, `is_not` or `icontains`.'),
+                            value: zod
+                                .array(
+                                    zod
+                                        .string()
+                                        .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueItemMax)
+                                )
+                                .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesItemValueMax)
+                                .optional()
+                                .describe(
+                                    'The values the operator compares against. Left out for `is_set` and `is_not_set`.'
+                                ),
+                        })
+                    )
+                    .max(dashboardV2QueryBatchCreateBodyQueriesItemPropertiesMax)
+                    .optional()
+                    .describe(
+                        "Property filters around the panel, such as a dashboard's. They apply to query targets as dashboard filters do, and to hogql targets through `{filters}`. Ignored by promql and logql targets."
+                    ),
             })
         )
         .max(dashboardV2QueryBatchCreateBodyQueriesMax)

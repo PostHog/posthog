@@ -417,6 +417,14 @@ def pluralize(count: int, singular: str, plural: str | None = None) -> str:
     return f"{count} {singular if count == 1 else plural}"
 
 
+def ordinal(number: int) -> str:
+    """English ordinal of a whole number, such as "1st", "12th" or "22nd"."""
+    if 11 <= number % 100 <= 13:
+        return f"{number}th"
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
 def human_list(items: Sequence[str]) -> str:
     """Join iterable of strings into a human-readable list ("a, b, and c").
     Uses the Oxford comma only when there are at least 3 items."""
@@ -817,9 +825,7 @@ def _build_template_context(
         context["boot_theme"] = user_theme_mode or "light"
 
     if posthog_distinct_id:
-        from posthog.models.instance_setting import get_instance_setting
-
-        support_secret = get_instance_setting("CONVERSATIONS_HMAC_SIGNING_SECRET")
+        support_secret = settings.CONVERSATIONS_HMAC_SIGNING_SECRET
         if support_secret:
             from products.conversations.backend.services.identity import (
                 IDENTITY_CLAIM_MAX_AGE_SECONDS,

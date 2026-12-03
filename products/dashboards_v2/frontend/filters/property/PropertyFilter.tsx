@@ -1,3 +1,5 @@
+import './PropertyFilter.css'
+
 import { useValues } from 'kea'
 import { useMemo, useState } from 'react'
 
@@ -7,24 +9,31 @@ import { Button, ButtonGroup, Popover, PopoverContent, PopoverTrigger } from '@p
 import { propertyDefinitionsModel } from '~/models/propertyDefinitionsModel'
 import { PropertyDefinitionType } from '~/types'
 
+import { FilterActionButtons } from '../bar/FilterActionButtons'
+import { FilterPillContent } from '../bar/FilterPillContent'
 import { type FilterControlProps, INCOMPLETE_LABEL } from '../filterDefinition'
-import { FilterPillContent } from '../FilterPillContent'
 import { ConditionEditor } from './ConditionEditor'
 import type { PropertyFilterConfig, PropertyFilterValue, PropertyValues } from './propertyFilterSpec'
-import { type PropertyCondition, describeCondition, isCompleteCondition, operatorsFor } from './propertyOperators'
+import {
+    type OperatorOption,
+    type PropertyCondition,
+    describeCondition,
+    isCompleteCondition,
+    operatorsFor,
+} from './propertyOperators'
 import { useConditionDrafts } from './useConditionDrafts'
 
-function summary(conditions: PropertyCondition[]): JSX.Element | undefined {
+function summary(conditions: PropertyCondition[], options: OperatorOption[]): JSX.Element | undefined {
     if (conditions.length === 0) {
         return undefined
     }
     if (conditions.length > 1) {
         return <span>{conditions.length} conditions</span>
     }
-    const shown = describeCondition(conditions[0])
+    const shown = describeCondition(conditions[0], options)
     return (
         <>
-            <span className="text-secondary">{shown.operator}</span>
+            <span className="PropertyFilter__operator">{shown.operator}</span>
             {shown.value}
         </>
     )
@@ -36,6 +45,7 @@ export function PropertyFilter({
     onChange,
     defaultOpen,
     values,
+    actions,
 }: FilterControlProps<PropertyFilterConfig, PropertyFilterValue> & { values?: PropertyValues }): JSX.Element {
     const { describeProperty } = useValues(propertyDefinitionsModel)
     const { key, source } = filter.config
@@ -63,17 +73,14 @@ export function PropertyFilter({
     return (
         <Popover open={open} onOpenChange={changeOpen}>
             <PopoverTrigger render={<Button size="sm" variant="outline" data-attr="dashboard-v2-filter-property" />}>
-                <FilterPillContent label={filter.label ?? key} summary={summary(value)} />
+                <FilterPillContent label={filter.label ?? key} summary={summary(value, options)} />
             </PopoverTrigger>
-            <PopoverContent align="start" className="flex w-96 flex-col gap-2 p-2">
-                <span className="truncate text-xs font-medium">{filter.label ?? key}</span>
+            <PopoverContent align="start" className="PropertyFilter__popover gap-2">
+                <span className="PropertyFilter__title">{filter.label ?? key}</span>
                 {drafts.map((draft, index) => (
-                    // The joining word sits beside its condition, so the list reads top to bottom as one sentence.
-                    <div key={draft.id} className="flex items-start gap-2">
-                        <span className="w-9 shrink-0 pt-1 text-right text-xs text-muted-foreground">
-                            {index === 0 ? 'where' : 'and'}
-                        </span>
-                        <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <div key={draft.id} className="PropertyFilter__row">
+                        <span className="PropertyFilter__joiner">{index === 0 ? 'where' : 'and'}</span>
+                        <div className="PropertyFilter__condition">
                             {draft.id === editing ? (
                                 <ConditionEditor
                                     options={options}
@@ -82,16 +89,16 @@ export function PropertyFilter({
                                     onChange={change}
                                 />
                             ) : (
-                                <ButtonGroup className="w-full">
+                                <ButtonGroup className="PropertyFilter__summary-group">
                                     <Button
                                         size="sm"
                                         variant="outline"
-                                        className="min-w-0 flex-1 justify-start"
+                                        className="PropertyFilter__summary justify-start"
                                         data-attr="dashboard-v2-filter-condition"
                                         onClick={() => edit(draft.id)}
                                     >
-                                        {summary(isCompleteCondition(draft) ? [draft] : []) ?? (
-                                            <span className="text-tertiary">{INCOMPLETE_LABEL}</span>
+                                        {summary(isCompleteCondition(draft) ? [draft] : [], options) ?? (
+                                            <span className="PropertyFilter__incomplete">{INCOMPLETE_LABEL}</span>
                                         )}
                                     </Button>
                                     <Button
@@ -108,7 +115,7 @@ export function PropertyFilter({
                         </div>
                     </div>
                 ))}
-                <div className="ml-11 flex items-center justify-between gap-2">
+                <div className="PropertyFilter__footer">
                     <Button
                         size="sm"
                         data-attr="dashboard-v2-filter-add-condition"
@@ -118,14 +125,17 @@ export function PropertyFilter({
                         <IconPlus />
                         And
                     </Button>
-                    <Button
-                        size="sm"
-                        variant="primary"
-                        data-attr="dashboard-v2-filter-done"
-                        onClick={() => changeOpen(false)}
-                    >
-                        Done
-                    </Button>
+                    <span className="PropertyFilter__actions">
+                        <FilterActionButtons actions={actions} onClose={() => changeOpen(false)} />
+                        <Button
+                            size="sm"
+                            variant="primary"
+                            data-attr="dashboard-v2-filter-done"
+                            onClick={() => changeOpen(false)}
+                        >
+                            Done
+                        </Button>
+                    </span>
                 </div>
             </PopoverContent>
         </Popover>

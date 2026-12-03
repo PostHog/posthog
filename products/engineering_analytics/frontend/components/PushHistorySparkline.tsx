@@ -57,7 +57,7 @@ export function PushHistorySparkline({
                         ? Math.max(MIN_BAR_HEIGHT, (round.wallSeconds / maxWall) * usableHeight)
                         : MIN_BAR_HEIGHT
                 const label = `${round.headSha.slice(0, 7)} · ${
-                    round.wallSeconds != null ? humanFriendlyDuration(round.wallSeconds) : 'no completed runs'
+                    round.wallSeconds != null ? humanFriendlyDuration(round.wallSeconds) : 'no CI work finished'
                 } · ${pushRoundVerdictLabel(round)}`
                 return (
                     <g key={round.headSha || i}>

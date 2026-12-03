@@ -2,20 +2,17 @@ import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
 import { useId } from 'react'
 
-import {
-    LemonButton,
-    LemonInput,
-    LemonInputSelect,
-    LemonModal,
-    LemonSelect,
-    LemonSwitch,
-    LemonTextArea,
-} from '@posthog/lemon-ui'
+import { IconChat } from '@posthog/icons'
+import { LemonButton, LemonInput, LemonInputSelect, LemonModal, LemonSelect, LemonTextArea } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
+import { SlackScoutGoalEnumApi } from 'products/signals/frontend/generated/api.schemas'
+
+import { scoutFleetLogic } from '../../logics/scoutFleetLogic'
 import {
     MAX_SLACK_SCOUT_CHANNELS,
+    SLACK_SCOUT_GOAL_OPTIONS,
     SLACK_SCOUT_SCHEDULE_OPTIONS,
     slackChannelScoutLogic,
 } from '../../logics/slackChannelScoutLogic'
@@ -29,11 +26,23 @@ export function SlackChannelScoutModal(): JSX.Element {
         channelSources,
         channelOptions,
         unsyncedChannelCount,
+        slackScout,
+        selectedGoalOption,
     } = useValues(slackChannelScoutLogic)
-    const { closeSlackScoutModal, setSlackScoutValue } = useActions(slackChannelScoutLogic)
+    const { closeSlackScoutModal, pickSlackScoutSource, buildSlackScoutWithAgent } = useActions(slackChannelScoutLogic)
+    const { runningChatType, scoutChatDisabledReason } = useValues(scoutFleetLogic)
+
+    // The form is modal, so an authoring chat that starts while it is open is the one it asked for.
+    const isStartingChat = runningChatType === 'author_scout'
+    const isBusy = isSlackScoutSubmitting || isStartingChat
+    const agentDisabledReason =
+        (isSlackScoutSubmitting ? 'Creating' : null) ??
+        scoutChatDisabledReason ??
+        (runningChatType !== null && !isStartingChat ? 'Starting another task…' : null) ??
+        (!slackScout.source_id || slackScout.channel_ids.length === 0 ? 'Pick at least one channel first' : null)
 
     const handleClose = (): void => {
-        if (!isSlackScoutSubmitting) {
+        if (!isBusy) {
             closeSlackScoutModal()
         }
     }
@@ -43,15 +52,30 @@ export function SlackChannelScoutModal(): JSX.Element {
             isOpen={isSlackScoutModalOpen}
             onClose={handleClose}
             title="New Slack channel scout"
-            description="The scout reads new messages in the channels you pick and files a report when people raise a problem or request worth acting on. It skips a run when the channels have no new messages."
+            description="The scout reads new messages in the channels you pick and files a report when it finds what its goal asks for. It skips a run when the channels have no new messages."
             width={560}
             hasUnsavedInput={slackScoutChanged}
             footer={
                 <>
+                    <div className="flex-1">
+                        <LemonButton
+                            type="tertiary"
+                            icon={<IconChat />}
+                            loading={isStartingChat}
+                            disabledReason={agentDisabledReason ?? undefined}
+                            onClick={buildSlackScoutWithAgent}
+                            tooltip="An agent reads recent messages in these channels, suggests what to report, and drafts the scout with you in a chat."
+                            data-attr="signal-slack-scout-build-with-agent"
+                        >
+                            Build with an agent
+                        </LemonButton>
+                    </div>
                     <LemonButton
                         type="secondary"
                         onClick={handleClose}
-                        disabledReason={isSlackScoutSubmitting ? 'Creating' : undefined}
+                        disabledReason={
+                            isSlackScoutSubmitting ? 'Creating' : isStartingChat ? 'Starting the chat' : undefined
+                        }
                     >
                         Cancel
                     </LemonButton>
@@ -60,6 +84,7 @@ export function SlackChannelScoutModal(): JSX.Element {
                         form={formId}
                         htmlType="submit"
                         loading={isSlackScoutSubmitting}
+                        disabledReason={isStartingChat ? 'Starting the chat' : undefined}
                         data-attr="signal-slack-scout-create"
                     >
                         Create scout
@@ -74,18 +99,16 @@ export function SlackChannelScoutModal(): JSX.Element {
                     </LemonField>
                     {(channelSources?.length ?? 0) > 1 && (
                         <LemonField name="source_id" label="Slack source">
-                            {({ value, onChange }) => (
+                            {({ value }) => (
                                 <LemonSelect
                                     value={value}
-                                    onChange={(sourceId) => {
-                                        onChange(sourceId)
-                                        setSlackScoutValue('channel_ids', [])
-                                    }}
-                                    options={(channelSources ?? []).map((source, index) => ({
+                                    onChange={(sourceId) => sourceId && pickSlackScoutSource(sourceId)}
+                                    options={(channelSources ?? []).map((source) => ({
                                         value: source.id,
-                                        label: `Slack source ${index + 1}`,
+                                        label: `${source.label} (${source.channels.length} ${source.channels.length === 1 ? 'channel' : 'channels'})`,
                                     }))}
                                     fullWidth
+                                    data-attr="signal-slack-scout-source"
                                 />
                             )}
                         </LemonField>
@@ -110,16 +133,27 @@ export function SlackChannelScoutModal(): JSX.Element {
                             />
                         )}
                     </LemonField>
+                    <LemonField name="goal" label="Goal">
+                        {({ value, onChange }) => (
+                            <LemonSelect
+                                value={value}
+                                onChange={onChange}
+                                options={SLACK_SCOUT_GOAL_OPTIONS.map(({ value, label }) => ({ value, label }))}
+                                fullWidth
+                                data-attr="signal-slack-scout-goal"
+                            />
+                        )}
+                    </LemonField>
                     <LemonField
                         name="steer"
                         label="What to look for"
-                        help="Leave it empty to look for bug reports, repeated requests, and complaints."
-                        showOptional
+                        help={selectedGoalOption.steerHelp}
+                        showOptional={selectedGoalOption.value !== SlackScoutGoalEnumApi.Custom}
                     >
                         <LemonTextArea
                             minRows={3}
                             maxRows={8}
-                            placeholder="Questions about billing and pricing that come up more than once."
+                            placeholder={selectedGoalOption.steerPlaceholder}
                             data-attr="signal-slack-scout-steer"
                         />
                     </LemonField>
@@ -131,21 +165,6 @@ export function SlackChannelScoutModal(): JSX.Element {
                                 options={SLACK_SCOUT_SCHEDULE_OPTIONS}
                                 fullWidth
                                 data-attr="signal-slack-scout-schedule"
-                            />
-                        )}
-                    </LemonField>
-                    <LemonField
-                        name="emit"
-                        help="The scout runs and logs what it finds, but files nothing in the inbox."
-                    >
-                        {({ value, onChange }) => (
-                            <LemonSwitch
-                                checked={!value}
-                                onChange={(dryRun) => onChange(!dryRun)}
-                                label="Dry run"
-                                bordered
-                                fullWidth
-                                data-attr="signal-slack-scout-dry-run"
                             />
                         )}
                     </LemonField>

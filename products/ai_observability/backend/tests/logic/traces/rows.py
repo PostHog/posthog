@@ -42,6 +42,7 @@ def make_row(**overrides: Any) -> TraceEventRow:
         "tools_called": (),
         "is_support": False,
         "trace_latency_s": None,
+        "trace_is_slow": False,
         "trace_cost_usd": None,
         "trace_distinct_id": None,
         "trace_session_id": None,

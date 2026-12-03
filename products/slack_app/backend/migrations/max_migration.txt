@@ -1,1 +1,1 @@
-0028_slack_settings_chatgpt_apps_enabled
+0032_slackchannelsettings_task_instructions

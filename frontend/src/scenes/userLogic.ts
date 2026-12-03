@@ -10,10 +10,12 @@ import { DashboardCompatibleScenes } from 'lib/components/SceneDashboardChoice/s
 // eslint-disable-next-line import/no-cycle
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { getAppContext } from 'lib/utils/getAppContext'
+import { claimLogoutScopedStorage, clearLogoutScopedStorage } from 'lib/utils/logoutScopedStorage'
 import { clearSession, isOAuthMode, setOAuthContextIds } from 'lib/utils/oauthClient'
 import { identifyUserInPostHog } from 'lib/utils/posthogIdentity'
 import { clearPendingVerificationEmail } from 'scenes/authentication/shared/verificationCode'
 
+import { clearPendingAiPrompt } from '~/layout/ai/aiPromptRequest'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AvailableFeature, NotificationSettings, OrganizationBasicType, UserRole, UserTheme, UserType } from '~/types'
@@ -702,6 +704,8 @@ export const userLogic = kea<userLogicType>([
             // Drop the address a signup or login attempt stored for the verify page
             clearPendingVerificationEmail()
             clearSQLEditorDrafts()
+            clearPendingAiPrompt()
+            clearLogoutScopedStorage()
 
             // OAuth mode: there's no local Django session to end — just drop the stored cloud
             // token and return to the local login. (A cross-origin /logout POST would do nothing.)
@@ -745,6 +749,7 @@ export const userLogic = kea<userLogicType>([
         },
         loadUserSuccess: ({ user }) => {
             if (user && user.uuid) {
+                claimLogoutScopedStorage(user.uuid)
                 // OAuth mode has no server-rendered app context, so seed the current ids from the
                 // freshly loaded remote user. This makes them available synchronously before the first
                 // project-scoped URL is built, avoiding "Project ID is not known." (and the sibling

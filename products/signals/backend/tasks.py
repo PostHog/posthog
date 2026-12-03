@@ -68,6 +68,7 @@ from products.signals.backend.models import (
     SignalReportTrackerIssue,
     SignalRepositoryAreaActivity,
     SignalScoutEmission,
+    SignalScoutMessageDelivery,
     SignalScoutRun,
     SignalScratchpad,
     SignalScratchpadRevision,
@@ -82,6 +83,7 @@ from products.signals.backend.rated_usage_tasks import (
     enqueue_signals_rated_usage as enqueue_signals_rated_usage,
     report_signals_rated_usage as report_signals_rated_usage,
 )
+from products.signals.backend.report_auto_close import close_inactive_reports
 from products.signals.backend.report_generation.repo_activity import (
     ACTIVITY_KEEP_WARM_WINDOW,
     rebuild_repository_activity,
@@ -108,7 +110,9 @@ from products.signals.backend.scout_harness.slack_delivery import (
     _slack_integration_for_project,
     clear_latest_scout_report_delivery,
     mark_latest_scout_report_delivery,
+    mark_scout_message_delivery_failed,
     post_scout_emission_to_slack,
+    post_scout_message_to_slack,
     post_scout_report_to_slack,
     slack_api_error_code,
 )
@@ -481,6 +485,51 @@ def close_dismissed_report_pr(
         )
 
 
+# Lets a retry find the comment an earlier attempt left, so a pull request is not told twice.
+_INACTIVE_CLOSE_COMMENT_MARKER = "<!-- signals-inactive-close -->"
+
+
+@shared_task(
+    name="products.signals.backend.tasks.close_inactive_report_pr",
+    bind=True,
+    ignore_result=True,
+    max_retries=5,
+)
+@with_team_scope()
+def close_inactive_report_pr(self: Task, report_id: str, team_id: int) -> None:
+    """Close the pull requests of a report that the inactivity sweep dismissed.
+
+    Nobody waits on these closes and one run can queue many of them, so they use the batch lane
+    and retry. A close that fails once would otherwise stay open, because the sweep never selects
+    a dismissed report again.
+    """
+
+    def still_dismissed() -> bool:
+        return SignalReport.objects.filter(
+            team_id=team_id, id=report_id, status=SignalReport.Status.SUPPRESSED
+        ).exists()
+
+    if not still_dismissed():
+        return
+    try:
+        closed = close_implementation_pr_for_report(
+            team_id,
+            report_id,
+            reason="inactive",
+            comment_marker=_INACTIVE_CLOSE_COMMENT_MARKER,
+            before_close=still_dismissed,
+            priority=Priority.BATCH,
+            require_all=True,
+        )
+    except GitHubRateLimitError as error:
+        raise self.retry(exc=error, countdown=max(error.retry_after or 0, 60))
+    except GitHubEgressBudgetExhausted as error:
+        delay = github_installation_pace_seconds(error.scope, priority=Priority.BATCH) if error.scope else 0
+        raise self.retry(exc=error, countdown=max(int(delay), 60))
+    if not closed:
+        raise self.retry(countdown=min(60 * (2**self.request.retries), 900))
+
+
 @shared_task(
     name="products.signals.backend.tasks.close_report_tracker_issue",
     ignore_result=True,
@@ -530,6 +579,12 @@ def sweep_stuck_research_reports() -> None:
     )
 
     recover_stuck_research_reports()
+
+
+@shared_task(ignore_result=True, soft_time_limit=270, time_limit=300)
+@skip_team_scope_audit
+def sweep_inactive_reports() -> None:
+    close_inactive_reports(deadline=time.monotonic() + 240)
 
 
 @shared_task(
@@ -839,10 +894,29 @@ def deliver_scout_slack_output(
                 edit_note=edit_note,
                 thread_reports=thread_reports,
             )
+        elif output_type == "message":
+            delivery = (
+                SignalScoutMessageDelivery.all_teams.select_related(
+                    "message__run__team", "message__run__scout_config", "message__report"
+                )
+                .filter(id=output_id, team_id=team_id, message__run_id=run_id)
+                .first()
+            )
+            if delivery is None:
+                logger.warning("signals_scout.slack_delivery_output_missing", **context)
+                return
+            post_scout_message_to_slack(
+                delivery,
+                delivery_id=delivery_id,
+                integration_id=integration_id,
+                channel=channel,
+            )
         else:
             logger.warning("signals_scout.slack_delivery_output_type_invalid", **context)
             return
     except ScoutSlackPermanentDeliveryError as exc:
+        if output_type == "message":
+            mark_scout_message_delivery_failed(team_id=team_id, delivery_id=output_id, error_code=exc.error_code)
         capture_exception(exc, {**context, "error_code": exc.error_code})
         logger.warning(
             "signals_scout.slack_delivery_permanent_failure",
@@ -862,6 +936,12 @@ def deliver_scout_slack_output(
             )
             raise self.retry(exc=exc, countdown=countdown)
 
+        if output_type == "message":
+            mark_scout_message_delivery_failed(
+                team_id=team_id,
+                delivery_id=output_id,
+                error_code=(slack_api_error_code(exc) if isinstance(exc, SlackApiError) else None) or "exhausted",
+            )
         capture_exception(
             exc,
             {

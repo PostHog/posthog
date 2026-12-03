@@ -1,0 +1,96 @@
+{
+    "engine": "openai-web-search",
+    "prompt": "Which photo backup service is best for a wedding photographer?",
+    "body": {
+        "id": "resp_fixture_0002",
+        "object": "response",
+        "created_at": 1790000100,
+        "status": "completed",
+        "model": "gpt-5.4-mini",
+        "output": [
+            {
+                "type": "web_search_call",
+                "id": "ws_fixture_0011",
+                "status": "completed",
+                "action": { "type": "search", "query": "photo backup service for wedding photographers" }
+            },
+            {
+                "type": "web_search_call",
+                "id": "ws_fixture_0012",
+                "status": "completed",
+                "action": {
+                    "type": "find_in_page",
+                    "url": "https://tundrabox.net/photographers",
+                    "pattern": "RAW"
+                }
+            },
+            {
+                "type": "message",
+                "id": "msg_fixture_0011",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": "Tundra Box is built for photographers: it keeps RAW files at full size and restores whole shoots at once. Sparrowsync works too if you mostly edit on a phone. Hedgebox's free tier is smaller, so it suits a second copy more than a main archive.",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "start_index": 0,
+                                "end_index": 106,
+                                "url": "https://tundrabox.net/photographers?utm_source=openai",
+                                "title": "Tundra Box for photographers"
+                            },
+                            {
+                                "type": "url_citation",
+                                "start_index": 107,
+                                "end_index": 160,
+                                "url": "https://blog.sparrowsync.io/mobile-editing?utm_medium=referral&utm_source=openai",
+                                "title": "Editing on the go"
+                            }
+                        ]
+                    }
+                ]
+            }
+        ],
+        "usage": { "input_tokens": 380, "output_tokens": 402, "total_tokens": 782 }
+    },
+    "expected": {
+        "error": null,
+        "answer_text": "Tundra Box is built for photographers: it keeps RAW files at full size and restores whole shoots at once. Sparrowsync works too if you mostly edit on a phone. Hedgebox's free tier is smaller, so it suits a second copy more than a main archive.",
+        "cited_urls": ["https://tundrabox.net/photographers", "https://blog.sparrowsync.io/mobile-editing"],
+        "retrieved_urls": [],
+        "search_queries": ["photo backup service for wedding photographers"],
+        "top_cited_domains": ["tundrabox.net", "blog.sparrowsync.io"],
+        "cited": false,
+        "target_urls": [],
+        "target_best_position": null,
+        "names_brand": true,
+        "brands": [
+            {
+                "brand": "Tundrabox",
+                "mentions": [["Tundra Box", "alias"]],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 1,
+                "matched_by": "alias"
+            },
+            {
+                "brand": "Sparrowsync",
+                "mentions": [["Sparrowsync", "name"]],
+                "cited": true,
+                "retrieved": false,
+                "citation_position": 2,
+                "matched_by": "name"
+            },
+            {
+                "brand": "Hedgebox",
+                "mentions": [["Hedgebox", "name"]],
+                "cited": false,
+                "retrieved": false,
+                "citation_position": null,
+                "matched_by": "name"
+            }
+        ]
+    }
+}

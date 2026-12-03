@@ -10,6 +10,7 @@ from uuid import UUID
 import structlog
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
+from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationNotFound
@@ -103,6 +104,8 @@ _BLOCK_REJECTION_ERROR_CODES = frozenset({"invalid_blocks", "invalid_blocks_form
 # Slack closed the stream, so every later append and the stop call fail the same way.
 _STREAM_ENDED_ERROR_CODE = "message_not_in_streaming_state"
 _MESSAGE_NOT_FOUND_ERROR_CODE = "message_not_found"
+# The reaction or its message is already gone, so there is nothing left to remove.
+_ABSENT_REACTION_ERRORS = frozenset({"no_reaction", _MESSAGE_NOT_FOUND_ERROR_CODE})
 
 
 class ReplyKind(StrEnum):
@@ -303,7 +306,6 @@ class SlackThreadHandler:
         self._team_id_looked_up = False
         self._client: WebClient | None = None
         self._bot_user_id: str | None = None
-        self._fork_flag: bool | None = None
         self._shared_channel_off: bool | None = None
         self._last_answer: _PostedAnswer | None = None
         # Safe to keep for the handler's life: each activity call builds a fresh handler.
@@ -432,18 +434,13 @@ class SlackThreadHandler:
         return reply_footer_block(footer, configure_url)
 
     def _fork_menu(self) -> dict[str, Any] | None:
-        """The overflow menu for this reply, or `None` outside the rollout.
+        """The overflow menu for this reply, or `None` when the install lacks the scopes a fork needs.
 
         Only ever asked for once a footer exists, which is what keeps a reply with
-        nothing to describe off the integration lookup behind the flag — the same
-        bargain `_footer_block` makes.
+        nothing to describe off the integration lookup, the same bargain `_footer_block` makes.
         """
         integration = self._get_integration()
-        # Memoized like the sibling gates: a reply asks for this up to three times, and
-        # the flag is evaluated remotely.
-        if self._fork_flag is None:
-            self._fork_flag = is_slack_app_forking_enabled(integration)
-        if not self._fork_flag:
+        if not is_slack_app_forking_enabled(integration):
             return None
         return fork_menu_element(integration.id)
 
@@ -577,6 +574,26 @@ class SlackThreadHandler:
             )
         except Exception as e:
             logger.warning("slack_update_reaction_failed", error=str(e))
+
+    def clear_working_reaction(self) -> None:
+        """Remove the :eyes: from the message this turn answers, once the answer is in the thread.
+
+        The activity that posts the answer does not run again for the same answer, so a rate-limited
+        removal retries here. It uses a client of its own, so that the posts of this handler keep
+        their own retry policy. Slack refuses a rate-limited request without acting on it, which makes
+        the retry safe.
+        """
+        target_ts = self.turn_person_message_ts
+        if not target_ts:
+            return
+        try:
+            client = SlackIntegration(self._get_integration()).client
+            client.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=1))
+            client.reactions_remove(channel=self.context.channel, timestamp=target_ts, name="eyes")
+        except Exception as e:
+            if isinstance(e, SlackApiError) and e.response.get("error") in _ABSENT_REACTION_ERRORS:
+                return
+            logger.warning("slack_clear_working_reaction_failed", error=str(e))
 
     def start_status_stream(
         self,

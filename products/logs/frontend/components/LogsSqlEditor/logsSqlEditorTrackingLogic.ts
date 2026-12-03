@@ -20,10 +20,12 @@ export interface logsSqlEditorTrackingLogicActions {
     sqlEditorRunQuery: (
         queryOverride?: string | undefined,
         switchTab?: boolean | undefined,
-        reuseResults?: boolean | undefined
+        reuseResults?: boolean | undefined,
+        suppressAgentHint?: boolean | undefined
     ) => {
         queryOverride: string | undefined
         reuseResults: boolean
+        suppressAgentHint: boolean
         switchTab: boolean | undefined
     } // sqlEditorLogic
     sqlEditorSaveAsEndpointSubmit: (

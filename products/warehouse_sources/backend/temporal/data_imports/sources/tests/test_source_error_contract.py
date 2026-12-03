@@ -107,6 +107,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GcpCloudBilling": "no-request",
     "Ghost": "no-request",
     "Github": "no-request",
+    "GoogleAdMob": "database",
     "GoogleAds": "driver",
     "GoogleAnalytics": "database",
     "GoogleCloudStorage": "schemas",
@@ -114,6 +115,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "GoogleSearchConsole": "database",
     "GoogleSheets": "schemas",
     "GrafanaIRM": "no-request",
+    "Hasura": "schemas",
     "Hatchet": "no-request",
     "HelpScout": "database",
     "Hubspot": "database",
@@ -140,6 +142,7 @@ NOT_CHECKABLE: dict[str, str] = {
     "PlanetScalePostgres": "driver",
     "Postgres": "driver",
     "ProofpointTap": "no-request",
+    "R2DataCatalog": "schemas",
     "RedditAds": "database",
     "Redshift": "driver",
     "SFTP": "schemas",
@@ -170,7 +173,6 @@ ONE_AUTH_STATUS_CLASSIFIED: dict[str, str] = {
     "Bugherd": "401",
     "CdcOpenData": "403",
     "Chameleon": "403",
-    "Clever": "401",
     "Cloudability": "401",
     "Codemagic": "401",
     "CoinGecko": "401",
@@ -487,6 +489,13 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
         ("Marketo", "Marketo authentication failed: status=401, body={}"),
         ("Marketo", "Marketo authentication failed: status=401, path=/rest/v1/leads.json, body={}"),
         ("Marketo", "Marketo authentication failed: no access token in response ({})"),
+        # FreeTDS 1.5 says "TDS server" where older builds say "Adaptive Server" in DB-Lib errors 20009 and 20002.
+        (
+            "MSSQL",
+            "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is unavailable or does not "
+            "exist (db.example.com)",
+        ),
+        ("MSSQL", "DB-Lib error message 20002, severity 9:\nTDS server connection failed (db.example.com)"),
         # Zoho (and some other vendors, over HTTP/2) send no reason phrase on some responses, so
         # `requests.raise_for_status()` renders a blank one instead of "Unauthorized"/"Forbidden".
         ("ZohoCRM", "401 Client Error:  for url: https://www.zohoapis.com/crm/v8/Leads?page=1"),
@@ -504,6 +513,13 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
         (
             "Persona",
             "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",
+        ),
+        # A Stripe account on a custom plan without billing credit grants in live mode, matched on
+        # the stable phrase, ignoring the request id prefix.
+        (
+            "Stripe",
+            "Request req_abc123: Your custom plan does not include billing credit grants in livemode. "
+            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
         ),
     ],
 )

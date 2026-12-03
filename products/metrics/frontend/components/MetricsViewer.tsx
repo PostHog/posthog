@@ -2,7 +2,6 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect } from 'react'
 
 import { AddToDashboardModal } from 'lib/components/AddToDashboard/AddToDashboardModal'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { NewDashboardModal } from 'scenes/dashboard/NewDashboardModal'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -55,7 +54,7 @@ export const MetricsViewer = (): JSX.Element => {
     }, [anomalyFingerprint, dateFrom, dateTo, hasMetricName, timezone]) // eslint-disable-line react-hooks/exhaustive-deps
 
     // The rail writes builder filter chips, which PromQL and SQL queries do not read.
-    const facetRailEnabled = useFeatureFlag('METRICS') && language === 'builder'
+    const facetRailEnabled = language === 'builder'
 
     return (
         <div
