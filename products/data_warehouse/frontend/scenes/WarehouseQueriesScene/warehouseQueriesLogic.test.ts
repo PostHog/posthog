@@ -9,6 +9,7 @@ import { userLogic } from 'scenes/userLogic'
 import { initKeaTests } from '~/test/init'
 
 import {
+    dataWarehouseManagedWarehouseTrinoMonitoringRetrieve,
     managedWarehouseConsoleQueriesCancelCreate,
     managedWarehouseConsoleQueriesRetrieve,
 } from 'products/data_warehouse/frontend/generated/api'
@@ -31,6 +32,9 @@ jest.mock('lib/lemon-ui/LemonToast/LemonToast', () => ({
 
 const mockHistory = managedWarehouseConsoleQueriesRetrieve as jest.MockedFunction<
     typeof managedWarehouseConsoleQueriesRetrieve
+>
+const mockMonitoring = dataWarehouseManagedWarehouseTrinoMonitoringRetrieve as jest.MockedFunction<
+    typeof dataWarehouseManagedWarehouseTrinoMonitoringRetrieve
 >
 const mockCancel = managedWarehouseConsoleQueriesCancelCreate as jest.MockedFunction<
     typeof managedWarehouseConsoleQueriesCancelCreate
@@ -160,6 +164,38 @@ describe('warehouseQueriesLogic', () => {
         mockCancel.mockResolvedValue({ status: 'cancel_requested' })
         await expectLogic(logic, () => logic.actions.confirmCancel('run0')).toDispatchActions(['cancelSettled'])
         expect(mockCancel).toHaveBeenCalledWith(String(MOCK_DEFAULT_TEAM.id), 'run0', undefined)
+    })
+
+    it('submits one cancel and keeps the row canceling until a refresh no longer lists it', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Admin)
+        logic.actions.loadRunningSuccess(snapshot(['trino-login']))
+        mockCancel.mockResolvedValue({ status: 'cancel_requested' })
+        // The refresh right after the request still lists the query, because it stops shortly after.
+        mockMonitoring.mockResolvedValueOnce(snapshot(['trino-login']))
+
+        logic.actions.confirmCancel('run0')
+        logic.actions.confirmCancel('run0')
+        await expectLogic(logic).toDispatchActions(['cancelSettled', 'loadRunningSuccess'])
+
+        expect(mockCancel).toHaveBeenCalledTimes(1)
+        expect(logic.values.cancelingIds).toEqual([])
+        expect(logic.values.cancelRequestedIds).toEqual(['run0'])
+
+        logic.actions.confirmCancel('run0')
+        expect(mockCancel).toHaveBeenCalledTimes(1)
+
+        logic.actions.loadRunningSuccess(snapshot([]))
+        expect(logic.values.cancelRequestedIds).toEqual([])
+    })
+
+    it('returns the row to cancelable when the cancel request fails', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Admin)
+        logic.actions.loadRunningSuccess(snapshot(['trino-login']))
+        mockCancel.mockRejectedValue({ status: 500 })
+
+        await expectLogic(logic, () => logic.actions.confirmCancel('run0')).toDispatchActions(['cancelSettled'])
+        expect(logic.values.cancelingIds).toEqual([])
+        expect(logic.values.cancelRequestedIds).toEqual([])
     })
 
     it('treats a 404 on cancel as a finished query', async () => {
