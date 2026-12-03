@@ -93,7 +93,6 @@ class TestScd2Write:
     async def test_a_history_table_takes_each_change_position_once_capture_writes_it(
         self, _name: str, partition_column: str | None
     ) -> None:
-        # Tables written before capture recorded the column keep their rows, which read it as null.
         with TemporaryDirectory() as root:
             delta_path = f"{root}/scd2_table"
             jan, mar = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 15, tzinfo=UTC)

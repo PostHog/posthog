@@ -679,12 +679,9 @@ class TestSeqColumn:
 
     @parameterized.expand(
         [
-            # Two changes of one commit share its position; only their own positions tell them apart.
             ("every_change_has_its_own", True, ["0/110", "0/120"], [0x110, 0x120]),
-            # A null proves nothing, so that change is never taken for a redelivery.
             ("one_change_without_one", True, ["0/110", None], [0x110, None]),
             ("an_engine_without_one", True, [None, None], None),
-            # Until every extraction worker drops it from the consolidated table.
             ("flag_off", False, ["0/110", "0/120"], None),
         ]
     )
