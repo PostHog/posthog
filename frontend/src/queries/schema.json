@@ -41094,7 +41094,8 @@
                 "ad_copy",
                 "auto_apply",
                 "ad_assets",
-                "review_ad_group"
+                "review_ad_group",
+                "blocked_keywords"
             ],
             "type": "string"
         },
@@ -41318,6 +41319,10 @@
         "MarketingAnalyticsRecommendationsSource": {
             "additionalProperties": false,
             "properties": {
+                "adGroupCriterionTable": {
+                    "description": "Google Ads ad group criteria, used to read the negative keywords of each ad group.",
+                    "type": "string"
+                },
                 "adGroupStatsTable": {
                     "description": "Google Ads daily ad group stats table, used for the spend of each ad group.",
                     "type": "string"
@@ -41336,6 +41341,10 @@
                 },
                 "campaignConversionActionTable": {
                     "description": "Google Ads daily campaign conversions split by conversion action.",
+                    "type": "string"
+                },
+                "campaignCriterionTable": {
+                    "description": "Google Ads campaign criteria, used to read the negative keywords of each campaign.",
                     "type": "string"
                 },
                 "campaignImpressionShareTable": {

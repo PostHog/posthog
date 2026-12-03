@@ -34,6 +34,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     auto_apply: 'Auto-applied recommendations',
     ad_assets: 'Sitelinks and callouts',
     review_ad_group: 'High cost per conversion in an ad group',
+    blocked_keywords: 'Keywords blocked by negatives',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -63,6 +64,8 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
         'Search campaigns with at least 1% of Search spend that have fewer than 4 sitelinks or 4 callouts at the campaign or account level.',
     review_ad_group:
         'Search ad groups with at least 1% of spend whose cost per Google Ads conversion is 2 times or more their target CPA or, without one, the rest of their campaign.',
+    blocked_keywords:
+        'Active Search campaigns with enabled keywords that a negative keyword in the same campaign or ad group blocks for searches of their own text.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -102,6 +105,7 @@ const RULE_CATEGORIES: Record<
     auto_apply: 'fix',
     ad_assets: 'fix',
     review_ad_group: 'waste',
+    blocked_keywords: 'fix',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -380,8 +384,8 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     },
     {
         table: 'ad_group',
-        purpose: 'find Search ad groups with weak ads or a high cost per conversion.',
-        rules: ['ad_copy', 'review_ad_group'],
+        purpose: 'find Search ad groups with weak ads or a high cost per conversion, and skip paused ones.',
+        rules: ['ad_copy', 'review_ad_group', 'blocked_keywords'],
     },
     {
         table: 'ad_group_stats',
@@ -391,8 +395,8 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     {
         table: 'keyword',
         purpose:
-            'find ad groups whose keywords Google rates below average for expected click-through rate or ad relevance.',
-        rules: ['ad_copy'],
+            'find ad groups whose keywords Google rates below average for expected click-through rate or ad relevance, and keywords that negatives block.',
+        rules: ['ad_copy', 'blocked_keywords'],
     },
     {
         table: 'recommendation_subscription',
@@ -408,6 +412,16 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
         table: 'campaign_asset',
         purpose: 'count the sitelinks and callouts linked to each campaign.',
         rules: ['ad_assets'],
+    },
+    {
+        table: 'campaign_criterion',
+        purpose: 'find campaign negative keywords that block your keywords.',
+        rules: ['blocked_keywords'],
+    },
+    {
+        table: 'ad_group_criterion',
+        purpose: 'find ad group negative keywords that block your keywords.',
+        rules: ['blocked_keywords'],
     },
     {
         table: 'campaign_impression_share_stats',
@@ -557,6 +571,8 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             recommendationSubscriptionTable: syncedTable(source, 'recommendation_subscription'),
             customerAssetTable: syncedTable(source, 'customer_asset'),
             campaignAssetTable: syncedTable(source, 'campaign_asset'),
+            campaignCriterionTable: syncedTable(source, 'campaign_criterion'),
+            adGroupCriterionTable: syncedTable(source, 'ad_group_criterion'),
         }
     }
     if (source.source_type === 'GoogleSearchConsole') {

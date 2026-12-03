@@ -7525,6 +7525,10 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupCriterionTable: str | None = Field(
+        default=None,
+        description=("Google Ads ad group criteria, used to read the negative keywords of each ad group."),
+    )
     adGroupStatsTable: str | None = Field(
         default=None,
         description=("Google Ads daily ad group stats table, used for the spend of each ad group."),
@@ -7544,6 +7548,10 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     campaignConversionActionTable: str | None = Field(
         default=None,
         description="Google Ads daily campaign conversions split by conversion action.",
+    )
+    campaignCriterionTable: str | None = Field(
+        default=None,
+        description=("Google Ads campaign criteria, used to read the negative keywords of each campaign."),
     )
     campaignImpressionShareTable: str | None = Field(
         default=None, description="Google Ads daily campaign impression share table."

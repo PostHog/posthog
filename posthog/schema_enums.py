@@ -2310,6 +2310,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     AUTO_APPLY = "auto_apply"
     AD_ASSETS = "ad_assets"
     REVIEW_AD_GROUP = "review_ad_group"
+    BLOCKED_KEYWORDS = "blocked_keywords"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):

@@ -10,6 +10,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     PER_RULE_LIMIT,
     SEARCH_CONSOLE_PERFORMANCE_URL,
     SEARCH_CONSOLE_URL,
+    ActiveKeyword,
     Ad,
     AdGroupAds,
     CampaignAssets,
@@ -19,6 +20,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     Keyword,
     KeywordTracking,
     LinkedAssets,
+    NegativeKeyword,
     NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
@@ -2014,6 +2016,57 @@ class TestMarketingRecommendations(SimpleTestCase):
         for rec in rows:
             assert rec.identity.campaign_id == "c1"
             validate_identity(rec.identity)
+
+    @parameterized.expand(
+        [
+            ("exact_same_text", "free crm software", "EXACT", None, True),
+            ("exact_other_text", "crm", "EXACT", None, False),
+            ("phrase_inside_the_keyword", "crm software", "PHRASE", None, True),
+            ("phrase_out_of_order", "software crm", "PHRASE", None, False),
+            ("broad_words_in_any_order", "software free", "BROAD", None, True),
+            ("broad_word_missing", "cheap crm", "BROAD", None, False),
+            ("broad_match_modifier", "+free +crm", "BROAD", None, True),
+            ("negative_on_the_same_ad_group", "free", "BROAD", "g1", True),
+            ("negative_on_another_ad_group", "free", "BROAD", "g2", False),
+        ]
+    )
+    def test_blocked_keywords_follow_negative_match_types(
+        self, _name: str, negative: str, match_type: str, ad_group_id: str | None, blocked: bool
+    ) -> None:
+        inputs = replace(
+            _inputs((_campaign(),)),
+            active_keywords=(ActiveKeyword(campaign_id="c1", ad_group_id="g1", text="free crm software"),),
+            negative_keywords=(
+                NegativeKeyword(campaign_id="c1", ad_group_id=ad_group_id, text=negative, match_type=match_type),
+            ),
+        )
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "blocked_keywords"]
+
+        assert [rec.reason.split(",")[0] for rec in rows] == (
+            [
+                "1 enabled keyword is blocked for searches of its own text by a negative keyword in the same campaign "
+                "or ad group"
+            ]
+            if blocked
+            else []
+        )
+        for rec in rows:
+            validate_identity(rec.identity)
+
+    @parameterized.expand(
+        [("paused_campaign", {"primary_status": "PAUSED"}), ("not_search", {"channel_type": "PERFORMANCE_MAX"})]
+    )
+    def test_blocked_keywords_skip_campaigns_that_do_not_serve_search_ads(
+        self, _name: str, campaign: dict[str, object]
+    ) -> None:
+        inputs = replace(
+            _inputs((_campaign(**campaign),)),
+            active_keywords=(ActiveKeyword(campaign_id="c1", ad_group_id="g1", text="crm"),),
+            negative_keywords=(NegativeKeyword(campaign_id="c1", ad_group_id=None, text="crm", match_type="EXACT"),),
+        )
+
+        assert [rec for rec in recommend(inputs) if rec.rule == "blocked_keywords"] == []
 
 
 class TestHiddenSearchSpend(SimpleTestCase):

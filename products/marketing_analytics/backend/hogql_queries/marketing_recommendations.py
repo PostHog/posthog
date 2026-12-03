@@ -178,6 +178,7 @@ MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 BELOW_AVERAGE = "BELOW_AVERAGE"
 QUALITY_KEYWORDS_SHOWN = 3
 AUTO_APPLY_TYPES_SHOWN = 5
+BLOCKED_KEYWORDS_SHOWN = 3
 RECOMMENDED_SITELINKS = 4
 RECOMMENDED_CALLOUTS = 4
 ASSET_SITELINK_EXAMPLES = "links to pricing, docs or a signup page"
@@ -211,6 +212,22 @@ BENCHMARK_LABELS = {
     BenchmarkSource.CAMPAIGN: "the campaign's non-brand CPA",
     BenchmarkSource.ACCOUNT: "the account's non-brand CPA",
 }
+
+
+@frozen
+class ActiveKeyword:
+    campaign_id: str
+    ad_group_id: str
+    text: str
+
+
+@frozen
+class NegativeKeyword:
+    campaign_id: str
+    # None for a negative on the whole campaign.
+    ad_group_id: str | None
+    text: str
+    match_type: str
 
 
 @frozen
@@ -384,6 +401,8 @@ class RecommendationInputs:
     # None when the asset link tables are not synced, so an unknown count never reads as zero.
     account_assets: LinkedAssets | None = None
     campaign_assets: tuple[CampaignAssets, ...] = ()
+    active_keywords: tuple[ActiveKeyword, ...] = ()
+    negative_keywords: tuple[NegativeKeyword, ...] = ()
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
@@ -1190,6 +1209,60 @@ class _Recommender:
         recommendations.extend(
             recommendation for campaign in self.campaigns.values() if (recommendation := self._ad_assets(campaign))
         )
+        recommendations.extend(self._blocked_keywords())
+        return recommendations
+
+    def _blocked_keywords(self) -> list[MarketingAnalyticsRecommendation]:
+        negatives: dict[str, list[tuple[NegativeKeyword, tuple[str, ...]]]] = defaultdict(list)
+        for negative in self.inputs.negative_keywords:
+            if blocking := _match_words(negative.text):
+                negatives[negative.campaign_id].append((negative, blocking))
+        blocked: dict[str, dict[str, str]] = defaultdict(dict)
+        for keyword in self.inputs.active_keywords:
+            words = _match_words(keyword.text)
+            for negative, blocking in negatives.get(keyword.campaign_id, ()):
+                if negative.ad_group_id in (None, keyword.ad_group_id) and _negative_blocks(
+                    blocking, negative.match_type, words
+                ):
+                    blocked[keyword.campaign_id].setdefault(keyword.text, negative.text)
+                    break
+        recommendations = []
+        for campaign_id, pairs in blocked.items():
+            campaign = self.campaigns.get(campaign_id)
+            if not campaign or campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
+                continue
+            examples = _join(
+                [
+                    f'"{keyword}" (blocked by "{negative}")'
+                    for keyword, negative in sorted(pairs.items())[:BLOCKED_KEYWORDS_SHOWN]
+                ]
+            )
+            count = len(pairs)
+            recommendations.append(
+                self._campaign_recommendation(
+                    MarketingAnalyticsRecommendationRule.BLOCKED_KEYWORDS,
+                    campaign,
+                    "Remove negatives that block its keywords",
+                    f"{count} enabled {'keyword is' if count == 1 else 'keywords are'} blocked for searches of "
+                    f"{'its' if count == 1 else 'their'} own text by a negative keyword in the same campaign or ad "
+                    f"group, such as {examples}. Negative keyword lists shared across campaigns are not checked.",
+                    None,
+                    "gain",
+                    "measured",
+                    steps=(
+                        Step(
+                            text="Open Negative keywords in Google Ads and filter by Campaign for this campaign.",
+                            copyValue=campaign.name,
+                            url=ADS_NEGATIVE_KEYWORDS_URL,
+                            linkText="Negative keywords",
+                        ),
+                        Step(
+                            text="Remove each negative that blocks a keyword you want to keep. If the negative is "
+                            "deliberate, pause the keyword instead."
+                        ),
+                    ),
+                )
+            )
         return recommendations
 
     def _ad_assets(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation | None:
@@ -2662,6 +2735,20 @@ def _serves_search(channel_type: str | None, primary_status: str | None) -> bool
 
 def _passes_keyword(url_option: str | None) -> bool:
     return url_option is not None and KEYWORD_PARAMETER in url_option.lower()
+
+
+def _negative_blocks(blocking: tuple[str, ...], match_type: str, words: tuple[str, ...]) -> bool:
+    # Google checks a negative against the keyword's own text as if it were a search, without close variants.
+    if match_type == "EXACT":
+        return blocking == words
+    if match_type == "PHRASE":
+        return any(words[i : i + len(blocking)] == blocking for i in range(len(words) - len(blocking) + 1))
+    return set(blocking) <= set(words)
+
+
+def _match_words(text: str) -> tuple[str, ...]:
+    # Keywords written with the retired broad match modifier keep a + before each word.
+    return tuple(text.replace("+", " ").split())
 
 
 def _join(items: Sequence[str]) -> str:

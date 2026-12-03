@@ -787,6 +787,107 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             (rec.subject, rec.action, rec.reason.split(". ")[0]) for rec in response.results if rec.rule == "ad_assets"
         ] == [("Search", "Add sitelinks", "It has 3 sitelinks at the campaign or account level")]
 
+    def test_blocked_keywords_reads_enabled_keyword_negatives_of_campaigns_and_ad_groups(self) -> None:
+        campaigns = self._table(
+            "campaign",
+            CAMPAIGN_COLUMNS,
+            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+        )
+        keyword_columns = {
+            "campaign_id": "Int64",
+            "ad_group_id": "Int64",
+            "ad_group_criterion_keyword_text": "String",
+            "ad_group_criterion_status": "String",
+        }
+        keywords = self._table(
+            "keyword",
+            keyword_columns,
+            ",".join(keyword_columns) + "\n"
+            "1,11,Free CRM,ENABLED\n"
+            "1,11,crm pricing,ENABLED\n"
+            "1,12,crm demo,ENABLED\n"
+            "1,13,free trial,ENABLED\n"
+            # A paused keyword shows no ads either way.
+            "1,11,crm trial,PAUSED\n",
+        )
+        ad_group_table_columns = {"ad_group_id": "Int64", "ad_group_status": "String"}
+        ad_groups = self._table(
+            "ad_group",
+            ad_group_table_columns,
+            ",".join(ad_group_table_columns) + "\n11,ENABLED\n12,ENABLED\n"
+            # A keyword in a paused ad group shows no ads either way.
+            "13,PAUSED\n",
+        )
+        campaign_columns = {
+            "campaign_id": "Int64",
+            "campaign_criterion_type": "String",
+            "campaign_criterion_status": "String",
+            "campaign_criterion_negative": "String",
+            "campaign_criterion_keyword_text": "String",
+            "campaign_criterion_keyword_match_type": "String",
+        }
+        campaign_criteria = self._table(
+            "campaign_criterion",
+            campaign_columns,
+            ",".join(campaign_columns) + "\n"
+            "1,KEYWORD,ENABLED,true,free,BROAD\n"
+            "1,KEYWORD,ENABLED,true,trial,BROAD\n"
+            # A positive criterion and a location exclusion are not negative keywords.
+            "1,KEYWORD,ENABLED,false,pricing,BROAD\n"
+            "1,LOCATION,ENABLED,true,,\n",
+        )
+        ad_group_columns = {
+            "campaign_id": "Int64",
+            "ad_group_id": "Int64",
+            "ad_group_criterion_type": "String",
+            "ad_group_criterion_status": "String",
+            "ad_group_criterion_negative": "String",
+            "ad_group_criterion_keyword_text": "String",
+            "ad_group_criterion_keyword_match_type": "String",
+        }
+        ad_group_criteria = self._table(
+            "ad_group_criterion",
+            ad_group_columns,
+            ",".join(ad_group_columns) + "\n"
+            "1,12,KEYWORD,ENABLED,true,crm demo,EXACT\n"
+            # A negative on another ad group does not block this one's keyword.
+            "1,12,KEYWORD,ENABLED,true,crm pricing,EXACT\n",
+        )
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds",
+                        campaignTable=campaigns,
+                        campaignStatsTable=stats,
+                        keywordTable=keywords,
+                        adGroupTable=ad_groups,
+                        campaignCriterionTable=campaign_criteria,
+                        adGroupCriterionTable=ad_group_criteria,
+                    )
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [rec.reason.split(". ")[0] for rec in response.results if rec.rule == "blocked_keywords"] == [
+            "2 enabled keywords are blocked for searches of their own text by a negative keyword in the same "
+            'campaign or ad group, such as "crm demo" (blocked by "crm demo") and "free crm" (blocked by "free")'
+        ]
+
     def test_auto_apply_reads_active_recommendation_subscriptions(self) -> None:
         campaigns = self._table(
             "campaign",

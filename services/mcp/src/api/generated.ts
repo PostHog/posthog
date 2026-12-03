@@ -65080,6 +65080,7 @@ export namespace Schemas {
       AutoApply: 'auto_apply',
       AdAssets: 'ad_assets',
       ReviewAdGroup: 'review_ad_group',
+      BlockedKeywords: 'blocked_keywords',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -65223,6 +65224,8 @@ export namespace Schemas {
     } as const;
 
     export interface MarketingAnalyticsRecommendationsSource {
+      /** Google Ads ad group criteria, used to read the negative keywords of each ad group. */
+      adGroupCriterionTable?: string | null;
       /** Google Ads daily ad group stats table, used for the spend of each ad group. */
       adGroupStatsTable?: string | null;
       /** Google Ads ad group table, used for the name and status of each ad group. */
@@ -65233,6 +65236,8 @@ export namespace Schemas {
       campaignAssetTable?: string | null;
       /** Google Ads daily campaign conversions split by conversion action. */
       campaignConversionActionTable?: string | null;
+      /** Google Ads campaign criteria, used to read the negative keywords of each campaign. */
+      campaignCriterionTable?: string | null;
       /** Google Ads daily campaign impression share table. */
       campaignImpressionShareTable?: string | null;
       /** Google Ads daily campaign stats table. */
@@ -115089,6 +115094,7 @@ export namespace Schemas {
      * * `auto_apply` - Auto Apply
      * * `ad_assets` - Ad Assets
      * * `review_ad_group` - Review Ad Group
+     * * `blocked_keywords` - Blocked Keywords
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -115111,6 +115117,7 @@ export namespace Schemas {
       AutoApply: 'auto_apply',
       AdAssets: 'ad_assets',
       ReviewAdGroup: 'review_ad_group',
+      BlockedKeywords: 'blocked_keywords',
     } as const;
 
     /**
@@ -115142,7 +115149,8 @@ export namespace Schemas {
        * * `ad_copy` - Ad Copy
        * * `auto_apply` - Auto Apply
        * * `ad_assets` - Ad Assets
-       * * `review_ad_group` - Review Ad Group */
+       * * `review_ad_group` - Review Ad Group
+       * * `blocked_keywords` - Blocked Keywords */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *

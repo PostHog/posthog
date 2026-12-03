@@ -59,6 +59,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     GOOGLE_ADS_ACCOUNT_LABEL,
     LIMITED_APPROVALS,
     RECOMMENDATION_SOURCE_TYPES,
+    ActiveKeyword,
     Ad,
     AdGroupAds,
     CampaignAssets,
@@ -68,6 +69,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     Keyword,
     KeywordTracking,
     LinkedAssets,
+    NegativeKeyword,
     NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
@@ -408,6 +410,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 # Campaign and search term CPAs feed each other, so the account falls back as a whole.
                 actions = None
             account_assets, campaign_assets = self._linked_assets(source)
+            active_keywords, negative_keywords = self._keyword_conflicts(source)
             campaigns = tuple(
                 self._campaigns(source, actions, posthog_by_campaign, bool(posthog and posthog.unmatched_campaigns))
             )
@@ -446,6 +449,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         auto_applied_types=self._auto_applied_types(source),
                         account_assets=account_assets,
                         campaign_assets=campaign_assets,
+                        active_keywords=active_keywords,
+                        negative_keywords=negative_keywords,
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )
@@ -1097,6 +1102,52 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if row[1] in spend and spend[row[1]][0]
         ]
 
+    def _keyword_conflicts(
+        self, source: MarketingAnalyticsRecommendationsSource
+    ) -> tuple[tuple[ActiveKeyword, ...], tuple[NegativeKeyword, ...]]:
+        negatives: list[NegativeKeyword] = []
+        for table, level in ((source.campaignCriterionTable, "campaign"), (source.adGroupCriterionTable, "ad_group")):
+            if not table or not self._readable(table):
+                continue
+            prefix = f"{level}_criterion"
+            ad_group = "toString(ad_group_id)" if level == "ad_group" else "''"
+            negatives.extend(
+                NegativeKeyword(campaign_id=row[0], ad_group_id=row[1] or None, text=row[2], match_type=row[3])
+                for row in self._select(
+                    f"""
+                    SELECT toString(campaign_id), {ad_group}, lower(trim({prefix}_keyword_text)),
+                        toString({prefix}_keyword_match_type)
+                    FROM {{table}}
+                    WHERE lower(toString({prefix}_negative)) IN ('true', '1')
+                        AND toString({prefix}_status) = 'ENABLED' AND trim({prefix}_keyword_text) != ''
+                    """,
+                    table,
+                )
+            )
+        keyword_table = source.keywordTable
+        if not negatives or not keyword_table or not self._readable(keyword_table):
+            return (), ()
+        rows = self._select(
+            """
+            SELECT DISTINCT toString(campaign_id), toString(ad_group_id), lower(trim(ad_group_criterion_keyword_text))
+            FROM {table}
+            WHERE toString(ad_group_criterion_status) = 'ENABLED' AND trim(ad_group_criterion_keyword_text) != ''
+            """,
+            keyword_table,
+        )
+        # A keyword in a paused ad group shows no ads anyway, so a negative there blocks nothing that runs.
+        if source.adGroupTable and self._readable(source.adGroupTable):
+            enabled = {
+                row[0]
+                for row in self._select(
+                    "SELECT DISTINCT toString(ad_group_id) FROM {table} WHERE toString(ad_group_status) = 'ENABLED'",
+                    source.adGroupTable,
+                )
+            }
+            rows = [row for row in rows if row[1] in enabled]
+        active = tuple(ActiveKeyword(campaign_id=row[0], ad_group_id=row[1], text=row[2]) for row in rows)
+        return active, tuple(negatives)
+
     def _linked_assets(
         self, source: MarketingAnalyticsRecommendationsSource
     ) -> tuple[LinkedAssets | None, tuple[CampaignAssets, ...]]:
@@ -1375,6 +1426,8 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
             recommendationSubscriptionTable=tables.get("recommendation_subscription"),
             customerAssetTable=tables.get("customer_asset"),
             campaignAssetTable=tables.get("campaign_asset"),
+            campaignCriterionTable=tables.get("campaign_criterion"),
+            adGroupCriterionTable=tables.get("ad_group_criterion"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),
             searchTermConversionActionTable=tables.get("search_term_conversion_action_stats"),
