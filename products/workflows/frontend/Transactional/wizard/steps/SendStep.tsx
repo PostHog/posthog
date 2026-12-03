@@ -5,7 +5,7 @@ import { LemonBanner, LemonButton, LemonTag, Tooltip } from '@posthog/lemon-ui'
 import { senderFrom } from 'scenes/hog-functions/email-templater/emailSenderFields'
 import { userLogic } from 'scenes/userLogic'
 
-import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/sandboxSender'
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/testSenderOffer'
 import { testSenderResultBanner } from '../../../TemplateLibrary/emailTestFlow'
 import { TransactionalEmailApiExample } from '../../../TemplateLibrary/TransactionalEmailApiExample'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'

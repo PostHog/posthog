@@ -15,8 +15,8 @@ import {
     senderFrom,
     senderIntegrationFor,
 } from '../../../../frontend/src/scenes/hog-functions/email-templater/emailSenderFields'
-import { offersTestSender, TEST_SENDER_SENSITIVE_REASON } from '../Channels/sandboxSender'
 import { sandboxSenderLogic } from '../Channels/sandboxSenderLogic'
+import { offersTestSender, TEST_SENDER_SENSITIVE_REASON } from '../Channels/testSenderOffer'
 import type { EmailSendingSuspensionStatusApi } from '../generated/api.schemas'
 import { variablesInEmail } from '../Transactional/wizard/emailVariables'
 import { sandboxTestOutcome } from '../Workflows/hogflows/steps/email/sandboxTestResult'

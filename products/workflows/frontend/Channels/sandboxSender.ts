@@ -2,36 +2,14 @@ import posthog from 'posthog-js'
 
 import { ApiConfig } from 'lib/api'
 
-import type { IntegrationType } from '~/types'
-
 import { hogFlowsRetrieve, workflowEmailSandboxProvision, workflowEmailSandboxStatus } from '../generated/api'
-import type { EmailSendingSuspensionStatusApi, WorkflowEmailSandboxStatusApi } from '../generated/api.schemas'
+import type { WorkflowEmailSandboxStatusApi } from '../generated/api.schemas'
 import type { HogFlow } from '../Workflows/hogflows/types'
 
 export type SandboxSenderSurface = 'first_run' | 'inserted_step' | 'sender_control' | 'channels' | 'transactional_test'
 
 export function canAdoptSandboxSender(status: WorkflowEmailSandboxStatusApi | null | undefined): boolean {
     return !!status?.adoption_enabled && !status.organization_blocked && !!status.from_address
-}
-
-export const TEST_SENDER_SENSITIVE_REASON =
-    "The PostHog test sender can't send sensitive emails, because it keeps a copy of each email."
-
-export function offersTestSender(
-    integrations: IntegrationType[] | null,
-    canAdoptSandbox: boolean,
-    suspensionStatus: EmailSendingSuspensionStatusApi | null,
-    teamId: number | string | null,
-    projectId: number | null
-): boolean {
-    return (
-        integrations !== null &&
-        !integrations.some((integration) => integration.kind === 'email' && integration.config?.verified === true) &&
-        canAdoptSandbox &&
-        suspensionStatus?.email_sending_suspended === false &&
-        teamId !== null &&
-        String(teamId) === String(projectId)
-    )
 }
 
 export function isLiveOnSandboxSender(workflow: Pick<HogFlow, 'status' | 'actions'>): boolean {

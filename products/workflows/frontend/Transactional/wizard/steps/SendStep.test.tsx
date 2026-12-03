@@ -12,7 +12,7 @@ import { EditorRef, emailTemplaterLogic } from 'scenes/hog-functions/email-templ
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/sandboxSender'
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/testSenderOffer'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 import { NameStep } from './NameStep'
 import { SendStep } from './SendStep'
