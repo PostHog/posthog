@@ -30,7 +30,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import DatabaseField, Table
 from posthog.hogql.database.s3_table import S3Table
 from posthog.hogql.database.schema.events import EventsTable
-from posthog.hogql.database.schema.events_with_flag_calls import EVENT_ROW_TABLES
+from posthog.hogql.database.schema.events_with_flag_calls import EVENT_ROW_TABLES, EventsWithFlagCallsTable
 from posthog.hogql.database.schema.flag_evaluations import (
     ELEMENT_STAND_INS,
     FlagEvaluationsTable,
@@ -1785,12 +1785,18 @@ class _Sources:
     bodies: dict[int, ast.SelectQuery | ast.SelectSetQuery]
     # The ON clause of each join, keyed by the identity of the joined table's type.
     constraints: dict[int, ast.JoinConstraint]
+    # These subqueries implement the union. Their events branch excludes the flag calls served by flag_evaluations.
+    flag_call_union_bodies: set[int]
 
 
 def _sources(compiled: ast.AST) -> _Sources:
     collector = _SourceCollector()
     collector.visit(compiled)
-    return _Sources(bodies=collector.bodies, constraints=collector.constraints)
+    return _Sources(
+        bodies=collector.bodies,
+        constraints=collector.constraints,
+        flag_call_union_bodies=collector.flag_call_union_bodies,
+    )
 
 
 class _SourceCollector(SyntaxVisitor):
@@ -1798,6 +1804,7 @@ class _SourceCollector(SyntaxVisitor):
         super().__init__()
         self.bodies: dict[int, ast.SelectQuery | ast.SelectSetQuery] = {}
         self.constraints: dict[int, ast.JoinConstraint] = {}
+        self.flag_call_union_bodies: set[int] = set()
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         if node.type is not None:
@@ -1810,6 +1817,10 @@ class _SourceCollector(SyntaxVisitor):
         super().visit_select_set_query(node)
 
     def visit_join_expr(self, node: ast.JoinExpr) -> None:
+        if isinstance(node.type, ast.SelectQueryAliasType) and isinstance(
+            node.type.lazy_table, EventsWithFlagCallsTable
+        ):
+            self.flag_call_union_bodies.add(id(node.table))
         if node.type is not None and node.constraint is not None:
             self.constraints[id(node.type)] = node.constraint
         super().visit_join_expr(node)
@@ -1826,7 +1837,7 @@ class _EventsEventReads(SyntaxVisitor):
         self.found = False
 
     def visit(self, node: ast.AST | None) -> None:
-        if not self.found:
+        if not self.found and id(node) not in self.sources.flag_call_union_bodies:
             super().visit(node)
 
     def visit_field(self, node: ast.Field) -> None:

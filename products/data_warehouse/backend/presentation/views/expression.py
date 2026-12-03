@@ -14,9 +14,8 @@ from posthog.hogql.direct_connection import resolve_database_for_connection
 from posthog.hogql.direct_sql import get_adapter_for_source
 from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
 from posthog.hogql.parser import parse_expr
-from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing
+from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.transforms.flag_calls_from_flag_evaluations import expression_field_reading_flag_calls_from_events
-from posthog.hogql.visitor import clone_expr
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
@@ -209,7 +208,6 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 select=[ast.Field(chain=[field_name])],
                 select_from=ast.JoinExpr(table=ast.Field(chain=cast(list[str | int], table_name.split(".")))),
             )
-            self._refuse_flag_call_reads(probe_query, context, dialect)
             if dialect == "trino":
                 from posthog.hogql.transforms.trino.manifest import (
                     transpile_hogql_to_trino_with_database,  # noqa: PLC0415 -- load the pure compiler only for Trino expressions
@@ -217,7 +215,20 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
 
                 transpile_hogql_to_trino_with_database(probe_query, database=database)
             else:
-                prepare_and_print_ast(probe_query, context, dialect)
+                _, compiled = prepare_and_print_ast(probe_query, context, dialect)
+                if (
+                    dialect == "clickhouse"
+                    and compiled is not None
+                    and expression_field_reading_flag_calls_from_events(compiled)
+                ):
+                    raise serializers.ValidationError(
+                        {
+                            "expression": [
+                                "Expressions can't read $feature_flag_called events from events, because those events are "
+                                "moving to posthog.flag_evaluations. Query posthog.flag_evaluations directly instead."
+                            ]
+                        }
+                    )
         except ExposedHogQLError as e:
             raise serializers.ValidationError({"expression": [str(e)]})
         except RecursionError:
@@ -233,28 +244,6 @@ class DataWarehouseExpressionSerializer(serializers.ModelSerializer):
                 table.fields.pop(field_name, None)
             else:
                 table.fields[field_name] = previous_field
-
-    def _refuse_flag_call_reads(
-        self, probe_query: ast.SelectQuery, context: HogQLContext, dialect: HogQLDialect
-    ) -> None:
-        """Raise when a ClickHouse probe reads `$feature_flag_called` from events through the new field.
-
-        The probe compiles as the printer compiles it, so a view body that the flag-call swap moves no longer reads
-        events. The swap runs only for an organization that reads flag calls from posthog.flag_evaluations. Elsewhere
-        every view body reads events, and an expression that reads flag calls through a view is refused.
-        """
-        if dialect != "clickhouse":
-            return
-        compiled = prepare_ast_for_printing(clone_expr(probe_query), context, "clickhouse")
-        if compiled is not None and expression_field_reading_flag_calls_from_events(compiled):
-            raise serializers.ValidationError(
-                {
-                    "expression": [
-                        "Expressions can't read $feature_flag_called events from events, because those events are "
-                        "moving to posthog.flag_evaluations. Query posthog.flag_evaluations directly instead."
-                    ]
-                }
-            )
 
     def _duplicate_error(self, field_name: str, table_name: str) -> serializers.ValidationError:
         return serializers.ValidationError(
