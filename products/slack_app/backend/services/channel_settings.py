@@ -71,6 +71,16 @@ def channel_task_instructions(integration: WorkspaceIntegration, slack_channel_i
     return instructions
 
 
+def channel_untagged_question_mode(
+    integration: WorkspaceIntegration, slack_channel_id: str | None
+) -> UntaggedFollowupMode | None:
+    """The mode that the organization of ``integration`` set for the channel. None when each author's mode applies."""
+    stored = _organization_row(integration, slack_channel_id).untagged_question_mode
+    if stored not in UntaggedFollowupMode.values or not is_slack_app_web_settings_enabled(integration):
+        return None
+    return UntaggedFollowupMode(stored)
+
+
 def resolve_channel_untagged_question_mode(
     integration: WorkspaceIntegration, slack_user_id: str | None, slack_channel_id: str | None
 ) -> UntaggedFollowupMode:
@@ -78,10 +88,7 @@ def resolve_channel_untagged_question_mode(
     personal = resolve_untagged_question_mode(integration.integration_id or "", slack_user_id)
     if not slack_user_id:
         return personal
-    stored = _organization_row(integration, slack_channel_id).untagged_question_mode
-    if stored not in UntaggedFollowupMode.values or not is_slack_app_web_settings_enabled(integration):
-        return personal
-    return UntaggedFollowupMode(stored)
+    return channel_untagged_question_mode(integration, slack_channel_id) or personal
 
 
 def may_answer_untagged_question(

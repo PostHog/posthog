@@ -1,3 +1,5 @@
+from typing import Any
+
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
@@ -479,11 +481,12 @@ class TestSlackAppSettings(APIBaseTest):
             untagged_question_mode=stored_mode,
         )
 
+        task_header: dict[str, Any] = {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"} if from_task else {}
         response = self.client.put(
             self._url("channels/C111/"),
             {"default_integration_id": None, "default_repository": "example/api", "untagged_question_mode": new_mode},
             format="json",
-            **({"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"} if from_task else {}),
+            **task_header,
         )
 
         assert response.status_code == expected_status

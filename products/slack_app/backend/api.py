@@ -136,6 +136,7 @@ from products.slack_app.backend.services import (
 )
 from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
 from products.slack_app.backend.services.channel_settings import (
+    channel_untagged_question_mode,
     may_answer_untagged_question,
     resolve_channel_untagged_question_mode,
 )
@@ -4176,6 +4177,37 @@ def _post_untagged_question_prompt(
 
     home_tab_url = app_home_url(integration)
     home_tab_label = f"<{home_tab_url}|PostHog app Home tab>" if home_tab_url else "PostHog app Home tab"
+    # The author's own setting cannot stop offers in a channel with its own mode, so the turn-off button is left out.
+    channel_decides = channel_untagged_question_mode(integration, channel) is not None
+    actions: list[dict[str, Any]] = [
+        {
+            "type": "button",
+            "action_id": UNTAGGED_QUESTION_ACTION_RUN,
+            "style": "primary",
+            "text": {"type": "plain_text", "text": "Yes, answer it"},
+            "value": context_token,
+        },
+        {
+            "type": "button",
+            "action_id": UNTAGGED_QUESTION_ACTION_DISMISS,
+            "text": {"type": "plain_text", "text": "No thanks"},
+            "value": context_token,
+        },
+    ]
+    if not channel_decides:
+        actions.append(
+            {
+                "type": "button",
+                "action_id": UNTAGGED_QUESTION_ACTION_TURN_OFF,
+                "text": {"type": "plain_text", "text": "Only when I tag you"},
+                "value": context_token,
+            }
+        )
+    footer = (
+        "This channel's settings decide when PostHog offers to answer. A project admin can change them in PostHog."
+        if channel_decides
+        else f"You can change this in the {home_tab_label}."
+    )
     blocks: list[dict[str, Any]] = [
         {
             "type": "section",
@@ -4191,31 +4223,11 @@ def _post_untagged_question_prompt(
         {
             "type": "actions",
             "block_id": f"{UNTAGGED_QUESTION_BLOCK_ID_PREFIX}_actions:{context_token}",
-            "elements": [
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_RUN,
-                    "style": "primary",
-                    "text": {"type": "plain_text", "text": "Yes, answer it"},
-                    "value": context_token,
-                },
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_DISMISS,
-                    "text": {"type": "plain_text", "text": "No thanks"},
-                    "value": context_token,
-                },
-                {
-                    "type": "button",
-                    "action_id": UNTAGGED_QUESTION_ACTION_TURN_OFF,
-                    "text": {"type": "plain_text", "text": "Only when I tag you"},
-                    "value": context_token,
-                },
-            ],
+            "elements": actions,
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"You can change this in the {home_tab_label}."}],
+            "elements": [{"type": "mrkdwn", "text": footer}],
         },
     ]
 
@@ -4347,16 +4359,19 @@ def _handle_untagged_question_turn_off(payload: dict) -> HttpResponse:
         source="unprompted_offer",
         value=UntaggedFollowupMode.NEVER.value,
     )
-    inbox_interactivity.post_response_url(
-        response_url,
-        {
-            "replace_original": True,
-            "text": (
-                "Got it. I'll only answer your questions in channels when you tag me. "
-                "You can change this in the PostHog app Home tab."
-            ),
-        },
+    # An offer posted before the channel got its own mode still has the button, and the channel mode wins there.
+    event_channel = (context.get("event") or {}).get("channel")
+    channel_mode = channel_untagged_question_mode(
+        integration, event_channel if isinstance(event_channel, str) else None
     )
+    text = (
+        "Got it. I'll only answer your questions in other channels when you tag me. This channel has its own "
+        "setting, so it still decides here. You can change your setting in the PostHog app Home tab."
+        if channel_mode is not None
+        else "Got it. I'll only answer your questions in channels when you tag me. "
+        "You can change this in the PostHog app Home tab."
+    )
+    inbox_interactivity.post_response_url(response_url, {"replace_original": True, "text": text})
     return HttpResponse(status=200)
 
 

@@ -13,8 +13,14 @@ from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.slack_app.backend.api import claim_message_handled
-from products.slack_app.backend.models import SlackChannel, SlackChannelSettings, SlackSettings, UntaggedFollowupMode
+from products.slack_app.backend.api import (
+    UNTAGGED_QUESTION_ACTION_DISMISS,
+    UNTAGGED_QUESTION_ACTION_RUN,
+    UNTAGGED_QUESTION_ACTION_TURN_OFF,
+    _post_untagged_question_prompt,
+    claim_message_handled,
+)
+from products.slack_app.backend.models import SlackChannelSettings, SlackSettings, UntaggedFollowupMode
 from products.slack_app.backend.temporal.activities.untagged_question import (
     ANSWERABLE_QUESTION_ID,
     IN_SCOPE_QUESTION_ID,
@@ -216,7 +222,6 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         assert [(c.kwargs["channel"], c.kwargs["user"]) for c in mock_ephemeral.call_args_list] == [("C1", "U_ALICE")]
 
     def test_the_classifier_reads_the_channels_purpose_and_task_instructions(self):
-        SlackChannel.objects.create(slack_workspace_id="T_WS", slack_channel_id="C1", purpose="Report papercuts here.")
         SlackChannelSettings.objects.create(
             slack_workspace_id="T_WS",
             slack_channel_id="C1",
@@ -225,17 +230,45 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         )
         client = MagicMock()
         client.decide.return_value = _result(NoulAnswer(probability=0.1), NoulAnswer(probability=0.1))
+        # A private channel has no stored description, so the purpose comes from Slack.
+        channel_info = {"purpose": {"value": "Report papercuts &amp; bugs here."}}
         with (
             patch("posthoganalytics.feature_enabled", return_value=True),
             patch(f"{MODULE}.build_system_one_client", return_value=client),
+            patch(f"{MODULE}.fetch_channel_info", return_value=channel_info),
         ):
             assert classify_untagged_question_activity(self.inputs) is False
 
         state = client.decide.call_args.kwargs["state"]
         assert (state["channel_purpose"], state["task_instructions"]) == (
-            "Report papercuts here.",
+            "Report papercuts & bugs here.",
             "Open a draft PR for each report.",
         )
+
+    @parameterized.expand(
+        [
+            ("each author decides", None, True),
+            ("the channel decides", "ask", False),
+        ]
+    )
+    def test_the_offer_has_a_turn_off_button_only_where_it_works(self, _name, channel_mode, expect_turn_off):
+        if channel_mode is not None:
+            SlackChannelSettings.objects.create(
+                slack_workspace_id="T_WS",
+                slack_channel_id="C1",
+                organization=self.organization,
+                untagged_question_mode=channel_mode,
+            )
+        slack = MagicMock()
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            assert _post_untagged_question_prompt(slack, self.integration, self.inputs.event) is True
+
+        blocks = slack.client.chat_postEphemeral.call_args.kwargs["blocks"]
+        action_ids = [
+            element["action_id"] for block in blocks if block["type"] == "actions" for element in block["elements"]
+        ]
+        expected = [UNTAGGED_QUESTION_ACTION_RUN, UNTAGGED_QUESTION_ACTION_DISMISS]
+        assert action_ids == ([*expected, UNTAGGED_QUESTION_ACTION_TURN_OFF] if expect_turn_off else expected)
 
     def test_auto_stays_quiet_in_a_channel_shared_since_the_webhook(self):
         SlackSettings.objects.create(

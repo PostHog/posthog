@@ -8,6 +8,8 @@ picks up only requests for information. A missed message costs the author one @P
 which they can still type.
 """
 
+import html
+
 from django.core.cache import cache
 
 import structlog
@@ -22,12 +24,12 @@ from posthog.models.user import User
 from posthog.temporal.common.utils import close_db_connections
 
 from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.models import SlackChannel, UntaggedFollowupMode
+from products.slack_app.backend.models import UntaggedFollowupMode
 from products.slack_app.backend.services.channel_settings import (
     channel_task_instructions,
     resolve_channel_untagged_question_mode,
 )
-from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared
+from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared, fetch_channel_info
 from products.slack_app.backend.services.slack_messages import post_slack_ephemeral
 from products.slack_app.backend.services.slack_settings import own_untagged_question_mode
 from products.slack_app.backend.services.workspace_integrations import (
@@ -59,6 +61,8 @@ ANSWERABLE_QUESTION_ID = "answerable_by_posthog"
 MAX_CHANNEL_CONTEXT_CHARS = 2000
 # Once per person and channel in this window, so a person who posts often is not told on every post.
 OVERRIDE_NOTICE_INTERVAL_SECONDS = 30 * 24 * 60 * 60
+# Read from Slack on the untagged path, because the stored description covers only public channels.
+CHANNEL_PURPOSE_CACHE_SECONDS = 60 * 60
 
 IN_SCOPE_INSTRUCTIONS = (
     "`message` is a new top-level post in a team's Slack channel. Nobody tagged an assistant in it. "
@@ -106,7 +110,7 @@ ANSWERABLE_TRUE = (
 ANSWERABLE_FALSE = (
     "The answer needs knowledge those sources do not hold: plans, opinions, decisions, people's availability, "
     "private conversations, customer contracts, finance, HR, or systems PostHog cannot read. Also false when "
-    "the question is too vague to answer, or when it is not a question."
+    "the message is too vague to answer or investigate."
 )
 
 
@@ -185,18 +189,24 @@ def classify_untagged_question(
     return UntaggedQuestionVerdict(in_scope=in_scope.probability, answerable_by_posthog=answerable.probability)
 
 
+def _channel_purpose(integration: WorkspaceIntegration, slack_channel_id: str) -> str:
+    key = f"slack_app_channel_purpose:{integration.integration_id or ''}:{slack_channel_id}"
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    info = fetch_channel_info(SlackIntegration(integration), slack_channel_id) or {}
+    # Slack escapes &, < and > in this text.
+    purpose = html.unescape(str((info.get("purpose") or {}).get("value") or "")).strip()
+    # A failed lookup is cached as empty too, so a channel the app cannot read costs one call per window.
+    cache.set(key, purpose, timeout=CHANNEL_PURPOSE_CACHE_SECONDS)
+    return purpose
+
+
 def channel_context(integration: WorkspaceIntegration, slack_channel_id: str | None) -> ChannelContext:
     if not slack_channel_id:
         return ChannelContext()
-    purpose = (
-        SlackChannel.objects.filter(
-            slack_workspace_id=integration.integration_id or "", slack_channel_id=slack_channel_id
-        )
-        .values_list("purpose", flat=True)
-        .first()
-    )
     return ChannelContext(
-        purpose=(purpose or "").strip(),
+        purpose=_channel_purpose(integration, slack_channel_id),
         task_instructions=(channel_task_instructions(integration, slack_channel_id) or "").strip(),
     )
 
