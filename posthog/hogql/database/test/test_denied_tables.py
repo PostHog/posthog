@@ -8,15 +8,15 @@ from posthog.hogql.database.database import Database, denied_table_names
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.access_control.backend.models.access_control import AccessControl
-from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+from products.data_modeling.backend.facade.models import DataWarehouseManagedViewSet, DataWarehouseSavedQuery
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
     ExternalDataSource,
 )
-from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
+from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind, ExternalDataSourceType
 
 _COLUMNS = {"id": {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "schema_valid": True}}
 _ALL_WAREHOUSE_NAMES = {
@@ -26,7 +26,9 @@ _ALL_WAREHOUSE_NAMES = {
     "revenue_view",
     "endpoint_view",
     "materialized_view",
+    "deleted_view_backing",
 }
+_EVERY_RESOURCE = [("warehouse_objects", None), ("external_data_source", None)]
 
 
 class TestDeniedTableNames(BaseTest):
@@ -62,18 +64,22 @@ class TestDeniedTableNames(BaseTest):
             external_data_source=source,
             columns=_COLUMNS,
         )
-        materialized = DataWarehouseSavedQuery.objects.create(
-            team=self.team, name="materialized_view", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
-        )
-        materialized.table = DataWarehouseTable.objects.create(
-            name="materialized_view_backing",
-            format="Parquet",
-            team=self.team,
-            credential=credential,
-            url_pattern=f"https://bucket.s3/{materialized.folder_path}/materialized_view/*",
-            columns=_COLUMNS,
-        )
-        materialized.save()
+        for view_name, deleted in (("materialized_view", False), ("deleted_view", True)):
+            materialized = DataWarehouseSavedQuery.objects.create(
+                team=self.team,
+                name=view_name,
+                deleted=deleted,
+                query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+            )
+            materialized.table = DataWarehouseTable.objects.create(
+                name=f"{view_name}_backing",
+                format="Parquet",
+                team=self.team,
+                credential=credential,
+                url_pattern=f"https://bucket.s3/{materialized.folder_path}/{view_name}/*",
+                columns=_COLUMNS,
+            )
+            materialized.save()
         direct_source = ExternalDataSource.objects.create(
             team=self.team,
             source_id="direct",
@@ -94,6 +100,24 @@ class TestDeniedTableNames(BaseTest):
         DataWarehouseSavedQuery.objects.create(
             team=self.team, name="system.reserved_view", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
         )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="managed_view",
+            managed_viewset=DataWarehouseManagedViewSet.objects.create(
+                team=self.team, kind=DataWarehouseManagedViewSetKind.REVENUE_ANALYTICS
+            ),
+            query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"},
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="trino_view",
+            query={
+                "kind": "HogQLQuery",
+                "query": "SELECT 1 AS id",
+                "executionTarget": "managed_trino",
+                "sendRawQuery": True,
+            },
+        )
         self.view = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="revenue_view", query={"kind": "HogQLQuery", "query": "SELECT 1 AS id"}
         )
@@ -111,49 +135,57 @@ class TestDeniedTableNames(BaseTest):
 
     @parameterized.expand(
         [
-            ("organization_admin", OrganizationMembership.Level.ADMIN, False, True, set()),
+            ("organization_admin", OrganizationMembership.Level.ADMIN, _EVERY_RESOURCE, False, set()),
             (
                 "member_denied_a_table_and_a_view",
                 OrganizationMembership.Level.MEMBER,
-                True,
-                True,
+                [("warehouse_table", "sourced_table"), ("warehouse_view", "view")],
+                False,
                 {"acme_stripe_charges", "stripe.acme.charges", "revenue_view"},
             ),
-            ("member_without_object_denials", OrganizationMembership.Level.MEMBER, False, True, set()),
-            ("no_user", OrganizationMembership.Level.MEMBER, False, False, _ALL_WAREHOUSE_NAMES),
+            ("member_without_denials", OrganizationMembership.Level.MEMBER, [], False, set()),
+            (
+                "member_denied_every_table_and_view",
+                OrganizationMembership.Level.MEMBER,
+                _EVERY_RESOURCE,
+                False,
+                _ALL_WAREHOUSE_NAMES,
+            ),
+            (
+                "member_denied_every_table_and_view_with_managed_views",
+                OrganizationMembership.Level.MEMBER,
+                _EVERY_RESOURCE,
+                True,
+                {*_ALL_WAREHOUSE_NAMES, "managed_view"},
+            ),
         ]
     )
     def test_matches_the_denials_of_a_full_build(
         self,
         _name: str,
         level: OrganizationMembership.Level,
-        deny_objects: bool,
-        with_user: bool,
+        denials: list[tuple[str, str | None]],
+        managed_views_enabled: bool,
         expected_warehouse_denials: set[str],
     ) -> None:
         self.organization_membership.level = level
         self.organization_membership.save()
-        if deny_objects:
-            for resource, resource_id in (
-                ("warehouse_table", str(self.sourced_table.id)),
-                ("warehouse_view", str(self.view.id)),
-            ):
-                AccessControl.objects.create(
-                    team=self.team,
-                    resource=resource,
-                    resource_id=resource_id,
-                    access_level="none",
-                    organization_member=self.organization_membership,
-                )
-        user = self.user if with_user else None
-        access = UserAccessControl(user=self.user, team=self.team) if with_user else None
+        for resource, denied_object in denials:
+            create_access_control(
+                team_id=self.team.id,
+                resource=resource,
+                resource_id=str(getattr(self, denied_object).id) if denied_object else None,
+                access_level="none",
+                organization_member_id=self.organization_membership.id,
+            )
+        enabled_flags = {"hogql-warehouse-access-control"} | ({"managed-viewsets"} if managed_views_enabled else set())
 
         with patch(
             "posthog.hogql.database.database.feature_enabled_or_false",
-            side_effect=lambda key, *args, **kwargs: key == "hogql-warehouse-access-control",
+            side_effect=lambda key, *args, **kwargs: key in enabled_flags,
         ):
-            lean = denied_table_names(self.team, user, access)
-            built = Database.create_for(team=self.team, user=user)._denied_tables
+            lean = denied_table_names(self.team, self.user, UserAccessControl(user=self.user, team=self.team))
+            built = Database.create_for(team=self.team, user=self.user)._denied_tables
 
         assert lean == built
         assert {name for name in lean if not name.startswith("system.")} == expected_warehouse_denials
