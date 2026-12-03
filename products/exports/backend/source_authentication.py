@@ -1,4 +1,4 @@
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from django.utils import timezone
 
@@ -6,6 +6,7 @@ import structlog
 
 from posthog.api.query import required_scopes_for_query_payload
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
+from posthog.dataclasses import frozen
 from posthog.models.oauth import OAuthAccessToken
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.user_permissions import UserPermissions
@@ -31,41 +32,51 @@ def get_export_source_authentication(authenticator: object) -> dict[str, str] | 
     return None
 
 
-SAVED_TARGET_IMAGE_CONTEXT_KEYS = frozenset({"image_size"})
+@frozen
+class ExportTarget:
+    export_format: str | None
+    has_insight: bool
+    has_dashboard: bool
+    # None when the request sent something other than an object.
+    export_context: dict[str, Any] | None
+
+    @property
+    def read_scope(self) -> str | None:
+        """The read scope that is enough to render and read this export, or None when it needs the export scopes.
+
+        A picture of a saved dashboard or insight shows only what its read scope already returns.
+        Any context key other than the image size can make the render read more.
+        """
+        if (
+            self.export_format != ExportedAsset.ExportFormat.PNG
+            or self.has_insight == self.has_dashboard
+            or self.export_context is None
+            or not set(self.export_context) <= {"image_size"}
+        ):
+            return None
+        return "insight:read" if self.has_insight else "dashboard:read"
 
 
-def is_saved_target_image(
-    *, export_format: object, insight_id: object, dashboard_id: object, export_context: object
-) -> bool:
-    # A picture of a saved dashboard or insight shows only what its read scope already returns,
-    # so the export scope adds nothing for it. Any other context key can make the render read more.
-    return (
-        export_format == ExportedAsset.ExportFormat.PNG
-        and (insight_id is None) != (dashboard_id is None)
-        and (export_context is None or isinstance(export_context, dict))
-        and set(export_context or {}) <= SAVED_TARGET_IMAGE_CONTEXT_KEYS
+def export_target_of(exported_asset: ExportedAsset) -> ExportTarget:
+    return ExportTarget(
+        export_format=exported_asset.export_format,
+        has_insight=exported_asset.insight_id is not None,
+        has_dashboard=exported_asset.dashboard_id is not None,
+        export_context=exported_asset.export_context or {},
     )
 
 
-def saved_target_read_scope(*, insight_id: object) -> str:
-    return "insight:read" if insight_id is not None else "dashboard:read"
-
-
-def required_scopes_for_export_target(
-    *, export_format: object, insight_id: object, dashboard_id: object, export_context: object
-) -> list[str]:
-    if is_saved_target_image(
-        export_format=export_format, insight_id=insight_id, dashboard_id=dashboard_id, export_context=export_context
-    ):
-        return [saved_target_read_scope(insight_id=insight_id)]
+def required_scopes_for_export_target(target: ExportTarget) -> list[str]:
+    if target.read_scope is not None:
+        return [target.read_scope]
 
     scopes = ["export:write"]
-    if insight_id is not None:
+    if target.has_insight:
         scopes.append("insight:read")
-    if dashboard_id is not None:
+    if target.has_dashboard:
         scopes.append("dashboard:read")
 
-    context = export_context if isinstance(export_context, dict) else {}
+    context = target.export_context or {}
     if context.get("session_recording_id"):
         scopes.append("session_recording:read")
     if context.get("heatmap_url"):
@@ -77,12 +88,7 @@ def required_scopes_for_export_target(
 
 
 def required_scopes_for_export(exported_asset: ExportedAsset) -> list[str]:
-    return required_scopes_for_export_target(
-        export_format=exported_asset.export_format,
-        insight_id=exported_asset.insight_id,
-        dashboard_id=exported_asset.dashboard_id,
-        export_context=exported_asset.export_context,
-    )
+    return required_scopes_for_export_target(export_target_of(exported_asset))
 
 
 def _credential_has_required_scopes(granted_scopes: list[str], required_scopes: list[str]) -> bool:

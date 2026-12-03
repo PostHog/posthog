@@ -7,7 +7,6 @@ from typing import Any, Literal
 from django.conf import settings
 from django.db.models import Q
 from django.http import HttpResponse, HttpResponseRedirect
-from django.shortcuts import get_object_or_404
 from django.utils.timezone import now
 
 import structlog
@@ -15,7 +14,8 @@ import posthoganalytics
 from asgiref.sync import async_to_sync
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, serializers, viewsets
-from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
+from rest_framework.exceptions import ErrorDetail, NotFound, PermissionDenied, ValidationError
+from rest_framework.generics import get_object_or_404
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
 from temporalio.common import WorkflowIDReusePolicy
@@ -60,10 +60,10 @@ from products.exports.backend.models.exported_asset import (
     is_valid_session_recording_id,
 )
 from products.exports.backend.source_authentication import (
+    ExportTarget,
+    export_target_of,
     get_export_source_authentication,
-    is_saved_target_image,
     required_scopes_for_export_target,
-    saved_target_read_scope,
 )
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
 from products.exports.backend.url_security import is_heatmap_url_allowed
@@ -190,8 +190,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             for name in ("dashboard", "insight"):
                 field = fields[name]
                 if isinstance(field, serializers.PrimaryKeyRelatedField):
-                    # A Q object, because the managers rewrite a team_id keyword to the project's root team,
-                    # and validate() accepts only an exact team match.
+                    # A Q object, because the managers rewrite a team_id keyword to the project's root team.
                     field.queryset = field.get_queryset().filter(Q(team_id=team_id))  # type: ignore[arg-type]  # DRF stubs type queryset as a Manager, which django-stubs treats as a descriptor
         return fields
 
@@ -210,10 +209,8 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         for (name, target), can_view in zip(targets, viewable):
             if not can_view:
                 # The same error as a missing id, so the response does not confirm the object exists.
-                try:
-                    self.fields[name].fail("does_not_exist", pk_value=target.pk)
-                except ValidationError as error:
-                    raise ValidationError({name: error.detail})
+                message = self.fields[name].error_messages["does_not_exist"].format(pk_value=target.pk)
+                raise ValidationError({name: [ErrorDetail(message, code="does_not_exist")]})
 
     def validate(self, data: dict) -> dict:
         if not data.get("export_format"):
@@ -221,12 +218,6 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         if not data.get("dashboard") and not data.get("insight") and not data.get("export_context"):
             raise ValidationError("Either dashboard, insight or export_context is required for an export.")
-
-        if data.get("dashboard") and data["dashboard"].team.id != self.context["team_id"]:
-            raise ValidationError({"dashboard": ["This dashboard does not belong to your team."]})
-
-        if data.get("insight") and data["insight"].team.id != self.context["team_id"]:
-            raise ValidationError({"insight": ["This insight does not belong to your team."]})
 
         self._validate_targets_are_viewable(data)
 
@@ -635,6 +626,19 @@ class ExportedAssetCreateSerializer(ExportedAssetSerializer):
     )
 
 
+def _rendered_on_a_read_scope_by(request: Request, asset: ExportedAsset) -> bool:
+    read_scope = export_target_of(asset).read_scope
+    source = get_export_source_authentication(getattr(request, "successful_authenticator", None)) or {}
+    return (
+        read_scope is not None
+        and not scopes_caller_lacks(request, [read_scope])
+        and source.get("source_credential_id") is not None
+        and asset.created_by_id == request.user.pk
+        and asset.source_authentication == source["source_authentication"]
+        and asset.source_credential_id == str(source["source_credential_id"])
+    )
+
+
 class ExportSourceScopePermission(APIScopePermission):
     # The source is known at object authorization; the standard request scope check still runs.
     def has_permission(self, request: Request, view: object) -> bool:
@@ -644,7 +648,15 @@ class ExportSourceScopePermission(APIScopePermission):
         return ["export:read", "logs:read"]
 
     def has_object_permission(self, request: Request, view: object, obj: object) -> bool:
-        if not isinstance(obj, ExportedAsset) or not is_logs_query((obj.export_context or {}).get("source")):
+        if not isinstance(obj, ExportedAsset):
+            return True
+        if scopes_caller_lacks(request, ["export:read"]):
+            # A read scope reads only the images its own credential rendered. Anything else reads as
+            # missing, so the response does not reveal what the asset holds.
+            if not _rendered_on_a_read_scope_by(request, obj):
+                raise NotFound()
+            return True
+        if not is_logs_query((obj.export_context or {}).get("source")):
             return True
         return super().has_permission(request, view)
 
@@ -682,66 +694,45 @@ class ExportedAssetViewSet(
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
         if self.action in ("retrieve", "content"):
-            return self._required_scopes_for_stored_asset(request)
+            # ExportSourceScopePermission decides which assets a target read scope can read.
+            held = [
+                scope
+                for scope in ("export:read", "insight:read", "dashboard:read")
+                if not scopes_caller_lacks(request, [scope])
+            ]
+            return held[:1] or ["export:read"]
         if self.action != "create":
             return None
-        context_field = ExportedAssetCreateSerializer(context=self.get_serializer_context()).fields["export_context"]
-        export_context = context_field.get_value(request.data) if isinstance(request.data, dict) else serializers.empty
-        if export_context is not serializers.empty:
-            export_context = context_field.run_validation(export_context)
-        return required_scopes_for_export_target(
-            export_format=request.data.get("export_format") if isinstance(request.data, dict) else None,
-            insight_id=request.data.get("insight") if isinstance(request.data, dict) else None,
-            dashboard_id=request.data.get("dashboard") if isinstance(request.data, dict) else None,
-            export_context=None if export_context is serializers.empty else export_context,
-        )
+        target = self._create_target(request)
+        return required_scopes_for_export_target(target) if target is not None else ["export:write"]
 
-    def _required_scopes_for_stored_asset(self, request: Request) -> list[str]:
-        cached: list[str] | None = getattr(self, "_stored_asset_required_scopes", None)
-        if cached is not None:
-            return cached
-        scopes = ["export:read"]
-        pk = str(getattr(self, "kwargs", {}).get("pk", ""))
-        if pk and not (pk.isascii() and pk.isdigit() and len(pk) <= 18):
-            raise NotFound()
-        user = getattr(request, "user", None)
-        source = get_export_source_authentication(getattr(request, "successful_authenticator", None)) or {}
-        if pk and user is not None and user.is_authenticated and source.get("source_credential_id"):
-            # A read scope reads only the images its own credential rendered. Any other asset keeps the
-            # default scope, and the scope error does not reveal what it holds.
-            asset = (
-                ExportedAsset.objects.filter(
-                    team_id=self.team_id,
-                    pk=int(pk),
-                    created_by_id=user.pk,
-                    source_authentication=source["source_authentication"],
-                    source_credential_id=str(source["source_credential_id"]),
-                )
-                .only("export_format", "insight_id", "dashboard_id", "export_context")
-                .first()
-            )
-            if (
-                asset is not None
-                and is_saved_target_image(
-                    export_format=asset.export_format,
-                    insight_id=asset.insight_id,
-                    dashboard_id=asset.dashboard_id,
-                    export_context=asset.export_context,
-                )
-                and scopes_caller_lacks(request, scopes)
-            ):
-                # export:read or the target's read scope can read this asset. APIScopePermission requires every
-                # scope in the list, so the list names the target scope only when the caller lacks export:read.
-                scopes = [saved_target_read_scope(insight_id=asset.insight_id)]
-        self._stored_asset_required_scopes = scopes
-        return scopes
+    def _create_target(self, request: Request) -> ExportTarget | None:
+        data: object = request.data
+        if not isinstance(data, dict):
+            return None
+        context_field = ExportedAssetCreateSerializer(context=self.get_serializer_context()).fields["export_context"]
+        export_context: object = context_field.get_value(data)
+        if export_context is serializers.empty:
+            export_context = {}
+        else:
+            export_context = context_field.run_validation(export_context)
+            if export_context is None:
+                export_context = {}
+        export_format = data.get("export_format")
+        return ExportTarget(
+            export_format=export_format if isinstance(export_format, str) else None,
+            has_insight=data.get("insight") is not None,
+            has_dashboard=data.get("dashboard") is not None,
+            export_context=export_context if isinstance(export_context, dict) else None,
+        )
 
     def get_serializer_class(self) -> type[serializers.BaseSerializer]:
         return ExportedAssetCreateSerializer if self.action == "create" else ExportedAssetSerializer
 
     def get_throttles(self) -> list[BaseThrottle]:
         if self.action == "create":
-            if scopes_caller_lacks(self.request, ["export:write"]):
+            target = self._create_target(self.request)
+            if target is not None and target.read_scope and scopes_caller_lacks(self.request, ["export:write"]):
                 return [
                     ExportImageReadCreateBurstRateThrottle(),
                     ExportImageReadCreateSustainedRateThrottle(),

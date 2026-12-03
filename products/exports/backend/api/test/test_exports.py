@@ -54,7 +54,7 @@ from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
 from products.exports.backend.facade.exporters import get_asset_renderer
 from products.exports.backend.models.exported_asset import DATASET_EXPORT_KIND, ExportedAsset
-from products.exports.backend.source_authentication import required_scopes_for_export_target
+from products.exports.backend.source_authentication import ExportTarget, required_scopes_for_export_target
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, FAILURE_TYPE_USER
 from products.exports.backend.tasks.image_exporter import export_image
 from products.product_analytics.backend.facade.models import Insight
@@ -107,10 +107,12 @@ class TestExports(APIBaseTest):
 
     def test_heatmap_export_requires_heatmap_scope(self) -> None:
         assert required_scopes_for_export_target(
-            export_format=ExportedAsset.ExportFormat.PNG,
-            insight_id=None,
-            dashboard_id=None,
-            export_context={"heatmap_url": "https://example.com/page"},
+            ExportTarget(
+                export_format=ExportedAsset.ExportFormat.PNG,
+                has_insight=False,
+                has_dashboard=False,
+                export_context={"heatmap_url": "https://example.com/page"},
+            )
         ) == ["export:write", "heatmap:read"]
 
     @parameterized.expand(
@@ -443,7 +445,7 @@ class TestExports(APIBaseTest):
                 ExportedAsset.ExportFormat.PNG,
                 None,
                 ["dashboard:read"],
-                403,
+                404,
                 True,
             ),
             (
@@ -479,7 +481,7 @@ class TestExports(APIBaseTest):
                 ExportedAsset.ExportFormat.CSV,
                 None,
                 ["dashboard:read"],
-                403,
+                404,
                 True,
             ),
             (
@@ -497,7 +499,7 @@ class TestExports(APIBaseTest):
                 ExportedAsset.ExportFormat.PNG,
                 {"source": HOGQL_EXPORT_SOURCE},
                 ["dashboard:read"],
-                403,
+                404,
                 True,
             ),
             (
@@ -506,7 +508,7 @@ class TestExports(APIBaseTest):
                 ExportedAsset.ExportFormat.PNG,
                 None,
                 ["dashboard:read"],
-                403,
+                404,
                 False,
             ),
         ]
@@ -556,7 +558,7 @@ class TestExports(APIBaseTest):
             assert fetched.content == content
 
         malformed = self.client.get(f"/api/projects/{self.team.id}/exports/²/", HTTP_AUTHORIZATION=authorization)
-        assert malformed.status_code == 404
+        assert malformed.status_code == (403 if expected_status == 403 else 404)
 
     @parameterized.expand([("dashboard_read", ["dashboard:read"], 403), ("export_read", ["export:read"], 200)])
     def test_listing_exports_requires_export_read(self, _name: str, scopes: list[str], expected_status: int) -> None:
