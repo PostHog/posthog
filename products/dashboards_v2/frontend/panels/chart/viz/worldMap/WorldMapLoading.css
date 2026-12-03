@@ -1,0 +1,14 @@
+.WorldMapLoading {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+}
+
+/* The map's own aspect ratio, so the skeleton takes the space the map will draw in. */
+.WorldMapLoading__map {
+    width: 100%;
+    max-height: 100%;
+    aspect-ratio: 2754 / 1200;
+}

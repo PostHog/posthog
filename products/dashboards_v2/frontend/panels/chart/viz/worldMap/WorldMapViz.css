@@ -1,0 +1,49 @@
+.WorldMapViz {
+    position: relative;
+    display: flex;
+    flex: 1 1 0%;
+    min-height: 0;
+}
+
+.WorldMapViz__map {
+    width: 100%;
+    height: 100%;
+}
+
+.WorldMapViz__country {
+    fill: var(--border);
+    fill-rule: evenodd;
+    stroke: var(--card);
+    stroke-width: 0.5px;
+    vector-effect: non-scaling-stroke;
+}
+
+.WorldMapViz__country--valued:hover {
+    stroke: var(--foreground);
+}
+
+.WorldMapViz__map--clickable .WorldMapViz__country--valued {
+    cursor: pointer;
+}
+
+.WorldMapViz__tooltip {
+    position: absolute;
+    z-index: 1;
+    pointer-events: none;
+}
+
+.WorldMapViz__tooltipRow {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    white-space: nowrap;
+}
+
+.WorldMapViz__tooltipName {
+    font-weight: 600;
+}
+
+.WorldMapViz__tooltipValue {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}

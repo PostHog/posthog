@@ -16,7 +16,7 @@ import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
-import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
+import { categoriesFromFrames, countryValuesFromFrames, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
@@ -52,6 +52,8 @@ import { scatterSpec } from './viz/scatter/scatterSpec'
 import { SlopeLoading } from './viz/slope/SlopeLoading'
 import { slopeSpec } from './viz/slope/slopeSpec'
 import { tableSpec } from './viz/table/tableSpec'
+import { WorldMapLoading } from './viz/worldMap/WorldMapLoading'
+import { worldMapSpec } from './viz/worldMap/worldMapSpec'
 import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
@@ -93,6 +95,9 @@ const SankeyViz = lazyWithRetry(() =>
 const FlameGraphViz = lazyWithRetry(() =>
     import('./viz/flameGraph/FlameGraphViz').then((module) => ({ default: module.FlameGraphViz }))
 )
+const WorldMapViz = lazyWithRetry(() =>
+    import('./viz/worldMap/WorldMapViz').then((module) => ({ default: module.WorldMapViz }))
+)
 
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
@@ -121,6 +126,12 @@ export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...slopeSpec, Component: SlopeViz, Loading: SlopeLoading, isEmpty: (frames) => !hasSlopeEnds(frames) }),
     defineViz({ ...sankeySpec, Component: SankeyViz, Loading: SankeyLoading }),
     defineViz({ ...flameGraphSpec, Component: FlameGraphViz, Loading: FlameGraphLoading }),
+    defineViz({
+        ...worldMapSpec,
+        Component: WorldMapViz,
+        Loading: WorldMapLoading,
+        isEmpty: (frames) => countryValuesFromFrames(frames).size === 0,
+    }),
 ]
 
 // The data the chart drew, so it matches the chart whatever runner, time range and filters gave it.

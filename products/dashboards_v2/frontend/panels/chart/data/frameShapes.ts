@@ -272,3 +272,30 @@ export function flameFromFrames(frames: DataFrame[]): FlameNode {
     }
     return root
 }
+
+const COUNTRY_CODE = /^[A-Z]{2}$/
+
+export type CountryValue = { value: number; labels?: Record<string, string> }
+
+/**
+ * The value of each country, keyed by its ISO 3166-1 alpha-2 code. A frame names its country in its `breakdown_value`
+ * label, as a trends query broken down by `$geoip_country_code` returns it. A row or frame without that label names
+ * it in its category label, as a SQL query grouped by country returns it. Previous-period frames are left out, so a
+ * comparison does not count a country twice. A value that is not a country code, such as the "other" bucket, is left
+ * out too. A country named twice adds up, and keeps the labels it had first, so a click still filters on it.
+ */
+export function countryValuesFromFrames(frames: DataFrame[]): Map<string, CountryValue> {
+    const countries = new Map<string, CountryValue>()
+    const current = frames.filter((frame) => !frame.meta?.previous)
+    for (const category of categoriesFromFrames(current, Infinity)) {
+        const meta = category.meta as Record<string, string> | undefined
+        const code = (meta?.breakdown_value ?? category.label).trim().toUpperCase()
+        if (!COUNTRY_CODE.test(code)) {
+            continue
+        }
+        const seen = countries.get(code)
+        const labels = seen ? seen.labels : meta
+        countries.set(code, { value: (seen?.value ?? 0) + category.data[0], ...(labels ? { labels } : {}) })
+    }
+    return countries
+}

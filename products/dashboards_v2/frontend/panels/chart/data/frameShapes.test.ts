@@ -3,6 +3,7 @@ import {
     MAX_CATEGORIES,
     boxPlotFromFrames,
     categoriesFromFrames,
+    countryValuesFromFrames,
     flameFromFrames,
     flowsFromFrames,
     scatterFromFrames,
@@ -130,5 +131,41 @@ describe('frameShapes', () => {
         }
         expect(ids.length).toBeLessThanOrEqual(256)
         expect(Math.max(...ids.map((id) => id.length))).toBeLessThan(20)
+    })
+
+    const country = (code: string, value: number, previous = false): DataFrame => ({
+        name: 'Pageview',
+        labels: { series_index: '0', breakdown: '$geoip_country_code', breakdown_value: code },
+        fields: [{ name: 'value', type: 'number', values: [value] }],
+        ...(previous ? { meta: { previous } } : {}),
+    })
+
+    it.each([
+        {
+            shape: 'a trends breakdown, skipping the previous period and the other bucket',
+            frames: [
+                country('US', 5),
+                country('de', 3),
+                country('US', 9, true),
+                country('$$_posthog_breakdown_other_$$', 4),
+            ],
+            expected: { US: 5, DE: 3 },
+        },
+        {
+            shape: 'SQL rows, adding up a country named twice',
+            frames: [rows(['GB', 'FR', 'GB'], [1, 2, 3])],
+            expected: { GB: 4, FR: 2 },
+        },
+        { shape: 'frames without a country', frames: [total], expected: {} },
+    ])('values each country from $shape', ({ frames, expected }) => {
+        const countries = countryValuesFromFrames(frames)
+        expect(Object.fromEntries(Array.from(countries, ([code, { value }]) => [code, value]))).toEqual(expected)
+    })
+
+    it('keeps the breakdown labels of a country, so a click filters on it', () => {
+        expect(countryValuesFromFrames([country('US', 5)]).get('US')?.labels).toMatchObject({
+            breakdown: '$geoip_country_code',
+            breakdown_value: 'US',
+        })
     })
 })

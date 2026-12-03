@@ -461,7 +461,7 @@ export const kitchenSinkDashboard: Dashboard = {
                 tile('wa-paths', 0, 24, 12, 10, clicks(chart('Top paths', SQL.paths, { type: 'bar-list' }), '$pathname', 'menu')),
                 tile('wa-sources', 12, 24, 12, 10, clicks(chart('Top sources', SQL.sources, { type: 'bar-list' }), '$referring_domain', 'filter-to')),
                 tile('wa-devices', 0, 34, 8, 14, clicks(chart('Device types', SQL.devices, { type: 'pie' }), '$device_type', 'menu')),
-                tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'bar-list' })),
+                tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'world-map' })),
                 tile('wa-hours', 16, 34, 8, 14, chart('Active days', SQL.devices, { type: 'heatmap' })),
                 section('wa-goals', 0, 48, 24, 'Goals', [
                     tile('wa-goal-funnel', 0, 0, 12, 14, chart('Visit to signup', SQL.paths, { type: 'funnel' })),

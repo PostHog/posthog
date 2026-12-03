@@ -24,6 +24,7 @@ import { sankeySpec } from './viz/sankey/sankeySpec'
 import { scatterSpec } from './viz/scatter/scatterSpec'
 import { slopeSpec } from './viz/slope/slopeSpec'
 import { tableSpec } from './viz/table/tableSpec'
+import { worldMapSpec } from './viz/worldMap/worldMapSpec'
 import type { VizSpec } from './vizTypes'
 
 /** One of the queries a chart draws together, such as a latency series next to the deploys that explain it. */
@@ -211,4 +212,5 @@ export const BUILT_IN_VIZ_SPECS = [
     slopeSpec,
     sankeySpec,
     flameGraphSpec,
+    worldMapSpec,
 ] as VizSpec[]
