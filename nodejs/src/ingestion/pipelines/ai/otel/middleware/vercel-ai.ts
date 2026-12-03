@@ -217,8 +217,8 @@ function mapEmbeddingAttributes(event: PluginEvent): void {
     if (props['$ai_provider'] === undefined && isNonEmptyString(provider)) {
         props['$ai_provider'] = provider
     }
-    const tokens = numericValue(props['ai.usage.tokens'])
-    if (props['$ai_input_tokens'] === undefined && tokens !== null) {
+    const tokens = finiteNumberOrUndefined(props['ai.usage.tokens'])
+    if (props['$ai_input_tokens'] === undefined && tokens !== undefined) {
         props['$ai_input_tokens'] = tokens
     }
     if (props['$ai_input'] === undefined) {

@@ -733,7 +733,7 @@ describe('vercel-ai middleware', () => {
             expect(event.properties!['$ai_input']).toEqual(expectedInput)
         })
 
-        it.each([NaN, 'n/a', undefined])('leaves $ai_input_tokens unset for token count %p', (tokens) => {
+        it.each([NaN, 'n/a', '', '  ', undefined])('leaves $ai_input_tokens unset for token count %p', (tokens) => {
             const event = createEvent('$ai_embedding', { ...DO_EMBED_SPAN, 'ai.usage.tokens': tokens })
             convertOtelEvent(event)
 
