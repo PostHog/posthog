@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from posthog.models.team import Team
 
     from products.experiments.backend.facade.contracts import LinkedExperiment
+    from products.feature_flags.backend.facade.replication_contracts import ReplicaSource, ReplicationTarget
     from products.feature_flags.backend.models.evaluation_context import FeatureFlagEvaluationContext
 
 
@@ -272,6 +273,10 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
     # The flag API sets this to the flag's experiments that are not deleted, loaded for all flags of a response in one
     # query. When it is not set, the serializer queries the experiments of each flag.
     _active_experiments: tuple["LinkedExperiment", ...]
+    # The flag API sets these for all flags of a list response in one query each. When they are not set, the
+    # serializer reads the replication of each flag.
+    _replication_targets: list["ReplicationTarget"]
+    _replica_source: Optional["ReplicaSource"]
 
     last_called_at = models.DateTimeField(
         null=True,

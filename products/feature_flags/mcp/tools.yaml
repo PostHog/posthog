@@ -428,10 +428,15 @@ tools:
     feature-flag-replication-links-delete:
         operation: feature_flag_replication_links_destroy
         enabled: true
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
         title: Remove a flag replication link
         description: >
             Stop sending feature flags between two projects. The flags that replicated between them become normal flags
-            and nothing is deleted, but later changes stop replicating. Confirm with the user first.
+            and nothing is deleted, but later changes stop replicating. Requires admin access to the current project,
+            which can be either side of the link. Confirm with the user first.
         feature_flag: feature-flag-replication
     feature-flag-replication-links-list:
         operation: feature_flag_replication_links_list

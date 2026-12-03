@@ -52,6 +52,13 @@ def _rows(flag: FeatureFlag | None) -> list[FeatureFlagReplica]:
     )
 
 
+def check_can_sync(flag: FeatureFlag, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
+    """Raise PermissionDenied unless the user can write every attached replica of ``flag``, so a sync as them
+    doesn't fail the replicas that are fine now."""
+    attached = [row for row in _rows(flag) if row.status != FeatureFlagReplica.Status.DETACHED]
+    check_targets_writable(attached, user=user, reachable_project_ids=reachable_project_ids)
+
+
 def _validate_new_targets(
     flag: FeatureFlag | None,
     save: SourceSave,
@@ -88,6 +95,8 @@ def _validate_new_targets(
                     )
                 }
             )
+        if save.reachable_project_ids is not None and target_id not in save.reachable_project_ids:
+            raise PermissionDenied(f"Your API key can't access {target.name}.")
         if approval_policy_covers_flags(target):
             raise ValidationError({"replicate_to": approval_policy_error(target)})
         existing = FeatureFlag.objects.filter(team=target, key=save.key).first()
@@ -154,10 +163,19 @@ def _validate_source_edit(
     parts_before = {part for row in attached for part in row.replicated_parts}
     before = _definition(flag.key, flag.name, flag.bucketing_identifier, flag.v1_filters(), parts_before)
     after = _definition(save.key, save.name, save.bucketing_identifier, save.filters, parts)
-    if before == after:
+    if before == after and save.is_remote_configuration == flag.is_remote_configuration:
         return
-    for row in attached:
+    check_targets_writable(attached, user=user, reachable_project_ids=save.reachable_project_ids)
+
+
+def check_targets_writable(
+    rows: list[FeatureFlagReplica], *, user: User, reachable_project_ids: frozenset[int] | None
+) -> None:
+    """Raise PermissionDenied unless the user and their credential can write the replica in each target."""
+    for row in rows:
         target = row.target_team
+        if reachable_project_ids is not None and target.pk not in reachable_project_ids:
+            raise PermissionDenied(f"This flag replicates to {target.name}, and your API key can't access it.")
         allowed = (
             can_edit_flag(row.replica_flag, team=target, user=user)
             if row.replica_flag is not None

@@ -15,7 +15,9 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.replication.conditions import ALL_REPLICATED_PARTS, replicated_definition
 
 _BEFORE_SAVE_ATTR = "_replicated_definition_before_save"
-_DEFINITION_FIELDS = frozenset({"key", "name", "bucketing_identifier", "filters", "condition_ids", "deleted"})
+_DEFINITION_FIELDS = frozenset(
+    {"key", "name", "bucketing_identifier", "filters", "condition_ids", "deleted", "is_remote_configuration"}
+)
 
 
 def _is_source(flag: FeatureFlag) -> bool:
@@ -54,6 +56,8 @@ def _definition(values: dict[str, Any]) -> dict[str, Any]:
             parts=ALL_REPLICATED_PARTS,
         ),
         "condition_ids": values["condition_ids"],
+        # The sync writes it to every replica, so a change to it alone starts a sync too.
+        "is_remote_configuration": values["is_remote_configuration"],
     }
 
 
