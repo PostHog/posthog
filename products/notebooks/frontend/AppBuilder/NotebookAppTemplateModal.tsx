@@ -6,7 +6,9 @@ import { LemonBanner, LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 
+import { ANALYSIS_TEMPLATES, type AnalysisTemplateKind, type AnalysisTemplateOptions } from './analysisTemplates'
 import type { LaunchReviewSources } from './launchReview'
+import { NotebookAnalysisTemplateForm } from './NotebookAnalysisTemplateForm'
 import { NotebookLaunchReviewForm } from './NotebookLaunchReviewForm'
 
 export function NotebookAppTemplateModal({
@@ -15,6 +17,7 @@ export function NotebookAppTemplateModal({
     saving,
     error,
     onSubmit,
+    onAnalysisSubmit,
     onBlankSlate,
     emptyApp,
     showBlankSlate = false,
@@ -25,18 +28,33 @@ export function NotebookAppTemplateModal({
     saving: boolean
     error?: string | null
     onSubmit: (sources: LaunchReviewSources) => Promise<string | null>
+    onAnalysisSubmit: (sources: AnalysisTemplateOptions) => Promise<string | null>
     onBlankSlate: () => void
     emptyApp: boolean
     showBlankSlate?: boolean
     onClose: () => void
 }): JSX.Element {
+    const [analysis, setAnalysis] = useState<AnalysisTemplateKind | null>(null)
     const [configuringReview, setConfiguringReview] = useState(false)
     return (
         <LemonModal simple onClose={onClose} closable={!saving}>
             <LemonModal.Header>
-                <h3>{configuringReview ? 'Feature launch review' : 'Choose a template'}</h3>
+                <h3>
+                    {analysis
+                        ? ANALYSIS_TEMPLATES[analysis].title
+                        : configuringReview
+                          ? 'Feature launch review'
+                          : 'Choose a template'}
+                </h3>
             </LemonModal.Header>
-            {configuringReview ? (
+            {analysis ? (
+                <NotebookAnalysisTemplateForm
+                    onSubmit={onAnalysisSubmit}
+                    kind={analysis}
+                    saving={saving}
+                    onClose={onClose}
+                />
+            ) : configuringReview ? (
                 <NotebookLaunchReviewForm
                     cells={cells}
                     onSubmit={onSubmit}
@@ -88,6 +106,29 @@ export function NotebookAppTemplateModal({
                             </span>
                         </span>
                     </LemonButton>
+                    {(Object.keys(ANALYSIS_TEMPLATES) as AnalysisTemplateKind[]).map((kind) => (
+                        <LemonButton
+                            key={kind}
+                            type="secondary"
+                            fullWidth
+                            disabledReason={saving ? 'Creating your app.' : undefined}
+                            sideIcon={<IconChevronRight />}
+                            onClick={() => {
+                                setAnalysis(kind)
+                                posthog.capture('notebook app template started', {
+                                    short_id: shortId,
+                                    template: kind,
+                                })
+                            }}
+                        >
+                            <span className="flex flex-col gap-1 py-1">
+                                <strong>{ANALYSIS_TEMPLATES[kind].title}</strong>
+                                <span className="font-normal text-secondary">
+                                    {ANALYSIS_TEMPLATES[kind].description}
+                                </span>
+                            </span>
+                        </LemonButton>
+                    ))}
                 </LemonModal.Content>
             )}
         </LemonModal>
