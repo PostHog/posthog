@@ -12,6 +12,7 @@ import { SessionRecordingPanel } from '../../scenes/ticket/SessionRecordingPanel
 import { StaffActionsPanel } from '../../scenes/ticket/StaffActionsPanel'
 import { supportTicketSceneLogic } from '../../scenes/ticket/supportTicketSceneLogic'
 import { TicketActivityPanel } from '../../scenes/ticket/TicketActivityPanel'
+import { TicketLinkedIssuesPanel } from '../TicketLinkedIssuesPanel/TicketLinkedIssuesPanel'
 import { TicketSidebarWidgetSlots } from '../TicketSidebarWidgets/ticketSidebarLayout'
 import { TicketSidebarWidgets } from '../TicketSidebarWidgets/TicketSidebarWidgets'
 
@@ -39,6 +40,15 @@ export function SupportTicketSidebarWidgets({ ticketId }: { ticketId: string }):
                     />
                 ) : null,
             unavailableReason: 'This ticket has no linked person or organization.',
+        },
+        linked_issues: {
+            content: ticket?.id ? (
+                <TicketLinkedIssuesPanel
+                    ticketId={ticket.id}
+                    defaultIssueTitle={ticket.email_subject ?? ''}
+                    userAccessLevel={ticket.user_access_level}
+                />
+            ) : null,
         },
         ...(user?.is_staff ? { staff_actions: { content: ticket ? <StaffActionsPanel /> : null } } : {}),
         ai_triage: {

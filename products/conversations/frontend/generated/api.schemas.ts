@@ -913,6 +913,103 @@ export interface TicketAttachmentApi {
 }
 
 /**
+ * * `github` - GitHub
+ * * `gitlab` - GitLab
+ * * `linear` - Linear
+ * * `jira` - Jira
+ */
+export type TicketExternalReferenceProviderEnumApi =
+    (typeof TicketExternalReferenceProviderEnumApi)[keyof typeof TicketExternalReferenceProviderEnumApi]
+
+export const TicketExternalReferenceProviderEnumApi = {
+    Github: 'github',
+    Gitlab: 'gitlab',
+    Linear: 'linear',
+    Jira: 'jira',
+} as const
+
+export interface TicketExternalReferenceApi {
+    /** UUID of the link between the ticket and the issue. */
+    readonly id: string
+    /** The tracker the issue is in.
+     *
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira */
+    readonly provider: TicketExternalReferenceProviderEnumApi
+    /**
+     * The integration used to link the issue. Null after the integration is disconnected.
+     * @nullable
+     */
+    readonly integration_id: number | null
+    /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+    readonly external_id: string
+    /** Link to the issue in the tracker. */
+    readonly url: string
+    /** The issue title when it was linked. Can be empty. */
+    readonly title: string
+    /** When the issue was linked to the ticket. */
+    readonly created_at: string
+}
+
+export interface ExternalIssueCreateConfigApi {
+    /**
+     * Title (Jira: summary) of the new issue.
+     * @maxLength 500
+     */
+    title: string
+    /** GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it. */
+    body?: string
+    /** Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment. */
+    description?: string
+    /** GitHub only: the repository name to create the issue in, without the owner. */
+    repository?: string
+    /** Linear only: the ID of the Linear team. */
+    team_id?: string
+    /** Jira only: the key of the Jira project. */
+    project_key?: string
+}
+
+export interface ExternalIssueIdentifiersApi {
+    /** GitHub only: the repository name, without the owner. */
+    repository?: string
+    /**
+     * GitHub only: the issue number.
+     * @minimum 1
+     */
+    number?: number
+    /**
+     * GitLab only: the issue's number in the project (iid).
+     * @minimum 1
+     */
+    issue_id?: number
+    /** Linear only: the issue identifier, such as 'ENG-42'. */
+    id?: string
+    /** Jira only: the issue key, such as 'PROJ-7'. */
+    key?: string
+}
+
+export interface TicketExternalReferenceCreateRequestApi {
+    /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+    integration_id: number
+    /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+    new_issue?: ExternalIssueCreateConfigApi
+    /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+    existing_issue?: ExternalIssueIdentifiersApi
+    /**
+     * With existing_issue: the issue title to show on the ticket.
+     * @maxLength 500
+     */
+    title?: string
+}
+
+export interface TicketExternalReferenceErrorApi {
+    /** Why the request failed. */
+    detail: string
+}
+
+/**
  * * `customer_message` - Customer message
  * * `sent_reply` - Sent reply
  * * `internal_note` - Internal note
@@ -1122,6 +1219,22 @@ export interface ComposeTicketResponseApi {
     id: string
     /** Human-readable ticket number. */
     ticket_number: number
+}
+
+export interface ExternalIssueSearchResultApi {
+    /** The issue's identifier in the tracker. */
+    id: string
+    /** The issue title. */
+    title: string
+    /** Link to the issue in the tracker. */
+    url: string
+    /** Pass this as existing_issue to link the issue. */
+    external_context: ExternalIssueIdentifiersApi
+}
+
+export interface ExternalIssueSearchResponseApi {
+    /** Matching issues, best match first. */
+    results: ExternalIssueSearchResultApi[]
 }
 
 export interface SetupTestTicketApi {
@@ -1583,6 +1696,22 @@ export type ConversationsTicketsMessagesListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+}
+
+export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     */
+    repository?: string
+    /**
+     * Text or issue identifier to search for.
+     */
+    search?: string
 }
 
 export type ConversationsTicketsTagsListParams = {
