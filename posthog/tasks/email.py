@@ -1016,8 +1016,9 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     message.send()
 
 
-# Keeps one email well under the size the Workflows transport accepts, however many workflows a project breaks.
+# Keeps one email well under the size the Workflows transport accepts, however many workflows or steps break.
 WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX = 100
 
 
 def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[WorkflowWithUnusableSenders]) -> None:
@@ -1053,7 +1054,14 @@ def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[Workfl
 def _send_workflow_email_sender_unusable(
     team: Team, team_label: str, workflows: list[WorkflowWithUnusableSenders], readers: list[User]
 ) -> None:
-    readable_breakage = hashlib.sha256(json.dumps(sorted(_broken_senders(workflow) for workflow in workflows)).encode())
+    shown = _shown_workflows(workflows)
+    unlisted = workflows[len(shown) :]
+    # A change to an unlisted workflow that leaves the email the same sends nothing.
+    readable_breakage = hashlib.sha256(
+        json.dumps(
+            [sorted(_broken_senders(workflow) for workflow in shown), sorted(workflow.id for workflow in unlisted)]
+        ).encode()
+    )
     listed = [
         {
             "name": _without_links(single_line(workflow.name or "an unnamed workflow")),
@@ -1068,7 +1076,7 @@ def _send_workflow_email_sender_unusable(
                 for step in workflow.steps
             ],
         }
-        for workflow in workflows[:WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX]
+        for workflow in shown
     ]
     source = f"'{listed[0]['name']}'" if len(workflows) == 1 else f"{len(workflows)} workflows"
     message = EmailMessage(
@@ -1087,6 +1095,21 @@ def _send_workflow_email_sender_unusable(
     for user in readers:
         message.add_user_recipient(user)
     message.send()
+
+
+def _shown_workflows(workflows: list[WorkflowWithUnusableSenders]) -> list[WorkflowWithUnusableSenders]:
+    shown: list[WorkflowWithUnusableSenders] = []
+    steps = 0
+    for workflow in workflows:
+        steps += len(workflow.steps)
+        # The first workflow always shows, so no email outgrows the notice each workflow got on its own before.
+        if shown and (
+            len(shown) == WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX
+            or steps > WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX
+        ):
+            break
+        shown.append(workflow)
+    return shown
 
 
 def _broken_senders(workflow: WorkflowWithUnusableSenders) -> list[Any]:

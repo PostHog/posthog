@@ -292,22 +292,39 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert listed_workflows(mail.outbox[1]) == [str(flow.id), *([str(renewals.id)] if both else [])]
         assert ("2 workflows" in mail.outbox[1].subject) is both
 
-    def test_lists_at_most_25_workflows_in_one_email(self) -> None:
-        flows = [self.workflow(f"Flow {n}", email_step("welcome", "Welcome email", self.deleted)) for n in range(26)]
+    @parameterized.expand(
+        [
+            ("too_many_workflows", 26, 1, 25, "And 1 more workflow. Open it from Workflows ."),
+            ("too_many_steps", 3, 60, 1, "And 2 more workflows. Open them from Workflows ."),
+        ]
+    )
+    def test_one_email_lists_a_bounded_part_of_many_broken_workflows(
+        self, _name: str, workflow_count: int, step_count: int, shown: int, more: str
+    ) -> None:
+        flows = [
+            self.workflow(
+                f"Flow {n}", *[email_step(f"step_{step}", "Welcome email", self.deleted) for step in range(step_count)]
+            )
+            for n in range(workflow_count)
+        ]
 
         notify_unusable_workflow_email_senders()
 
         [message] = mail.outbox
         assert isinstance(message, EmailMultiAlternatives)
         body = str(message.alternatives[0][0])
-        assert "26 workflows" in message.subject
-        assert listed_workflows(message) == [str(flow.id) for flow in flows[:25]]
         text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
-        assert (
-            "Flow 24 Open workflow Welcome email : A sender can't be found. And 1 more workflow. Open it from Workflows ."
-            in text
-        )
+        assert f"{workflow_count} workflows" in message.subject
+        assert listed_workflows(message) == [str(flow.id) for flow in flows[:shown]]
+        assert f"A sender can't be found. {more}" in text
         assert f'/project/{self.team.id}/workflows"' in body
+
+        last = flows[-1]
+        last.actions = [last.actions[0], email_step("step_0", "Welcome email", self.unverified)]
+        last.save()
+        notify_unusable_workflow_email_senders()
+
+        assert len(mail.outbox) == 1
 
     @parameterized.expand(
         [
