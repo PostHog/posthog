@@ -2242,6 +2242,38 @@ describe("CodexAppServerAgent", () => {
     ).toEqual({ type: "dangerFullAccess" });
   });
 
+  it("keeps a tool-only cloud run read-only and unapproved whatever the mode", async () => {
+    const stub = makeStubRpc({
+      "thread/start": { thread: { id: "t" } },
+      "turn/start": { turn: { id: "turn_1" } },
+    });
+    const { client } = makeFakeClient();
+    const agent = new CodexAppServerAgent(client, {
+      processOptions: { binaryPath: "/x/codex", toolOnly: true },
+      rpcFactory: stub.factory,
+    });
+    await agent.newSession({
+      cwd: "/r",
+      _meta: { permissionMode: "bypassPermissions", environment: "cloud" },
+    } as unknown as NewSessionRequest);
+    const done = agent.prompt({
+      sessionId: "t",
+      prompt: [{ type: "text", text: "go" }],
+    } as unknown as PromptRequest);
+    stub.emit("turn/completed", { turn: { status: "completed" } });
+    await done;
+
+    const turnStart = stub.requests.find((r) => r.method === "turn/start");
+    const params = turnStart?.params as {
+      sandboxPolicy?: unknown;
+      approvalPolicy?: string;
+    };
+    expect([params.approvalPolicy, params.sandboxPolicy]).toEqual([
+      "never",
+      { type: "readOnly", networkAccess: false },
+    ]);
+  });
+
   it("applies a read-only sandboxPolicy + approvalPolicy when the picker is Plan", async () => {
     const stub = makeStubRpc({
       "thread/start": { thread: { id: "t" } },

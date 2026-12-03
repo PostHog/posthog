@@ -116,6 +116,8 @@ import {
   type CodexAppServerProcess,
   type CodexAppServerProcessOptions,
   spawnCodexAppServerProcess,
+  TOOL_ONLY_APPROVAL_POLICY,
+  TOOL_ONLY_SANDBOX_POLICY,
 } from "./spawn";
 import {
   parseStructuredOutput,
@@ -374,6 +376,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   >();
   /** Extra writable roots for this session, folded into workspaceWrite sandbox turns. */
   private additionalDirectories?: string[];
+  private readonly toolOnly: boolean;
   /** The session workspace stays writable when extra roots are applied per turn. */
   private workspaceDirectory?: string;
   private threadSetup?: {
@@ -417,6 +420,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     this.developerInstructions = options.processOptions.developerInstructions;
     this.contextWiki = options.processOptions.contextWiki;
     this.gatewayConfigured = Boolean(options.processOptions.apiBaseUrl);
+    this.toolOnly = options.processOptions.toolOnly === true;
     this.chatgptAuthTokens = options.chatgptAuthTokens;
     this.refreshChatgptAuthTokens = options.refreshChatgptAuthTokens;
 
@@ -803,7 +807,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   private localToolsMeta(
     meta: AppServerSessionMeta | undefined,
   ): LocalToolsMeta | undefined {
-    if (!meta) return undefined;
+    if (!meta) return this.toolOnly ? { toolOnly: true } : undefined;
     return {
       environment: meta.environment,
       background: meta.mode === "background",
@@ -816,6 +820,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       finishTool: meta.finishTool === true,
       finishReportRequired: meta.finishReportRequired === true,
       reportActivityTool: meta.reportActivityTool === true,
+      toolOnly: this.toolOnly,
     };
   }
 
@@ -1191,6 +1196,19 @@ export class CodexAppServerAgent extends BaseAcpAgent {
   }
 
   private turnStartParams(input: CodexUserInput[]): Record<string, unknown> {
+    if (this.toolOnly) {
+      return {
+        ...this.modeTurnStartParams(input),
+        approvalPolicy: TOOL_ONLY_APPROVAL_POLICY,
+        sandboxPolicy: TOOL_ONLY_SANDBOX_POLICY,
+      };
+    }
+    return this.modeTurnStartParams(input);
+  }
+
+  private modeTurnStartParams(
+    input: CodexUserInput[],
+  ): Record<string, unknown> {
     const approvalPolicy = this.config.approvalPolicy();
     const sandboxPolicy = this.sandboxPolicyForTurn();
     const outputSchema = this.jsonSchema
