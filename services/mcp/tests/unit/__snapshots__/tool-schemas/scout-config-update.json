@@ -262,6 +262,32 @@
             "minimum": 30,
             "type": "number"
         },
+        "spend_limit_usd": {
+            "anyOf": [
+                {
+                    "exclusiveMaximum": 100000000,
+                    "minimum": 0.01,
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null."
+        },
+        "spend_limit_window": {
+            "anyOf": [
+                {
+                    "description": "* `day` - Day\n* `week` - Week\n* `month` - Month",
+                    "enum": ["day", "week", "month"],
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n* `day` - Day\n* `week` - Week\n* `month` - Month"
+        },
         "structured_output_schema": {
             "anyOf": [
                 {
