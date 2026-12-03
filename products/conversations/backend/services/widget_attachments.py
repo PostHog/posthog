@@ -22,7 +22,6 @@ from PIL import ExifTags, Image
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.models.uploaded_media import UploadedMedia, is_inline_safe_content_type, sniff_image_content_type
-from posthog.tasks.uploaded_media import sweep_abandoned_media_upload
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 
 from products.conversations.backend.services.attachments import (
@@ -292,6 +291,11 @@ def sweep_abandoned_widget_uploads() -> int:
     The widget upload endpoint is public, so abandoned uploads can arrive faster than the daily
     sweep of all pending media removes them.
     """
+    # posthog.tasks imports every core task module, and conversations signals import this module during Django setup.
+    from posthog.tasks.uploaded_media import (
+        sweep_abandoned_media_upload,  # noqa: PLC0415 — keeps the heavy dep off the import path
+    )
+
     cutoff = timezone.now() - WIDGET_ATTACHMENT_ABANDONED_AFTER
     abandoned_ids = list(
         UploadedMedia.objects.filter(
