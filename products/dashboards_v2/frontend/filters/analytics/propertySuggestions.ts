@@ -7,8 +7,8 @@ import { performQuery } from '~/queries/query'
 import { type HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 
-import type { TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 import type { TaxonomyItem, TaxonomyKind, TaxonomyValueType, TaxonomyValuesLoader } from '../pickers/taxonomy'
+import type { TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 
 /** Sampling keeps the query cheap on a busy project: it reads a capped number of rows, never the whole window. */
 

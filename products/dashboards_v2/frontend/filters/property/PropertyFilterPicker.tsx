@@ -1,7 +1,7 @@
 import type { FilterPickerProps } from '../filterDefinition'
 import { FieldSearch } from '../pickers/FieldSearch'
-import { TaxonomyPicker, type TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 import type { TaxonomyKind, TaxonomyValuesLoader } from '../pickers/taxonomy'
+import { TaxonomyPicker, type TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 import {
     type FeaturedProperty,
     PROPERTY_FILTER_TYPE,
