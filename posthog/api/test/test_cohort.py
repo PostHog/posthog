@@ -8687,54 +8687,55 @@ class TestCohortUsedIn(ClickhouseTestMixin, APIBaseTest):
         )
 
 
+class TestCohortCalculationEdit(APIBaseTest):
+    def test_edit_preserves_a_concurrent_calculation(self):
+        cohort = Cohort.objects.create(team=self.team, pending_version=1, version=1, count=2)
+        Cohort.objects.filter(pk=cohort.pk).update(pending_version=2, version=2, count=3)
+        with (
+            patch.object(CohortViewSet, "get_object", return_value=cohort),
+            patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort.pk}", {"name": "Renamed"})
+
+        self.assertEqual(response.status_code, 200, response.json())
+        cohort.refresh_from_db()
+        self.assertEqual((cohort.version, cohort.count, cohort.pending_version), (2, 3, 3))
+
+
 class TestCalculateCohortCommand(APIBaseTest):
     def test_calculate_cohort_command_success(self):
-        # Create a test cohort
-        cohort = Cohort.objects.create(
-            team=self.team,
-            name="Test Cohort 1",
-            groups=[{"properties": [{"key": "$some_prop", "value": "something", "type": "person"}]}],
-        )
-        # Call the command
         from io import StringIO
 
         from django.core.management import call_command
 
+        cohort = Cohort.objects.create(
+            team=self.team, groups=[{"properties": [{"key": "plan", "value": "paid", "type": "person"}]}]
+        )
+        _create_person(team=self.team, distinct_ids=["member"], properties={"plan": "paid"})
         out = StringIO()
-        with patch("posthog.management.commands.calculate_cohort.calculate_cohort_ch") as mock_calculate_cohort:
-            call_command("calculate_cohort", cohort_id=cohort.id, stdout=out)
-            # Verify the cohort is calculated
-            cohort.refresh_from_db()
-            mock_calculate_cohort.assert_called_once_with(cohort.id, cohort.pending_version, None)
-            self.assertFalse(cohort.is_calculating)
-            self.assertIn(f"Successfully calculated cohort {cohort.id}", out.getvalue())
+        call_command("calculate_cohort", cohort_id=cohort.pk, stdout=out)
+        cohort.refresh_from_db()
+        self.assertEqual((cohort.version, cohort.count, cohort.is_calculating), (1, 1, False))
+        self.assertEqual(CohortCalculationHistory.objects.filter(cohort=cohort, team=self.team).count(), 1)
+        self.assertIn(f"Successfully calculated cohort {cohort.pk}", out.getvalue())
 
     def test_calculate_cohort_command_error(self):
-        # Create a test cohort
-        cohort = Cohort.objects.create(
-            team=self.team,
-            name="Test Cohort 2",
-            groups=[{"properties": [{"key": "$some_prop", "value": "something", "type": "person"}]}],
-        )
-        # Call the command
         from io import StringIO
 
         from django.core.management import call_command
 
+        cohort = Cohort.objects.create(
+            team=self.team, groups=[{"properties": [{"key": "plan", "value": "paid", "type": "person"}]}]
+        )
         out = StringIO()
-        with patch(
-            "posthog.management.commands.calculate_cohort.calculate_cohort_ch",
-            side_effect=Exception("Test error 2"),
-        ) as mock_calculate_cohort:
-            call_command("calculate_cohort", cohort_id=cohort.id, stdout=out)
-            # Verify the error was handled
-            cohort.refresh_from_db()
-            mock_calculate_cohort.assert_called_once_with(cohort.id, cohort.pending_version, None)
-            self.assertFalse(cohort.is_calculating)
-            output = out.getvalue()
-            self.assertIn("Error calculating cohort: Test error 2", output)
-            self.assertIn("Full traceback:", output)
-            self.assertIn("Exception: Test error 2", output)
+        with patch("products.cohorts.backend.models.util.sync_execute", side_effect=ValueError("test query failed")):
+            call_command("calculate_cohort", cohort_id=cohort.pk, stdout=out)
+        cohort.refresh_from_db()
+        self.assertFalse(cohort.is_calculating)
+        self.assertIsNone(cohort.version)
+        self.assertIn("Error calculating cohort: test query failed", out.getvalue())
+        self.assertNotIn("Successfully calculated", out.getvalue())
 
 
 def create_cohort(client: Client, team_id: int, name: str, groups: list[dict[str, Any]]):

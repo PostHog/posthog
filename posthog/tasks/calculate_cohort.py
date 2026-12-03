@@ -511,7 +511,9 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
         logger.exception("failed_to_update_cohort_metrics", error=str(e))
 
 
-def increment_version_and_enqueue_calculate_cohort(cohort: Cohort, *, initiating_user: Optional[User]) -> bool:
+def increment_version_and_enqueue_calculate_cohort(
+    cohort: Cohort, *, initiating_user: Optional[User], run_inline: bool = False
+) -> bool:
     """
     Returns False if dependency resolution failed and only `cohort` itself was enqueued instead
     of its full dependency chain, so callers that need to (e.g. the staff recalculate endpoint)
@@ -542,7 +544,7 @@ def increment_version_and_enqueue_calculate_cohort(cohort: Cohort, *, initiating
             capture_exception()
             # Fall back to calculating just this cohort without dependencies
             logger.warning("cohort_fallback_to_single_calculation", cohort_id=cohort.id)
-            _enqueue_single_cohort_calculation(cohort, initiating_user)
+            _run_single_cohort_calculation(cohort, initiating_user, run_inline=run_inline)
             return False
 
         # Create a chain of tasks to ensure sequential execution.
@@ -553,6 +555,12 @@ def increment_version_and_enqueue_calculate_cohort(cohort: Cohort, *, initiating
         for cohort_id in sorted_cohort_ids:
             current_cohort = seen_cohorts_cache.get(cohort_id)
             if current_cohort and not current_cohort.is_static:
+                if run_inline:
+                    if prepared_cohort_ids:
+                        time.sleep(2)
+                    _run_single_cohort_calculation(current_cohort, initiating_user, run_inline=True)
+                    prepared_cohort_ids.append(current_cohort.id)
+                    continue
                 _prepare_cohort_for_calculation(current_cohort)
                 prepared_cohort_ids.append(current_cohort.id)
                 task = calculate_cohort_ch.si(
@@ -575,11 +583,12 @@ def increment_version_and_enqueue_calculate_cohort(cohort: Cohort, *, initiating
                 raise
     else:
         logger.info("cohort_has_no_dependencies", cohort_id=cohort.id)
-        _enqueue_single_cohort_calculation(cohort, initiating_user)
+        _run_single_cohort_calculation(cohort, initiating_user, run_inline=run_inline)
 
     return True
 
 
+@transaction.atomic
 def _prepare_cohort_for_calculation(cohort: Cohort) -> None:
     """
     Prepare cohort for calculation by incrementing version and setting calculating state.
@@ -597,9 +606,11 @@ def _prepare_cohort_for_calculation(cohort: Cohort) -> None:
     cohort.refresh_from_db()
 
 
-def _enqueue_single_cohort_calculation(cohort: Cohort, initiating_user: Optional[User]) -> None:
-    """Helper function to enqueue a single cohort for calculation"""
+def _run_single_cohort_calculation(cohort: Cohort, initiating_user: Optional[User], *, run_inline: bool) -> None:
     _prepare_cohort_for_calculation(cohort)
+    if run_inline:
+        calculate_cohort_ch(cohort.id, cohort.pending_version, initiating_user.id if initiating_user else None)
+        return
     try:
         calculate_cohort_ch.delay(
             cohort.id,
@@ -642,9 +653,7 @@ def calculate_cohort_ch(
             if cohort.is_static:
                 skip = cohort.pending_version is not None and pending_version < cohort.pending_version
             else:
-                calculation_history = cohort.claim_calculation_attempt(
-                    requested_version, retry=bool(self.request.retries)
-                )
+                calculation_history = cohort.claim_calculation_attempt(requested_version, retries=self.request.retries)
                 skip = calculation_history is None
             if skip:
                 logger.info(

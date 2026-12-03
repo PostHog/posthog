@@ -19,10 +19,25 @@ from posthog.models.person.util import get_persons_by_distinct_ids
 from posthog.models.team import Team
 from posthog.tasks.calculate_cohort import insert_cohort_from_query, schedule_static_cohort_count_refresh
 
-from products.cohorts.backend.models.cohort import Cohort, CohortType, ImportResolution
+from products.cohorts.backend.models.cohort import (
+    COHORT_REALTIME_SWITCH_FIELDS,
+    COHORT_RECALCULATION_FIELDS,
+    Cohort,
+    CohortType,
+    ImportResolution,
+)
 from products.cohorts.backend.models.util import list_cohort_member_ids, remove_static_cohort_members
 
 _MEMBER_LOOKUP_CHUNK_SIZE = 1000
+
+
+def cohort_definition_update_fields() -> list[str]:
+    # An edit can read the cohort before a worker reserves a version or publishes a count.
+    worker_fields = (COHORT_RECALCULATION_FIELDS - {"is_calculating"}) | {"version", "pending_version"}
+    excluded = worker_fields.union(COHORT_REALTIME_SWITCH_FIELDS)
+    return [
+        field.name for field in Cohort._meta.concrete_fields if not field.primary_key and field.name not in excluded
+    ]
 
 
 def record_calculation_start_failure(*, cohort_id: int, requested_version: int) -> None:

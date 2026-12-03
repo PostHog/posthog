@@ -796,7 +796,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             pk=self._calculation_history_id(requested_version, self.pending_version), cohort=self, team_id=self.team_id
         ).exists()
 
-    def _interrupt_calculation_attempt(self, requested_version: int) -> None:
+    def _interrupt_calculation_attempt(self, requested_version: int, *, will_retry: bool) -> None:
         from products.cohorts.backend.models.util import CohortErrorCode, get_friendly_error_message
 
         if self.pending_version is not None:
@@ -808,7 +808,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             ).update(
                 finished_at=timezone.now(),
                 error_code=CohortErrorCode.INTERRUPTED,
-                error=get_friendly_error_message(CohortErrorCode.INTERRUPTED),
+                error=get_friendly_error_message(CohortErrorCode.INTERRUPTED, will_retry=will_retry),
             )
 
     @classmethod
@@ -820,27 +820,22 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                 pk=cohort_id, pending_version=current.pending_version, is_calculating=True
             ).update(is_calculating=False, errors_calculating=F("errors_calculating") + 1, last_error_at=timezone.now())
             if updated:
-                current._interrupt_calculation_attempt(requested_version)
+                current._interrupt_calculation_attempt(requested_version, will_retry=False)
 
     @transaction.atomic
-    def claim_calculation_attempt(self, requested_version: int, *, retry: bool) -> CohortCalculationHistory | None:
+    def claim_calculation_attempt(self, requested_version: int, *, retries: int) -> CohortCalculationHistory | None:
         locked = (
             Cohort.objects.select_for_update()
             .only("version", "pending_version", "team_id")
             .get(pk=self.pk, team_id=self.team_id)
         )
-        snapshot_version = requested_version
-        if retry:
-            if not locked._owns_calculation_version(requested_version):
-                return None
-            locked._interrupt_calculation_attempt(requested_version)
-            snapshot_version = max(requested_version, locked.pending_version or 0) + 1
-        elif (locked.pending_version or 0) > requested_version or (
-            locked.version is not None and locked.version >= requested_version
-        ):
+        if locked.version is not None and locked.version >= requested_version:
+            return None
+        snapshot_version = requested_version + retries
+        if not locked._owns_calculation_version(requested_version) or (locked.pending_version or 0) > snapshot_version:
             return None
 
-        # A request can arrive through the management command and its queued task before either write finishes.
+        # Celery preserves the retry number on redelivery. The same attempt must claim the same snapshot.
         history, created = CohortCalculationHistory.objects.get_or_create(
             pk=self._calculation_history_id(requested_version, snapshot_version),
             team_id=self.team_id,
@@ -849,7 +844,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         )
         if not created:
             return None
-        if retry:
+        if retries:
+            locked._interrupt_calculation_attempt(requested_version, will_retry=True)
+        if locked.pending_version != snapshot_version:
             Cohort.objects.filter(pk=self.pk, team_id=self.team_id).update(pending_version=snapshot_version)
         self.pending_version = snapshot_version
         return history
@@ -905,9 +902,10 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             version_update_fields: dict[str, Any] = {"version": pending_version, "count": count}
             if cohort_type_cleared:
                 version_update_fields["cohort_type"] = None
-            Cohort.objects.filter(pk=self.pk).filter(Q(version__lt=pending_version) | Q(version__isnull=True)).update(
-                **version_update_fields
-            )
+            publication = Cohort.objects.filter(pk=self.pk)
+            if calculation_history is not None:
+                publication = publication.filter(pending_version=pending_version)
+            publication.filter(Q(version__lt=pending_version) | Q(version__isnull=True)).update(**version_update_fields)
 
             self.last_calculation = timezone.now()
             self.errors_calculating = 0
