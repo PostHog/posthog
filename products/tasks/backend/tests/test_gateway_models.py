@@ -10,6 +10,7 @@ from django.core.cache import cache
 import httpx
 from openai import OpenAI
 from openai.types import Model
+from prometheus_client import REGISTRY
 
 from products.tasks.backend.logic.services import gateway_models
 from products.tasks.backend.logic.services.gateway_models import GatewayModel, list_gateway_models
@@ -159,6 +160,27 @@ def test_a_caller_arriving_during_a_refresh_is_served_the_last_listing() -> None
 def test_serves_nothing_when_the_gateway_has_never_answered() -> None:
     with patch(_BUILD_CLIENT, autospec=True, side_effect=RuntimeError("gateway down")):
         assert list_gateway_models(_PRODUCT) == ()
+
+
+def _fetches_counted(outcome: str) -> float:
+    return REGISTRY.get_sample_value("posthog_tasks_gateway_model_listing_fetches_total", {"outcome": outcome}) or 0.0
+
+
+@pytest.mark.parametrize(
+    "gateway,outcome",
+    [
+        pytest.param({"return_value": _client([_BARE_ROW])}, "ok", id="a_listing"),
+        pytest.param({"return_value": _client([])}, "empty", id="no_models"),
+        pytest.param({"side_effect": RuntimeError("gateway down")}, "failed", id="an_unreachable_gateway"),
+    ],
+)
+def test_counts_a_fetch_under_its_outcome(gateway: dict[str, Any], outcome: str) -> None:
+    before = _fetches_counted(outcome)
+
+    with patch(_BUILD_CLIENT, **gateway):
+        list_gateway_models(_PRODUCT)
+
+    assert _fetches_counted(outcome) == before + 1
 
 
 @pytest.mark.parametrize(

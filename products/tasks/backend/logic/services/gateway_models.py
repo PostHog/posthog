@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from django.core.cache import cache
 
 import structlog
+from prometheus_client import Counter
 
 from posthog.dataclasses import frozen
 
@@ -13,6 +14,12 @@ if TYPE_CHECKING:
     from posthog.llm.gateway_client import Product
 
 logger = structlog.get_logger(__name__)
+
+GATEWAY_MODEL_LISTING_FETCHES = Counter(
+    "posthog_tasks_gateway_model_listing_fetches_total",
+    "Fetches of the AI gateway model listing by outcome (ok/empty/failed)",
+    labelnames=["outcome"],
+)
 
 _CACHE_KEY_PREFIX = "tasks:llm_gateway_models:v2"
 _LAST_GOOD_CACHE_KEY_PREFIX = "tasks:llm_gateway_models:last_good"
@@ -131,10 +138,12 @@ def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
     try:
         models = _fetch(product)
     except Exception:
+        GATEWAY_MODEL_LISTING_FETCHES.labels(outcome="failed").inc()
         logger.exception("tasks_llm_gateway_models_fetch_failed", gateway_product=product)
         _cache_quietly(cache_key, last_good, _NEGATIVE_CACHE_TTL_SECONDS)
         return last_good
 
+    GATEWAY_MODEL_LISTING_FETCHES.labels(outcome="ok" if models else "empty").inc()
     _cache_quietly(cache_key, models, _CACHE_TTL_SECONDS)
     if models:
         _cache_quietly(f"{_LAST_GOOD_CACHE_KEY_PREFIX}:{product}", models, _LAST_GOOD_TTL_SECONDS)
