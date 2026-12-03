@@ -61,6 +61,7 @@ with workflow.unsafe.imports_passed_through():
         SourceDispatchInputs,
         SourceDispatchReport,
         SourceEvaluationInputs,
+        SourceKind,
         TickPage,
     )
     from products.alerts_platform.backend.facade.payload import MAX_BATCH_PAYLOAD_BYTES
@@ -616,6 +617,22 @@ class AlertsPlatformEvaluateWorkflow(PostHogWorkflow):
         )
 
 
+CHUNKED_EVALUATION_IDS_PATCH = "alerts-platform-chunked-evaluation-ids"
+
+
+def evaluation_workflow_id_of(source: SourceKind, key: AlertBatchKey) -> str:
+    """Chunk 0 keeps the id an unchunked key always had, so an evaluation dispatched before chunking
+    still blocks its own re-dispatch.
+
+    A worker without chunking can receive a chunked key during a deploy and start the child under
+    the unsuffixed id. The patch keeps that id when such a dispatcher replays here.
+    """
+    base = f"alerts-eval-{source.value}-{key.team_id}-{key.slot}"
+    if key.chunk > 0 and workflow.patched(CHUNKED_EVALUATION_IDS_PATCH):
+        return f"{base}-c{key.chunk}"
+    return base
+
+
 @workflow.defn(name="alerts-platform-source-dispatch")
 class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
     """One run per source per page. Receives all of the source's remaining demand, starts one
@@ -655,7 +672,7 @@ class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
 
     async def _start_evaluation(self, inputs: SourceDispatchInputs, key: AlertBatchKey) -> str | None:
         """The started evaluation's id, or None when that key's evaluation still runs from an earlier tick."""
-        evaluation_workflow_id = f"alerts-eval-{inputs.source.value}-{key.team_id}-{key.slot}"
+        evaluation_workflow_id = evaluation_workflow_id_of(inputs.source, key)
         binding = SOURCE_BINDINGS.get(inputs.source)
         try:
             if binding is None:
@@ -670,7 +687,7 @@ class AlertsPlatformSourceDispatchWorkflow(PostHogWorkflow):
                     retry_policy=RetryPolicy(maximum_attempts=1),
                 )
             else:
-                start_offset = binding.start_offset_seconds(inputs.source, key.team_id)
+                start_offset = binding.start_offset_seconds(inputs.source, key.team_id, key.chunk)
                 await workflow.start_child_workflow(
                     binding.workflow,
                     SourceEvaluationInputs(

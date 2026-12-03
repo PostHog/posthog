@@ -4,6 +4,7 @@ A source decides whether its data breached; everything about what that means for
 and every write to these rows, stays here. A source never holds one of these models.
 """
 
+import zlib
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -272,7 +273,14 @@ def due_check_ids(
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every configuration in one batch key, with its runtime state, ready to evaluate.
 
@@ -282,6 +290,16 @@ def due_checks(
     due = _due(team_id, source_kind, cutoff)
     if configuration_ids is not None:
         due = due.filter(id__in=list(configuration_ids))
+    if chunks > 1:
+        # Membership from two columns first, so each chunk of a split key loads full rows for its
+        # own configurations only, instead of every chunk loading the team's whole due set.
+        due = due.filter(
+            id__in=[
+                id_
+                for id_, next_check_at in due.values_list("id", "next_check_at")
+                if slot_of(next_check_at, cutoff) == slot and chunk_of(id_, chunks) == chunk
+            ]
+        )
     # Ordered so a retried attempt keeps the same alerts under any downstream cap.
     configurations = list(due.order_by("id"))
     configurations = [c for c in configurations if slot_of(c.next_check_at, cutoff) == slot]
@@ -333,6 +351,17 @@ def _composed(configuration: PlatformAlertConfiguration, alert: PlatformAlert | 
         firing_started_at=alert.firing_started_at if alert else None,
         last_seen_at=alert.last_seen_at if alert else None,
     )
+
+
+def chunk_of(configuration_id: UUID | str, chunks: int) -> int:
+    """Which of a batch key's `chunks` a configuration belongs to.
+
+    The single definition, like `slot_of`: discovery splits a key with it and the batch filters its
+    rows back down with it. A CRC rather than `hash()`, which is salted per process.
+    """
+    if chunks <= 1:
+        return 0
+    return zlib.crc32(str(configuration_id).encode()) % chunks
 
 
 def slot_of(next_check_at: datetime | None, cutoff: datetime) -> str:

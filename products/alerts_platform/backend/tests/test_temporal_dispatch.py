@@ -16,6 +16,7 @@ import uuid
 import asyncio
 import datetime as dt
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from dataclasses import replace
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -229,6 +230,7 @@ async def run_tick(client: Client, tick_id: str) -> OrchestrateResult:
 async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(environment: WorkflowEnvironment) -> None:
     client = environment.client
     dispatcher_id = f"dispatch-{uuid.uuid4()}"
+    second_chunk = replace(key("b"), chunk=1, chunks=2)
     orchestration_worker, evaluation_worker = workers(client)
     async with orchestration_worker, evaluation_worker:
         report: SourceDispatchReport = await client.execute_workflow(
@@ -237,7 +239,7 @@ async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(envi
                 tick_id="tick",
                 source=SourceKind.LOGS,
                 page=0,
-                batch_keys=[key("a"), key("b"), key("c")],
+                batch_keys=[key("a"), key("b"), second_chunk],
                 cutoff="2026-09-16T10:00:00+00:00",
             ),
             id=dispatcher_id,
@@ -252,7 +254,7 @@ async def test_real_dispatcher_takes_everything_and_abandons_one_evaluation(envi
             evaluation_workflow_ids=[
                 f"alerts-eval-logs-{key('a').team_id}-{key('a').slot}",
                 f"alerts-eval-logs-{key('b').team_id}-{key('b').slot}",
-                f"alerts-eval-logs-{key('c').team_id}-{key('c').slot}",
+                f"alerts-eval-logs-{key('b').team_id}-{key('b').slot}-c1",
             ],
         )
         history = await client.get_workflow_handle(dispatcher_id).fetch_history()
@@ -300,6 +302,8 @@ def test_a_teams_start_offset_is_fixed_and_inside_its_sources_spread(spread_seco
     else:
         assert all(0 <= offset < spread_seconds for offset in offsets)
         assert len(offsets) > 100
+        chunk_offsets = {binding.start_offset_seconds(SourceKind.METRICS, 1, chunk) for chunk in range(4)}
+        assert len(chunk_offsets) == 4
 
 
 @pytest.mark.parametrize("spread_seconds", [0, 20])

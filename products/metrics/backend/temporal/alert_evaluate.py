@@ -45,8 +45,9 @@ def evaluate_metrics_alerts_activity(inputs: SourceEvaluationInputs) -> SourceBa
     # sandbox, which refuses a Django model import.
     from products.metrics.backend.alerts.evaluation import evaluate_metrics_alert_batch  # noqa: PLC0415
 
+    key = inputs.batch_key
     return evaluate_metrics_alert_batch(
-        inputs.batch_key.team_id, inputs.batch_key.slot, dt.datetime.fromisoformat(inputs.cutoff)
+        key.team_id, key.slot, dt.datetime.fromisoformat(inputs.cutoff), chunk=key.chunk, chunks=key.chunks
     )
 
 
