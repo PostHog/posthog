@@ -412,7 +412,7 @@ class UsageReportCounters:
 
     # Excluded from web_events_count_in_period, like the other per-SDK MCP counts.
     web_mcp_events_count_in_period: int
-    # MCP usage overlaps billable event and per-SDK totals.
+    # MCP events by type
     mcp_tool_call_events_count_in_period: int
     mcp_missing_capability_events_count_in_period: int
     mcp_initialize_events_count_in_period: int
@@ -421,17 +421,14 @@ class UsageReportCounters:
     mcp_resources_list_events_count_in_period: int
     mcp_prompt_get_events_count_in_period: int
     mcp_prompts_list_events_count_in_period: int
-    # How well MCP tool calls are instrumented. Measurement only, like the heatmap counter.
+    # MCP tool call instrumentation
     mcp_tool_calls_with_intent_count_in_period: int
-    mcp_tool_calls_with_context_intent_count_in_period: int
-    mcp_tool_calls_with_inferred_intent_count_in_period: int
     mcp_tool_calls_with_session_count_in_period: int
     mcp_identified_tool_calls_count_in_period: int
     mcp_tool_calls_with_conversation_count_in_period: int
     mcp_tool_calls_with_client_count_in_period: int
     mcp_tool_calls_with_parameters_count_in_period: int
     mcp_errored_tool_calls_count_in_period: int
-    mcp_errored_tool_calls_with_type_count_in_period: int
     mcp_distinct_tools_count_in_period: int
     mcp_distinct_servers_count_in_period: int
     mcp_distinct_tool_callers_count_in_period: int
@@ -1092,8 +1089,6 @@ def _mcp_tool_call_quality_expressions(prop: Callable[[str], str]) -> dict[str, 
     # would multiply the query's memory.
     return {
         "mcp_tool_calls_with_intent": f"countIf({is_tool_call} AND {prop('$mcp_intent')} != '')",
-        "mcp_tool_calls_with_context_intent": f"countIf({is_tool_call} AND {prop('$mcp_intent_source')} = 'context_parameter')",
-        "mcp_tool_calls_with_inferred_intent": f"countIf({is_tool_call} AND {prop('$mcp_intent_source')} = 'inferred')",
         "mcp_tool_calls_with_session": f"countIf({is_tool_call} AND {session} != '')",
         # The MCP SDKs set distinct_id to the identified user, else a session ID, else 'anonymous'.
         "mcp_identified_tool_calls": f"countIf({is_tool_call} AND distinct_id != 'anonymous' AND distinct_id != {session} AND distinct_id != {prop('$mcp_session_id')})",
@@ -1101,7 +1096,6 @@ def _mcp_tool_call_quality_expressions(prop: Callable[[str], str]) -> dict[str, 
         "mcp_tool_calls_with_client": f"countIf({is_tool_call} AND {prop('$mcp_client_name')} != '')",
         "mcp_tool_calls_with_parameters": f"countIf({is_tool_call} AND {prop('$mcp_parameters')} != '')",
         "mcp_errored_tool_calls": f"countIf({is_tool_call} AND {is_error})",
-        "mcp_errored_tool_calls_with_type": f"countIf({is_tool_call} AND {is_error} AND {prop('$mcp_error_type')} != '')",
         # Distinct counts are per team and split, and the report sums them, so a value seen in two teams counts twice.
         "mcp_distinct_tools": f"uniqIf({tool}, {is_tool_call} AND {tool} != '')",
         "mcp_distinct_servers": f"uniqIf({server}, {is_tool_call} AND {server} != '')",

@@ -1617,10 +1617,6 @@
          countIf(event = '$mcp_tool_call'
                  AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_intent'), '^"|"$', '') != '') AS mcp_tool_calls_with_intent,
          countIf(event = '$mcp_tool_call'
-                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_intent_source'), '^"|"$', '') = 'context_parameter') AS mcp_tool_calls_with_context_intent,
-         countIf(event = '$mcp_tool_call'
-                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_intent_source'), '^"|"$', '') = 'inferred') AS mcp_tool_calls_with_inferred_intent,
-         countIf(event = '$mcp_tool_call'
                  AND "$session_id" != '') AS mcp_tool_calls_with_session,
          countIf(event = '$mcp_tool_call'
                  AND distinct_id != 'anonymous'
@@ -1634,9 +1630,6 @@
                  AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_parameters'), '^"|"$', '') != '') AS mcp_tool_calls_with_parameters,
          countIf(event = '$mcp_tool_call'
                  AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_is_error'), '^"|"$', '') = 'true') AS mcp_errored_tool_calls,
-         countIf(event = '$mcp_tool_call'
-                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_is_error'), '^"|"$', '') = 'true'
-                 AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_error_type'), '^"|"$', '') != '') AS mcp_errored_tool_calls_with_type,
          uniqIf(coalesce(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_tool_call_name'), '^"|"$', ''), ''), if(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '') = 'exec'
                                                                                                                                AND replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_verb'), '^"|"$', '') = 'call', nullIf(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_target_tool'), '^"|"$', ''), ''), 'unrecognized'), NULL), replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '')), event = '$mcp_tool_call'
                 AND coalesce(nullIf(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_exec_tool_call_name'), '^"|"$', ''), ''), if(replaceRegexpAll(JSONExtractRaw(properties, '$mcp_tool_name'), '^"|"$', '') = 'exec'
