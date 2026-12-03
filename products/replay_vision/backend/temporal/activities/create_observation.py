@@ -168,12 +168,7 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     insert rolls its admission back.
     """
     locked = (
-        # Taken before the budget row, so admissions serialize with previous-release pods that admit on the scanner columns.
-        # A contended lock times out into the OperationalError handler below and retries on the
-        # activity's backoff. By-pk via all_origins, so a capped inline scanner locks its row rather
-        # than skipping enforcement.
-        # NO KEY UPDATE, so an insert's foreign-key check on this row does not wait behind it while that
-        # insert's transaction holds the org row this admission waits for next.
+        # NO KEY UPDATE before the budget row, so admissions serialize with previous-release pods without blocking an insert's foreign-key check.
         ReplayScanner.all_origins.select_for_update(of=("self",), no_key=True)
         .filter(pk=scanner.pk)
         .only("pk", "credit_limit")
@@ -184,7 +179,7 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
         return None
     if _try_cached_admission(scanner.pk, cost, period, locked.credit_limit):
         return None
-    # A fast admission that holds only the budget row lock must commit before the aggregates read its row.
+    # Ships a release early so that during the next rollout this refresh waits for fast admissions that lock only the budget row.
     ReplayVisionAdmissionBudget.objects.select_for_update().filter(scanner_id=scanner.pk).only("pk").first()
     # The org admission enforces a free-only ceiling, so this cache holds the scanner's own spend only.
     budget = compute_scanner_budget(scanner, period, include_free_credits=False)
