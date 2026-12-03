@@ -70,11 +70,11 @@ from products.slack_app.backend.logic.progress_phases import (
 from products.slack_app.backend.logic.reply_suggestions import (
     report_implementation_button as slack_report_implementation_button,
 )
+from products.slack_app.backend.logic.slack_emoji import list_custom_emoji
 from products.slack_app.backend.models import SlackThreadTaskMapping
 from products.slack_app.backend.services.followup_invite import build_followup_invite, build_followup_invite_text
 from products.slack_app.backend.services.public_channel_catalog import public_channel_options
 from products.slack_app.backend.services.slack_auth import invalidate_auth_state
-from products.slack_app.backend.services.slack_emoji import list_custom_emoji
 from products.slack_app.backend.services.slack_scopes import SLACK_CANVAS_SCOPE, SLACK_FILE_SCOPE, has_scopes
 from products.slack_app.backend.services.slack_user_info import invalidate_workspace_bot_user_id
 from products.slack_app.backend.services.task_notifications import (
