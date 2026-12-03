@@ -120,10 +120,10 @@ describe('shared-image publication bindings and fingerprints', () => {
     expect(bindChannels(emptyOwn, source)).toEqual({[source]: {}})
   })
 
-  test('returns empty bindings when the policy does not name the build repository', () => {
+  test('rejects a build repository the policy does not name', () => {
     const unknownBuild = loadPolicy(fixture.replace('posthog-cloud:', 'unknown-image:'))
-    expect(bindChannels(unknownBuild, source)).toEqual({})
-    expect(bindChannels(loadPolicy(twoImageFixture()), 'unlisted-image')).toEqual({})
+    expect(() => bindChannels(unknownBuild, source)).toThrow(`Unknown source build repository: ${source}`)
+    expect(() => bindChannels(loadPolicy(twoImageFixture()), 'unlisted-image')).toThrow('Unknown source build repository: unlisted-image')
   })
 
   test.each(['__proto__', '', '../escape', 'UPPER/image', 'registry.example.com/image:tag', 'toString', 'a', 'a'.repeat(257)])(
@@ -134,9 +134,7 @@ describe('shared-image publication bindings and fingerprints', () => {
 
   test('keeps prototype-named and namespaced valid ECR image keys safe on null-prototype maps', () => {
     const normal = loadPolicy(fixture)
-    const unlistedProtoProp = bindChannels(normal, 'constructor')
-    expect(Object.getPrototypeOf(unlistedProtoProp)).toBeNull()
-    expect(unlistedProtoProp).toEqual({})
+    expect(() => bindChannels(normal, 'constructor')).toThrow('Unknown source build repository: constructor')
 
     const constructorPolicy = loadPolicy(fixture.replace('posthog-cloud:', 'constructor:'))
     expect(Object.getPrototypeOf(constructorPolicy.images)).toBeNull()

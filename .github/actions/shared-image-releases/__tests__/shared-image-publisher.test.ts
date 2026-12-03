@@ -1145,10 +1145,9 @@ describe('shared-image publication', () => {
     expect(new Set(touchedRepos(external.mock.calls))).toEqual(new Set(['posthog-node', 'node-workers/worker', 'node-workers/extra']))
   }, MULTI_PUBLISH_TIMEOUT_MS)
 
-  test.each(['empty channels', 'unnamed image'])('publish does nothing and succeeds for %s', async mode => {
+  test('publish does nothing and succeeds when the build image has an empty channel list', async () => {
     const configured = loadPolicy(twoImagePolicy())
-    if (mode === 'empty channels') configured.images['posthog-cloud'].channels = {}
-    else delete configured.images['posthog-cloud']
+    configured.images['posthog-cloud'].channels = {}
     put(POLICY_PATH, yaml.dump(configured))
     commit()
     build()
@@ -1170,6 +1169,18 @@ describe('shared-image publication', () => {
     await expect(publishChannels(options)).rejects.toThrow("Bootstrap seed 0 (posthog-node/worker) belongs to another image's build")
     expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
   }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('publish rejects a build repository the policy does not name before any registry call', async () => {
+    const configured = loadPolicy(twoImagePolicy())
+    delete configured.images['posthog-cloud']
+    put(POLICY_PATH, yaml.dump(configured))
+    commit()
+    build()
+    external.mockClear()
+
+    await expect(publishChannels(options)).rejects.toThrow('Unknown source build repository: posthog-cloud')
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+  })
 
   test('force and bootstrap act only on own channels and reject foreign or mixed requests before registry calls', async () => {
     put(POLICY_PATH, twoImagePolicy())
@@ -1344,5 +1355,40 @@ describe('shared-image publication', () => {
     }
     expect(result).toMatchObject({decision: 'published', outcome: 'present-at-expected-digest', tag: alias(seedRevision), digest: seedDigest})
     expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test.each(['advance', 'bootstrap empty', 'bootstrap present'])('rejects reusing a destination previously owned by another image: %s', async mode => {
+    const previousOwnerRevision = base
+    const previousOwnerDigest = image(previousOwnerRevision)
+    const previousOwnerTag = alias(previousOwnerRevision)
+
+    const moved = loadPolicy(twoImagePolicy())
+    delete moved.images['posthog-cloud'].channels.worker
+    moved.images['posthog-node'].channels.worker = {
+      repository: 'workers/worker',
+      filter: 'nodeWorker',
+      bootstrapPolicyDigest: policyDigest(['node/**'])
+    }
+    put(POLICY_PATH, yaml.dump(moved))
+    put('node/app.ts', 'changed')
+    commit()
+    build()
+    options.repository = 'posthog-node'
+
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    if (mode !== 'bootstrap empty') entries.set(previousOwnerTag, previousOwnerDigest)
+    if (mode.startsWith('bootstrap')) {
+      options.bootstrap = {channel: 'posthog-node/worker', revision: previousOwnerRevision, digest: previousOwnerDigest}
+    }
+
+    const result = (await publishChannels(options)).find(row => row.channel === 'posthog-node/worker')
+    expect(result).toMatchObject({
+      decision: 'blocked',
+      reason: expect.stringContaining('historical destination belonged to posthog-cloud/worker')
+    })
+    expect(entries.has(options.alias)).toBe(false)
+    if (mode === 'bootstrap empty') expect(entries.size).toBe(0)
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-node/worker.json'))).toBe(false)
   }, MULTI_PUBLISH_TIMEOUT_MS)
 })

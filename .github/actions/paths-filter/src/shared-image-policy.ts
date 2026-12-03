@@ -127,13 +127,29 @@ export function loadPolicy(text: string): Policy {
   return {version: 1, filters, images}
 }
 
+function emittedOutputNames(name: string): string[] {
+  const key = name.toLowerCase()
+  return [key, `${key}_count`, `${key}_files`]
+}
+
 export function projectLegacyFilters(policy: Policy, inlineYaml: string): string {
   const inline = object(yaml.load(inlineYaml), 'legacy filters')
   const merged: Record<string, unknown> = Object.assign(Object.create(null), inline)
+  const seen = new Set<string>(['changes'])
+  for (const [name, value] of Object.entries(inline)) {
+    if (value === null) continue
+    const outputs = emittedOutputNames(name)
+    if (outputs.some(output => seen.has(output))) {
+      throw new Error(`legacy filters.${name}: duplicate output`)
+    }
+    for (const output of outputs) seen.add(output)
+  }
   for (const name of Object.keys(policy.filters)) {
-    if (Object.prototype.hasOwnProperty.call(inline, name) && inline[name] !== null) {
+    const outputs = emittedOutputNames(name)
+    if (outputs.some(output => seen.has(output))) {
       throw new Error(`legacy filters.${name}: duplicate policy`)
     }
+    for (const output of outputs) seen.add(output)
     merged[name] = policy.filters[name]
   }
   if (Object.values(merged).some(value => value === null)) throw new Error('legacy filters: unresolved policy reference')

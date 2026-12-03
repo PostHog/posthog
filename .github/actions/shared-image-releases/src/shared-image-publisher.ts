@@ -83,8 +83,17 @@ export function validateRequests(
 }
 
 function selectedPolicy(policy: Policy | undefined, image: string, name: string, current: Channel): string | undefined {
-  const channel = policy?.images[image]?.channels[name]
-  if (!channel || !policy) return undefined
+  if (!policy) return undefined
+  for (const [otherImage, definition] of Object.entries(policy.images)) {
+    if (otherImage === image) continue
+    for (const [otherName, otherChannel] of Object.entries(definition.channels)) {
+      if (otherChannel.repository === current.repository) {
+        throw new Error(`${image}/${name}: historical destination belonged to ${otherImage}/${otherName}`)
+      }
+    }
+  }
+  const channel = policy.images[image]?.channels[name]
+  if (!channel) return undefined
   if (channel.bootstrapPolicyDigest !== undefined && channel.bootstrapPolicyDigest !== current.bootstrapPolicyDigest) {
     throw new Error(`${image}/${name}: bootstrapPolicyDigest cannot change after adoption`)
   }
