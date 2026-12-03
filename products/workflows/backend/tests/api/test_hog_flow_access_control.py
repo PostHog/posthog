@@ -2,12 +2,15 @@ import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
+import responses
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
@@ -395,3 +398,45 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, getattr(response, "data", response.content))
         mock_cancel.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("one_workflow_grant_real_test", "one_workflow", False, status.HTTP_403_FORBIDDEN, 0, 0),
+            ("one_workflow_grant_mocked_test", "one_workflow", True, status.HTTP_200_OK, 1, 0),
+            ("project_editor_real_test", "project", False, status.HTTP_200_OK, 1, 1),
+        ]
+    )
+    def test_real_test_of_an_unsaved_workflow_needs_project_wide_editor_access(
+        self, _label, grant, mocked, expected_status, expected_executor_calls, expected_test_runs
+    ):
+        self._create_project_default(access_level="none")
+        self._create_access_control(
+            self.editor_user,
+            resource_id=str(self.hog_flow.id) if grant == "one_workflow" else None,
+            access_level="editor",
+        )
+        self.client.force_login(self.editor_user)
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
+            executor.add(
+                responses.POST,
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/new/invocations",
+                json={"status": "success"},
+            )
+            response = self.client.post(
+                f"{self._detail_url('new')}/invocations/",
+                data={
+                    "configuration": self._create_payload(),
+                    "globals": {"event": {"event": "$pageview", "distinct_id": "person-1", "properties": {}}},
+                    "mock_async_functions": mocked,
+                },
+                format="json",
+            )
+            executor_calls = len(executor.calls)
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        self.assertEqual(executor_calls, expected_executor_calls)
+        self.assertEqual(
+            ActivityLog.objects.filter(team_id=self.team.id, scope="HogFlow", activity="tested").count(),
+            expected_test_runs,
+        )
