@@ -87,6 +87,8 @@ rules:
       owners: team-analytics
     - match: '/templates/surveys/'
       owners: conversations
+    - match: ['/test/db_template_cache.py', '/test/test_db_template_cache.py']
+      owners: team-devex
     - match: '/warehouse/'
       owners: team-data-stack
     - match: '*llm_gateway*'

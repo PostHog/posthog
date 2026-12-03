@@ -388,6 +388,15 @@ To see debug logs (such as ClickHouse queries), add argument `--log-cli-level=DE
 
 Plain `pytest` works the same way. Backend tests need Postgres. The test ClickHouse database is created when a test first uses ClickHouse, so tests that never query ClickHouse also run while ClickHouse is down. A test that does query it fails with an error that says how to start it.
 
+Building the Postgres test database from scratch runs every migration and takes many minutes, for example in a new worktree or with `--create-db`.
+Set `POSTHOG_TEST_DB_TEMPLATE_CACHE=1` to keep the set-up test databases as Postgres template databases and clone them in a few seconds.
+A session whose migrations match a template clones it.
+When the checkout only adds migrations to a template's set, the session clones that template and applies the new migrations.
+Any other change builds from scratch.
+The 3 most recently used templates are kept, under names that start with `posthog_test_tmpl_`.
+`--create-db` rebuilds the template for the current migrations.
+The cache needs `--reuse-db`, which `pytest.ini` turns on, and it is off in CI.
+
 You can also run tests for all files changed on the current branch:
 
 ```bash

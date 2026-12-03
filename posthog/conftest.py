@@ -1,10 +1,12 @@
 import os
 import sys
 import time
+import inspect
 import logging
 import warnings
 import subprocess
 from collections.abc import Callable
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -36,7 +38,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import default_client
 from posthog.clickhouse.client.deferred_setup import clickhouse_test_setup
 from posthog.cloud_utils import is_ci
-from posthog.test import flush_lock_guard
+from posthog.test import db_template_cache, flush_lock_guard
 
 logger = logging.getLogger(__name__)
 
@@ -379,41 +381,8 @@ def run_persons_sqlx_migrations(keepdb: bool = False):
         ) from e
 
 
-def _django_db_setup(django_db_keepdb, django_db_blocker):
-    # Django migrations have run (via django_db_setup parameter)
-    # Configure persons database now that we know the actual test database name
+def _provision_persons_database(django_db_keepdb: bool, django_db_blocker: Any) -> None:
     from django.db import connection
-
-    # Get the actual test database name (with test_ prefix added by pytest-django)
-    test_db_name = connection.settings_dict["NAME"]
-    test_persons_db_name = test_db_name + "_persons"
-
-    # Point the off-ORM persons_db util (posthog/persons_db.py) at the test persons DB. It reads
-    # only PERSONS_DB_{WRITER,READER}_URL from the environment, never Django settings. Derive the
-    # URL from the DEFAULT connection's config (the persons DB lives on the same server, just a
-    # different database) so this no longer depends on the persons_db Django alias.
-    _default_db = connection.settings_dict
-    _persons_user = quote_plus(_default_db.get("USER") or "")
-    _persons_password = f":{quote_plus(_default_db['PASSWORD'])}" if _default_db.get("PASSWORD") else ""
-    # HOST/PORT can be empty strings in Django's config (empty HOST means Unix socket);
-    # fall back to localhost:5432 so the URL is always well-formed for psycopg.
-    _persons_host = _default_db.get("HOST") or "localhost"
-    _persons_port = _default_db.get("PORT") or "5432"
-    _persons_db_url = (
-        f"postgres://{_persons_user}{_persons_password}@{_persons_host}:{_persons_port}/{test_persons_db_name}"
-    )
-    os.environ["PERSONS_DB_WRITER_URL"] = _persons_db_url
-    os.environ["PERSONS_DB_READER_URL"] = _persons_db_url
-
-    # Update product database NAMEs to use test-prefixed names
-    from posthog.product_db_config import load_product_db_routes
-
-    for route in load_product_db_routes(settings.BASE_DIR):
-        test_product_db_name = test_db_name + f"_{route.database}"
-        for suffix in ("_db_writer", "_db_reader", "_db_direct"):
-            alias = f"{route.database}{suffix}"
-            if alias in settings.DATABASES:
-                settings.DATABASES[alias]["NAME"] = test_product_db_name
 
     # Drop Person-related tables from default database and all FK constraints.
     # These tables exist only in the persons database, provisioned by sqlx migrations and
@@ -463,8 +432,8 @@ def _django_db_setup(django_db_keepdb, django_db_blocker):
     # Run sqlx migrations to create posthog_person_new and related tables
     run_persons_sqlx_migrations(keepdb=django_db_keepdb)
 
-    clickhouse_test_setup.defer(partial(_create_test_clickhouse_database, django_db_keepdb))
 
+def _seed_migration_defaults(django_db_blocker: Any) -> None:
     # Seed default data that historically lived in RunPython migrations. Squashed
     # migrations drop those ops, so without this tests relying on the defaults
     # (Billing Team auth group, Default DataColorTheme, starter DashboardTemplates)
@@ -479,8 +448,52 @@ def _django_db_setup(django_db_keepdb, django_db_blocker):
         except Exception as exc:
             warnings.warn(
                 f"ensure_migration_defaults skipped during test DB setup: {exc}",
-                stacklevel=2,
+                stacklevel=3,
             )
+
+
+def _django_db_setup(django_db_keepdb, django_db_blocker, postgres_ready: bool = False):
+    # Django migrations have run (via django_db_setup parameter)
+    # Configure persons database now that we know the actual test database name
+    from django.db import connection
+
+    # Get the actual test database name (with test_ prefix added by pytest-django)
+    test_db_name = connection.settings_dict["NAME"]
+    test_persons_db_name = test_db_name + "_persons"
+
+    # Point the off-ORM persons_db util (posthog/persons_db.py) at the test persons DB. It reads
+    # only PERSONS_DB_{WRITER,READER}_URL from the environment, never Django settings. Derive the
+    # URL from the DEFAULT connection's config (the persons DB lives on the same server, just a
+    # different database) so this no longer depends on the persons_db Django alias.
+    _default_db = connection.settings_dict
+    _persons_user = quote_plus(_default_db.get("USER") or "")
+    _persons_password = f":{quote_plus(_default_db['PASSWORD'])}" if _default_db.get("PASSWORD") else ""
+    # HOST/PORT can be empty strings in Django's config (empty HOST means Unix socket);
+    # fall back to localhost:5432 so the URL is always well-formed for psycopg.
+    _persons_host = _default_db.get("HOST") or "localhost"
+    _persons_port = _default_db.get("PORT") or "5432"
+    _persons_db_url = (
+        f"postgres://{_persons_user}{_persons_password}@{_persons_host}:{_persons_port}/{test_persons_db_name}"
+    )
+    os.environ["PERSONS_DB_WRITER_URL"] = _persons_db_url
+    os.environ["PERSONS_DB_READER_URL"] = _persons_db_url
+
+    # Update product database NAMEs to use test-prefixed names
+    from posthog.product_db_config import load_product_db_routes
+
+    for route in load_product_db_routes(settings.BASE_DIR):
+        test_product_db_name = test_db_name + f"_{route.database}"
+        for suffix in ("_db_writer", "_db_reader", "_db_direct"):
+            alias = f"{route.database}{suffix}"
+            if alias in settings.DATABASES:
+                settings.DATABASES[alias]["NAME"] = test_product_db_name
+
+    if not postgres_ready:
+        _provision_persons_database(django_db_keepdb, django_db_blocker)
+
+    clickhouse_test_setup.defer(partial(_create_test_clickhouse_database, django_db_keepdb))
+
+    _seed_migration_defaults(django_db_blocker)
 
     yield
 
@@ -497,9 +510,67 @@ def _django_db_setup(django_db_keepdb, django_db_blocker):
         _drop_test_clickhouse_database()
 
 
-@pytest.fixture(scope="package")
-def django_db_setup(django_db_setup, django_db_keepdb, django_db_blocker):
-    yield from _django_db_setup(django_db_keepdb, django_db_blocker)
+if db_template_cache.is_enabled():
+
+    @pytest.fixture(scope="session")
+    def _postgres_ready_from_template_cache(
+        request: pytest.FixtureRequest,
+        django_test_environment: None,
+        django_db_blocker: Any,
+        django_db_createdb: bool,
+        django_db_modify_db_settings: None,
+    ) -> bool:
+        # Replaces pytest-django's session-scoped `django_db_setup`. Every database alias is set up, so
+        # that a template holds every database a later session can need.
+        from django.test.utils import setup_databases
+
+        from pytest_django.fixtures import _get_databases_for_setup
+
+        _aliases, serialized_aliases = _get_databases_for_setup(request.session.items)
+        terminal_reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+
+        def report(message: str) -> None:
+            logger.warning(message)
+            if terminal_reporter is not None:
+                terminal_reporter.write_line(message, yellow=True)
+
+        def run_django_setup(skip_migrate: bool) -> None:
+            with db_template_cache.migrate_skipped() if skip_migrate else nullcontext():
+                setup_databases(
+                    verbosity=request.config.option.verbose,
+                    interactive=False,
+                    keepdb=True,
+                    aliases=None,
+                    serialized_aliases=serialized_aliases,
+                )
+
+        def provision_postgres() -> None:
+            _provision_persons_database(True, django_db_blocker)
+            _seed_migration_defaults(django_db_blocker)
+
+        with django_db_blocker.unblock():
+            return db_template_cache.setup_test_databases(
+                force_rebuild=django_db_createdb,
+                run_django_setup=run_django_setup,
+                provision_postgres=provision_postgres,
+                setup_sources=[
+                    inspect.getsource(function)
+                    for function in (_provision_persons_database, run_persons_sqlx_migrations)
+                ],
+                report=report,
+            )
+
+    @pytest.fixture(scope="package")
+    def django_db_setup(_postgres_ready_from_template_cache, django_db_keepdb, django_db_blocker):
+        yield from _django_db_setup(
+            django_db_keepdb, django_db_blocker, postgres_ready=_postgres_ready_from_template_cache
+        )
+
+else:
+
+    @pytest.fixture(scope="package")
+    def django_db_setup(django_db_setup, django_db_keepdb, django_db_blocker):
+        yield from _django_db_setup(django_db_keepdb, django_db_blocker)
 
 
 def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any) -> None:
@@ -791,6 +862,11 @@ def pytest_configure(config):
     but this ensures any remaining TestCase/TransactionTestCase also have access.
     """
     from django.test import TestCase, TransactionTestCase
+
+    if db_template_cache.is_enabled() and (not config.getvalue("reuse_db") or config.getvalue("nomigrations")):
+        raise pytest.UsageError(
+            f"{db_template_cache.ENABLE_ENV_VAR} needs --reuse-db and migrations. Unset it to run without them."
+        )
 
     # Set default databases for Django test classes
     TestCase.databases = {"default"}
