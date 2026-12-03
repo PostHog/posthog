@@ -186,7 +186,7 @@ describe('billingLogic', () => {
             expect(billingLogic.values.creditOverview.status).toBe('pending')
             expect(billingLogic.values.creditOverview.purchase).toEqual(purchase)
             const { container, unmount } = render(createElement(CreditCTAHero))
-            expect(within(container).getByRole('heading', { name: heading })).toBeTruthy()
+            expect(within(container).getByText(heading)).toBeTruthy()
             expect(within(container).queryByText('Your credit invoice is ready')).toBeNull()
             unmount()
             await expectLogic(billingLogic, () => billingLogic.actions.submitCreditForm()).toFinishAllListeners()

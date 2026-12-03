@@ -26,8 +26,13 @@ export const CreditCTAHero = (): JSX.Element | null => {
     const { estimatedMonthlyCreditAmountUsd } = useValues(billingLogic)
     const purchase = creditOverview.purchase
     const phase = creditPurchasePhase(purchase?.status)
-    const preparing = phase === 'preparing'
-    const blocked = phase === 'retryable' || phase === 'attention' || phase === 'closed'
+    const purchaseHeading = {
+        preparing: 'Preparing your credit invoice',
+        retryable: 'Your credit purchase needs attention',
+        attention: 'Your credit purchase needs attention',
+        closed: 'Your credit invoice was closed',
+        ready: null,
+    }[phase ?? 'ready']
     const creditInvoiceUrl = isExternallyBilled
         ? billing?.external_billing_provider_invoices_url
         : creditOverview.invoice_url
@@ -68,15 +73,9 @@ export const CreditCTAHero = (): JSX.Element | null => {
             <div className="@container p-4 relative">
                 <div className="flex gap-6 mb-4">
                     <div className="flex-1">
-                        {creditOverview.status === 'pending' && (preparing || blocked) && (
+                        {creditOverview.status === 'pending' && purchaseHeading && (
                             <>
-                                <h2 className="mb-0">
-                                    {phase === 'closed'
-                                        ? 'Your credit invoice was closed'
-                                        : blocked
-                                          ? 'Your credit purchase needs attention'
-                                          : 'Preparing your credit invoice'}
-                                </h2>
+                                <h2 className="mb-0">{purchaseHeading}</h2>
                                 <p className="mt-2 mb-0">
                                     {purchase?.message ||
                                         (phase === 'closed'
@@ -95,7 +94,7 @@ export const CreditCTAHero = (): JSX.Element | null => {
                                 )}
                             </>
                         )}
-                        {creditOverview.status === 'pending' && !preparing && !blocked && (
+                        {creditOverview.status === 'pending' && !purchaseHeading && (
                             <>
                                 <h1 className="mb-0">Your credit invoice is ready</h1>
                                 <p className="mt-2 mb-0">
