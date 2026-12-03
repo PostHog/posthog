@@ -17,9 +17,11 @@ const path = require('node:path')
 
 const {
     DJANGO_SEGMENTS,
+    PRODUCT_SUBTREES_RUN_ELSEWHERE,
+    everythingPlan,
     loadJsonTargets,
+    pythonFilePatterns,
     runContext,
-    testlessProducts,
 } = require('./turbo-discover')
 
 const REPO_ROOT = path.join(__dirname, '..', '..')
@@ -49,27 +51,27 @@ function matchAll(text, pattern) {
     return [...text.matchAll(pattern)].map((match) => match[1])
 }
 
-// The Core step runs both matrix legs: `full_targets` is reassigned per leg and
-// the person-on-events leg adds its own ignores on top of the shared ones. The
-// compat leg reads its targets from an env var, so it has no literal to pick up.
+// The Core step runs every Core leg from the marked literal arrays tools/postmono-posthog reads too:
+// the default targets, the person-on-events targets with their own ignores, and the shared ignores.
+// The compat leg reads its targets from an env var, so it has no array to pick up.
+function markedArray(text, name) {
+    const match = text.match(new RegExp(`# postmono: django\\.${name}\\n\\s*[A-Z_]+=\\(([^)]*)\\)`))
+    assert.notEqual(match, null, `missing the django.${name} array`)
+    return match[1].trim().split(/\s+/)
+}
+
 function parseCoreStep(text) {
-    const step = section(text, 'full_targets="posthog ee/"', '--junitxml=junit-core.xml')
-    const targets = matchAll(step, /full_targets="([^"]*)"/g).filter((value) => !value.startsWith('$'))
-    assert.equal(targets.length, 2, 'expected a Core and a person-on-events full_targets assignment')
-    const [core, poe] = targets.map((value) => value.trim().split(/\s+/))
-    const poeIgnoreLine = step.match(/full_ignores\+=\(([^)]*)\)/)
+    const poe = markedArray(text, 'poe')
     return {
-        core,
-        poe,
-        ignores: matchAll(step.replace(/full_ignores\+=\([^)]*\)/g, ''), /--ignore=(\S+)/g),
-        poeIgnores: poeIgnoreLine ? matchAll(poeIgnoreLine[1], /--ignore=(\S+)/g) : [],
+        core: markedArray(text, 'core'),
+        poe: poe.filter((token) => !token.startsWith('--')),
+        ignores: matchAll(markedArray(text, 'ignores').join(' '), /--ignore=(\S+)/g),
+        poeIgnores: matchAll(poe.join(' '), /--ignore=(\S+)/g),
     }
 }
 
 function parseTemporalTargets(text) {
-    const invocation = text.match(/pytest [^\n]*junit_duration_report=call (posthog\/temporal[^\n\\]*?)\s*\\\n/)
-    assert.notEqual(invocation, null, 'missing the full Temporal pytest invocation')
-    return invocation[1].split(/\s+/)
+    return markedArray(text, 'temporal')
 }
 
 const text = fs.readFileSync(path.join(REPO_ROOT, WORKFLOW), 'utf8')
@@ -153,17 +155,37 @@ test('every events_json path holds a test module', () => {
     }
 })
 
-test('only a product whose backend:test is a bare echo leaves the matrix', () => {
-    const task = (pkg, command) => ({ package: pkg, command })
-    const tasks = [
-        task('@posthog/products-replay', "echo 'No backend tests'"),
-        task('@posthog/products-surveys', 'pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short'),
-        task('@posthog/products-canvas', "echo 'building' && pytest backend/"),
-        task('@posthog/products-alerts', 'echo $(pytest backend/)'),
-        task('@posthog/products-logs', 'echo hi\npytest backend/'),
-        task('@posthog/personhog-proto', "echo 'personhog-proto has no tests'"),
+// --full gives a product a leg only for test modules its product run collects, so its list of
+// skipped subtrees must be the one products/conftest.py applies. tools/postmono-posthog reads the
+// conftest itself; this copy is pinned here.
+test('the subtrees --full skips are the ones products/conftest.py skips', () => {
+    const conftest = fs.readFileSync(path.join(REPO_ROOT, 'products/conftest.py'), 'utf8')
+    const tuple = conftest.match(/_SUBTREES_RUN_ELSEWHERE = \(([\s\S]*?)\n\)/)
+    assert.notEqual(tuple, null, 'missing _SUBTREES_RUN_ELSEWHERE in products/conftest.py')
+    const listed = matchAll(tuple[1].replace(/#.*$/gm, ''), /"([^"]+)"/g)
+    assert.deepEqual(sorted(listed), sorted(PRODUCT_SUBTREES_RUN_ELSEWHERE))
+})
+
+test('--full runs every product with a collected test module and drops the rest', () => {
+    const tracked = [
+        'products/alerts/backend/test/test_api.py',
+        'products/links/backend/api.py',
+        'products/jobs/dags/tests/test_job.py',
+        'products/warehouse_sources/sources/stripe/test_stripe.py',
+        'products/warehouse_sources/backend/test_sync.py',
+        'products/surveys/backend/api.py',
+        'products/surveys/backend/test_surveys.py',
     ]
-    assert.deepEqual([...testlessProducts(tasks)], ['replay'])
+    const plan = everythingPlan({
+        trackedFiles: tracked,
+        pytestIni: '[pytest]\naddopts = -p no:warnings\n',
+        skipProductTests: 'surveys',
+        quarantined: new Set(),
+        stage: 'ready',
+    })
+    assert.deepEqual(plan.testless, ['jobs', 'links'])
+    assert.equal(plan.targets.surveys.verdict, 'skipped')
+    assert.throws(() => pythonFilePatterns('[pytest]\npython_files = test_{a,b}.py\n'))
 })
 
 test('the selection event tells draft, ready, and merge-queue runs apart', () => {

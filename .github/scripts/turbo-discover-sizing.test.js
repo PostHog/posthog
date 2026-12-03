@@ -144,10 +144,10 @@ test('a packed job runs one leg per product, so a failing product does not stop 
     assert.deepEqual(shape(matrix), [['small-one, small-two', [['small-one', null], ['small-two', null]]]])
 })
 
-test('a product the task list gave no folder fails the build instead of running from a guessed one', () => {
+test('a product the plan gave no folder fails the build instead of running from a guessed one', () => {
     const union = { 'products/small_one/backend/test_c.py::test_c': 100 }
 
-    assert.throws(() => buildMatrix(['small-one'], union, true, new Map()), /'small-one' has no directory/)
+    assert.throws(() => buildMatrix(['small-one'], union, true, new Map()), /'small-one' has no unit directory/)
 })
 
 const LEG = (product, shard = null) => ({
@@ -222,8 +222,8 @@ for (const { name, matrix, error } of [
     })
 }
 
-test('checkMatrix refuses a product folder without a package.json', () => {
-    // The folder name passes the pattern check, so only the package.json check refuses it.
+test('checkMatrix refuses a product folder that does not exist', () => {
+    // The folder name passes the pattern check, so only the existence check refuses it.
     const matrix = [{ group: 'a', legs: [{ ...LEG('a'), cwd: 'products/nonexistent_product' }] }]
 
     assert.throws(() => checkMatrix(matrix, ['a']), /not a product folder/)
