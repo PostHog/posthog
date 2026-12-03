@@ -7,6 +7,7 @@ import { Button, Dialog, DialogContent, DialogTitle } from '@posthog/quill'
 
 import { useDashboard } from '../dashboard/core/dashboardContext'
 import { contentTilesInOrder } from '../dashboard/document/tileTree'
+import { AppearanceScope } from '../panels/core/appearance'
 import { ContentTile } from './core/ContentTile'
 
 export function TileSlideshow(): JSX.Element {
@@ -14,6 +15,7 @@ export function TileSlideshow(): JSX.Element {
     const tiles = contentTilesInOrder(activeTab.tiles)
     const index = tiles.findIndex((tile) => tile.id === slideshowTileId)
     const panel = tiles[index]?.panel ?? null
+    const sectionThemeId = tiles[index]?.sectionThemeId
     const previous = tiles[index - 1]?.id ?? null
     const next = tiles[index + 1]?.id ?? null
 
@@ -43,7 +45,11 @@ export function TileSlideshow(): JSX.Element {
         <Dialog open={!!panel} onOpenChange={(open) => !open && showSlideshow(null)}>
             <DialogContent size="wide" className="TileSlideshow" data-attr="dashboard-v2-tile-slideshow">
                 <DialogTitle className="sr-only">{panel?.title || 'Tile'}</DialogTitle>
-                {panel && <ContentTile panel={panel} panels={panels} />}
+                {panel && (
+                    <AppearanceScope themeId={sectionThemeId}>
+                        <ContentTile panel={panel} panels={panels} />
+                    </AppearanceScope>
+                )}
                 <Button
                     size="icon"
                     variant="outline"

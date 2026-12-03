@@ -86,3 +86,7 @@ alerts_platform.0031_insight_alerts_skip_resolved
 # scanner row locks are held briefly. Each batch is an upsert from the scanner row, which stays the
 # source of truth, so a re-run after a partial failure copies every scanner's current values again.
 replay_vision.0161_backfill_replayscannersweepstate
+# Writes or corrects each refreshed scanner's admission budget row, one batch per transaction so the
+# scanner row locks are held briefly. Each batch derives its rows from the scanner rows it locks, which
+# stay the source of truth, so a re-run after a partial failure rewrites only rows that differ.
+replay_vision.0170_backfill_replayvisionadmissionbudget

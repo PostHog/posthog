@@ -1,14 +1,3 @@
----
-name: adding-dashboard-v2-custom-content
-description: >
-  Guides putting a product's own React component in a dashboards v2 tile through the custom panel type:
-  a content package in the product's folder (`defineContentPackage`), `createCustomPanel({ packages })`,
-  the off-by-default opt-ins (`movable`, `duplicable`, `backgroundColor`, `menuActions`, `showOnInteractiveOnly`) and reading or changing
-  the dashboard's filters. Use when migrating an existing component, banner, list or prompt from a product
-  page into a dashboards v2 tile, adding a new custom content, or reviewing a diff that touches a content
-  package. Not for a new kind of chart or panel type (`adding-dashboard-v2-panel-types`).
----
-
 # Adding custom content to a dashboards v2 tile
 
 A custom content is a product's own React component shown in a tile.
