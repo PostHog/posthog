@@ -44,15 +44,44 @@ def curated_templates() -> tuple[CuratedTemplate, ...]:
     return tuple(templates)
 
 
+def _lock_suggestions_to_merge(curated: dict[str, CuratedTemplate]) -> bool:
+    """Lock the suggestions that a merge moves. Returns False when no replaced template has any.
+
+    An analysis locks suggestions before it inserts one, which needs the template row. Taking the
+    suggestion locks before the template locks keeps the same order, so the two cannot deadlock.
+    """
+    merging = [key for key, template in curated.items() if template.definition.replaces]
+    sources = MetricsDashboardTemplate.objects.filter(
+        source=MetricsDashboardTemplate.Source.GENERATED,
+        key__in=[name for key in merging for name in curated[key].definition.replaces],
+    ).values_list("id", flat=True)
+    if not MetricsDashboardSuggestion.objects.unscoped().filter(template_id__in=sources).exists():
+        return False
+    targets = MetricsDashboardTemplate.objects.filter(
+        source=MetricsDashboardTemplate.Source.CURATED, key__in=merging
+    ).values_list("id", flat=True)
+    list(
+        MetricsDashboardSuggestion.objects.unscoped()
+        .select_for_update(of=("self",))
+        .filter(template_id__in=[*sources, *targets])
+        .order_by("id")
+        .values_list("id", flat=True)
+    )
+    return True
+
+
 def _merge_suggestions(source: MetricsDashboardTemplate, target: MetricsDashboardTemplate) -> int:
     """Move the suggestions of `source` to `target`, so that a dismissal or a created dashboard stays."""
-    moved = 0
+    moving = list(MetricsDashboardSuggestion.objects.unscoped().filter(template=source))
+    if not moving:
+        return 0
     kept = {
         suggestion.team_id: suggestion
-        for suggestion in MetricsDashboardSuggestion.objects.unscoped().select_for_update().filter(template=target)
+        for suggestion in MetricsDashboardSuggestion.objects.unscoped().filter(
+            template=target, team_id__in=[suggestion.team_id for suggestion in moving]
+        )
     }
-    for suggestion in MetricsDashboardSuggestion.objects.unscoped().select_for_update().filter(template=source):
-        moved += 1
+    for suggestion in moving:
         current = kept.get(suggestion.team_id)
         if current is None:
             suggestion.template = target
@@ -63,7 +92,7 @@ def _merge_suggestions(source: MetricsDashboardTemplate, target: MetricsDashboar
         current.dashboard_id = current.dashboard_id or suggestion.dashboard_id
         current.save(update_fields=["dismissed_at", "dashboard_id", "updated_at"])
         suggestion.delete()
-    return moved
+    return len(moving)
 
 
 def sync_curated_templates() -> int:
@@ -71,6 +100,7 @@ def sync_curated_templates() -> int:
     curated = {template.key: template for template in curated_templates()}
     changed = 0
     with transaction.atomic():
+        merging = _lock_suggestions_to_merge(curated)
         existing = {
             row.key: row
             for row in MetricsDashboardTemplate.objects.select_for_update().filter(
@@ -115,7 +145,7 @@ def sync_curated_templates() -> int:
                     row.save()
                 changed += 1
             for old in replaced.values():
-                moved = _merge_suggestions(old, row)
+                moved = _merge_suggestions(old, row) if merging else 0
                 if moved or old.status != MetricsDashboardTemplate.Status.REJECTED:
                     old.status = MetricsDashboardTemplate.Status.REJECTED
                     old.save(update_fields=["status", "updated_at"])

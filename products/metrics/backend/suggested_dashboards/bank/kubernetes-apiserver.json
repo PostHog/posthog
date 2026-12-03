@@ -759,7 +759,7 @@
                     {
                         "name": "a",
                         "metricName": "authentication_attempts",
-                        "aggregation": "avg",
+                        "aggregation": "rate",
                         "filters": [
                             {
                                 "key": "service_name",
@@ -776,7 +776,7 @@
                 ],
                 "display": {
                     "type": "line",
-                    "unit": "1"
+                    "unit": "1/s"
                 }
             },
             "layout": {

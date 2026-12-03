@@ -7,7 +7,7 @@
             "name": "service",
             "label": "Service",
             "source": "sql",
-            "query": "SELECT DISTINCT service_name FROM posthog.metric_names WHERE time_bucket >= toStartOfHour($__from) AND time_bucket < $__to AND metric_name IN ('coredns_cache_entries', 'coredns_cache_hits_total', 'coredns_cache_misses_total', 'coredns_cache_requests_total', 'coredns_dns_request_duration_seconds', 'coredns_dns_request_duration_seconds_count', 'coredns_forward_max_concurrent_rejects_total', 'coredns_health_request_failures_total', 'coredns_panics_total', 'coredns_proxy_conn_cache_hits_total', 'coredns_proxy_conn_cache_misses_total', 'coredns_proxy_request_duration_seconds')",
+            "query": "SELECT DISTINCT service_name FROM posthog.metric_names WHERE time_bucket >= toStartOfHour($__from) AND time_bucket < $__to AND metric_name IN ('coredns_cache_entries', 'coredns_cache_hits_total', 'coredns_cache_misses_total', 'coredns_cache_requests_total', 'coredns_dns_request_duration_seconds', 'coredns_forward_max_concurrent_rejects_total', 'coredns_health_request_failures_total', 'coredns_panics_total', 'coredns_proxy_conn_cache_hits_total', 'coredns_proxy_conn_cache_misses_total', 'coredns_proxy_request_duration_seconds')",
             "multi": false,
             "includeAll": true,
             "current": {
@@ -25,8 +25,8 @@
                 "clauses": [
                     {
                         "name": "a",
-                        "metricName": "coredns_dns_request_duration_seconds_count",
-                        "aggregation": "rate",
+                        "metricName": "coredns_dns_request_duration_seconds",
+                        "aggregation": "count_rate",
                         "filters": [
                             {
                                 "key": "service_name",
@@ -271,8 +271,8 @@
                 "clauses": [
                     {
                         "name": "a",
-                        "metricName": "coredns_dns_request_duration_seconds_count",
-                        "aggregation": "rate",
+                        "metricName": "coredns_dns_request_duration_seconds",
+                        "aggregation": "count_rate",
                         "filters": [
                             {
                                 "key": "service_name",
