@@ -5,6 +5,7 @@ import type { ArtifactKind } from '@/core/config'
 import type { Context } from '@/core/context'
 import { HogError } from '@/core/errors'
 
+import type { Skip } from './session'
 import { commandWorker, type Detected } from './worker'
 
 const JS_EXTENSIONS = ['.js', '.mjs', '.cjs'] as const
@@ -64,7 +65,8 @@ const DETECTORS: readonly Detector[] = [
     },
     {
         // A bundle counts only when its sourcemap exists, as in posthog-cli. Bundles without one are
-        // skipped without a message, because most build folders hold some.
+        // skipped without a message in a folder, because most build folders hold some, and with one
+        // in `discover` when the bundle is a path of its own.
         kind: 'js',
         extensions: JS_EXTENSIONS,
         matches: (path, answers) => hasBundleName(path, JS_EXTENSIONS) && answers.sourcemap.has(path),
@@ -207,7 +209,7 @@ export async function discover(
     roots: readonly Root[],
     cwd: string,
     options: DiscoverOptions = {}
-): Promise<Artifact[]> {
+): Promise<{ artifacts: Artifact[]; skipped: Skip[] }> {
     const worker = commandWorker(ctx)
     const listed = roots.map((root) => rootFiles(root, cwd))
     // One request for every file, so the worker reads them in parallel. A root with a kind asks only
@@ -230,6 +232,7 @@ export async function discover(
     )
 
     const artifacts: Artifact[] = []
+    const skipped: Skip[] = []
     // Overlapping paths, like `build build/hbc`, reach the same file twice.
     const seen = new Set<string>()
     const add = (artifact: Artifact): void => {
@@ -243,6 +246,11 @@ export async function discover(
         const { path, isFile, files, bundles } = listed[index]!
         if (isFile) {
             const kind = detect(path, false, root.kind, answers)
+            // Bundler plugins pass every chunk they wrote as a path, and some chunks have no map.
+            if (!kind && (root.kind === undefined || root.kind === 'js') && hasBundleName(path, JS_EXTENSIONS)) {
+                skipped.push({ path: relative(cwd, path) || path, reason: 'hog found no sourcemap for it' })
+                continue
+            }
             if (!kind) {
                 throw new HogError(
                     'unknown_artifact',
@@ -267,5 +275,5 @@ export async function discover(
             }
         }
     }
-    return artifacts
+    return { artifacts, skipped }
 }
