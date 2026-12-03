@@ -629,6 +629,16 @@ class AgentServerLaunchMixin(SandboxBase):
             memory_watchdog_missing=MEMORY_WATCHDOG_MISSING_MARKER in lines,
         )
 
+    def _refuse_unenforced_tool_only(
+        self, preflight: AgentServerPreflight, run_policy: str | None, run_id: str
+    ) -> None:
+        if run_policy and json.loads(run_policy).get("tool_only") and not preflight.supports("tool_only"):
+            raise ProcessTaskFatalError(
+                "Installed sandbox agent-server cannot enforce a tool-only run",
+                {"sandbox_id": self.id, "run_id": run_id},
+                RuntimeError("agent-server predates tool-only runs"),
+            )
+
     def _launch_prepared_agent_server(
         self,
         build_command: Callable[[str | None], str],
@@ -747,12 +757,7 @@ class AgentServerLaunchMixin(SandboxBase):
         # and the agent reads its skill directories when a session starts, not when the server does.
         preflight = self._agent_server_preflight(allowed_domains)
         # Before the reuse shortcut: an older agent-server drops `tool_only` and runs with a shell.
-        if run_policy and json.loads(run_policy).get("tool_only") and not preflight.supports("tool_only"):
-            raise ProcessTaskFatalError(
-                "Installed sandbox agent-server cannot enforce a tool-only run",
-                {"sandbox_id": self.id, "run_id": run_id},
-                RuntimeError("agent-server predates tool-only runs"),
-            )
+        self._refuse_unenforced_tool_only(preflight, run_policy, run_id)
         verify_eval_skills(self)
         if preflight.reused:
             return 0 if wait_for_health else None

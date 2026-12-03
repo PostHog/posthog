@@ -16,8 +16,7 @@ interface CodexMcpServerPolicyConfig {
   startup_timeout_sec?: number;
 }
 
-// The backend reserves this name for its own PostHog MCP server: imported and
-// relayed servers that collide with it are dropped before launch.
+// Reserved by the backend: imported and relayed servers with this name are dropped before launch.
 const POSTHOG_MCP_SERVER_NAME = "posthog";
 
 // Codex drops a server that does not finish its handshake in 10s by default.
@@ -105,10 +104,7 @@ export function toCodexMcpServers(
   const out: Record<string, CodexMcpServerConfig> = {};
   const taken = new Set<string>();
   for (const server of servers) {
-    // A tool-only run reads untrusted text with every call pre-approved, so it
-    // mounts only the backend's PostHog server and this adapter's local tools,
-    // matched by exact reserved name and object identity rather than a pattern
-    // a Store or relayed server could also match.
+    // Tool-only calls are pre-approved, so only servers no Store or relayed name can impersonate are mounted.
     if (
       options?.toolOnly &&
       server.name !== POSTHOG_MCP_SERVER_NAME &&
@@ -124,9 +120,7 @@ export function toCodexMcpServers(
       tool: "exec",
     });
     const policy: CodexMcpServerPolicyConfig = {
-      // Under "never" codex denies a call needing approval before the adapter
-      // sees it, so the mounted servers are approved up front, bounded by the
-      // run token's scopes.
+      // Under "never" codex denies any call needing approval; the run token's scopes bound these instead.
       ...(options?.toolOnly
         ? { default_tools_approval_mode: "approve" as const }
         : options?.gatePosthogExec && isPosthog

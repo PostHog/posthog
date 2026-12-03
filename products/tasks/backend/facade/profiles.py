@@ -348,6 +348,8 @@ def _check_tool_only_profile(profile: TaskProfile) -> None:
     """A tool-only run pre-approves its PostHog MCP calls, so only the token's scopes bound them."""
     from posthog.temporal.oauth import MCP_WRITE_SCOPES, resolve_scopes  # noqa: PLC0415
 
+    if not profile.agent_policy.tool_only:
+        return
     if profile.mcp_store_servers or profile.personal_mcp:
         raise TaskProfileError(
             f"Task profile {profile.key!r} is tool-only and cannot mount Store or personal MCP servers"
@@ -362,8 +364,7 @@ def register_task_profile(profile: TaskProfile) -> None:
         raise TaskProfileError(f"Task profile {profile.key!r} hides more than {MAX_MCP_EXCLUDE_TOOLS} MCP tools")
     if profile.resume_snapshot_ttl_days < 1:
         raise TaskProfileError(f"Task profile {profile.key!r} must keep resume snapshots for at least one day")
-    if profile.agent_policy.tool_only:
-        _check_tool_only_profile(profile)
+    _check_tool_only_profile(profile)
     existing = _profiles.get(profile.key)
     if existing is not None and existing != profile:
         raise TaskProfileError(f"Task profile {profile.key!r} is already registered with different values")
