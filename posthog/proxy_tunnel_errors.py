@@ -10,12 +10,8 @@ before the tunnel was up surfaced as a proxy error. Code that classifies egress-
 message relies on this: the warehouse sources egress classifiers, the data modeling Trino
 connect-failure check and the Modal sandbox proxy check.
 
-`PostHogConfig.ready()` patches urllib3 for every process. The Snowflake connector bundles its own
-urllib3, so the modules that use it call `install_for_vendored_snowflake` where they import it. Doing
-that here would put the heavy connector import on the startup path of every process.
+`PostHogConfig.ready()` patches urllib3 for every process.
 """
-
-from typing import cast
 
 from urllib3.connection import HTTPConnection
 
@@ -34,13 +30,3 @@ def install(connection_class: type[HTTPConnection] = HTTPConnection) -> None:
 
     connection_class._tunnel = _tunnel  # type: ignore[method-assign]
     setattr(connection_class, _PATCHED_MARKER, True)
-
-
-def install_for_vendored_snowflake() -> None:
-    try:
-        from snowflake.connector.vendored.urllib3.connection import (  # noqa: PLC0415
-            HTTPConnection as SnowflakeHTTPConnection,
-        )
-    except ImportError:
-        return
-    install(cast(type[HTTPConnection], SnowflakeHTTPConnection))

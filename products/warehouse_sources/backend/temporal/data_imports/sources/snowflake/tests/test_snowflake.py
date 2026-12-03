@@ -1,6 +1,3 @@
-import socket
-import threading
-import contextlib
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -13,16 +10,12 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from snowflake.connector.errors import DatabaseError, HttpError, OperationalError, ProgrammingError
-from snowflake.connector.vendored import urllib3 as vendored_urllib3
 
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import Any_Source_Errors
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     ResumableSource,
     error_message_matches,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.errors import (
-    is_transient_egress_proxy_error,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
     ColumnTypeCategory,
@@ -1548,27 +1541,3 @@ class TestSnowflakeValidateCredentials:
         else:
             assert message is not None and message_fragment in message
             mock_capture.assert_not_called()
-
-
-def test_a_proxy_hanging_up_on_connect_is_a_transient_egress_error_in_the_vendored_urllib3() -> None:
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen()
-
-    def hang_up() -> None:
-        with contextlib.suppress(OSError):
-            connection, _ = listener.accept()
-            with connection:
-                connection.recv(1024)
-
-    thread = threading.Thread(target=hang_up, daemon=True)
-    thread.start()
-    try:
-        manager = vendored_urllib3.ProxyManager(f"http://127.0.0.1:{listener.getsockname()[1]}")
-        with pytest.raises(vendored_urllib3.exceptions.ProxyError) as raised:
-            manager.request("GET", "https://account.snowflakecomputing.com/", retries=False, timeout=1)
-    finally:
-        listener.close()
-        thread.join()
-
-    assert is_transient_egress_proxy_error(str(raised.value))

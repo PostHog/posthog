@@ -24,7 +24,6 @@ from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from structlog.types import FilteringBoundLogger
 
-from posthog import proxy_tunnel_errors
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
@@ -57,8 +56,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.generated_
     SnowflakeSourceConfig,
 )
 from products.warehouse_sources.backend.types import IncrementalFieldType
-
-proxy_tunnel_errors.install_for_vendored_snowflake()
 
 __all__ = [
     "SnowflakeImplementation",

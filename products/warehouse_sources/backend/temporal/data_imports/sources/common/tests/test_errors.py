@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.err
         "HTTPSConnectionPool(host='api.example.com', port=443): Max retries exceeded with url: /v1/things "
         "(Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 429 Too Many Requests')))",
         "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 502 Bad gateway'))",
+        "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 500 Internal Server Error'))",
         "Tunnel connection failed: 503 Service Unavailable",
         "Tunnel connection failed: 504 Gateway Timeout",
         "Error HTTPSConnectionPool(host='play.clickhouse.com', port=8443): Max retries exceeded with url: /? "
@@ -36,6 +37,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.err
     ids=[
         "tunnel_429",
         "tunnel_502",
+        "tunnel_500",
         "tunnel_503",
         "tunnel_504",
         "proxy_connect_timeout",

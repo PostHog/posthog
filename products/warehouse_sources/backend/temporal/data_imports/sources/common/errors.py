@@ -40,6 +40,7 @@ AUTH_401_403_ERRORS: dict[str, str | None] = auth_non_retryable_errors()
 # stays reportable despite sharing the "Unable to connect to proxy" prefix.
 TRANSIENT_EGRESS_PROXY_ERRORS: tuple[str, ...] = (
     "Tunnel connection failed: 429",
+    "Tunnel connection failed: 500",
     "Tunnel connection failed: 502",
     "Tunnel connection failed: 503",
     "Tunnel connection failed: 504",
