@@ -231,6 +231,7 @@ export function InboxScene(): JSX.Element {
         isRunsOpen,
         isTriageOpen,
         homePaneHidesTabs,
+        scoutsInAutomate,
         titleName,
     } = useValues(inboxSceneLogic)
     const { setScratchpadOpen, setFindingsOpen, setRunsOpen } = useActions(inboxSceneLogic)
@@ -287,20 +288,21 @@ export function InboxScene(): JSX.Element {
         !isTriageOpen && !isFindingsOpen && !isScratchpadOpen && !isRunsOpen ? selectedScoutSkillName : null
 
     const tabUnlocked = onboardingMode !== 'takeover' && onboardingMode !== 'pending'
-    const headerActions = !tabUnlocked ? undefined : activeTab === 'scouts' ? (
-        <ScoutsRosterActions />
-    ) : activeTab === 'reports' ? (
-        homePaneHidesTabs ? (
-            <>
-                <InboxTriageButton />
-                <InboxSettingsButton />
-            </>
-        ) : (
-            <div className="hidden @2xl/inbox:contents">
-                <InboxTriageButton />
-            </div>
-        )
-    ) : undefined
+    // The Scouts page of the Automate pane is not part of the inbox, so it gets no link to inbox settings.
+    const headerActions = !tabUnlocked ? undefined : (
+        <>
+            {activeTab === 'scouts' && <ScoutsRosterActions />}
+            {activeTab === 'reports' &&
+                (homePaneHidesTabs ? (
+                    <InboxTriageButton />
+                ) : (
+                    <div className="hidden @2xl/inbox:contents">
+                        <InboxTriageButton />
+                    </div>
+                ))}
+            {!scoutsInAutomate && <InboxSettingsButton />}
+        </>
+    )
 
     return (
         <SceneContent className="@container/inbox gap-y-0 border-b-0 flex-1 min-h-0">
