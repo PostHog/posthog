@@ -407,18 +407,21 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
     }),
     listeners(({ actions, values }) => ({
         createTransactionalEmail: async () => {
+            // A sender that verifies during the editor flush must not turn a test-sender save into a live workflow.
+            const { sendsFromTestSender } = values
             if (!(await latestEmailEditSaved())) {
                 actions.setStep('content')
                 actions.createTransactionalEmailFinished(false)
                 return
             }
-            if (values.firstInvalidStep) {
-                actions.setStep(values.firstInvalidStep)
+            const stepErrors = wizardStepErrors(values.draft, values.senders, sendsFromTestSender)
+            const firstInvalidStep = TRANSACTIONAL_EMAIL_WIZARD_STEPS.find((step) => stepErrors[step].length > 0)
+            if (firstInvalidStep) {
+                actions.setStep(firstInvalidStep)
                 actions.createTransactionalEmailFinished(false)
                 return
             }
             const { name, description, sensitive, clickTrackingEnabled, email } = values.draft
-            const { sendsFromTestSender } = values
             const teamId = String(values.currentTeamIdStrict)
             let templateId: string
             try {
