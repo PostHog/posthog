@@ -70,9 +70,12 @@ class _RecordingBackend:
         self.backend = backend
         self.calls: list[tuple[int, int]] = []
         self.error: Exception | None = None
+        self.on_get: Callable[[], None] | None = None
 
     def get(self, scope: Any, *, team_id: int, id: int) -> Any:
         self.calls.append((team_id, id))
+        if self.on_get is not None:
+            self.on_get()
         if self.error is not None:
             raise self.error
         return self.backend.get(scope, team_id=team_id, id=id)
@@ -286,13 +289,11 @@ class TestShadowReadSweep(BaseTest):
     def test_a_slow_service_adds_no_sleep(self) -> None:
         for n in range(3):
             self._row(f"T{n}", mirror={})
-        original_get = self.shadow.get
 
-        def slow_get(*args: Any, **kwargs: Any) -> Any:
+        def slow_service() -> None:
             self.clock.now += 2.0
-            return original_get(*args, **kwargs)
 
-        self.shadow.get = slow_get  # type: ignore[method-assign]
+        self.shadow.on_get = slow_service
 
         result = self._page(rows_per_second=1.0)
 
@@ -408,13 +409,11 @@ class TestShadowReadSweep(BaseTest):
 
     def test_a_row_deleted_during_the_page_is_skipped(self) -> None:
         kept, deleted = self._row("T1", mirror={}), self._row("T2", mirror={})
-        original_get = self.shadow.get
 
-        def get_then_delete(*args: Any, **kwargs: Any) -> Any:
+        def delete_the_next_row() -> None:
             Integration._base_manager.filter(id=deleted.id).delete()
-            return original_get(*args, **kwargs)
 
-        self.shadow.get = get_then_delete  # type: ignore[method-assign]
+        self.shadow.on_get = delete_the_next_row
 
         result = self._page()
 
