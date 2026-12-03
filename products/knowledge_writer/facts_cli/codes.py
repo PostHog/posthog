@@ -60,6 +60,10 @@ def _default_repo_slug(repo_key: str) -> str:
     return "PostHog/posthog.com" if repo_key in ("posthog.com", "posthog-com") else f"PostHog/{repo_key}"
 
 
+def repo_slug(repo_key: str, repo_slugs: Mapping[str, str]) -> str:
+    return repo_slugs.get(repo_key) or _default_repo_slug(repo_key)
+
+
 def parse_fact_code(code: str) -> tuple[str, str, str, int]:
     if (match := CODE_RE.match(code.strip())) is None:
         raise FactsValidationError(f"Invalid fact code format: {code!r}")
@@ -328,8 +332,7 @@ def _save_repos_yml(facts_root: Path, register: FactsRegister) -> None:
     repos_file = facts_root / "repos.yml"
     existing_raw = load_yaml_if_exists(repos_file, limits.MAX_YAML_FILE_BYTES, label="repos.yml")
     repos_out: dict[str, object] = {
-        rk: {"repo": register.repo_slugs.get(rk) or _default_repo_slug(rk), "commit": sha}
-        for rk, sha in register.repos.items()
+        rk: {"repo": repo_slug(rk, register.repo_slugs), "commit": sha} for rk, sha in register.repos.items()
     }
     if register.code_referenced_hash is not None or (
         isinstance(existing_raw, dict) and "codeReferencedHash" in existing_raw

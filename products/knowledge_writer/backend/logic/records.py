@@ -27,7 +27,7 @@ FACTS_PULL_REQUEST_STATE_KEY = "knowledge_writer_facts_pull_request"
 STAGED_FACTS_CHANGE_STATE_KEY = "knowledge_writer_staged_facts_change"
 # Written only by the held-request intake this release removed; delete once no task state holds it.
 LEGACY_HELD_REQUESTS_STATE_KEY = "knowledge_writer_held_requests"
-SOURCE_CHANGE_FIELDS = frozenset({"source_repository", "source_commit_sha", "source_author_login"})
+SOURCE_CHANGE_FIELDS = frozenset({"source_repository", "source_commit_sha", "source_author_login", "source_paths"})
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,7 @@ class SourceChange:
     repository: str | None = None
     commit_sha: str | None = None
     author_login: str | None = None
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,6 +99,7 @@ def source_change_of(request: DocsRequest) -> SourceChange:
         repository=request.source_repository,
         commit_sha=request.source_commit_sha,
         author_login=request.source_author_login,
+        paths=request.source_paths,
     )
 
 
@@ -120,4 +122,5 @@ def task_request(task_id: UUID, team_id: int) -> DocsRequest:
         source_repository=source_change.repository,
         source_commit_sha=source_change.commit_sha,
         source_author_login=source_change.author_login,
+        source_paths=source_change.paths,
     )

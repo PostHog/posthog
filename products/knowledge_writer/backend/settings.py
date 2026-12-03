@@ -66,12 +66,21 @@ def facts_branch() -> str:
 
 
 def writer_settings() -> WriterSettings | None:
+    writer = configured_writer()
+    if writer is None or not is_writer_enabled(writer.team_id):
+        return None
+    return writer
+
+
+def reconcile_reviewer_login() -> str:
+    return get_from_env("KNOWLEDGE_WRITER_RECONCILE_REVIEWER", "").strip()
+
+
+def configured_writer() -> WriterSettings | None:
     team_id = configured_writer_team_id()
     user_id = get_from_env("KNOWLEDGE_WRITER_USER_ID", optional=True, type_cast=int)
     docs_repository = get_from_env("KNOWLEDGE_WRITER_DOCS_REPOSITORY", optional=True)
     if team_id is None or user_id is None or not docs_repository:
-        return None
-    if not is_writer_enabled(team_id):
         return None
     facts_repository = get_from_env("KNOWLEDGE_WRITER_FACTS_REPOSITORY", optional=True)
     return WriterSettings(

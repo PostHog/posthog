@@ -44,6 +44,7 @@ class DocsRequest:
     facts_base_sha: str | None = None
     facts_branch: str | None = None
     triaged_facts: TriagedFactsState | None = None
+    source_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, config={"extra": "forbid"})
