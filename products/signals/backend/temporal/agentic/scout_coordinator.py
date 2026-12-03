@@ -713,8 +713,7 @@ def _collect_planned_runs(
                 # per-tick skip drops is only the eager refresh on ticks where nothing dispatches, plus
                 # the `prune=True` tombstoning of disk-deleted canonicals and first-appearance of
                 # brand-new canonical scouts as rows. Both catch up on the team's next `sync`, or from
-                # the fleet sweep (`scout_harness/fleet_sweep.py`), which runs off the dispatch path
-                # when the fleet fingerprint changes.
+                # the fleet sweep off the dispatch path (`scout_harness/fleet_sweep.py`).
                 live_skills = live_scout_skill_names(team.id, withheld_skill_names=withheld_for_team)
                 # The one part of the reconcile the wildcard path still runs: an operational scout
                 # that stays off stops the checks and validation that run on it. Only teams with a

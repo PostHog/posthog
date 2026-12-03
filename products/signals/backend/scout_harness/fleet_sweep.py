@@ -109,7 +109,7 @@ def run_fleet_sweep(now: datetime | None = None) -> FleetSweepOutcome:
     now = now or timezone.now()
     payload = read_flag_payload(SIGNALS_SCOUT_DOGFOOD_FLAG)
     settings = parse_fleet_sweep_settings(payload)
-    if not settings.enabled:
+    if payload is None or not settings.enabled:
         return FleetSweepOutcome(status="disabled")
     enrollment = _parse_enrollment(payload)
     # Without the wildcard, every participating project is pinned, and the tick syncs those itself.
@@ -120,8 +120,15 @@ def run_fleet_sweep(now: datetime | None = None) -> FleetSweepOutcome:
         return FleetSweepOutcome(status="fleet_unreadable")
 
     state = cache.get(_STATE_KEY) or {}
+    population_key = _population_key(enrollment)
     if state.get("fingerprint") == fingerprint:
-        return FleetSweepOutcome(status="halted" if state.get("halted") else "up_to_date")
+        # A halt holds for the fingerprint whatever the enrollment, so an enrollment edit cannot
+        # restart a sweep over a partial fleet. Completion holds only for the enrollment it covered,
+        # because a project that leaves `skip_team_ids` or the pinned list missed that sweep.
+        if state.get("halted"):
+            return FleetSweepOutcome(status="halted")
+        if state.get("population_key") == population_key:
+            return FleetSweepOutcome(status="up_to_date")
 
     scout_names = sorted(name for name in canonical_skill_names() if name.startswith(SIGNALS_SCOUT_SKILL_PREFIX))
     baseline = state.get("complete_scout_names") or []
@@ -134,7 +141,7 @@ def run_fleet_sweep(now: datetime | None = None) -> FleetSweepOutcome:
     if not cache.add(_LOCK_KEY, lock_token, timeout=LOCK_TTL_SECONDS):
         return FleetSweepOutcome(status="locked")
     try:
-        return _sweep_batch(enrollment, fingerprint, baseline, scout_names, settings)
+        return _sweep_batch(enrollment, payload, fingerprint, population_key, baseline, scout_names, settings)
     finally:
         if cache.get(_LOCK_KEY) == lock_token:
             cache.delete(_LOCK_KEY)
@@ -142,7 +149,9 @@ def run_fleet_sweep(now: datetime | None = None) -> FleetSweepOutcome:
 
 def _sweep_batch(
     enrollment: Enrollment,
+    payload: dict,
     fingerprint: str,
+    population_key: list[list[int]],
     baseline: list[str],
     scout_names: list[str],
     settings: FleetSweepSettings,
@@ -156,12 +165,11 @@ def _sweep_batch(
         if time.monotonic() - started_at > RUN_TIME_BUDGET_SECONDS:
             break
         try:
-            outcome = sync_scout_fleet(team, surface=SWEEP_SURFACE)
+            outcome = sync_scout_fleet(team, surface=SWEEP_SURFACE, payload=payload)
         except Exception as error:
             failed += 1
             capture_exception(error, {"team_id": team.id, "surface": SWEEP_SURFACE})
-            # A failed project would otherwise hold the sweep open on every later run. It catches up
-            # at the next fleet change, or when a person opens a scouts surface there.
+            # Stamped so it cannot hold the sweep open. It catches up at the next fleet change or visit.
             _stamp_failed(team.id, fingerprint)
             continue
         synced += 1
@@ -172,7 +180,11 @@ def _sweep_batch(
     remaining = len(stale) - synced - failed
     if remaining > 0:
         return FleetSweepOutcome(status="in_progress", synced=synced, failed=failed, remaining=remaining)
-    cache.set(_STATE_KEY, {"fingerprint": fingerprint, "complete_scout_names": scout_names}, timeout=None)
+    cache.set(
+        _STATE_KEY,
+        {"fingerprint": fingerprint, "population_key": population_key, "complete_scout_names": scout_names},
+        timeout=None,
+    )
     return FleetSweepOutcome(status="complete", synced=synced, failed=failed)
 
 
@@ -190,6 +202,10 @@ def _sweep_population(enrollment: Enrollment) -> list[int]:
         .distinct()
     )
     return sorted(team_ids - _canonical_team_ids(enrollment.explicit | enrollment.skip))
+
+
+def _population_key(enrollment: Enrollment) -> list[list[int]]:
+    return [sorted(enrollment.explicit), sorted(enrollment.skip)]
 
 
 def _canonical_team_ids(team_ids: set[int]) -> set[int]:

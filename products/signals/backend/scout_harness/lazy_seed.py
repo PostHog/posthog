@@ -771,7 +771,8 @@ def canonical_fleet_digest() -> str | None:
 
     Each skill contributes its content hash plus the config-shaping frontmatter that the content
     hash leaves out on purpose (`scout-tags`, `scout-role`, `scout-display-name`, the retirement
-    marker), because a change to any of them changes what a sync writes. `None` when the fleet
+    marker, and the structured-output schema that `scout-structured-output-schema` points at),
+    because a change to any of them changes what a sync writes. `None` when the fleet
     cannot be read or is empty, so a caller never reads a parse failure as a fleet change.
     """
     try:
@@ -788,6 +789,7 @@ def canonical_fleet_digest() -> str | None:
             canonical.role,
             canonical.display_name,
             canonical.deprecation.as_metadata() if canonical.deprecation else None,
+            canonical.structured_output_schema,
         ]
         for canonical in canonicals
     )

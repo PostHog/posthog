@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -18,7 +19,13 @@ from products.signals.backend.scout_harness.fleet_sweep import (
     run_fleet_sweep,
 )
 from products.signals.backend.scout_harness.fleet_sync import fleet_fingerprint, fleet_stamps, materialize_scout_fleet
-from products.signals.backend.scout_harness.lazy_seed import SyncResult, canonical_skill_names
+from products.signals.backend.scout_harness.lazy_seed import (
+    CanonicalSkill,
+    SyncResult,
+    canonical_fleet_digest,
+    canonical_skill_names,
+    reset_canonical_caches,
+)
 from products.signals.backend.scout_harness.skill_loader import SIGNALS_SCOUT_SKILL_PREFIX
 from products.skills.backend.models.skills import LLMSkill
 
@@ -86,6 +93,26 @@ class TestScoutFleetSweep(BaseTest):
         assert outcome.synced == 0
         assert _synced_events(capture) == []
 
+    def test_sweep_reaches_a_project_once_it_leaves_skip_team_ids(self) -> None:
+        skipped = self._other_wildcard_team()
+        with patch(PAYLOAD_PATH, return_value={**_payload(), "skip_team_ids": [skipped.id]}):
+            assert run_fleet_sweep().status == "complete"
+        assert list(fleet_stamps([self.team.id, skipped.id])) == [self.team.id]
+
+        with patch(PAYLOAD_PATH, return_value=_payload()):
+            outcome = run_fleet_sweep()
+
+        assert (outcome.status, outcome.synced) == ("complete", 1)
+        assert set(fleet_stamps([self.team.id, skipped.id])) == {self.team.id, skipped.id}
+
+    def test_sweep_syncs_against_the_payload_it_fingerprinted(self) -> None:
+        reads = iter([_payload(withheld_skills=[WITHHELD])])
+        with patch(PAYLOAD_PATH, side_effect=lambda *args, **kwargs: next(reads, None)):
+            outcome = run_fleet_sweep()
+
+        assert outcome.status == "complete"
+        assert not SignalScoutConfig.objects.filter(team=self.team, skill_name=WITHHELD).exists()
+
     def test_sweep_refuses_to_start_when_the_canonical_fleet_shrank(self) -> None:
         with patch(PAYLOAD_PATH, return_value=_payload()):
             assert run_fleet_sweep().status == "complete"
@@ -144,6 +171,22 @@ class TestFleetFingerprint(SimpleTestCase):
         edited = _payload(**{"withheld_skills": [WITHHELD], **change})
 
         assert (fleet_fingerprint(base, now) != fleet_fingerprint(edited, now)) is changes
+
+    def test_a_structured_output_schema_change_changes_the_fleet_digest(self) -> None:
+        self.addCleanup(reset_canonical_caches)
+        skill = CanonicalSkill(
+            name="signals-scout-measure", description="d", body="b", allowed_tools=(), files=(), source_path=Path(".")
+        )
+        digests = []
+        for schema in (None, {"type": "object"}):
+            reset_canonical_caches()
+            with patch(
+                "products.signals.backend.scout_harness.lazy_seed.discover_canonical_skills",
+                return_value=(CanonicalSkill(**{**skill.__dict__, "structured_output_schema": schema}),),
+            ):
+                digests.append(canonical_fleet_digest())
+
+        assert digests[0] != digests[1]
 
     @parameterized.expand(
         [

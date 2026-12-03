@@ -12,6 +12,7 @@ from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 import structlog
+import posthoganalytics
 from celery import Task, shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from slack_sdk.errors import SlackApiError
@@ -1538,7 +1539,12 @@ def sweep_signal_scout_fleet() -> None:
     Runs here rather than on the coordinator tick, which skips this work for wildcard projects to
     keep dispatch cheap. See `scout_harness/fleet_sweep.py`.
     """
-    outcome = run_fleet_sweep()
+    try:
+        outcome = run_fleet_sweep()
+    finally:
+        # Each sync captures `signals_scout_fleet_synced` through the global client, and a recycled
+        # worker child exits without flushing that client's queue.
+        posthoganalytics.flush()
     if outcome.status in ("disabled", "not_wildcard", "up_to_date"):
         return
     logger.info(

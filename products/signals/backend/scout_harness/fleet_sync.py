@@ -59,9 +59,7 @@ FLEET_SYNCED_EVENT = "signals_scout_fleet_synced"
 # rescued, so an unlabelled caller is recorded as unknown rather than folded into a real surface.
 SYNC_SURFACES = ("roster", "desktop", "wizard", "onboarding")
 UNKNOWN_SURFACE = "unknown"
-# The fleet sweep (`fleet_sweep.py`) syncs projects nobody visited. It is kept out of
-# `SYNC_SURFACES` because those are the values an HTTP caller may declare, and a person's
-# tab-open must never be counted as sweep work.
+# Kept out of `SYNC_SURFACES`, the values an HTTP caller may declare, so a visit never counts as sweep work.
 SWEEP_SURFACE = "sweep"
 
 # A prune reaping more than half the canonical fleet, and at least this many scouts, is not a
@@ -71,9 +69,8 @@ SWEEP_SURFACE = "sweep"
 MASS_PRUNE_FLOOR = 3
 
 
-# Flag payload keys that decide which skill rows and configs a sync leaves on a project. A change to
-# any other key (tick caps, budgets, the banner) leaves every fleet as it was, so it must not make
-# every project stale and start a sweep.
+# Flag payload keys that decide which rows a sync leaves on a project. Any other key (tick caps,
+# budgets, the banner) leaves every fleet as it was, so it must not start a sweep.
 FLEET_SHAPING_KEYS = (
     TEAM_CONFIG_WITHHELD_SKILLS,
     TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT,
@@ -83,8 +80,7 @@ FLEET_SHAPING_KEYS = (
 )
 
 _FLEET_STAMP_KEY = "signals_scout:fleet_stamp:{team_id}"
-# A stamp only has to outlive one sweep. An evicted stamp costs one extra sync at the next fleet
-# change, and a sync is idempotent, so the cache is durable enough.
+# An evicted stamp costs one idempotent extra sync, so the cache is durable enough.
 FLEET_STAMP_TTL_SECONDS = 30 * 24 * 60 * 60
 
 
@@ -115,12 +111,20 @@ def materialize_scout_fleet(
 
 
 def sync_scout_fleet(
-    team: Team, *, surface: str | None = None, activation: AbstractContextManager[None] | None = None
+    team: Team,
+    *,
+    surface: str | None = None,
+    activation: AbstractContextManager[None] | None = None,
+    payload: dict | None = None,
 ) -> FleetSyncOutcome:
     """Reconcile `team`'s scout fleet against the canonical skills on disk, and record the outcome.
 
     `unexpected_prune` on the outcome tells a caller that syncs many projects to stop, because the
     mass-prune wire tripped on this one.
+
+    `payload` is a `signals-scout` flag payload the caller already read. The sweep passes the one it
+    computed its fingerprint from, because a read that failed here would reconcile against the
+    no-payload fallback and stamp a different fingerprint than the one the sweep marks complete.
 
     `prune=True` puts this on the same terms as the coordinator tick: a scout retired from
     `products/signals/skills/` is tombstoned on the team instead of lingering as a live row the
@@ -136,7 +140,8 @@ def sync_scout_fleet(
     # snapshot too). Holdback: a held-back scout can't be seeded or enabled by a manual fleet
     # materialization. Posture: seed the same launch shape the coordinator applies, so a
     # self-serve materialization doesn't bypass the launch cost posture by enabling the fleet.
-    payload = read_flag_payload(SIGNALS_SCOUT_DOGFOOD_FLAG)
+    if payload is None:
+        payload = read_flag_payload(SIGNALS_SCOUT_DOGFOOD_FLAG)
     seed_config_layers, withheld = sync_seed_inputs_from_payload(team.id, payload)
     configs_before = _config_skill_names(team.id)
     result = sync_canonical_skills(team, prune=True, withheld_skill_names=withheld)
@@ -214,7 +219,6 @@ def stamp_fleet_synced(team_id: int, fingerprint: str | None) -> None:
     try:
         cache.set(_FLEET_STAMP_KEY.format(team_id=team_id), fingerprint, timeout=FLEET_STAMP_TTL_SECONDS)
     except Exception:
-        # A lost stamp makes the sweep sync this project again, which is idempotent.
         logger.warning("signals_scout: failed to stamp fleet sync", extra={"team_id": team_id})
 
 
