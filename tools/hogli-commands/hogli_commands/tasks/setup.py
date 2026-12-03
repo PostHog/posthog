@@ -346,7 +346,7 @@ def _stale_reason(key: str, values: list[str], managed: set[str]) -> str | None:
     if key in managed:
         return None
     if any(NGROK_MARKER in value for value in values):
-        return "dead ngrok URL"
+        return "dead tunnel URL"
     return None
 
 
