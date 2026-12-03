@@ -223,12 +223,7 @@ export function QuillIncrementalConfigOptions({
                             data-attr="materialization-refresh-mode-snapshot"
                         />
                         <FieldContent>
-                            <Label htmlFor={`${id}-snapshot`} className="flex items-baseline gap-2">
-                                {SNAPSHOT_REFRESH_MODE_OPTION.label}
-                                <span className="text-xs font-normal text-secondary">
-                                    {SNAPSHOT_REFRESH_MODE_OPTION.term}
-                                </span>
-                            </Label>
+                            <Label htmlFor={`${id}-snapshot`}>{SNAPSHOT_REFRESH_MODE_OPTION.label}</Label>
                             <FieldDescription>{SNAPSHOT_REFRESH_MODE_OPTION.description}</FieldDescription>
                         </FieldContent>
                     </Field>

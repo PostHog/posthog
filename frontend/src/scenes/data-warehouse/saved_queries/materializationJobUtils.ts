@@ -217,8 +217,8 @@ export function materializedSettingsReasons({
 }
 
 export const HISTORY_RESET_TITLE = "Delete this model's history?"
-export const HISTORY_RESET_CONFIRM = 'Delete history and rebuild'
-const HISTORY_LOSS = "The history recorded so far can't be recreated from the source and will be deleted."
+export const HISTORY_RESET_CONFIRM = 'Delete history'
+const HISTORY_LOSS = "The history so far will be deleted and can't be recovered."
 
 export function historyResetDescription(reason: string | null): string {
     return reason ? `${reason} ${HISTORY_LOSS}` : HISTORY_LOSS
@@ -237,7 +237,7 @@ export function materializationChangeNotice(
         return `Saving deletes this model's history. ${change.history_reset_reason ?? ''}`.trim()
     }
     if (change.rebuilds) {
-        return 'The next run rebuilds the whole table from the source. After that, runs update only new rows.'
+        return 'The next run rebuilds the table.'
     }
     return draft.enabled ? 'The new lookback applies from the next run.' : null
 }

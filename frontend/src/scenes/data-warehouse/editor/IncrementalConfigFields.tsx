@@ -28,33 +28,30 @@ export const REFRESH_MODE_OPTIONS: LemonRadioOption<RefreshMode>[] = [
     {
         value: 'full_refresh',
         label: 'Full refresh',
-        description: 'Each run rebuilds the whole table from scratch.',
+        description: 'Each run rebuilds the table.',
     },
     {
         value: 'incremental',
         label: 'Incremental',
-        description: 'Each run adds or updates only rows that are new since the last run.',
+        description: 'Each run adds new rows and updates changed ones.',
     },
 ]
 
 export const SNAPSHOT_REFRESH_MODE_OPTION = {
     value: 'snapshot',
     label: 'Keep a history of changes',
-    term: 'snapshot · check',
-    description:
-        'Each run compares every row with the last run. The table keeps the current rows, and a history table records every version.',
+    description: 'Keeps the current rows, plus a history table with every version.',
 } as const
 
 export const INCREMENTAL_KEY_LABEL = 'Incremental column'
 export const INCREMENTAL_KEY_HELP =
-    "The column that tracks which rows are new: its value grows as rows arrive, like a timestamp or a sequential ID. Each run reads only rows at or after the last run's highest value."
+    'A column that grows as rows arrive, like a timestamp. Each run reads from where the last one stopped.'
 export const UNIQUE_KEY_LABEL = 'Unique key'
 export const UNIQUE_KEY_HELP =
-    'The columns that together identify a row, like a primary key. Rows that match on them are updated in place. Include every column the query groups by. Values here can never be empty.'
+    "Columns that identify a row, like a primary key. Include every column you group by. They can't be empty."
 export const SNAPSHOT_UNIQUE_KEY_HELP =
-    'The columns that together identify a row, like a primary key. Each run compares rows with the same key to find what changed. Each key can appear only once, and values here can never be empty.'
-export const LOOKBACK_HELP =
-    'Include this much previously processed data in each run to catch late arrivals and updates.'
+    "Columns that identify a row. Each key can appear only once, and can't be empty."
+export const LOOKBACK_HELP = 'Also re-read this much older data, to catch late rows.'
 
 /** Save-as-view form fields, keyed by the `blocked_keys` names the API reports for a refused config. */
 const BLOCKED_KEY_FORM_FIELDS: Record<string, string> = {
@@ -240,12 +237,7 @@ type OptionsRefreshMode = RefreshMode | typeof SNAPSHOT_REFRESH_MODE_OPTION.valu
 
 const SNAPSHOT_RADIO_OPTION: LemonRadioOption<OptionsRefreshMode> = {
     value: SNAPSHOT_REFRESH_MODE_OPTION.value,
-    label: (
-        <span className="flex items-baseline gap-2">
-            {SNAPSHOT_REFRESH_MODE_OPTION.label}
-            <span className="text-xs font-normal text-secondary">{SNAPSHOT_REFRESH_MODE_OPTION.term}</span>
-        </span>
-    ),
+    label: SNAPSHOT_REFRESH_MODE_OPTION.label,
     description: SNAPSHOT_REFRESH_MODE_OPTION.description,
 }
 
