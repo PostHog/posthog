@@ -7,10 +7,12 @@ import { Provider } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+import type { IntegrationType } from '~/types'
 
 import { TransactionalEmailWizard } from '../TransactionalEmailWizard'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
@@ -100,38 +102,53 @@ describe('the transactional email wizard without a verified sender', () => {
         logic?.unmount()
     })
 
-    it('writes the email on the PostHog test sender and saves it without a sender or going live', async () => {
-        await openSenderStep()
-        logic.actions.updateEmail({ from: { integrationId: UNVERIFIED_SENDER.id } })
+    it.each<[string, () => void]>([
+        ['', () => {}],
+        [
+            ' when the picked sender verifies while the save waits on the editor',
+            () =>
+                integrationsLogic.actions.loadIntegrationsSuccess([
+                    { ...UNVERIFIED_SENDER, config: { ...UNVERIFIED_SENDER.config, verified: true } },
+                ] as IntegrationType[]),
+        ],
+    ])(
+        'writes the email on the PostHog test sender and saves it without a sender or going live%s',
+        async (_, duringSave) => {
+            await openSenderStep()
+            logic.actions.updateEmail({ from: { integrationId: UNVERIFIED_SENDER.id } })
 
-        fireEvent.click(await screen.findByText('Use the PostHog test sender'))
-        expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true')
-        fireEvent.click(nextButton())
+            fireEvent.click(await screen.findByText('Use the PostHog test sender'))
+            expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true')
+            fireEvent.click(nextButton())
 
-        expect(
-            await screen.findByText('After you verify a sending domain, make this email transactional on its API tab.')
-        ).toBeVisible()
-        expect(screen.queryByText('No email senders yet')).not.toBeInTheDocument()
+            expect(
+                await screen.findByText(
+                    'After you verify a sending domain, make this email transactional on its API tab.'
+                )
+            ).toBeVisible()
+            expect(screen.queryByText('No email senders yet')).not.toBeInTheDocument()
 
-        // The email editor is a third-party iframe, so the content arrives as the editor would report it.
-        logic.actions.updateEmail({ subject: 'Reset your password', html: '<p>Reset it here.</p>' })
-        await waitFor(() => expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true'))
-        fireEvent.click(nextButton())
-        fireEvent.click(await screen.findByText('Save email'))
+            // The email editor is a third-party iframe, so the content arrives as the editor would report it.
+            logic.actions.updateEmail({ subject: 'Reset your password', html: '<p>Reset it here.</p>' })
+            await waitFor(() => expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true'))
+            fireEvent.click(nextButton())
+            fireEvent.click(await screen.findByText('Save email'))
+            duringSave()
 
-        await waitFor(() =>
-            expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
-                '/transactional/library/templates/created-id'
+            await waitFor(() =>
+                expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
+                    '/transactional/library/templates/created-id'
+                )
             )
-        )
-        expect(createdTemplates).toEqual([expect.objectContaining({ name: 'Password reset' })])
-        expect(createdTemplates[0].content.email).toMatchObject({
-            subject: 'Reset your password',
-            html: '<p>Reset it here.</p>',
-        })
-        expect(createdTemplates[0].content.email.from).toEqual({})
-        expect(makeTransactionalCalls).toBe(0)
-    })
+            expect(createdTemplates).toEqual([expect.objectContaining({ name: 'Password reset' })])
+            expect(createdTemplates[0].content.email).toMatchObject({
+                subject: 'Reset your password',
+                html: '<p>Reset it here.</p>',
+            })
+            expect(createdTemplates[0].content.email.from).toEqual({})
+            expect(makeTransactionalCalls).toBe(0)
+        }
+    )
 
     it.each<[string, () => void]>([
         [
