@@ -35,7 +35,7 @@ from products.signals.backend.models import (
     SignalTeamConfig,
 )
 from products.signals.backend.scout_harness.limits import TRIGGERED_BY_ONBOARDING
-from products.signals.backend.scout_harness.runner import arun_signals_scout
+from products.signals.backend.scout_harness.runner import RunResult, arun_signals_scout
 from products.signals.backend.scout_harness.tools.profile import compute_project_profile
 from products.tasks.backend.facade import api as tasks_api
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, TurnPollTimeout
@@ -93,8 +93,8 @@ def prepare_scout(context: CustomPromptSandboxContext) -> str:
     return inventory.prompt_context()
 
 
-def latest_scout_task(team_id: int) -> TaskRunDTO | None:
-    run = SignalScoutRun.objects.for_team(team_id).filter(skill_name=FIRST_REPORT_SCOUT).order_by("-created_at").first()
+def latest_scout_task(team_id: int, skill_name: str) -> TaskRunDTO | None:
+    run = SignalScoutRun.objects.for_team(team_id).filter(skill_name=skill_name).order_by("-created_at").first()
     return tasks_api.get_task_run(run.task_run_id, team_id=team_id) if run is not None else None
 
 
@@ -145,11 +145,12 @@ async def finish_scout_eval(
     team_id: int,
     task_run: TaskRunDTO | None,
     *,
+    skill_name: str,
     successful: bool,
     provider: SandboxProviderStrategy,
     on_cleanup: Callable[[], Awaitable[None]] | None,
 ) -> None:
-    task_run = task_run or await asyncio.to_thread(latest_scout_task, team_id)
+    task_run = task_run or await asyncio.to_thread(latest_scout_task, team_id, skill_name)
     await _report_cleanup(on_cleanup)
     if task_run is None:
         return
@@ -178,30 +179,58 @@ async def finish_scout_eval(
             logger.warning("Could not sweep interrupted scout eval sandbox", exc_info=True)
 
 
-async def run_first_report_scout(
+def collect_first_report(
+    context: CustomPromptSandboxContext, result: RunResult, started_at: datetime
+) -> dict[str, object]:
+    outcome = first_report_state(context.team_id)
+    closeout = collect_closeout(context.team_id, result.run_id)
+    reports = collect_reports(context.team_id, started_at)
+    visible = [
+        report.visible_after_seconds
+        for report in reports
+        if report.status in ("ready", "pending_input") and report.visible_after_seconds is not None
+    ]
+    return {
+        "reports": reports,
+        "outcome": outcome.get("status", "incomplete"),
+        "missing_data": closeout.missing_data if closeout else [],
+        "checked_products": closeout.checked_products if closeout else [],
+        "first_report_seconds": min(visible) if visible else None,
+    }
+
+
+async def run_scout_case(
     case: SandboxedEvalCase,
     context: CustomPromptSandboxContext,
     *,
+    skill_name: str,
+    triggered_by: str,
+    prepare: Callable[[CustomPromptSandboxContext], str | None],
+    collect: Callable[[CustomPromptSandboxContext, RunResult, datetime], dict[str, object]],
+    artifacts_type: type[AgentArtifacts],
     provider: SandboxProviderStrategy,
     on_cleanup: Callable[[], Awaitable[None]] | None = None,
-    timeout_seconds: float | None = None,
-    on_poll_timeout: Callable[[TurnPollTimeout], None] | None = None,
 ) -> EvalCaseResult:
+    """Run one production scout in the case's team and return what it did.
+
+    `prepare` readies the team and may return a run note. `collect` reads the scout's persisted
+    output after the run and returns the fields `artifacts_type` adds to the parsed log.
+    """
     if case.followups:
-        raise ValueError("The first-report scout is a single investigation and cannot accept eval followups")
+        raise ValueError("A scout run is a single investigation and cannot accept eval followups")
     if context.sandbox_environment_id is not None or case.interaction_origin is not None:
         raise ValueError("Scout evals use the production environment and interaction origin")
     started_at = timezone.now()
     started = time.monotonic()
-    run_note = await asyncio.to_thread(prepare_scout, context)
+    run_note = await asyncio.to_thread(prepare, context)
     context_seconds = time.monotonic() - started
     task_run: TaskRunDTO | None = None
     successful = False
     run = asyncio.create_task(
         arun_signals_scout(
             team_id=context.team_id,
-            skill_name=FIRST_REPORT_SCOUT,
-            triggered_by=TRIGGERED_BY_ONBOARDING,
+            skill_name=skill_name,
+            triggered_by=triggered_by,
             run_note=run_note,
             agent_runtime=AgentRuntime(
                 runtime_adapter=context.runtime_adapter, model=context.model, reasoning_effort=context.reasoning_effort
@@ -210,13 +239,13 @@ async def run_first_report_scout(
     )
     try:
         while not run.done() and task_run is None:
-            task_run = await asyncio.to_thread(latest_scout_task, context.team_id)
+            task_run = await asyncio.to_thread(latest_scout_task, context.team_id, skill_name)
             if task_run is not None:
                 provider.register_task(str(task_run.task_id))
             else:
                 await asyncio.wait({run}, timeout=1)
         result = await run
-        task_run = task_run or await asyncio.to_thread(latest_scout_task, context.team_id)
+        task_run = task_run or await asyncio.to_thread(latest_scout_task, context.team_id, skill_name)
         if task_run is None:
             raise RuntimeError(f"Scout did not start: {result.skip_reason or result.status}")
         raw_log = (
@@ -227,26 +256,15 @@ async def run_first_report_scout(
         )
         successful = result.status == "completed"
         parsed = _parse_artifacts_from_log(raw_log, time.monotonic() - started, agent_finished=successful)
-        outcome = await asyncio.to_thread(first_report_state, context.team_id)
-        closeout = await asyncio.to_thread(collect_closeout, context.team_id, result.run_id)
-        reports = await asyncio.to_thread(collect_reports, context.team_id, started_at)
-        visible = [
-            report.visible_after_seconds
-            for report in reports
-            if report.status in ("ready", "pending_input") and report.visible_after_seconds is not None
-        ]
-        artifacts = ScoutArtifacts.model_validate(
+        collected = await asyncio.to_thread(collect, context, result, started_at)
+        artifacts = artifacts_type.model_validate(
             {
                 **parsed.model_dump(),
-                "reports": reports,
+                **collected,
                 "last_message": result.last_message,
                 "scout_closeout": result.last_message,
-                "outcome": outcome.get("status", "incomplete"),
-                "missing_data": closeout.missing_data if closeout else [],
-                "checked_products": closeout.checked_products if closeout else [],
                 "context_seconds": context_seconds,
                 "first_progress_seconds": first_progress_seconds(raw_log, started_at),
-                "first_report_seconds": min(visible) if visible else None,
                 "scout_run_id": result.run_id,
             }
         )
@@ -260,7 +278,12 @@ async def run_first_report_scout(
             await asyncio.gather(run, return_exceptions=True)
         completion_task = asyncio.create_task(
             finish_scout_eval(
-                context.team_id, task_run, successful=successful, provider=provider, on_cleanup=on_cleanup
+                context.team_id,
+                task_run,
+                skill_name=skill_name,
+                successful=successful,
+                provider=provider,
+                on_cleanup=on_cleanup,
             )
         )
         try:
@@ -271,3 +294,25 @@ async def run_first_report_scout(
             except Exception:
                 logger.warning("Could not finish cancelled scout eval cleanup", exc_info=True)
             raise
+
+
+async def run_first_report_scout(
+    case: SandboxedEvalCase,
+    context: CustomPromptSandboxContext,
+    *,
+    provider: SandboxProviderStrategy,
+    on_cleanup: Callable[[], Awaitable[None]] | None = None,
+    timeout_seconds: float | None = None,
+    on_poll_timeout: Callable[[TurnPollTimeout], None] | None = None,
+) -> EvalCaseResult:
+    return await run_scout_case(
+        case,
+        context,
+        skill_name=FIRST_REPORT_SCOUT,
+        triggered_by=TRIGGERED_BY_ONBOARDING,
+        prepare=prepare_scout,
+        collect=collect_first_report,
+        artifacts_type=ScoutArtifacts,
+        provider=provider,
+        on_cleanup=on_cleanup,
+    )

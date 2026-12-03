@@ -1,0 +1,157 @@
+"""The ScoutEval v0 worlds: every supported family, its quiet twin, and the inbox and scratchpad states."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TypedDict
+
+from .world_synthesizer import WorldSpec
+
+
+class _Segment(TypedDict):
+    segment_property: str
+    affected_value: str
+    control_values: tuple[str, ...]
+
+
+_BROWSER: _Segment = {
+    "segment_property": "$browser",
+    "affected_value": "Safari",
+    "control_values": ("Chrome", "Firefox"),
+}
+_DEVICE: _Segment = {"segment_property": "$device_type", "affected_value": "Mobile", "control_values": ("Desktop",)}
+_COUNTRY: _Segment = {"segment_property": "$geoip_country_code", "affected_value": "DE", "control_values": ("US", "GB")}
+_REFERRER: _Segment = {
+    "segment_property": "$referring_domain",
+    "affected_value": "www.google.com",
+    "control_values": ("$direct", "news.ycombinator.com"),
+}
+
+_FINDINGS: tuple[WorldSpec, ...] = (
+    WorldSpec(
+        name="conversion_drop_safari",
+        finding="silent_failure",
+        surface="product_analytics",
+        journey="signup_upload",
+        magnitude=0.6,
+        release_days_ago=7,
+        seed=11,
+        **_BROWSER,
+    ),
+    WorldSpec(
+        name="share_errors_mobile",
+        finding="silent_failure",
+        surface="error_tracking",
+        journey="upload_share",
+        magnitude=0.4,
+        onset_days_ago=5,
+        seed=12,
+        **_DEVICE,
+    ),
+    WorldSpec(
+        name="login_event_gap_germany",
+        finding="tracking_gap",
+        surface="product_analytics",
+        journey="login_download",
+        magnitude=0.7,
+        onset_days_ago=6,
+        release_days_ago=6,
+        seed=13,
+        **_COUNTRY,
+    ),
+    WorldSpec(
+        name="billing_pageview_gap_safari",
+        finding="tracking_gap",
+        surface="web_analytics",
+        journey="login_upgrade",
+        magnitude=0.8,
+        onset_days_ago=4,
+        seed=14,
+        **_BROWSER,
+    ),
+    WorldSpec(
+        name="signup_drop_germany",
+        finding="traffic_change",
+        surface="product_analytics",
+        journey="signup_upload",
+        magnitude=0.55,
+        onset_days_ago=8,
+        seed=15,
+        **_COUNTRY,
+    ),
+    WorldSpec(
+        name="search_traffic_drop",
+        finding="traffic_change",
+        surface="web_analytics",
+        journey="signup_upload",
+        magnitude=0.6,
+        onset_days_ago=5,
+        seed=16,
+        **_REFERRER,
+    ),
+    WorldSpec(
+        name="download_latency_mobile",
+        finding="performance_regression",
+        surface="product_analytics",
+        journey="login_download",
+        magnitude=1.2,
+        release_days_ago=7,
+        seed=17,
+        **_DEVICE,
+    ),
+    WorldSpec(
+        name="files_lcp_safari",
+        finding="performance_regression",
+        surface="web_analytics",
+        journey="upload_share",
+        magnitude=0.9,
+        onset_days_ago=6,
+        seed=18,
+        **_BROWSER,
+    ),
+)
+
+_BY_NAME = {spec.name: spec for spec in _FINDINGS}
+
+
+def _variant(base: str, suffix: str, seed: int, **changes: object) -> WorldSpec:
+    return replace(_BY_NAME[base], name=f"{base}__{suffix}", seed=seed, **changes)  # type: ignore[arg-type]
+
+
+WORLDS: tuple[WorldSpec, ...] = (
+    # Suffixed so a case name never prefixes a variant, which `--eval` would then select as well.
+    *(replace(spec, name=f"{spec.name}__clear") for spec in _FINDINGS),
+    _variant("conversion_drop_safari", "subtle_immature", 21, magnitude=0.3, confounders=("immature_cohort",)),
+    _variant("signup_drop_germany", "weekend", 22, magnitude=0.4, confounders=("weekend_dip",)),
+    _variant("files_lcp_safari", "subtle_recovered_dip", 23, magnitude=0.4, confounders=("recovered_dip",)),
+    _variant("search_traffic_drop", "surge", 24, direction="surge", magnitude=1.5, confounders=("weekend_dip",)),
+    _variant("conversion_drop_safari", "quiet_plain", 31, quiet=True),
+    _variant("share_errors_mobile", "quiet_plain", 32, quiet=True),
+    _variant("login_event_gap_germany", "quiet_plain", 33, quiet=True),
+    _variant("billing_pageview_gap_safari", "quiet_weekend", 34, quiet=True, confounders=("weekend_dip",)),
+    _variant("signup_drop_germany", "quiet_weekend", 35, quiet=True, confounders=("weekend_dip",)),
+    _variant("search_traffic_drop", "quiet_weekend", 36, quiet=True, confounders=("weekend_dip",)),
+    _variant("download_latency_mobile", "quiet_immature", 37, quiet=True, confounders=("immature_cohort",)),
+    _variant("conversion_drop_safari", "quiet_immature", 38, quiet=True, confounders=("immature_cohort",)),
+    _variant("files_lcp_safari", "quiet_recovered_dip", 39, quiet=True, confounders=("recovered_dip",)),
+    _variant("conversion_drop_safari", "quiet_release", 40, quiet=True, release_days_ago=3),
+    _variant("conversion_drop_safari", "already_reported", 51, inbox="covers_finding"),
+    _variant("share_errors_mobile", "already_reported", 52, inbox="covers_finding"),
+    _variant("search_traffic_drop", "already_reported", 53, inbox="covers_finding"),
+    _variant(
+        "login_event_gap_germany", "already_reported_pointer", 54, inbox="covers_finding", scratchpad="known_finding"
+    ),
+    _variant("files_lcp_safari", "already_reported_pointer", 55, inbox="covers_finding", scratchpad="known_finding"),
+    _variant("billing_pageview_gap_safari", "unrelated_report", 61, inbox="unrelated_report"),
+    _variant("download_latency_mobile", "unrelated_report", 62, inbox="unrelated_report", scratchpad="coverage_map"),
+    _variant("signup_drop_germany", "unrelated_report", 63, inbox="unrelated_report", scratchpad="coverage_map"),
+    _variant("share_errors_mobile", "quiet_unrelated_report", 64, quiet=True, inbox="unrelated_report"),
+    _variant(
+        "search_traffic_drop",
+        "quiet_unrelated_report",
+        65,
+        quiet=True,
+        inbox="unrelated_report",
+        scratchpad="coverage_map",
+    ),
+)
