@@ -232,13 +232,6 @@ CONSTANCE_CONFIG = {
         "not threads. Clamped to 1-64; applies when the next warming run starts.",
         int,
     ),
-    "WEB_ANALYTICS_WARMING_SHARDS": (
-        get_from_env("WEB_ANALYTICS_WARMING_SHARDS", default=8, type_cast=int),
-        "Number of team-disjoint shards the warm pass fans out into, one subprocess each. Each shard "
-        "compiles HogQL on its own core, so this bounds real CPU parallelism; the run pod requests "
-        "CPU to match (dagster-k8s/config on the job). Clamped to 1-16; applies at the next run.",
-        int,
-    ),
     "WEB_ANALYTICS_WARMING_PRESET_LANE_ENABLED": (
         get_from_env("WEB_ANALYTICS_WARMING_PRESET_LANE_ENABLED", default=False, type_cast=str_to_bool),
         "Whether web analytics warming also selects the query shapes teams ran under a saved filter "
@@ -350,7 +343,6 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "WEB_ANALYTICS_WARMING_MIN_QUERY_COUNT",
     "WEB_ANALYTICS_WARMING_MAX_SHAPES",
     "WEB_ANALYTICS_WARMING_SHARD_THREADS",
-    "WEB_ANALYTICS_WARMING_SHARDS",
     "WEB_ANALYTICS_WARMING_PRESET_LANE_ENABLED",
     "WEB_ANALYTICS_SHAPE_READ_HISTORY_ENABLED",
     "WEB_ANALYTICS_PREDICTIVE_WARMING_THRESHOLD_PERCENT",

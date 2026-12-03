@@ -1241,10 +1241,11 @@ PRESET_LANE_MAX_RAW_SHAPES_PER_TEAM = PRESET_LANE_MAX_SHAPES_PER_PRESET
 # the next run starts. This is the fallback when the setting is unset.
 WARMING_SHARD_THREADS = 6
 
-# Fallback shard count for the sharded warm pass (see split_warmable_queries);
-# overridable live via WEB_ANALYTICS_WARMING_SHARDS. Total ClickHouse-side
-# concurrency is shards x per-shard threads.
-WARMING_SHARDS = 8
+# Shard count for the sharded warm pass (see split_warmable_queries). Each shard
+# is its own spawned process, so this bounds the pod's peak memory: at 8 shards
+# every hourly run was OOM-killed at both 12Gi and 16Gi (Dec 2-3). Total
+# ClickHouse-side concurrency is shards x per-shard threads.
+WARMING_SHARDS = 4
 
 # Heartbeat cadence for the warm pass. Cold bucket builds run ~1s each, so a full
 # selection can take hours; without a heartbeat the op is silent start to finish
@@ -1396,13 +1397,9 @@ def split_warmable_queries(config: WarmQueriesConfig, queries: list[dict]) -> li
     (team_id, cache_key)), so no cross-process coordination is needed.
     """
     mode, queries = _scope_queries(config, queries)
-    shards_setting = get_instance_setting("WEB_ANALYTICS_WARMING_SHARDS")
-    # `if None` rather than `or`: an explicit 0 must clamp to the documented
-    # minimum of one shard, not silently fall back to the default of eight.
-    shards = min(16, max(1, WARMING_SHARDS if shards_setting is None else shards_setting))
     buckets: dict[int, list[dict]] = {}
     for query_info in queries:
-        buckets.setdefault(query_info["team_id"] % shards, []).append(query_info)
+        buckets.setdefault(query_info["team_id"] % WARMING_SHARDS, []).append(query_info)
     return [
         {"mode": mode, "queries": buckets[shard_index], "release_window_seconds": config.release_window_seconds}
         for shard_index in sorted(buckets)
