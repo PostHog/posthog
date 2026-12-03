@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
+use metrics::counter;
+use tokio::sync::MutexGuard;
 use tracing::warn;
 
 use crate::pipeline::{PipelineCommand, PipelineResult};
@@ -12,8 +14,9 @@ const CONNECT_COOLDOWN: Duration = Duration::from_secs(5);
 const CONNECT_BUDGET_MARGIN: Duration = Duration::from_millis(500);
 
 /// Connects on the first read, so a cache that is down at startup cannot fail or block the
-/// caller. Only `zrangebyscore` works; every other method returns an error.
-pub struct LazyRedisClient {
+/// caller. Only `zrangebyscore` reads; `heal` and `reconnect` act only on an open connection, and
+/// every other method returns an error.
+pub struct LazyQuotaRedisClient {
     url: String,
     response_timeout: Duration,
     connection_timeout: Duration,
@@ -21,11 +24,12 @@ pub struct LazyRedisClient {
     client: ArcSwapOption<RedisClient>,
     /// Also serializes connect attempts, so concurrent first reads start one connect.
     cooldown_started_at: tokio::sync::Mutex<Option<Instant>>,
-    /// A failed read that finds a heal running returns at once rather than queue on its connect.
+    /// A failed read or a `heal` that finds a heal running returns at once rather than queue on
+    /// its connect.
     heal_running: tokio::sync::Mutex<()>,
 }
 
-impl LazyRedisClient {
+impl LazyQuotaRedisClient {
     /// Do not time out reads before the connect budget ends: a dropped connect sets no cooldown.
     pub fn new(
         url: String,
@@ -88,13 +92,21 @@ impl LazyRedisClient {
             }
             Err(error) => {
                 *cooldown_started_at = Some(Instant::now());
+                counter!("lazy_quota_redis_connect_failures_total").increment(1);
                 warn!(%error, "quota Redis connect attempt failed");
                 Err(error)
             }
         }
     }
+
+    fn try_start_heal(&self) -> Option<MutexGuard<'_, ()>> {
+        let heal_running = self.heal_running.try_lock().ok()?;
+        counter!("lazy_quota_redis_heal_requests_total").increment(1);
+        Some(heal_running)
+    }
 }
 
+/// An IO error, so the quota observation runner counts a read in the cooldown as not connected.
 fn not_connected() -> CustomRedisError {
     CustomRedisError::from(redis::RedisError::from((
         redis::ErrorKind::IoError,
@@ -109,7 +121,7 @@ fn unsupported(method: &str) -> CustomRedisError {
 }
 
 #[async_trait]
-impl Client for LazyRedisClient {
+impl Client for LazyQuotaRedisClient {
     async fn zrangebyscore(
         &self,
         k: String,
@@ -121,13 +133,29 @@ impl Client for LazyRedisClient {
         if let Err(error) = &result {
             // A response timeout is not unrecoverable, but a hung connection never answers again.
             if matches!(error, CustomRedisError::Timeout) || error.is_unrecoverable_error() {
-                if let Ok(_heal_running) = self.heal_running.try_lock() {
+                if let Some(_heal_running) = self.try_start_heal() {
                     warn!(%error, "quota Redis read failed; asking the connection to heal");
                     client.heal_connection().await;
                 }
             }
         }
         result
+    }
+
+    async fn heal(&self) {
+        let Some(client) = self.client.load_full() else {
+            return;
+        };
+        if let Some(_heal_running) = self.try_start_heal() {
+            client.heal_connection().await;
+        }
+    }
+
+    async fn reconnect(&self) -> bool {
+        match self.client.load_full() {
+            Some(client) => client.reconnect().await,
+            None => false,
+        }
     }
 
     async fn zrangebyscore_limit(
@@ -278,6 +306,7 @@ mod tests {
     use std::fmt::Debug;
     use std::sync::Mutex;
 
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::tcp::OwnedReadHalf;
     use tokio::net::{TcpListener, TcpStream};
@@ -395,8 +424,8 @@ mod tests {
         Some(name)
     }
 
-    fn client_for(node: &FakeNode) -> LazyRedisClient {
-        LazyRedisClient::with_cooldown(
+    fn client_for(node: &FakeNode) -> LazyQuotaRedisClient {
+        LazyQuotaRedisClient::with_cooldown(
             node.url(),
             RESPONSE_TIMEOUT,
             CONNECTION_TIMEOUT,
@@ -405,13 +434,25 @@ mod tests {
         .unwrap()
     }
 
-    async fn read(client: &LazyRedisClient) -> Result<Vec<String>, CustomRedisError> {
+    async fn read(client: &LazyQuotaRedisClient) -> Result<Vec<String>, CustomRedisError> {
         tokio::time::timeout(
             HANG_GUARD,
             client.zrangebyscore(KEY.to_string(), "0".to_string(), "+inf".to_string()),
         )
         .await
         .expect("a read must end within its timeouts")
+    }
+
+    fn counted(snapshotter: &Snapshotter, name: &str) -> u64 {
+        snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .find_map(|(key, _, _, value)| match value {
+                DebugValue::Counter(count) if key.key().name() == name => Some(count),
+                _ => None,
+            })
+            .unwrap_or(0)
     }
 
     fn assert_unsupported<T: Debug>(result: Result<T, CustomRedisError>, method: &str) {
@@ -428,7 +469,7 @@ mod tests {
     async fn unsupported_methods_fail_without_io() {
         let node = FakeNode::start().await;
         let client =
-            LazyRedisClient::new(node.url(), RESPONSE_TIMEOUT, CONNECTION_TIMEOUT).unwrap();
+            LazyQuotaRedisClient::new(node.url(), RESPONSE_TIMEOUT, CONNECTION_TIMEOUT).unwrap();
         let key = || KEY.to_string();
         let format = RedisValueFormat::Utf8;
 
@@ -497,16 +538,19 @@ mod tests {
     #[test]
     fn construction_does_no_io_and_fails_only_for_a_bad_url_or_a_zero_timeout() {
         let unroutable = "redis://192.0.2.1:6379".to_string();
-        assert!(
-            LazyRedisClient::new(unroutable.clone(), RESPONSE_TIMEOUT, CONNECTION_TIMEOUT).is_ok()
-        );
+        assert!(LazyQuotaRedisClient::new(
+            unroutable.clone(),
+            RESPONSE_TIMEOUT,
+            CONNECTION_TIMEOUT
+        )
+        .is_ok());
 
         for (response_timeout, connection_timeout) in [
             (Duration::ZERO, CONNECTION_TIMEOUT),
             (RESPONSE_TIMEOUT, Duration::ZERO),
         ] {
             let error =
-                LazyRedisClient::new(unroutable.clone(), response_timeout, connection_timeout)
+                LazyQuotaRedisClient::new(unroutable.clone(), response_timeout, connection_timeout)
                     .err()
                     .expect("a zero timeout must fail");
             assert!(
@@ -516,7 +560,7 @@ mod tests {
         }
 
         let bad_url = "redis://:hunter2@127.0.0.1:no-port".to_string();
-        let error = LazyRedisClient::new(bad_url, RESPONSE_TIMEOUT, CONNECTION_TIMEOUT)
+        let error = LazyQuotaRedisClient::new(bad_url, RESPONSE_TIMEOUT, CONNECTION_TIMEOUT)
             .err()
             .expect("a URL that does not parse must fail");
         assert!(!error.to_string().contains("hunter2"), "{error}");
@@ -524,6 +568,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_node_that_does_not_answer_at_startup_is_retried_after_the_cooldown() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
         let node = FakeNode::start().await;
         node.fault_every_connection(Some(Fault::Hang));
         let client = client_for(&node);
@@ -548,6 +595,11 @@ mod tests {
             node.connections(),
             2,
             "concurrent reads must share one connect"
+        );
+        assert_eq!(
+            counted(&snapshotter, "lazy_quota_redis_connect_failures_total"),
+            1,
+            "only the attempt that failed counts"
         );
     }
 
@@ -581,10 +633,13 @@ mod tests {
 
     #[tokio::test]
     async fn failed_reads_return_at_once_while_another_read_heals() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
         let node = FakeNode::start().await;
         let heal_outlasts_test = HANG_GUARD * 6;
         let client = Arc::new(
-            LazyRedisClient::with_cooldown(
+            LazyQuotaRedisClient::with_cooldown(
                 node.url(),
                 RESPONSE_TIMEOUT,
                 heal_outlasts_test,
@@ -622,5 +677,59 @@ mod tests {
             "one read must still be healing"
         );
         assert_eq!(node.connections(), 2, "only one read may rebuild");
+        assert_eq!(
+            counted(&snapshotter, "lazy_quota_redis_heal_requests_total"),
+            1
+        );
+
+        tokio::time::timeout(HANG_GUARD, client.heal())
+            .await
+            .expect("heal must not wait for a running heal");
+        assert_eq!(node.connections(), 2);
+        assert_eq!(
+            counted(&snapshotter, "lazy_quota_redis_heal_requests_total"),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn heal_and_reconnect_replace_an_open_connection_and_never_open_the_first() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _metrics = metrics::set_default_local_recorder(&recorder);
+        let node = FakeNode::start().await;
+        let client = client_for(&node);
+
+        client.heal().await;
+        assert!(!client.reconnect().await);
+        assert_eq!(node.connections(), 0);
+        assert_eq!(
+            counted(&snapshotter, "lazy_quota_redis_heal_requests_total"),
+            0
+        );
+
+        assert_eq!(read(&client).await.unwrap(), vec![MEMBER.to_string()]);
+        node.fault_open_connections(Fault::Close);
+        client.heal().await;
+        assert_eq!(
+            read(&client)
+                .await
+                .expect("heal must replace the connection"),
+            vec![MEMBER.to_string()]
+        );
+        assert_eq!(
+            counted(&snapshotter, "lazy_quota_redis_heal_requests_total"),
+            1
+        );
+
+        node.fault_open_connections(Fault::Close);
+        assert!(client.reconnect().await);
+        assert_eq!(
+            read(&client)
+                .await
+                .expect("reconnect must replace the connection"),
+            vec![MEMBER.to_string()]
+        );
+        assert_eq!(node.connections(), 3);
     }
 }
