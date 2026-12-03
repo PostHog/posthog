@@ -1208,14 +1208,14 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         allowed = self._session(variants=["test"], events=["pricing_faq"])
         self._session(variants=["control"], events=[])
         # Object-level controls can only target a recording that has a Postgres row.
-        SessionRecording.objects.create(team=self.team, session_id=denied)
+        denied_recording = str(SessionRecording.objects.create(team=self.team, session_id=denied).pk)
         flush_persons_and_events()
 
         # Only that one recording is denied: the same check guards the experiment itself, and
         # failing it there would 500 the request rather than test anything.
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-            side_effect=lambda obj, *args, **kwargs: getattr(obj, "session_id", None) != denied,
+            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_ref",
+            side_effect=lambda ref, *args, **kwargs: ref.id != denied_recording,
         ):
             data = self._post_deltas(experiment).json()
 
@@ -1250,13 +1250,14 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         self._variant("control", [["purchase"], ["purchase"]])
         denied = [self._session(variants=["test"], events=["pricing_faq", "purchase"]) for _ in range(2)]
         # Object-level controls can only target a recording that has a Postgres row.
-        for session_id in denied:
-            SessionRecording.objects.create(team=self.team, session_id=session_id)
+        denied_recordings = {
+            str(SessionRecording.objects.create(team=self.team, session_id=session_id).pk) for session_id in denied
+        }
         flush_persons_and_events()
 
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-            side_effect=lambda obj, *args, **kwargs: getattr(obj, "session_id", None) not in denied,
+            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_ref",
+            side_effect=lambda ref, *args, **kwargs: ref.id not in denied_recordings,
         ):
             data = self._post_deltas(experiment).json()
 
@@ -1275,15 +1276,16 @@ class TestExperimentSessionEventDeltas(ClickhouseTestMixin, APILicensedTest):
         faq_only = self._session(variants=["test"], events=["pricing_faq"])
         expanded_only = self._session(variants=["test"], events=["faq_expanded"])
         # Object-level controls can only target a recording that has a Postgres row.
-        for session_id in shared:
-            SessionRecording.objects.create(team=self.team, session_id=session_id)
+        shared_recordings = {
+            str(SessionRecording.objects.create(team=self.team, session_id=session_id).pk) for session_id in shared
+        }
         flush_persons_and_events()
 
         # This viewer may open neither card's shared recordings, which is what leaves the two cards
         # showing different recordings after all.
         with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_object",
-            side_effect=lambda obj, *args, **kwargs: getattr(obj, "session_id", None) not in shared,
+            "products.access_control.backend.facade.user_access_control.UserAccessControl.check_access_level_for_ref",
+            side_effect=lambda ref, *args, **kwargs: ref.id not in shared_recordings,
         ):
             data = self._post_deltas(experiment).json()
 
