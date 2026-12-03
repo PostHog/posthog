@@ -10,6 +10,7 @@ from django.utils import timezone
 
 import posthoganalytics
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 
 from posthog.models import OrganizationMembership, Team, User
 from posthog.test.fixtures import create_app_metric2
@@ -209,7 +210,11 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         assert sweep_failing_workflows(started).recovered == 0
         assert list(self.open_episodes()) == [str(newer.id)]
 
+    def skipped(self, kind: str) -> float:
+        return REGISTRY.get_sample_value("workflows_messaging_failure_sweep_skipped_total", {"kind": kind}) or 0
+
     def test_a_metric_row_with_a_malformed_workflow_id_does_not_stop_the_sweep(self) -> None:
+        skipped_before = self.skipped("malformed_flow_id")
         failing = self.flow("Welcome")
         self.metric(failing, "failed", 12)
         create_app_metric2(
@@ -226,8 +231,10 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         sweep_failing_workflows(timezone.now())
 
         assert list(self.open_episodes()) == [str(failing.id)]
+        assert self.skipped("malformed_flow_id") > skipped_before
 
     def test_a_report_that_raises_does_not_stop_the_others_and_fails_the_sweep(self) -> None:
+        skipped_before = self.skipped("report_failed")
         broken = self.flow("Broken")
         self.metric(broken, "failed", 12)
         working = self.flow("Working")
@@ -250,3 +257,4 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
 
         assert list(self.open_episodes()) == [str(working.id)]
         assert [n.resource_id for n in stored_notifications_for_team(self.team.id)] == [str(working.id)]
+        assert self.skipped("report_failed") > skipped_before

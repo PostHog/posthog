@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import structlog
+from prometheus_client import Counter
 
 from posthog.schema import ProductKey
 
@@ -23,6 +24,12 @@ from products.workflows.backend.services.batch_run_outcome import RUN_LEVEL_INST
 from products.workflows.backend.services.messaging_failure_notices import report_failure
 
 logger = structlog.get_logger(__name__)
+
+SKIPPED = Counter(
+    "workflows_messaging_failure_sweep_skipped_total",
+    "Workflows the failure sweep could not report: `malformed_flow_id` metric rows, and `report_failed` reports.",
+    labelnames=["kind"],
+)
 
 WINDOW = timedelta(hours=24)
 MIN_FAILED_RUNS = 10
@@ -59,6 +66,7 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
             candidates[(runs.team_id, runs.flow_id)] = runs
         else:
             # The workflow lookup would reject the whole batch, so one bad metric row would stop every team's sweep.
+            SKIPPED.labels(kind="malformed_flow_id").inc()
             logger.error("messaging_failure_sweep_malformed_flow_id", team_id=runs.team_id, flow_id=runs.flow_id)
     # The sweep covers every team; each workflow counts only under the team its metrics came from, by the pair key.
     flows = {
@@ -81,6 +89,7 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
         except Exception:
             # One workflow's failed report must not hold back the others or the recoveries.
             unreported += 1
+            SKIPPED.labels(kind="report_failed").inc()
             capture_exception()
             logger.exception("messaging_failure_sweep_report_failed", team_id=runs.team_id, flow_id=runs.flow_id)
 
