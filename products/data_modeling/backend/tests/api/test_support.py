@@ -1,3 +1,4 @@
+import json
 from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
@@ -49,10 +50,17 @@ class TestMaterializationEligibilitySupportAPI(APIBaseTest):
         headers = {"authorization": f"Bearer {token}"} if token else {}
         return self.client.get(URL, {"team_id": self.customer_team.pk, **params}, headers=headers)
 
-    def test_staff_check_views_of_a_project_they_are_not_a_member_of(self) -> None:
+    @parameterized.expand(
+        [
+            ("repeated_keys", lambda ids: ids),
+            ("json_array_as_the_mcp_client_sends", lambda ids: json.dumps(ids)),
+            ("comma_joined", lambda ids: ",".join(ids)),
+        ]
+    )
+    def test_staff_check_views_of_a_project_they_are_not_a_member_of(self, _name: str, encode) -> None:
         unknown = uuid4()
 
-        response = self._get(saved_query_ids=[str(self.view.id), str(unknown)])
+        response = self._get(saved_query_ids=encode([str(self.view.id), str(unknown)]))
 
         assert response.status_code == status.HTTP_200_OK, response.content
         body = response.json()

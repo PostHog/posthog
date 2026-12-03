@@ -5,6 +5,7 @@ from drf_spectacular.utils import OpenApiResponse, extend_schema_serializer
 from rest_framework import request, response, serializers, viewsets
 from rest_framework.permissions import IsAuthenticated
 
+from posthog.api.fields import JSONTolerantListField, RepeatedOrCommaSeparatedListField
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.paging import PageRequest
@@ -23,9 +24,16 @@ logger = structlog.get_logger(__name__)
 MAX_SAVED_QUERY_IDS = 200
 
 
+class SavedQueryIdsField(RepeatedOrCommaSeparatedListField, JSONTolerantListField):
+    """Repeated keys, one comma-joined value or one JSON array, which is how the MCP client sends a list.
+
+    JSONTolerantListField must read a JSON array before RepeatedOrCommaSeparatedListField splits on commas.
+    """
+
+
 class MaterializationEligibilityQuerySerializer(serializers.Serializer):
     team_id = serializers.IntegerField(min_value=1, help_text="ID of the project whose views to check.")
-    saved_query_ids = serializers.ListField(
+    saved_query_ids = SavedQueryIdsField(
         child=serializers.UUIDField(),
         required=False,
         default=list,

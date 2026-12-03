@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -13,10 +14,13 @@ from products.data_modeling.backend.facade.contracts import (
     ModeEligibilityStatus,
     ViewMaterializationEligibility,
 )
+from products.data_modeling.backend.logic import materialization_eligibility
 from products.data_modeling.backend.logic.materialization_eligibility import (
+    INCREMENTAL_CHECK_FAILED_UNCHECKED,
     NO_COLUMN_TYPES_UNCHECKED,
     NO_CONFIG_UNCHECKED,
     NO_DAG_NODE_UNCHECKED,
+    STANDARD_CHECK_FAILED_UNCHECKED,
 )
 from products.data_modeling.backend.models.dag import DAG
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
@@ -148,3 +152,44 @@ class TestDiagnoseMaterializationEligibility(BaseTest):
             foreign.id,
             unknown,
         )
+
+    def test_a_page_builds_the_dag_graph_once(self) -> None:
+        self._view("first", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+        self._view("second", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+
+        with patch.object(
+            materialization_eligibility,
+            "build_frequency_graph",
+            wraps=materialization_eligibility.build_frequency_graph,
+        ) as build:
+            results = self._diagnose()
+
+        assert build.call_count == 1
+        assert {result.standard.status for result in results.values()} == {ELIGIBLE}
+
+    def test_a_failing_cadence_check_leaves_the_view_not_fully_checked(self) -> None:
+        self._view("first", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+
+        with (
+            patch.object(materialization_eligibility, "build_frequency_graph", side_effect=RuntimeError("broken")),
+            patch.object(materialization_eligibility, "capture_exception") as capture,
+        ):
+            standard = self._diagnose()["first"].standard
+
+        assert (standard.status, standard.unchecked) == (NOT_FULLY_CHECKED, (STANDARD_CHECK_FAILED_UNCHECKED,))
+        assert capture.call_count == 1
+
+    def test_a_failing_schema_build_runs_and_is_reported_once_per_page(self) -> None:
+        self._view("first", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+        self._view("second", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
+
+        with (
+            patch.object(
+                materialization_eligibility, "definition_database", side_effect=RuntimeError("broken")
+            ) as build,
+            patch.object(materialization_eligibility, "capture_exception") as capture,
+        ):
+            results = self._diagnose()
+
+        assert (build.call_count, capture.call_count) == (1, 1)
+        assert {result.incremental.unchecked for result in results.values()} == {(INCREMENTAL_CHECK_FAILED_UNCHECKED,)}

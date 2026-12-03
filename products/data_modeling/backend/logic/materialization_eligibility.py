@@ -6,12 +6,14 @@ calls `schedule_materialization` or saves a row.
 """
 
 from collections.abc import Sequence
+from datetime import timedelta
 from uuid import UUID
 
 from posthog.hogql.database.database import Database
 
 from posthog.exceptions_capture import capture_exception
 from posthog.paging import Page, PageRequest
+from posthog.queryset_paging import select_page
 
 from products.data_modeling.backend.facade.contracts import (
     EligibilityResult,
@@ -19,17 +21,18 @@ from products.data_modeling.backend.facade.contracts import (
     ModeEligibility,
     ViewMaterializationEligibility,
 )
-from products.data_modeling.backend.logic.freshness import humanize_cadence
+from products.data_modeling.backend.logic.freshness import humanize_cadence, intersect_target_bounds
 from products.data_modeling.backend.logic.incremental import parse_incremental_config
 from products.data_modeling.backend.logic.incremental_eligibility import (
     check_incremental_eligibility,
     definition_database,
     propose_incremental_config,
 )
-from products.data_modeling.backend.logic.node_frequency import saved_query_target_bounds
+from products.data_modeling.backend.logic.node_frequency import FrequencyGraph, build_frequency_graph
 from products.data_modeling.backend.logic.saved_query_materialization import MANAGED_VIEWSET_REFUSAL
 from products.data_modeling.backend.logic.saved_query_reads import get_saved_query_columns
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
+from products.data_modeling.backend.models.node import Node
 
 NO_DAG_NODE_UNCHECKED = "Cadence limits: the view has no node in the project's DAG, so its lineage is unknown."
 NO_CADENCE_BLOCKER = "No refresh cadence fits this view's lineage. An upstream source or view limits it."
@@ -39,20 +42,60 @@ NO_COLUMN_TYPES_UNCHECKED = "Nullable unique key: the view has no stored column 
 INCREMENTAL_CHECK_FAILED_UNCHECKED = (
     "Incremental checks: the check failed with an error. The error went to error tracking."
 )
+STANDARD_CHECK_FAILED_UNCHECKED = "Cadence limits: the check failed with an error. The error went to error tracking."
+
+
+class _SchemaUnavailable(Exception):
+    """The team's HogQL schema failed to build. The build error already went to error tracking."""
 
 
 class _TeamDatabase:
-    """The team's HogQL schema, built at most once per page, and only when a view needs it."""
+    """The team's HogQL schema, built at most once per page, and only when a view needs it.
+
+    A failed build is not retried, so a broken schema is built and reported once per page, not once per view.
+    """
 
     def __init__(self, team_id: int) -> None:
         self._team_id = team_id
         self._database: Database | None = None
+        self._failed = False
 
     def get(self) -> Database:
+        if self._failed:
+            raise _SchemaUnavailable
         if self._database is None:
-            # No user: staff read the definitions as the system does, without the customer's warehouse access rules.
-            self._database = definition_database(self._team_id)
+            try:
+                # No user: staff read the definitions as the system does, without the customer's warehouse access rules.
+                self._database = definition_database(self._team_id)
+            except Exception as error:
+                self._failed = True
+                capture_exception(error, {"team_id": self._team_id})
+                raise _SchemaUnavailable from error
         return self._database
+
+
+class _PageLineage:
+    """The DAG nodes of a page's views, with each DAG's frequency graph built at most once per page."""
+
+    def __init__(self, team_id: int, saved_query_ids: Sequence[UUID]) -> None:
+        self._nodes: dict[UUID, list[Node]] = {}
+        for node in Node.objects.filter(team_id=team_id, saved_query_id__in=saved_query_ids).select_related("dag"):
+            if node.saved_query_id is not None:
+                self._nodes.setdefault(node.saved_query_id, []).append(node)
+        self._graphs: dict[str, FrequencyGraph] = {}
+
+    def allowed_cadences(self, saved_query_id: UUID) -> tuple[timedelta, ...] | None:
+        """The cadences `saved_query_target_bounds` allows, without its freshness previews. None when no node holds the view."""
+        nodes = self._nodes.get(saved_query_id)
+        if not nodes:
+            return None
+        per_dag = []
+        for node in nodes:
+            dag_key = str(node.dag_id)
+            if dag_key not in self._graphs:
+                self._graphs[dag_key] = build_frequency_graph(node.dag)
+            per_dag.append(self._graphs[dag_key].target_bounds(str(node.id)))
+        return intersect_target_bounds(per_dag).allowed
 
 
 def diagnose_materialization_eligibility(
@@ -65,12 +108,10 @@ def diagnose_materialization_eligibility(
     views = DataWarehouseSavedQuery.objects.filter(team_id=team_id).exclude(deleted=True)
     if saved_query_ids:
         views = views.filter(id__in=saved_query_ids)
-    count = views.count()
+    rows = select_page(views.order_by("name"), page)
     database = _TeamDatabase(team_id)
-    results = [
-        _diagnose(view, database) for view in views.order_by("name", "id")[page.offset : page.offset + page.limit]
-    ]
-    return Page(results=results, count=count)
+    lineage = _PageLineage(team_id, [view.id for view in rows.results])
+    return rows.map(lambda view: _diagnose(view, database, lineage))
 
 
 def missing_saved_query_ids(team_id: int, saved_query_ids: Sequence[UUID]) -> tuple[UUID, ...]:
@@ -83,9 +124,15 @@ def missing_saved_query_ids(team_id: int, saved_query_ids: Sequence[UUID]) -> tu
     return tuple(saved_query_id for saved_query_id in saved_query_ids if saved_query_id not in live)
 
 
-def _diagnose(view: DataWarehouseSavedQuery, database: _TeamDatabase) -> ViewMaterializationEligibility:
+def _diagnose(
+    view: DataWarehouseSavedQuery, database: _TeamDatabase, lineage: _PageLineage
+) -> ViewMaterializationEligibility:
     config = parse_incremental_config(view.incremental_config)
-    standard = _standard(view)
+    try:
+        standard = _standard(view, lineage)
+    except Exception as error:
+        capture_exception(error, {"team_id": view.team_id, "saved_query_id": str(view.id)})
+        standard = ModeEligibility(unchecked=(STANDARD_CHECK_FAILED_UNCHECKED,))
     return ViewMaterializationEligibility(
         saved_query_id=view.id,
         name=view.name,
@@ -107,14 +154,13 @@ def _view_blockers(view: DataWarehouseSavedQuery) -> tuple[str, ...]:
     return ()
 
 
-def _standard(view: DataWarehouseSavedQuery) -> ModeEligibility:
+def _standard(view: DataWarehouseSavedQuery, lineage: _PageLineage) -> ModeEligibility:
     blockers = _view_blockers(view)
     if blockers:
         return ModeEligibility(blockers=blockers)
-    bounds = saved_query_target_bounds(view.team_id, view.id)
-    if bounds is None:
+    allowed = lineage.allowed_cadences(view.id)
+    if allowed is None:
         return ModeEligibility(unchecked=(NO_DAG_NODE_UNCHECKED,))
-    allowed = bounds.bounds.allowed
     if not allowed:
         return ModeEligibility(blockers=(NO_CADENCE_BLOCKER,))
     fastest, slowest = humanize_cadence(allowed[0]), humanize_cadence(allowed[-1])
@@ -135,6 +181,8 @@ def _incremental(
         return ModeEligibility(blockers=("Incremental refresh needs materialization, which this view cannot use.",))
     try:
         return _incremental_rules(view, config, database)
+    except _SchemaUnavailable:
+        return ModeEligibility(unchecked=(INCREMENTAL_CHECK_FAILED_UNCHECKED,))
     except Exception as error:
         capture_exception(error, {"team_id": view.team_id, "saved_query_id": str(view.id)})
         return ModeEligibility(unchecked=(INCREMENTAL_CHECK_FAILED_UNCHECKED,))
