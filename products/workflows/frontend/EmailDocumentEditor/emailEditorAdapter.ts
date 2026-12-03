@@ -3,33 +3,15 @@ import posthog from 'posthog-js'
 
 import {
     EMAIL_DOCUMENT_DESIGN_KEY,
-    EmailDocument,
     emailDocumentFromValue,
-    emailDocumentVersion,
     isEmailDocEmpty,
-} from './emailDocument'
-import { emailDocumentToUnlayer } from './emailDocumentToUnlayer'
-import { htmlToEmailText } from './htmlToEmailText'
-import { renderEmailHtml, renderEmailText, safeEmailDoc } from './renderEmailHtml'
+} from '@posthog/email-document/emailDocument'
+import { designForDocument, documentPlainText } from '@posthog/email-document/renderEmailDocument'
+import { renderEmailHtml, safeEmailDoc } from '@posthog/email-document/renderEmailHtml'
+
 import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 type Listener = () => void
-
-/**
- * The saved form of a document: the same email as an old-editor design, so it stays editable there if the new editor
- * is turned off, with the document and the html it rendered alongside it.
- */
-export function designForDocument(doc: Record<string, any>, html: string): Record<string, any> | null {
-    if (isEmailDocEmpty(doc)) {
-        return null
-    }
-    const document: EmailDocument = {
-        version: emailDocumentVersion(doc),
-        doc,
-        html,
-    }
-    return { ...emailDocumentToUnlayer(doc), [EMAIL_DOCUMENT_DESIGN_KEY]: document }
-}
 
 /**
  * The first selection in a document that ends in a block other than a paragraph makes the editor add an empty last
@@ -82,14 +64,7 @@ export function createEmailEditorAdapter(editor: Editor): Record<string, any> {
         },
         exportPlainText: (callback: (data: { text: string }) => void) => {
             const doc = editor.getJSON()
-            try {
-                callback({ text: renderEmailText(doc) })
-            } catch (error) {
-                // The text part only stands in for the html in mail apps that can't show it, so it never stops an edit
-                // from saving.
-                posthog.captureException(error)
-                callback({ text: htmlToEmailText(renderEmailHtml(doc)) })
-            }
+            callback({ text: documentPlainText(doc, renderEmailHtml(doc), (error) => posthog.captureException(error)) })
         },
         loadDesign: (design: Record<string, any>, html?: string, text?: string) => {
             const wrappedHtml = design?.body?.rows?.[0]?.columns?.[0]?.contents?.[0]?.values?.html

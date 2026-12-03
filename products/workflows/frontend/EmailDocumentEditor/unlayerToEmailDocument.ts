@@ -12,12 +12,13 @@ import {
     emptyEmailDoc,
     keepsOwnPlainText,
     safeBackgroundImage,
-} from './emailDocument'
+} from '@posthog/email-document/emailDocument'
+import { safeSocialStyle, socialNetworkFromOldEditorName } from '@posthog/email-document/emailSocialIcons'
+import { isTextOfHtml } from '@posthog/email-document/htmlToEmailText'
+import { renderEmailHtml } from '@posthog/email-document/renderEmailHtml'
+
 import { buildEmailExtensions } from './emailExtensions'
-import { safeSocialStyle, socialNetworkFromOldEditorName } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
-import { isTextOfHtml } from './htmlToEmailText'
-import { renderEmailHtml } from './renderEmailHtml'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
     video: 'videos',

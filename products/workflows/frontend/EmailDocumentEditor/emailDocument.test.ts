@@ -5,7 +5,7 @@ import {
     fontOptions,
     fontUrlFor,
     withoutEmailDocument,
-} from './emailDocument'
+} from '@posthog/email-document/emailDocument'
 
 const wrap = (html: string): Record<string, any> => ({
     body: { rows: [{ columns: [{ contents: [{ type: 'html', values: { html } }] }] }] },

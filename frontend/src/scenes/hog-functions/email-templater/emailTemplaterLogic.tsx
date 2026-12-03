@@ -19,6 +19,16 @@ import { actionToUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 import { Editor, EmailEditorProps, EditorRef as _EditorRef } from 'react-email-editor'
 
+import {
+    EMAIL_DOCUMENT_DESIGN_KEY,
+    EmailDocument,
+    emailDocumentFromValue,
+    emptyEmailDoc,
+    isBlankEmail,
+    keepsOwnPlainText,
+    starterEmailDoc,
+    withoutEmailDocument,
+} from '@posthog/email-document/emailDocument'
 import { LemonDialog } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
@@ -34,16 +44,6 @@ import { PreflightStatus, PropertyDefinition, PropertyDefinitionType, Realm } fr
 
 import { messagingTemplatesList } from 'products/messaging/frontend/generated/api'
 import type { MessageTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
-import {
-    EMAIL_DOCUMENT_DESIGN_KEY,
-    EmailDocument,
-    emailDocumentFromValue,
-    emptyEmailDoc,
-    isBlankEmail,
-    keepsOwnPlainText,
-    starterEmailDoc,
-    withoutEmailDocument,
-} from 'products/workflows/frontend/EmailDocumentEditor/emailDocument'
 import type { EmailDocumentConversion } from 'products/workflows/frontend/EmailDocumentEditor/unlayerToEmailDocument'
 import { NEW_TEMPLATE } from 'products/workflows/frontend/TemplateLibrary/constants'
 import { MessageTemplate } from 'products/workflows/frontend/TemplateLibrary/types'

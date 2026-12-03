@@ -3,14 +3,14 @@ import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 
+import { EmailBlockStyle, emailFontUrls, resolvePageStyle } from '@posthog/email-document/emailDocument'
+import { isFullHtmlDocument, lineHeightCss, oldEditorCss } from '@posthog/email-document/renderEmailHtml'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { CodeEditor } from 'lib/monaco/CodeEditor'
 
-import { EmailBlockStyle, emailFontUrls, resolvePageStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
-import { isFullHtmlDocument, lineHeightCss, oldEditorCss } from '../renderEmailHtml'
 
 // Past the usual 600px and 640px phone breakpoints, so the desktop layout shows even in a narrow editor.
 const MIN_DESKTOP_WIDTH = 660

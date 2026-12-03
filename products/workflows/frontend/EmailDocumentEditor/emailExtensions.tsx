@@ -6,16 +6,27 @@ import { Placeholder } from '@tiptap/extensions'
 import { ReactNodeViewRenderer } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 
+import { EmailBlockStyle, SECTION_PADDING } from '@posthog/email-document/emailDocument'
+import {
+    DEFAULT_SOCIAL_ICON_SIZE,
+    DEFAULT_SOCIAL_SPACING,
+    safeSocialAttrs,
+} from '@posthog/email-document/emailSocialIcons'
+import {
+    lineHeightCss,
+    safeColor,
+    safeEmailLink,
+    safeEmailStyle,
+    safeEmailVisibility,
+} from '@posthog/email-document/renderEmailHtml'
+
 import { LinkExtension } from 'lib/components/RichContentEditor/LinkExtension'
 
 import { EmailHtmlBlockView } from './components/EmailHtmlBlockView'
 import { EmailImageBlockView } from './components/EmailImageBlockView'
 import { EmailSocialBlockView } from './components/EmailSocialBlockView'
 import { EmailVariableChip } from './components/EmailVariableChip'
-import { EmailBlockStyle, SECTION_PADDING } from './emailDocument'
-import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING, safeSocialAttrs } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
-import { lineHeightCss, safeColor, safeEmailLink, safeEmailStyle, safeEmailVisibility } from './renderEmailHtml'
 
 const COLUMN_BLOCKS =
     'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial'

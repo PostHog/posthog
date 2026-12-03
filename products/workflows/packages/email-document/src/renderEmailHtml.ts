@@ -1,8 +1,7 @@
-import type { JSONContent } from '@tiptap/core'
-
-import { objectsEqual } from 'lib/utils/objects'
+import { deepEqual as objectsEqual } from 'fast-equals'
 
 import {
+    JSONContent,
     EmailBackgroundImage,
     EmailBlockStyle,
     EmailPageStyle,
@@ -16,6 +15,7 @@ import {
     resolvePageStyle,
 } from './emailDocument'
 import { safeSocialAttrs, socialIconHref, socialIconUrl, socialNetwork } from './emailSocialIcons'
+import { htmlEnvironment } from './htmlEnvironment'
 import { changesLiquidValue, htmlToEmailText } from './htmlToEmailText'
 import { encodeLiquidQuotes } from './liquidQuotes'
 
@@ -799,12 +799,8 @@ function htmlBlockFragment(html: string): string {
     if (!FULL_HTML_DOCUMENT.test(html)) {
         return html
     }
-    const doc = new DOMParser().parseFromString(encodeLiquidQuotes(html), 'text/html')
-    const styles = Array.from(doc.querySelectorAll('style'))
-        .map((style) => style.outerHTML)
-        .join('')
-    doc.body.querySelectorAll('style').forEach((style) => style.remove())
-    return styles + doc.body.innerHTML
+    const { styles, body } = htmlEnvironment().splitHtmlDocument(encodeLiquidQuotes(html))
+    return styles + body
 }
 
 /** The element inside a text block's cell, which the old editor's text blocks hold as they are. */

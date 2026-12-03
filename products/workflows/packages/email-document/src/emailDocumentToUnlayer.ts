@@ -1,6 +1,11 @@
-import type { JSONContent } from '@tiptap/core'
-
-import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
+import {
+    EmailBlockStyle,
+    JSONContent,
+    EmailPageStyle,
+    EmailSides,
+    SECTION_PADDING,
+    resolvePageStyle,
+} from './emailDocument'
 import { safeSocialAttrs, socialNetwork } from './emailSocialIcons'
 import {
     isEmptyCondition,

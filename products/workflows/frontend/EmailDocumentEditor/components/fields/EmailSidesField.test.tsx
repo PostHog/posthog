@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 
-import { EmailSides } from '../../emailDocument'
+import { EmailSides } from '@posthog/email-document/emailDocument'
+
 import { EmailSidesField } from './EmailSidesField'
 
 const EVEN = { top: 12, right: 12, bottom: 12, left: 12 }

@@ -1,0 +1,22 @@
+{
+    "name": "@posthog/email-document",
+    "version": "0.0.1",
+    "private": true,
+    "description": "The new email editor's document format, its html and plain text renderers, and a CLI that renders a document on the server",
+    "exports": {
+        "./*": "./src/*.ts"
+    },
+    "scripts": {
+        "build": "node build.mjs",
+        "typescript:check": "tsc --noEmit -p tsconfig.json"
+    },
+    "dependencies": {
+        "entities": "^4.5.0",
+        "fast-equals": "catalog:",
+        "parse5": "^7.1.2"
+    },
+    "devDependencies": {
+        "@types/node": "catalog:",
+        "esbuild": "^0.25.11"
+    }
+}

@@ -1,10 +1,10 @@
 import type { Editor } from '@tiptap/core'
 
+import { EmailCondition, EmailVisibility } from '@posthog/email-document/emailDocument'
+import { safeEmailVisibility } from '@posthog/email-document/renderEmailHtml'
 import { LemonButton, LemonInput, LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { setBlockAttribute } from '../emailCommands'
-import { EmailCondition, EmailVisibility } from '../emailDocument'
-import { safeEmailVisibility } from '../renderEmailHtml'
 import { EmailFieldRow } from './fields/EmailFieldRow'
 import { EmailSectionTitle } from './fields/EmailSectionTitle'
 

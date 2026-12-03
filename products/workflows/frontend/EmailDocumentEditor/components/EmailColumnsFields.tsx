@@ -1,9 +1,9 @@
 import type { Editor } from '@tiptap/core'
 
+import { EmailBlockStyle, EmailSides } from '@posthog/email-document/emailDocument'
 import { LemonSegmentedButton } from '@posthog/lemon-ui'
 
 import { setBlockStyle, setColumnCount, setColumnRatios } from '../emailCommands'
-import { EmailBlockStyle, EmailSides } from '../emailDocument'
 import { EmailColorField } from './fields/EmailColorField'
 import { EmailFieldRow } from './fields/EmailFieldRow'
 import { EmailNumberField } from './fields/EmailNumberField'

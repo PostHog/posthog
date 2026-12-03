@@ -1,9 +1,9 @@
 import type { Editor } from '@tiptap/core'
 
+import { EmailBlockStyle, fontOptions, fontUrlFor, resolvePageStyle } from '@posthog/email-document/emailDocument'
 import { LemonButton, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
 
 import { setSelectedSize } from '../emailCommands'
-import { EmailBlockStyle, fontOptions, fontUrlFor, resolvePageStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
 import { EmailFormatButton, EmailFormatButtons } from './EmailFormatButtons'
 import { EmailAlignField } from './fields/EmailAlignField'

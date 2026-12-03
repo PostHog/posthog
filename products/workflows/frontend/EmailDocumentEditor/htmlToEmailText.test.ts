@@ -1,6 +1,6 @@
-import { LiquidRenderer } from 'lib/utils/liquid'
+import { htmlToEmailText, isTextOfHtml } from '@posthog/email-document/htmlToEmailText'
 
-import { htmlToEmailText, isTextOfHtml } from './htmlToEmailText'
+import { LiquidRenderer } from 'lib/utils/liquid'
 
 const UNSUBSCRIBE = '{{ unsubscribe_url }}'
 

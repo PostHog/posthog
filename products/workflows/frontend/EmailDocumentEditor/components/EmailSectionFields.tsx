@@ -1,7 +1,8 @@
 import type { Editor } from '@tiptap/core'
 
+import { EmailBlockStyle, SECTION_PADDING } from '@posthog/email-document/emailDocument'
+
 import { setBlockStyle } from '../emailCommands'
-import { EmailBlockStyle, SECTION_PADDING } from '../emailDocument'
 import { EmailColorField } from './fields/EmailColorField'
 import { EmailNumberField } from './fields/EmailNumberField'
 import { EmailSectionTitle } from './fields/EmailSectionTitle'

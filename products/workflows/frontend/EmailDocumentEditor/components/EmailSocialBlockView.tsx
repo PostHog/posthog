@@ -2,8 +2,8 @@ import { NodeSelection } from '@tiptap/pm/state'
 import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
 
-import { EmailBlockStyle } from '../emailDocument'
-import { safeSocialAttrs, socialIconUrl, socialNetwork } from '../emailSocialIcons'
+import { EmailBlockStyle } from '@posthog/email-document/emailDocument'
+import { safeSocialAttrs, socialIconUrl, socialNetwork } from '@posthog/email-document/emailSocialIcons'
 
 export function EmailSocialBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle

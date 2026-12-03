@@ -156,6 +156,7 @@ const config: Config = {
         '^scenes/(.*)$': '<rootDir>/src/scenes/$1',
         '^products/(.*)$': '<rootDir>/../products/$1',
         '^common/(.*)$': '<rootDir>/../common/$1',
+        '^@posthog/email-document/(.*)$': '<rootDir>/../products/workflows/packages/email-document/src/$1',
         '^@posthog/replay-shared$': '<rootDir>/../common/replay-shared/src/index.ts',
         '^@posthog/replay-shared/(.*)$': '<rootDir>/../common/replay-shared/src/$1',
         '^@posthog/llm-normalizer$': '<rootDir>/../packages/llm-normalizer/src/index.ts',

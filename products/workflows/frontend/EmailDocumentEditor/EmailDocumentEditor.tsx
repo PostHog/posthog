@@ -8,6 +8,13 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import {
+    EmailBackgroundImage,
+    emailDocumentFromValue,
+    emailFontUrls,
+    resolvePageStyle,
+} from '@posthog/email-document/emailDocument'
+import { htmlSentAsWritten, lineHeightCss, safeEmailDoc, sentEmailHtml } from '@posthog/email-document/renderEmailHtml'
 import { IconRedo, IconUndo } from '@posthog/icons'
 import { LemonButton, LemonSegmentedButton } from '@posthog/lemon-ui'
 
@@ -31,7 +38,6 @@ import { EmailStylePanel } from './components/EmailStylePanel'
 import { EMAIL_BLOCK_OPTIONS } from './emailBlockCatalog'
 import { EmailBlockKeymap, EmailLiquidHighlight, EmailVisibilityBadges } from './emailCanvasPlugins'
 import { hasUnsubscribeLink, insertBlock } from './emailCommands'
-import { EmailBackgroundImage, emailDocumentFromValue, emailFontUrls, resolvePageStyle } from './emailDocument'
 import { EmailDragSource } from './emailDragDrop'
 import { AUTOMATIC_CHANGE_META, createEmailEditorAdapter, isDocumentEdit } from './emailEditorAdapter'
 import { EmailEditorContext, EmailEditorContextValue } from './emailEditorContext'
@@ -39,7 +45,6 @@ import { buildEmailExtensions } from './emailExtensions'
 import { uploadEmailImage, uploadErrorText } from './emailMediaLibraryLogic'
 import { EmailSuggestionItem, createEmailSuggestion } from './emailSuggestionExtension'
 import { EmailVariableContext, EmailVariableOption, variableOptions as toVariableOptions } from './emailVariables'
-import { htmlSentAsWritten, lineHeightCss, safeEmailDoc, sentEmailHtml } from './renderEmailHtml'
 
 const PLACEHOLDER = 'Write something, type / for blocks or {{ for variables'
 const NARROW_WIDTH = 900

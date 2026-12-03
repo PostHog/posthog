@@ -1,5 +1,6 @@
 import type { JSONContent } from '@tiptap/core'
 
+import { STARTER_SOCIAL_ICONS } from '@posthog/email-document/emailSocialIcons'
 import {
     IconBell,
     IconButton,
@@ -17,7 +18,6 @@ import {
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
-import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
 
 export interface EmailBlockOption {
     key: string

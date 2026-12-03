@@ -1,4 +1,4 @@
-import type { JSONContent } from '@tiptap/core'
+import type { JSONContent } from './emailDocument'
 
 export interface EmailSocialNetwork {
     key: string
