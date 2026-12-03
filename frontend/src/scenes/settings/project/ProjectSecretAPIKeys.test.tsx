@@ -2,12 +2,12 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { router } from 'kea-router'
 
 import { LemonDialog } from '@posthog/lemon-ui'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -184,6 +184,39 @@ describe('<ProjectSecretAPIKeys />', () => {
             expect(button).toHaveAttribute('aria-disabled', 'true')
         } else {
             expect(button).not.toHaveAttribute('aria-disabled', 'true')
+        }
+    })
+
+    it('lists and creates keys in the active environment when its project ID differs', async () => {
+        const environmentId = MOCK_DEFAULT_TEAM.id
+        const projectId = ApiConfig.getCurrentProjectId()
+        ApiConfig.setCurrentProjectId(environmentId + 1)
+        const keysPath = /api\/projects\/(\d+)\/project_secret_api_keys\/?$/
+        const teamIn = (url: string): string | undefined => url.match(keysPath)?.[1]
+        const { get, create } = api
+        jest.spyOn(api, 'get').mockImplementation(async (url, ...rest) =>
+            teamIn(url) ? { results: [{ ...createKeys(1)[0], label: `Key in ${teamIn(url)}` }] } : get(url, ...rest)
+        )
+        jest.spyOn(api, 'create').mockImplementation(async (url, data, ...rest) => {
+            if (!teamIn(url)) {
+                return create(url, data, ...rest)
+            }
+            const { label, scopes } = data as ProjectSecretAPIKeyApi
+            return { ...createKeys(1)[0], id: 'created', label: `${label} in ${teamIn(url)}`, scopes }
+        })
+        try {
+            logic.unmount()
+            router.actions.push(urls.settings('project-secret-api-keys'), { preset: 'transactional_email' })
+            logic.mount()
+            render(<ProjectSecretAPIKeys />)
+
+            await waitFor(() => expect(screen.getByText(`Key in ${environmentId}`)).toBeInTheDocument())
+            fireEvent.click(screen.getByText('Create key'))
+            await waitFor(() =>
+                expect(screen.getByText(`Send transactional email in ${environmentId}`)).toBeInTheDocument()
+            )
+        } finally {
+            ApiConfig.setCurrentProjectId(projectId)
         }
     })
 

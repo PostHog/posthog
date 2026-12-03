@@ -49,10 +49,7 @@ describe('SendFromCodeSnippet', () => {
         expect(snippet).toHaveTextContent(`curl -X POST ${backendHost ?? 'http://localhost'}/api/projects/`)
 
         const appHost = backendHost ?? 'http://localhost'
-        const link = new URL(
-            screen.getByRole('link', { name: 'project secret API key' }).getAttribute('href')!,
-            appHost
-        )
+        const link = new URL(screen.getByText('project secret API key').closest('a')!.getAttribute('href')!, appHost)
         const { result } = renderHook(() => useSendFromCodeTarget(), { wrapper: Provider })
         const prompt = new URL(result.current.secretKeysUrl)
         for (const keyUrl of [link, prompt]) {

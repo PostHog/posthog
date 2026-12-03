@@ -1817,12 +1817,12 @@ export class ApiRequest {
     }
 
     // Project API Keys
-    public projectSecretApiKeys(projectId?: ProjectType['id']): ApiRequest {
-        return this.projectsDetail(projectId).addPathComponent('project_secret_api_keys')
+    public projectSecretApiKeys(teamId?: TeamType['id']): ApiRequest {
+        return this.teamProjectDetail(teamId).addPathComponent('project_secret_api_keys')
     }
 
-    public projectSecretApiKey(id: ProjectSecretAPIKeyApi['id'], projectId?: ProjectType['id']): ApiRequest {
-        return this.projectSecretApiKeys(projectId).addPathComponent(id)
+    public projectSecretApiKey(id: ProjectSecretAPIKeyApi['id'], teamId?: TeamType['id']): ApiRequest {
+        return this.projectSecretApiKeys(teamId).addPathComponent(id)
     }
 
     // Request finalization
