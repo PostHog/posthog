@@ -20,9 +20,13 @@ from rest_framework.response import Response
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.models.user import User
-from posthog.permissions import is_authenticated_via_project_secret_api_key, is_scout_sandbox_request
+from posthog.permissions import is_authenticated_via_project_secret_api_key, is_scout_sandbox_request, request_subject
 from posthog.rate_limit import PersonalOrProjectSecretApiKeyRateThrottle, ProjectSecretApiKeyTeamRateThrottle
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
@@ -362,8 +366,10 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
                 raise ValidationError({"scanner_id": "No scanner with this id exists in this project."})
             self._check_can_scan_with(scanner)
         else:
-            if not self._is_service_call and not self.user_access_control.check_access_level_for_resource(
-                "replay_scanner", required_level="editor"
+            if not self._is_service_call and not authorization.check(
+                resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=self.team_id),
+                action=Action.EDIT,
+                subject=request_subject(self.request),
             ):
                 raise PermissionDenied("Asking an inline question requires edit access to the project's scanners.")
             spec = data["inline"]
@@ -417,7 +423,11 @@ class ObservationRequestViewSet(TeamAndOrgViewSetMixin, mixins.RetrieveModelMixi
     def _check_can_scan_with(self, scanner: ReplayScanner) -> None:
         if self._is_service_call:
             return
-        if not self.user_access_control.check_access_level_for_object(scanner, "editor"):
+        if not authorization.check(
+            resource=resource_for_object(scanner, team=self.team),
+            action=Action.EDIT,
+            subject=request_subject(self.request),
+        ):
             raise PermissionDenied("Scanning with this scanner requires edit access to it.")
         if not can_read_targeted_experiment(self.user_access_control, self.team_id, scanner):
             raise PermissionDenied("Scanning with this scanner requires access to its experiment.")

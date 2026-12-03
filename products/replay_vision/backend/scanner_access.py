@@ -16,8 +16,14 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.permissions import request_subject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerDisabledReason
 from products.replay_vision.backend.scope.load import EXPERIMENT_ID_SNAPSHOT_STORES, experiment_id_of
 
@@ -48,7 +54,11 @@ def recording_viewer_access(user: User | None, team: Team) -> UserAccessControl 
     access = UserAccessControl(user=user, team=team, organization_id=str(team.organization_id))
     if not access.has_project_access:
         return None
-    if not access.check_access_level_for_resource("session_recording", required_level="viewer"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.id),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
         return None
     return access
 
@@ -215,9 +225,11 @@ def readable_observation_scanner_ids(access: UserAccessControl, team_id: int) ->
     only narrows which scanners are in scope.
     """
     scanners = list(
-        access.filter_queryset_by_access_level(scanners_for_reading_observations(team_id)).only(
-            "id", "scanner_type", "scanner_config", "experiment_targeting", "scope"
-        )
+        filter_queryset(
+            scanners_for_reading_observations(team_id),
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team_id),
+            subject=Subject(user_id=access.user.pk) if isinstance(access.user, User) else None,
+        ).only("id", "scanner_type", "scanner_config", "experiment_targeting", "scope")
     )
     targeted = {eid for s in scanners if (eid := experiment_id_of(s)) is not None}
     accessible = accessible_experiment_ids(access, team_id, targeted)
@@ -261,8 +273,10 @@ def readable_scanner_ids(user: "User", team: Team, scanner_ids: list[str]) -> li
     valid_ids = [scanner_id for scanner_id in scanner_ids if is_uuid(scanner_id)]
     if not valid_ids:
         return []
-    readable = UserAccessControl(user=user, team=team).filter_queryset_by_access_level(
-        ReplayScanner.objects.filter(team_id=team.id, id__in=valid_ids)
+    readable = filter_queryset(
+        ReplayScanner.objects.filter(team_id=team.id, id__in=valid_ids),
+        resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+        subject=Subject(user_id=user.pk),
     )
     return [str(scanner_id) for scanner_id in readable.values_list("id", flat=True)]
 
@@ -284,7 +298,11 @@ def scanner_for_recording_derived_read(
     if scanner is None:
         raise NotFound()
     viewset.check_object_permissions(viewset.request, scanner)
-    if not viewset.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=viewset.team_id),
+        action=Action.VIEW,
+        subject=request_subject(viewset.request),
+    ):
         raise PermissionDenied("Reading replay observations requires session_recording read access.")
     # An experiment scanner's output is that experiment's exposed sessions, so reading it needs
     # experiment access too. Not-found, not 403: a denied experiment scanner reads as if it doesn't
@@ -297,14 +315,22 @@ def scanner_for_recording_derived_read(
 def readable_scanner_ids_in_scope(access: UserAccessControl, team_id: int, scanner_id: uuid.UUID | None) -> list[str]:
     """The one scanner asked for, or every scanner the caller may read observations of."""
     # Observations expose recording-derived output, so reading them across scanners requires session_recording read.
-    if not access.check_access_level_for_resource("session_recording", required_level="viewer"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team_id),
+        action=Action.VIEW,
+        subject=Subject(user_id=access.user.pk) if isinstance(access.user, User) else None,
+    ):
         raise PermissionDenied("Reading replay observations requires session_recording read access.")
     if scanner_id is not None:
         scanner = scanner_for_reading_observations(team_id, scanner_id)
         # Not-found doubles as no-access so the response never leaks the scanner or its experiment.
         if (
             scanner is None
-            or not access.check_access_level_for_object(scanner, "viewer")
+            or not authorization.check(
+                resource=resource_for_object(scanner, team=access.team),
+                action=Action.VIEW,
+                subject=Subject(user_id=access.user.pk) if isinstance(access.user, User) else None,
+            )
             or not can_read_targeted_experiment(access, team_id, scanner)
         ):
             raise NotFound("Scanner not found.")

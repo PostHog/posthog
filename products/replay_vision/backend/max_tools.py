@@ -21,6 +21,11 @@ from posthog.scopes.catalog import APIScopeObject
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
@@ -246,8 +251,8 @@ class _ToolAccess:
         self._team = team
         self.user_access_control = user_access_control
 
-    def scanner_for(self, scanner_id: str, level: AccessControlLevel = "editor") -> ReplayScanner | None:
-        """A saved scanner this user may act on at `level`.
+    def scanner_for(self, scanner_id: str, action: Action = Action.EDIT) -> ReplayScanner | None:
+        """A saved scanner this user may act on at `action`.
 
         Configured only: an inline scan's scanner is a throwaway the reaper may collect, so pointing a
         saved-scanner operation at one would target a row that can vanish underneath it.
@@ -257,21 +262,27 @@ class _ToolAccess:
         scanner = (
             ReplayScanner.objects.filter(team_id=self._team.id, id=scanner_id).select_related("sweep_state").first()
         )
-        if scanner is None or not self.user_access_control.check_access_level_for_object(scanner, level):
+        if scanner is None or not authorization.check(
+            resource=resource_for_object(scanner, team=self._team),
+            action=action,
+            subject=Subject(user_id=self.user_access_control.user.pk),
+        ):
             return None
         load_sweep_state_or_default(scanner)
         return scanner
 
-    def observation_for(self, observation_id: str, level: AccessControlLevel = "editor") -> ReplayObservation | None:
-        """An observation this user may act on at `level`. Observations inherit their scanner's RBAC,
+    def observation_for(self, observation_id: str, action: Action = Action.EDIT) -> ReplayObservation | None:
+        """An observation this user may act on at `action`. Observations inherit their scanner's RBAC,
         and an experiment scanner's observations also need access to the experiment in their snapshot."""
         if not is_uuid(observation_id):
             return None
         observation = (
             ReplayObservation.objects.filter(team_id=self._team.id, id=observation_id).select_related("scanner").first()
         )
-        if observation is None or not self.user_access_control.check_access_level_for_object(
-            observation.scanner, level
+        if observation is None or not authorization.check(
+            resource=resource_for_object(observation.scanner, team=self._team),
+            action=action,
+            subject=Subject(user_id=self.user_access_control.user.pk),
         ):
             return None
         if not accessible_observations(
@@ -289,7 +300,11 @@ class _ToolAccess:
         scanner = scanner_for_reading_observations(self._team.id, scanner_id)
         if (
             scanner is None
-            or not self.user_access_control.check_access_level_for_object(scanner, "viewer")
+            or not authorization.check(
+                resource=resource_for_object(scanner, team=self._team),
+                action=Action.VIEW,
+                subject=Subject(user_id=self.user_access_control.user.pk),
+            )
             or not can_read_targeted_experiment(self.user_access_control, self._team.id, scanner)
         ):
             return None
@@ -362,8 +377,10 @@ class CompareReplayVisionVariantsTool(ReplayVisionGatesMixin, MaxTool):
             return f"Scanner {scanner_id} not found.", {"error": "not_found"}
         # The same gate as the variants endpoint: the scanner's RBAC and its experiment's access,
         # with a denied scanner reading as not-found.
-        if not self.user_access_control.check_access_level_for_object(
-            scanner, "viewer"
+        if not authorization.check(
+            resource=resource_for_object(scanner, team=self._team),
+            action=Action.VIEW,
+            subject=Subject(user_id=self._user.pk),
         ) or not can_read_targeted_experiment(self.user_access_control, self._team.id, scanner):
             return f"Scanner {scanner_id} not found.", {"error": "forbidden"}
         # The same gate as the variants endpoint: on the experiment the scanner watches, not its
@@ -1946,7 +1963,11 @@ class ListReplayVisionScannersTool(ReplayVisionGatesMixin, MaxTool):
         queryset = ReplayScanner.objects.filter(team_id=self._team.id).select_related("sweep_state")
         if enabled_only:
             queryset = queryset.filter(enabled=True)
-        readable = self.user_access_control.filter_queryset_by_access_level(queryset).order_by("name", "id")
+        readable = filter_queryset(
+            queryset,
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=self._team.id),
+            subject=Subject(user_id=self._user.pk),
+        ).order_by("name", "id")
         listed = list(readable[:_MAX_LISTED])
         for listed_scanner in listed:
             load_sweep_state_or_default(listed_scanner)
@@ -2086,7 +2107,7 @@ class EstimateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
 
     @database_sync_to_async
     def _estimate(self, scanner_id: str, sampling_rate: float | None) -> tuple[str, dict[str, JsonValue]]:
-        scanner = _ToolAccess(self._team, self.user_access_control).scanner_for(scanner_id, "viewer")
+        scanner = _ToolAccess(self._team, self.user_access_control).scanner_for(scanner_id, Action.VIEW)
         if scanner is None:
             return f"Scanner {scanner_id} not found.", {"error": "not_found"}
         rate = scanner.sampling_rate if sampling_rate is None else sampling_rate
@@ -2284,7 +2305,7 @@ class AnalyzeReplayVisionImpactTool(ReplayVisionGatesMixin, MaxTool):
     ) -> tuple[str, dict[str, JsonValue]]:
         # Cohort creation writes, so it needs editor; counting alone needs only viewer.
         scanner = _ToolAccess(self._team, self.user_access_control).scanner_for(
-            scanner_id, "editor" if create_cohort else "viewer"
+            scanner_id, Action.EDIT if create_cohort else Action.VIEW
         )
         if scanner is None or not can_read_targeted_experiment(self.user_access_control, self._team.id, scanner):
             return f"Scanner {scanner_id} not found.", {"error": "not_found"}
@@ -2319,7 +2340,11 @@ class AnalyzeReplayVisionImpactTool(ReplayVisionGatesMixin, MaxTool):
             return content, artifact
         # The tool's declared access covers reading the scanner, not writing a cohort. The API checks
         # this separately for the same reason: cohort access isn't implied by the scanner's.
-        if not self.user_access_control.check_access_level_for_resource("cohort", required_level="editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.COHORT, project_id=self._team.id),
+            action=Action.EDIT,
+            subject=Subject(user_id=self._user.pk),
+        ):
             return f"{content} Saving them as a cohort needs cohort edit access.", artifact
         try:
             cohort, members = create_affected_cohort(

@@ -37,11 +37,13 @@ from posthog.api.streaming import sse_streaming_response
 from posthog.event_usage import report_user_action
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.permissions import is_scout_sandbox_request
+from posthog.permissions import is_scout_sandbox_request, request_subject
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
 
-from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.api.access import require_recording_access
@@ -1296,7 +1298,11 @@ class ReplayObservationViewSet(
         """The inbox reports this observation's emitted signals were grouped into, newest first."""
         # `required_scopes` only gates API keys, so a session member denied inbox access would
         # otherwise read report titles here that the reports endpoint never shows them.
-        if not self.user_access_control.check_access_level_for_resource("task", required_level="viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.TASK, project_id=self.team_id),
+            action=Action.VIEW,
+            subject=request_subject(self.request),
+        ):
             raise PermissionDenied("Reading an observation's signal reports requires inbox read access.")
         observation = self.get_object()
         reports = get_reports_for_signal_source_slice(
@@ -1409,9 +1415,7 @@ class ReplayObservationViewSet(
         recording_access = session_replay_api.recording_viewer_access(
             observation.team_id,
             [observation.session_id],
-            Subject(user_id=self.user_access_control.user.pk)
-            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
-            else None,
+            request_subject(self.request),
         )
         if recording_access.get(observation.session_id) is False:
             raise NotFound()

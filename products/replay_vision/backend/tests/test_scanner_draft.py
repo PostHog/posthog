@@ -18,6 +18,7 @@ from posthog.models import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.rate_limit import AIBurstRateThrottle
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.models import EventDefinition
@@ -266,8 +267,8 @@ class TestGroundedEventFallback(_VisionAPITestCase):
 
 
 class TestDraftGrounding(_VisionAPITestCase):
-    def test_existing_scanners_respect_object_rbac(self):
-        self._create_scanner(
+    def test_existing_scanners_respect_object_rbac(self) -> None:
+        scanner = self._create_scanner(
             name="Checkout drop-off",
             scanner_type=ScannerType.MONITOR,
             description="Flags abandoned checkouts.",
@@ -275,13 +276,15 @@ class TestDraftGrounding(_VisionAPITestCase):
         )
 
         # A readable scanner is summarized for the prompt; an unreadable one must be filtered out entirely.
-        allowed = _existing_scanners(self.team, _access_control(allow=True))
+        access = UserAccessControl(user=self.user, team=self.team)
+        allowed = _existing_scanners(self.team, access)
         assert allowed == [
             _ExistingScanner(name="Checkout drop-off", scanner_type="monitor", gist="Flags abandoned checkouts.")
         ]
-        assert _existing_scanners(self.team, _access_control(allow=False)) == []
+        self._restrict_scanner(scanner, "none")
+        assert _existing_scanners(self.team, access) == []
 
-    def test_existing_classifier_carries_its_tag_vocabulary(self):
+    def test_existing_classifier_carries_its_tag_vocabulary(self) -> None:
         self._create_scanner(
             name="Session outcome",
             scanner_type=ScannerType.CLASSIFIER,
@@ -289,11 +292,11 @@ class TestDraftGrounding(_VisionAPITestCase):
             scanner_config={"prompt": "Classify the outcome.", "tags": ["task_completed", "abandoned"]},
         )
 
-        (scanner,) = _existing_scanners(self.team, _access_control(allow=True))
+        (scanner,) = _existing_scanners(self.team, UserAccessControl(user=self.user, team=self.team))
         assert scanner.tags == ("task_completed", "abandoned")
         assert "[tags: task_completed, abandoned]" in _build_user_content("goal", [], [], scanners=[scanner])
 
-    def test_existing_scanner_gist_falls_back_to_prompt(self):
+    def test_existing_scanner_gist_falls_back_to_prompt(self) -> None:
         self._create_scanner(
             name="Rage clicks",
             scanner_type=ScannerType.MONITOR,
@@ -301,7 +304,7 @@ class TestDraftGrounding(_VisionAPITestCase):
             scanner_config={"prompt": "Did the user rage click anywhere?"},
         )
 
-        (scanner,) = _existing_scanners(self.team, _access_control(allow=True))
+        (scanner,) = _existing_scanners(self.team, UserAccessControl(user=self.user, team=self.team))
         assert scanner.gist == "Did the user rage click anywhere?"
 
     @patch(_CORE_MEMORY_FLAG_PATH, return_value=False)

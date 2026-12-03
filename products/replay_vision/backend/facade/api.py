@@ -11,6 +11,9 @@ from posthog.models.team.team import Team as TeamModel
 from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend import billing, quota
 from products.replay_vision.backend.facade.contracts import (
     MAX_SESSION_ID_LENGTH,
@@ -233,7 +236,11 @@ def start_workflow_observation_request(
         if scanner.scanner_type == ScannerType.EXPERIMENT:
             raise ObservationRequestRejected(WORKFLOW_EXPERIMENT_SCANNER_ERROR, "invalid")
     elif inline is not None:
-        if not access.check_access_level_for_resource("replay_scanner", required_level="editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+            action=Action.EDIT,
+            subject=Subject(user_id=access.user.pk),
+        ):
             raise ObservationRequestRejected(
                 "Scanning from the step needs the workflow's owner to have edit access to the project's scanners.",
                 "forbidden",
@@ -331,20 +338,44 @@ def _observation_for_access_check(team_id: int, observation_id: str) -> ReplayOb
 
 
 def _can_view_loaded_observation(access: UserAccessControl, team_id: int, observation: ReplayObservation) -> bool:
-    if not access.check_access_level_for_resource("session_recording", required_level="viewer"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team_id),
+        action=Action.VIEW,
+        subject=Subject(user_id=access.user.pk) if isinstance(access.user, User) else None,
+    ):
         return False
     scanner = observation.scanner
     return (
-        bool(access.check_access_level_for_object(scanner, "viewer"))
+        bool(
+            authorization.check(
+                resource=Resource(
+                    type=ResourceType.REPLAY_SCANNER,
+                    id=str(scanner.pk),
+                    project_id=team_id,
+                    created_by_id=scanner.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=Subject(user_id=access.user.pk) if isinstance(access.user, User) else None,
+            )
+        )
         and can_read_targeted_experiment(access, team_id, scanner)
         and can_read_observation(access, team_id, observation)
     )
 
 
 def _can_scan_with(access: UserAccessControl, team_id: int, scanner: ReplayScanner) -> bool:
-    return bool(access.check_access_level_for_object(scanner, "editor")) and can_read_targeted_experiment(
-        access, team_id, scanner
-    )
+    return bool(
+        authorization.check(
+            resource=Resource(
+                type=ResourceType.REPLAY_SCANNER,
+                id=str(scanner.pk),
+                project_id=team_id,
+                created_by_id=scanner.created_by_id,
+            ),
+            action=Action.EDIT,
+            subject=Subject(user_id=access.user.pk),
+        )
+    ) and can_read_targeted_experiment(access, team_id, scanner)
 
 
 def workflow_scan_editor_error(*, user: User, team: "Team", scanner_id: UUID | None) -> str | None:
@@ -357,7 +388,11 @@ def workflow_scan_editor_error(*, user: User, team: "Team", scanner_id: UUID | N
     if access is None:
         return "You need access to session recordings to use the Replay Vision step."
     if scanner_id is None:
-        if not access.check_access_level_for_resource("replay_scanner", required_level="editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+            action=Action.EDIT,
+            subject=Subject(user_id=user.pk),
+        ):
             return "Setting up a scan in the step needs edit access to the project's scanners."
         return None
     scanner = ReplayScanner.objects.filter(team_id=team.id, id=scanner_id).first()

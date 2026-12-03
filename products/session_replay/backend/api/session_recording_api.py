@@ -87,6 +87,7 @@ from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.models.utils import hash_key_value
 from posthog.oauth_provenance import get_oauth_access_token
 from posthog.otel_metrics import OtelInstrumentFactory
+from posthog.permissions import request_subject
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -102,6 +103,9 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.ai_training.backend.facade.api import queue_training_deletion
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.session_replay.backend.ai_data.ai_regex_prompts import AI_REGEX_PROMPTS
 from products.session_replay.backend.ai_data.ai_regex_schema import AiRegexSchema
 from products.session_replay.backend.models.session_recording import SessionRecording
@@ -1472,11 +1476,14 @@ class SessionRecordingViewSet(
         query = RecordingsQuery.model_validate(query_data)
         listing_result = list_recordings_from_query(query, None, self.team)
 
-        user_access_control = self.user_access_control
         accessible_recordings = [
             recording
             for recording in listing_result.recordings
-            if user_access_control.check_access_level_for_object(recording, required_level="editor")
+            if authorization.check(
+                resource=Resource(type=ResourceType.SESSION_RECORDING, id=str(recording.pk), project_id=self.team_id),
+                action=Action.DELETE,
+                subject=request_subject(request),
+            )
         ]
 
         session_ids = [r.session_id for r in accessible_recordings]

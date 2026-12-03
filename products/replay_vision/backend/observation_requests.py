@@ -26,6 +26,10 @@ from posthog.models.user import User
 from posthog.slack.formatting import escape_slack_mrkdwn
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.cdp.backend.internal_events import (
     InternalEventEvent,
     flush_internal_events_producer,
@@ -352,10 +356,16 @@ def _creator_still_allowed(request: ReplayObservationRequest) -> bool:
     if access is None:
         return False
     if request.scanner is not None:
-        return access.check_access_level_for_object(request.scanner, "editor") is True and can_read_targeted_experiment(
-            access, team.id, request.scanner
-        )
-    return access.check_access_level_for_resource("replay_scanner", required_level="editor")
+        return authorization.check(
+            resource=resource_for_object(request.scanner, team=team),
+            action=Action.EDIT,
+            subject=Subject(user_id=access.user.pk),
+        ) is True and can_read_targeted_experiment(access, team.id, request.scanner)
+    return authorization.check(
+        resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+        action=Action.EDIT,
+        subject=Subject(user_id=access.user.pk),
+    )
 
 
 def _refuse_start(request: ReplayObservationRequest) -> None:
@@ -659,10 +669,18 @@ def step_result(
     scanner = request.scanner
     if scanner is not None:
         can_read_scanner = bool(
-            access.check_access_level_for_object(scanner, "viewer")
+            authorization.check(
+                resource=resource_for_object(scanner, team=team),
+                action=Action.VIEW,
+                subject=Subject(user_id=access.user.pk),
+            )
         ) and can_read_targeted_experiment(access, team.id, scanner)
     else:
-        can_read_scanner = access.check_access_level_for_resource("replay_scanner", required_level="viewer")
+        can_read_scanner = authorization.check(
+            resource=Resource(type=ResourceType.REPLAY_SCANNER, project_id=team.id),
+            action=Action.VIEW,
+            subject=Subject(user_id=access.user.pk),
+        )
     if not can_read_scanner:
         return _step_answer("failed", None, ["The workflow's owner can no longer read this scanner's answers."])
     observation = session.observation
