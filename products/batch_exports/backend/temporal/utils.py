@@ -130,8 +130,12 @@ class JsonScalar(pa.ExtensionScalar):
     def as_py(self, *, maps_as_pydicts: typing.Literal["lossy", "strict"] | None = None) -> dict | None:
         """Try to convert value to Python representation.
 
-        We attempt to decode the value returned by `as_py` as JSON. However, to do so safely we must
-        ensure the value is a valid UTF-8 string. We try to take care of the following scenarios:
+        Firstly, we attempt to parse the value as is. In some cases, the JSON string may contain
+        whitespace characters in between tokens and if these are escaped first, we end up with
+        invalid JSON.
+
+        If the first parse fails, we try to ensure the value is a valid UTF-8 string, taking care of
+        the following scenarios:
         * Unescaped whitespace characters (e.g. \n).
         * Unescaped surrogates without a pair.
         * Escaped surrogates without a pair.
@@ -142,9 +146,6 @@ class JsonScalar(pa.ExtensionScalar):
         if self.value:
             value = self.value.as_py()
 
-            if re.search("([\t\n\r\f\v])", value):
-                value = value.encode("unicode-escape").decode("utf-8")
-
             if not value:
                 return None
 
@@ -154,6 +155,15 @@ class JsonScalar(pa.ExtensionScalar):
                 return orjson.loads(json_bytes)
             except orjson.JSONDecodeError:
                 pass
+
+            if re.search("([\t\n\r\f\v])", value):
+                value = value.encode("unicode-escape").decode("utf-8")
+                json_bytes = value.encode("utf-8", "replace")
+
+                try:
+                    return orjson.loads(json_bytes)
+                except orjson.JSONDecodeError:
+                    pass
 
             json_bytes = json_bytes.decode("raw-unicode-escape").encode("utf-8", "replace")
 
