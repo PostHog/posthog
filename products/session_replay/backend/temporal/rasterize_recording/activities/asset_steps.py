@@ -9,7 +9,6 @@ from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
-from posthog.session_recordings.recordings.recording_api_jwt import mint_recording_api_token, recording_api_jwt_enabled
 from posthog.storage import object_storage
 
 from products.exports.backend.facade.api_renders import (
@@ -28,6 +27,10 @@ from products.session_replay.backend.facade.contracts import (
     InactivityPeriod,
     RasterizationActivityOutput,
     RecordRasterizationFailureInput,
+)
+from products.session_replay.backend.recordings.recording_api_jwt import (
+    mint_recording_api_token,
+    recording_api_jwt_enabled,
 )
 
 from ..render_input import rasterization_input_from_context
