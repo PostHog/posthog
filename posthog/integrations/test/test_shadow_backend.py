@@ -421,6 +421,7 @@ class TestShadowReadBackend(_ShadowTestBase):
     @parameterized.expand(
         [
             ("cache_hit", ["slack"], ["slack"], ["*"], 1, 0),
+            ("cache_hit_dual_write_off", ["slack"], ["slack"], ["github"], 0, 1),
             ("cache_miss_flag_on", None, ["slack"], ["*"], 1, 0),
             ("cache_miss_flag_off", None, ["github"], ["*"], 0, 0),
             ("cache_miss_dual_write_off", None, ["slack"], ["github"], 0, 1),

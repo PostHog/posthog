@@ -370,11 +370,9 @@ class ShadowReadBackend:
         expected = _guarded("snapshot", lambda: _snapshot(result), default=_FAILED)
         if expected is _FAILED:
             return
+        # A result too large to copy still goes to the worker, so `skipped_large` takes the same flag
+        # gate and sample as a compare.
         too_large = expected is _TOO_LARGE
-        if too_large and cached is not None:
-            # The cached flag value already holds these kinds, so the count comes after the flag gate.
-            _guarded("skipped_large", lambda: _count_each(_counted_kinds(cached, kinds), ShadowOutcome.SKIPPED_LARGE))
-            return
         sample = _Sample(
             operation=operation,
             team_id=team_id,
@@ -536,10 +534,6 @@ def _candidate_kinds(scope: RowScope, result: object) -> tuple[frozenset[str], b
 def _admitted_by(settings: rollout.ShadowReadSettings, kinds: frozenset[str], every_kind_required: bool) -> bool:
     included = [settings.includes(kind) for kind in kinds]
     return all(included) if every_kind_required else any(included)
-
-
-def _counted_kinds(cached: rollout.ShadowReadSettings, kinds: frozenset[str]) -> frozenset[str]:
-    return frozenset(kind for kind in kinds if cached.includes(kind))
 
 
 def _count_each(kinds: frozenset[str], outcome: ShadowOutcome) -> None:

@@ -399,7 +399,7 @@ On the caller thread, the wrapper does in-memory work only, in this order. A ste
 2. Stop when the cached flag value of the team lacks the kind. A cache miss continues.
 3. Stop when the row limiter refuses the read.
 4. Stop when the token bucket of the process is empty.
-5. Copy the Django result into plain data. The copy leaves out `refresh_token`, and the `client_secret` of an OAuth row, because `resolve` never returns them. A result of more than 50 rows is not copied. With a cached flag value it counts `skipped_large` and stops. On a cache miss, it gives the worker a job that only runs the flag gate and the sample, then counts `skipped_large`.
+5. Copy the Django result into plain data. The copy leaves out `refresh_token`, and the `client_secret` of an OAuth row, because `resolve` never returns them. A result of more than 50 rows is not copied. The worker gets a job that only runs the flag gate and the sample, then counts `skipped_large`.
 6. Give the job to the shadow worker of the process. A full queue counts `dropped_queue_full`.
 
 The job runs on the worker thread:
