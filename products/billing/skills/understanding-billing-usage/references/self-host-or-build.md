@@ -28,7 +28,7 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
 ## Workflow
 
 1. **Get their real numbers.**
-   Call `posthog:billing-spend-get` and `posthog:billing-usage-get` for the last three months with `breakdowns: ["type"]`.
+   Call `posthog:billing-spend-timeseries-get` and `posthog:billing-usage-timeseries-get` for the last three months with `breakdowns: ["type"]`.
    If a billing tool says the user does not have billing access, or that the API key or token is limited to specific projects, do not call the billing tools again in this conversation.
    Ask the user once for the monthly volume and spend of the product they want to replace.
    Someone with billing access, such as an organization owner, can see both on the Billing page in organization settings.

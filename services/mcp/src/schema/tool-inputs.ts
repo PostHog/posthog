@@ -5,7 +5,7 @@ import {
     aiObservabilityOfflineExperimentsUploadCreateBodyItemsMax,
     aiObservabilityOfflineExperimentsUploadCreateBodyResultsMax,
 } from '../generated/ai_observability/api'
-import { BillingUsageRetrieveQueryParams } from '../generated/billing/api'
+import { BillingUsageTimeseriesRetrieveQueryParams } from '../generated/billing/api'
 import { FeatureFlagsPartialUpdateBody, FeatureFlagsPartialUpdateParams } from '../generated/feature_flags/api'
 import {
     IntegrationsDomainConnectApplyUrlCreateBody,
@@ -168,7 +168,7 @@ export const BillingTeamIdsSchema = z
         'Project IDs to filter by, e.g. `[1,2]`. Omit for every project this request can see: all organization projects for full billing access, or the member-visible and token-scoped projects for member read-only access.'
     )
 
-const billingUsageTypesDescription = BillingUsageRetrieveQueryParams().shape.usage_types.description!
+const billingUsageTypesDescription = BillingUsageTimeseriesRetrieveQueryParams().shape.usage_types.description!
 // The Django help text is the only source of the valid values, so read the enum from it.
 const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1]!.split(', ') as [
     string,
