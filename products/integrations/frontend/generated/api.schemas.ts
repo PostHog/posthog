@@ -163,7 +163,7 @@ export interface RoleExternalReferenceApi {
      * * `auto` - Auto */
     readonly sync_mode: RoleSyncModeEnumApi
     /**
-     * Explanation for why an external team was proposed or matched to this PostHog role.
+     * Matching evidence for organization admins and owners.
      * @nullable
      */
     readonly match_reason: string | null
@@ -228,7 +228,7 @@ export interface PatchedRoleExternalReferenceApi {
      * * `auto` - Auto */
     readonly sync_mode?: RoleSyncModeEnumApi
     /**
-     * Explanation for why an external team was proposed or matched to this PostHog role.
+     * Matching evidence for organization admins and owners.
      * @nullable
      */
     readonly match_reason?: string | null

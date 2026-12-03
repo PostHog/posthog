@@ -79,13 +79,13 @@ describe('githubRoleMappingsLogic', () => {
         let createdPayloads: unknown[] = []
         let deletedIds: string[] = []
         let reference: RoleExternalReferenceApi
-        let syncInProgress = false
+        let syncStatus = 'idle'
 
         beforeEach(() => {
             appliedPayloads = []
             createdPayloads = []
             deletedIds = []
-            syncInProgress = false
+            syncStatus = 'idle'
             reference = makeReference()
             useMocks({
                 get: {
@@ -93,7 +93,7 @@ describe('githubRoleMappingsLogic', () => {
                         200,
                         {
                             mappings: [],
-                            sync_in_progress: syncInProgress,
+                            sync_status: syncStatus,
                         },
                     ],
                     '/api/projects/:team_id/integrations/': {
@@ -107,7 +107,7 @@ describe('githubRoleMappingsLogic', () => {
                             },
                         ],
                     },
-                    '/api/organizations/:id/roles/': ({ request }) => [
+                    '/api/organizations/:id/roles/options/': ({ request }) => [
                         200,
                         new URL(request.url).searchParams.get('offset') === '0'
                             ? { results: [{ id: 'role-1', name: 'Error Tracking' }], next: '?offset=1' }
@@ -119,11 +119,6 @@ describe('githubRoleMappingsLogic', () => {
                     '/api/projects/:team_id/signals/github_identity/sync/': () => [
                         200,
                         {
-                            verified_members: 2,
-                            proposed_members: 0,
-                            updated_roles: 0,
-                            proposed_roles: 0,
-                            orphaned_references: 0,
                             skipped_missing_members_permission: false,
                             sync_queued: true,
                         },
@@ -195,15 +190,22 @@ describe('githubRoleMappingsLogic', () => {
             expect(deletedIds).toEqual(['ref-created'])
             expect(logic.values.rows).toHaveLength(1)
 
-            syncInProgress = true
             logic.actions.syncGithubTeams()
             await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.backgroundSyncActive).toBe(true)
+            expect(logic.values.syncStatus).toBe('running')
 
-            syncInProgress = false
+            syncStatus = 'failed'
             logic.actions.pollBackgroundSync()
             await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.backgroundSyncActive).toBe(false)
+            expect(logic.values.syncStatus).toBe('failed')
+
+            logic.actions.syncGithubTeams()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.syncStatus).toBe('running')
+            syncStatus = 'succeeded'
+            logic.actions.pollBackgroundSync()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.syncStatus).toBe('succeeded')
         })
     })
 })

@@ -1,8 +1,10 @@
-import { MOCK_DEFAULT_ORGANIZATION_MEMBER } from 'lib/api.mock'
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_ORGANIZATION_MEMBER, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import type { Meta, StoryObj } from '@storybook/react'
 
-import { useStorybookMocks } from '~/mocks/browser'
+import { OrganizationMembershipLevel } from 'lib/constants'
+
+import { mswDecorator, useStorybookMocks } from '~/mocks/browser'
 
 import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated/api.schemas'
 
@@ -67,7 +69,7 @@ function Block({
             '/api/organizations/:organization_id/members/': { count: MEMBERS.length, results: MEMBERS, next: null },
             '/api/projects/:team_id/signals/github_identity/': failLoad
                 ? [500, { detail: 'Server error' }]
-                : { mappings, sync_in_progress: false },
+                : { mappings, sync_status: 'idle' },
         },
     })
     return (
@@ -108,4 +110,19 @@ export const EmptyMappings: Story = {
 export const LoadError: Story = {
     parameters: { testOptions: { waitForSelector: "text=Couldn't load GitHub member mappings." } },
     render: () => <Block failLoad />,
+}
+
+const memberOrganization = { ...MOCK_DEFAULT_ORGANIZATION, membership_level: OrganizationMembershipLevel.Member }
+
+export const MemberReviewsOwnProposal: Story = {
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/organizations/@current/': memberOrganization,
+                '/api/users/@me/': { ...MOCK_DEFAULT_USER, organization: memberOrganization, uuid: 'user-2' },
+            },
+        }),
+    ],
+    parameters: { testOptions: { waitForSelector: 'text=Not me' } },
+    render: () => <Block />,
 }

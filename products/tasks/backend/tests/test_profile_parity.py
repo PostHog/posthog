@@ -184,7 +184,10 @@ class TestTaskProfilesMatchMaster(SimpleTestCase):
             Task._github_resolution_allowed(profile.origin_product, has_repository=has_repository)
             for has_repository in (True, False)
         )
-        self.assertEqual(profile.github_access, GithubAccess.WRITE if attaches_github else GithubAccess.NONE)
+        expected = GithubAccess.WRITE if attaches_github else GithubAccess.NONE
+        if profile.origin_product == Task.OriginProduct.SIGNALS_GITHUB_IDENTITY:
+            expected = GithubAccess.READ
+        self.assertEqual(profile.github_access, expected)
 
     @parameterized.expand(PROFILES)
     def test_user_authorable_prs_matches_master(self, _key: str, profile: TaskProfile) -> None:

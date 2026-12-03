@@ -32,6 +32,13 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
         help_text="PostHog role UUID this external role maps to.",
     )
 
+    match_reason = serializers.SerializerMethodField(
+        allow_null=True, help_text="Matching evidence for organization admins and owners."
+    )
+
+    def get_match_reason(self, reference: RoleExternalReference) -> str | None:
+        return reference.match_reason if self.context["view"].user_access_control.is_organization_admin else None
+
     class Meta:
         model = RoleExternalReference
         fields = [
@@ -68,9 +75,6 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "provider_role_name": {"help_text": "Display name of the provider role."},
             "sync_mode": {
                 "help_text": "How membership updates from the external team apply (`manual`, `proposed`, or `auto`)."
-            },
-            "match_reason": {
-                "help_text": "Explanation for why an external team was proposed or matched to this PostHog role."
             },
             "orphaned_at": {
                 "help_text": "Timestamp when the external team disappeared on the provider while keeping the PostHog role."

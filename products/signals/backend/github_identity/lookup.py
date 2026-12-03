@@ -4,6 +4,7 @@ import re
 from collections.abc import Collection, Iterable, Sequence
 from uuid import UUID
 
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.db.models.functions import Lower
@@ -29,6 +30,7 @@ from products.signals.backend.github_identity.contracts import (
 from products.signals.backend.github_identity.oauth_sync import (
     find_live_oauth_identities_for_logins,
     load_live_oauth_identities,
+    org_github_integrations,
 )
 from products.signals.backend.models import GitHubMemberMapping
 
@@ -381,8 +383,11 @@ def to_member_mapping_record(row: GitHubMemberMapping) -> GitHubMemberMappingRec
         github_login=row.github_login.lower(),
         github_user_id=row.github_user_id,
         status=GitHubMemberMappingStatus(row.status),
-        role_sync_approved=row.status == GitHubMemberMapping.Status.VERIFIED
-        or (row.status == GitHubMemberMapping.Status.CONFIRMED and row.role_sync_approved_by_id is not None),
+        role_sync_approved=row.github_user_id is not None
+        and (
+            row.status == GitHubMemberMapping.Status.VERIFIED
+            or (row.status == GitHubMemberMapping.Status.CONFIRMED and row.role_sync_approved_by_id is not None)
+        ),
         confidence=row.confidence,
         reason=row.reason,
         last_evaluated_at=row.last_evaluated_at,
@@ -405,6 +410,54 @@ def list_github_member_mappings(
     return [to_member_mapping_record(row) for row in rows]
 
 
+def _resolve_role_sync_account_id(organization_id: UUID, login: str) -> int:
+    from posthog.egress.github.transport import GitHubRateLimitError  # noqa: PLC0415
+    from posthog.egress.limiter.policies import Priority  # noqa: PLC0415
+    from posthog.models.integration import GitHubIntegration  # noqa: PLC0415
+
+    installs = org_github_integrations(organization_id)
+    if not installs:
+        raise InvalidGitHubMemberMappingError(
+            "Connect a GitHub organization before approving this mapping for role sync."
+        )
+    try:
+        for record in installs.values():
+            account_id = GitHubIntegration(
+                record, source="signals_github_identity", priority=Priority.NORMAL
+            ).get_user_id_by_login(login)
+            if account_id is not None:
+                return account_id
+    except GitHubRateLimitError as exc:
+        raise InvalidGitHubMemberMappingError("GitHub is rate limiting account lookups. Try again later.") from exc
+    raise InvalidGitHubMemberMappingError(f"GitHub could not verify @{login}. Check the username and try again.")
+
+
+def _require_current_role_sync_admin(row: GitHubMemberMapping, actor: User) -> None:
+    if (
+        not OrganizationMembership.objects.select_for_update(of=("self",))
+        .filter(
+            organization_id=row.organization_id,
+            user=actor,
+            user__is_active=True,
+            level__gte=OrganizationMembership.Level.ADMIN,
+        )
+        .exists()
+    ):
+        raise PermissionDenied("Only organization admins or owners can manage role sync approval.")
+
+
+def _approve_role_sync(row: GitHubMemberMapping, actor: User, account_id: int | None) -> None:
+    if account_id is None or (
+        row.role_sync_approved_by_id is not None and row.github_user_id is not None and row.github_user_id != account_id
+    ):
+        raise InvalidGitHubMemberMappingError(
+            "The GitHub account for this mapping changed. Review it before approving role sync."
+        )
+    _require_current_role_sync_admin(row, actor)
+    row.github_user_id = account_id
+    row.role_sync_approved_by = actor
+
+
 def upsert_manual_member_mapping(
     *,
     organization_id: UUID | str,
@@ -415,7 +468,7 @@ def upsert_manual_member_mapping(
     """Assign or confirm a GitHub login to an organization member as an admin override."""
     org_id = UUID(str(organization_id))
     if not user_can_manage_organization_github_identity(organization_id=org_id, user=actor_user):
-        raise InvalidGitHubMemberMappingError("Only organization admins can assign a GitHub username.")
+        raise PermissionDenied("Only organization admins can assign a GitHub username.")
     normalized_login = normalize_github_login(github_login)
     membership = (
         OrganizationMembership.objects.filter(organization_id=org_id, id=organization_member_id, user__is_active=True)
@@ -425,6 +478,10 @@ def upsert_manual_member_mapping(
     if membership is None:
         raise InvalidGitHubMemberMappingError("Select an active member of this organization.")
 
+    verified = GitHubMemberMapping.objects.filter(
+        organization_id=org_id, github_login__iexact=normalized_login, status=GitHubMemberMapping.Status.VERIFIED
+    ).exists()
+    account_id = None if verified else _resolve_role_sync_account_id(org_id, normalized_login)
     with transaction.atomic():
         row, _ = GitHubMemberMapping.objects.select_for_update().get_or_create(
             organization_id=org_id,
@@ -444,106 +501,70 @@ def upsert_manual_member_mapping(
         row.reason = "Mapped manually in organization settings."
         row.rejected_organization_member_ids = [i for i in row.rejected_organization_member_ids if i != membership.id]
         row.last_evaluated_at = timezone.now()
-        row.role_sync_approved_by = actor_user
+        _approve_role_sync(row, actor_user, account_id)
         row.save()
     return to_member_mapping_record(row)
 
 
-def _lock_member_mapping_for_review(
+def _get_member_mapping(rows: QuerySet[GitHubMemberMapping], mapping_id: UUID | str) -> GitHubMemberMapping:
+    try:
+        return rows.get(pk=mapping_id)
+    except GitHubMemberMapping.DoesNotExist as exc:
+        raise GitHubMemberMappingNotFoundError(str(mapping_id)) from exc
+
+
+def review_member_mapping(
     *,
     organization_id: UUID | str,
     mapping_id: UUID | str,
     organization_member_id: UUID,
     actor_user: User,
-    is_admin: bool,
-) -> GitHubMemberMapping:
-    rows = (
-        GitHubMemberMapping.objects.select_for_update(of=("self",))
-        .filter(
-            organization_id=organization_id,
-            id=mapping_id,
-            organization_member_id=organization_member_id,
-            organization_member__organization_id=organization_id,
-        )
-        .select_related("organization_member__user")
+    confirm: bool,
+) -> GitHubMemberMappingRecord:
+    org_id = UUID(str(organization_id))
+    is_admin = user_can_manage_organization_github_identity(organization_id=org_id, user=actor_user)
+    rows = GitHubMemberMapping.objects.filter(
+        organization_id=org_id,
+        organization_member_id=organization_member_id,
+        organization_member__organization_id=org_id,
     )
+    account_id = None
     if not is_admin:
-        rows = rows.filter(organization_member__user_id=actor_user.id)
-    row = rows.first()
-    if row is None:
-        raise GitHubMemberMappingNotFoundError(str(mapping_id))
-    return row
+        rows = rows.filter(organization_member__user_id=actor_user.id, role_sync_approved_by__isnull=True)
+    elif confirm:
+        candidate = _get_member_mapping(rows.only("github_login", "status", "updated_at"), mapping_id)
+        if candidate.status != GitHubMemberMapping.Status.VERIFIED:
+            account_id = _resolve_role_sync_account_id(org_id, candidate.github_login)
+        rows = rows.filter(updated_at=candidate.updated_at)
 
-
-def confirm_member_mapping(
-    *,
-    organization_id: UUID | str,
-    mapping_id: UUID | str,
-    organization_member_id: UUID,
-    actor_user: User,
-) -> GitHubMemberMappingRecord:
     with transaction.atomic():
-        is_admin = user_can_manage_organization_github_identity(organization_id=organization_id, user=actor_user)
-        row = _lock_member_mapping_for_review(
-            organization_id=organization_id,
-            mapping_id=mapping_id,
-            organization_member_id=organization_member_id,
-            actor_user=actor_user,
-            is_admin=is_admin,
+        row = _get_member_mapping(
+            rows.select_for_update(of=("self",)).select_related("organization_member__user"), mapping_id
         )
         if row.status == GitHubMemberMapping.Status.VERIFIED:
-            return to_member_mapping_record(row)
-
-        row.status = GitHubMemberMapping.Status.CONFIRMED
-        row.confidence = 1.0
-        if is_admin:
-            row.role_sync_approved_by = actor_user
-        row.save(update_fields=["status", "confidence", "role_sync_approved_by", "updated_at"])
-    return to_member_mapping_record(row)
-
-
-def reject_member_mapping(
-    *,
-    organization_id: UUID | str,
-    mapping_id: UUID | str,
-    organization_member_id: UUID,
-    actor_user: User,
-) -> GitHubMemberMappingRecord:
-    with transaction.atomic():
-        is_admin = user_can_manage_organization_github_identity(organization_id=organization_id, user=actor_user)
-        row = _lock_member_mapping_for_review(
-            organization_id=organization_id,
-            mapping_id=mapping_id,
-            organization_member_id=organization_member_id,
-            actor_user=actor_user,
-            is_admin=is_admin,
-        )
-        if row.status == GitHubMemberMapping.Status.VERIFIED:
+            if confirm:
+                return to_member_mapping_record(row)
             raise VerifiedGitHubMemberMappingError(
                 "A GitHub OAuth mapping cannot be rejected without disconnecting GitHub on the user account."
             )
 
-        rejected = list(row.rejected_organization_member_ids or [])
-        if row.organization_member_id is not None and row.organization_member_id not in rejected:
-            rejected.append(row.organization_member_id)
-
-        row.organization_member = None
-        row.status = GitHubMemberMapping.Status.UNMATCHED
-        row.confidence = 0.0
-        row.reason = ""
-        row.rejected_organization_member_ids = rejected
-        row.role_sync_approved_by = None
-        row.save(
-            update_fields=[
-                "organization_member",
-                "status",
-                "confidence",
-                "reason",
-                "rejected_organization_member_ids",
-                "role_sync_approved_by",
-                "updated_at",
-            ]
-        )
+        if confirm:
+            row.status = GitHubMemberMapping.Status.CONFIRMED
+            row.confidence = 1.0
+            if is_admin:
+                _approve_role_sync(row, actor_user, account_id)
+        else:
+            if row.role_sync_approved_by_id is not None:
+                _require_current_role_sync_admin(row, actor_user)
+            if organization_member_id not in row.rejected_organization_member_ids:
+                row.rejected_organization_member_ids.append(organization_member_id)
+            row.organization_member = None
+            row.status = GitHubMemberMapping.Status.UNMATCHED
+            row.confidence = 0.0
+            row.reason = ""
+            row.role_sync_approved_by = None
+            row.github_user_id = None
+        row.save()
     return to_member_mapping_record(row)
 
 
@@ -560,17 +581,15 @@ def delete_member_mapping(
     *,
     organization_id: UUID | str,
     mapping_id: UUID | str,
+    actor_user: User,
 ) -> None:
     with transaction.atomic():
-        row = (
-            GitHubMemberMapping.objects.select_for_update()
-            .filter(organization_id=organization_id, id=mapping_id)
-            .first()
+        row = _get_member_mapping(
+            GitHubMemberMapping.objects.select_for_update().filter(organization_id=organization_id), mapping_id
         )
-        if row is None:
-            raise GitHubMemberMappingNotFoundError(str(mapping_id))
         if row.status == GitHubMemberMapping.Status.VERIFIED:
             raise VerifiedGitHubMemberMappingError(
                 "A verified GitHub OAuth mapping cannot be deleted while the user's GitHub OAuth connection is active."
             )
+        _require_current_role_sync_admin(row, actor_user)
         row.delete()

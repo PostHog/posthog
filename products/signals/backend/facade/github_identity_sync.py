@@ -5,7 +5,8 @@ from products.signals.backend.github_identity.service import (
     apply_role_external_reference_sync as apply_role_external_reference_sync,
 )
 from products.signals.backend.github_identity.triggers import (
+    GitHubIdentitySyncThrottled as GitHubIdentitySyncThrottled,
     enqueue_github_identity_sync as enqueue_github_identity_sync,
-    is_org_sync_in_progress as is_org_sync_in_progress,
+    get_org_sync_status as get_org_sync_status,
     request_on_demand_organization_github_identity_sync as request_on_demand_organization_github_identity_sync,
 )

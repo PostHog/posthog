@@ -85,6 +85,12 @@ class GitHubMemberMappingRecord:
 
 
 @frozen
+class GitHubIdentitySyncDispatch:
+    sync_queued: bool
+    skipped_missing_members_permission: bool = False
+
+
+@frozen
 class GitHubIdentitySyncOutcome:
     verified_members: int
     proposed_members: int = 0
@@ -92,4 +98,4 @@ class GitHubIdentitySyncOutcome:
     proposed_roles: int = 0
     orphaned_references: int = 0
     skipped_missing_members_permission: bool = False
-    sync_queued: bool = False
+    matcher_failed: bool = False

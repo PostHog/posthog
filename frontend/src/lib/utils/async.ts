@@ -240,16 +240,3 @@ export function createSliceYielder(budgetMs: number = 10): (beforeYield?: () => 
         return true
     }
 }
-
-export async function fetchAllPages<T>(
-    fetchPage: (offset: number) => Promise<{ results: T[]; next?: string | null }>
-): Promise<T[]> {
-    const all: T[] = []
-    for (;;) {
-        const page = await fetchPage(all.length)
-        all.push(...page.results)
-        if (!page.next || page.results.length === 0) {
-            return all
-        }
-    }
-}

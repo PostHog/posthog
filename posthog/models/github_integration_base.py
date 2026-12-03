@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Literal, TypedDict, cast
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from django.core.cache import cache
 from django.db.models import Count, F, Func, JSONField, Value
@@ -951,6 +951,7 @@ class GitHubIntegrationBase:
         endpoint: str,
         params: dict[str, str | int] | None = None,
         timeout: int = 10,
+        pace_pages: bool = False,
     ) -> tuple[list[requests.Response], bool]:
         """Follow GitHub's trusted ``next`` links and report whether every page was fetched."""
         responses: list[requests.Response] = []
@@ -984,6 +985,8 @@ class GitHubIntegrationBase:
             parsed_next_url = urlparse(next_link_url)
             if parsed_next_url.scheme != "https" or parsed_next_url.netloc != "api.github.com":
                 return responses, False
+            if pace_pages:
+                self._wait_for_budget()
             next_url = next_link_url
             next_params = None
 
@@ -1899,6 +1902,25 @@ class GitHubIntegrationBase:
             f"/orgs/{org}/teams/{team_slug}/members", "/orgs/{org}/teams/{team_slug}/members"
         )
 
+    def get_user_id_by_login(self, login: str) -> int | None:
+        response = self._installation_authenticated_get(
+            f"https://api.github.com/users/{quote(login, safe='')}", endpoint="/users/{username}"
+        )
+        if response is None or response.status_code != 200:
+            return None
+        try:
+            account = response.json()
+        except ValueError:
+            return None
+        if (
+            not isinstance(account, dict)
+            or not isinstance(account.get("login"), str)
+            or account["login"].lower() != login.lower()
+        ):
+            return None
+        account_id = account.get("id")
+        return account_id if type(account_id) is int and account_id > 0 else None
+
     @cached_property
     def _github_organization_id(self) -> int | None:
         response = self._installation_authenticated_get(
@@ -1927,6 +1949,7 @@ class GitHubIntegrationBase:
             f"https://api.github.com{path}",
             endpoint=endpoint,
             params={"per_page": 100},
+            pace_pages=include_account_ids,
         )
         if not complete:
             last = responses[-1] if responses else None

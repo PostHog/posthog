@@ -47,6 +47,7 @@ import type {
     PaginatedOrganizationPersonalAPIKeyListApi,
     PaginatedRoleListApi,
     PaginatedRoleMembershipListApi,
+    PaginatedRoleOptionListApi,
     PatchedApprovalPolicyApi,
     PatchedCommentApi,
     PatchedOrganizationApi,
@@ -62,6 +63,7 @@ import type {
     RoleApi,
     RoleMembershipApi,
     RolesListParams,
+    RolesOptionsListParams,
     RolesRoleMembershipsListParams,
     SendCommentToSlackApi,
     UserFacetSettingsApi,
@@ -812,6 +814,36 @@ export const rolesRoleMembershipsDestroy = async (
     return apiMutator<void>(getRolesRoleMembershipsDestroyUrl(organizationId, roleId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getRolesOptionsListUrl = (organizationId: string, params?: RolesOptionsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/organizations/${organizationId}/roles/options/?${stringifiedParams}`
+        : `/api/organizations/${organizationId}/roles/options/`
+}
+
+/**
+ * List role IDs and names for an organization role picker.
+ */
+export const rolesOptionsList = async (
+    organizationId: string,
+    params?: RolesOptionsListParams,
+    options?: RequestInit
+): Promise<PaginatedRoleOptionListApi> => {
+    return apiMutator<PaginatedRoleOptionListApi>(getRolesOptionsListUrl(organizationId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

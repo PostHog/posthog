@@ -45,3 +45,26 @@ class TestPersonalGitHubIdentities(BaseTest):
         social.delete()
         assert seed_verified_oauth_member_mappings(self.organization.id) == 0
         assert not GitHubMemberMapping.objects.filter(organization=self.organization).exists()
+
+    def test_oauth_for_a_reused_login_preserves_the_original_account_approval(self) -> None:
+        mapping = GitHubMemberMapping.objects.create(
+            organization=self.organization,
+            organization_member=self.organization_membership,
+            github_login="old-name",
+            github_user_id=100,
+            status=GitHubMemberMapping.Status.CONFIRMED,
+            role_sync_approved_by=self.user,
+        )
+        other = User.objects.create_and_join(self.organization, "other@example.com", None)
+        UserSocialAuth.objects.create(user=other, provider="github", uid="200", extra_data={"login": "old-name"})
+        seed_verified_oauth_member_mappings(self.organization.id)
+        mapping.refresh_from_db()
+        assert mapping.status == GitHubMemberMapping.Status.CONFIRMED
+        assert mapping.github_user_id == 100
+        assert mapping.organization_member_id == self.organization_membership.id
+        assert (
+            find_live_oauth_identities_for_logins(self.organization.id, frozenset({"old-name"}))[
+                "old-name"
+            ].membership.user_id
+            == other.id
+        )

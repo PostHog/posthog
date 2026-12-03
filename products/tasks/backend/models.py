@@ -504,6 +504,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         # Unlike the others (which indicate direct creation from that product, e.g. a "fix this error" button),
         # signal report tasks originate indirectly via signals from other products.
         SIGNAL_REPORT = "signal_report", "Signal Report"
+        SIGNALS_GITHUB_IDENTITY = "github_identity", "GitHub identity matching"
         AUTORESEARCH = "autoresearch", "Autoresearch"
         # Headless Signals scout — proactively explores a project and emits signals.
         SIGNALS_SCOUT = "signals_scout", "Signals Scout"
@@ -564,6 +565,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             # behind its own rate limits and daily cap.
             OriginProduct.ONBOARDING,
             OriginProduct.ACCOUNT_AUDIT,
+            OriginProduct.SIGNALS_GITHUB_IDENTITY,
             # Exempt from the Desktop code-access gate on run endpoints, so a forged origin
             # would bypass the waitlist. Only the signals scout-chat endpoint sets it.
             OriginProduct.SIGNALS_CHAT,

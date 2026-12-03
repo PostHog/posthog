@@ -1,10 +1,9 @@
 import { useActions, useValues } from 'kea'
 
 import { IconChevronDown, IconPlus, IconX } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSkeleton, LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { MemberSelect } from 'lib/components/MemberSelect'
-import { PaginationControl, usePagination } from 'lib/lemon-ui/PaginationControl'
 import { fullNameOrEmail } from 'lib/utils/strings'
 import { userLogic } from 'scenes/userLogic'
 
@@ -13,6 +12,7 @@ import { membersLogic } from '~/models/membersLogic'
 import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { githubMemberMappingsLogic } from '../../logics/githubMemberMappingsLogic'
+import { GitHubMappingList } from './GitHubMappingList'
 
 function MemberPicker({
     membershipId,
@@ -54,14 +54,72 @@ function MemberPicker({
     )
 }
 
+const MEMBER_STATUS_TAGS = {
+    verified: { label: 'OAuth', type: 'success' },
+    proposed: { label: 'Proposed', type: 'highlight' },
+    confirmed: { label: 'Self-confirmed', type: 'default' },
+    approved: { label: 'Approved for role sync', type: 'success' },
+    unmatched: { label: 'Unmatched', type: 'default' },
+} as const
+
+type MemberStatus = keyof typeof MEMBER_STATUS_TAGS
+
+const ADMIN_REVIEW_LABELS: Partial<Record<MemberStatus, string>> = {
+    proposed: 'Confirm and approve',
+    confirmed: 'Approve for role sync',
+}
+
+function MemberReviewActions({
+    mapping,
+    status,
+    saving,
+}: {
+    mapping: GitHubMemberMappingApi
+    status: MemberStatus
+    saving: boolean
+}): JSX.Element | null {
+    const { isAdminOrOwner } = useValues(githubMemberMappingsLogic)
+    const { reviewMapping } = useActions(githubMemberMappingsLogic)
+    const { user } = useValues(userLogic)
+    const self = user?.uuid === mapping.user_uuid
+    const proposed = status === 'proposed'
+    const confirmLabel = isAdminOrOwner ? ADMIN_REVIEW_LABELS[status] : self && proposed ? 'Confirm' : null
+    if (!confirmLabel) {
+        return null
+    }
+
+    return (
+        <>
+            <LemonButton
+                size="xsmall"
+                type="secondary"
+                loading={saving}
+                onClick={() => reviewMapping(mapping, 'confirm')}
+                data-attr={proposed ? 'signals-github-member-mapping-confirm' : 'signals-github-member-mapping-approve'}
+            >
+                {confirmLabel}
+            </LemonButton>
+            {proposed && (
+                <LemonButton
+                    size="xsmall"
+                    type="secondary"
+                    loading={saving}
+                    onClick={() => reviewMapping(mapping, 'reject')}
+                    data-attr="signals-github-member-mapping-reject"
+                >
+                    {self ? 'Not me' : 'Not them'}
+                </LemonButton>
+            )}
+        </>
+    )
+}
+
 function MemberMappingRow({ mapping }: { mapping: GitHubMemberMappingApi }): JSX.Element {
     const { isAdminOrOwner, savingMappingIds } = useValues(githubMemberMappingsLogic)
-    const { reviewMapping, reassignMapping } = useActions(githubMemberMappingsLogic)
-    const { user } = useValues(userLogic)
+    const { reassignMapping } = useActions(githubMemberMappingsLogic)
     const saving = Boolean(savingMappingIds[mapping.id])
-    const self = Boolean(user?.uuid && user.uuid === mapping.user_uuid)
-    const proposed = mapping.status === 'proposed'
-    const verified = mapping.status === 'verified'
+    const status = mapping.status === 'confirmed' && mapping.role_sync_approved ? 'approved' : mapping.status
+    const tag = MEMBER_STATUS_TAGS[status]
     const label = fullNameOrEmail({
         first_name: mapping.user_first_name ?? undefined,
         last_name: mapping.user_last_name ?? undefined,
@@ -73,54 +131,13 @@ function MemberMappingRow({ mapping }: { mapping: GitHubMemberMappingApi }): JSX
             <span className="min-w-36 flex-1 truncate font-mono text-xs text-default" translate="no">
                 @{mapping.github_login}
             </span>
-            <Tooltip title={mapping.reason || undefined}>
-                <LemonTag
-                    size="small"
-                    type={proposed ? 'highlight' : mapping.role_sync_approved ? 'success' : 'default'}
-                >
-                    {verified
-                        ? 'OAuth'
-                        : proposed
-                          ? 'Proposed'
-                          : mapping.role_sync_approved
-                            ? 'Approved for role sync'
-                            : 'Self-confirmed'}
+            <Tooltip title={mapping.reason}>
+                <LemonTag size="small" type={tag.type}>
+                    {tag.label}
                 </LemonTag>
             </Tooltip>
-            {proposed && (isAdminOrOwner || self) && (
-                <>
-                    <LemonButton
-                        size="xsmall"
-                        type="secondary"
-                        loading={saving}
-                        onClick={() => reviewMapping(mapping, 'confirm')}
-                        data-attr="signals-github-member-mapping-confirm"
-                    >
-                        {isAdminOrOwner ? 'Confirm and approve' : 'Confirm'}
-                    </LemonButton>
-                    <LemonButton
-                        size="xsmall"
-                        type="secondary"
-                        loading={saving}
-                        onClick={() => reviewMapping(mapping, 'reject')}
-                        data-attr="signals-github-member-mapping-reject"
-                    >
-                        {self ? 'Not me' : 'Not them'}
-                    </LemonButton>
-                </>
-            )}
-            {isAdminOrOwner && mapping.status === 'confirmed' && !mapping.role_sync_approved && (
-                <LemonButton
-                    size="xsmall"
-                    type="secondary"
-                    loading={saving}
-                    onClick={() => reviewMapping(mapping, 'confirm')}
-                    data-attr="signals-github-member-mapping-approve"
-                >
-                    Approve for role sync
-                </LemonButton>
-            )}
-            {isAdminOrOwner && !verified ? (
+            <MemberReviewActions mapping={mapping} status={status} saving={saving} />
+            {isAdminOrOwner && status !== 'verified' ? (
                 <>
                     <MemberPicker
                         membershipId={mapping.organization_member_id}
@@ -181,7 +198,6 @@ function AddMemberMappingRow(): JSX.Element {
 export function GitHubMemberMappings(): JSX.Element {
     const { mappings, mappingsLoading, loadError, isAdminOrOwner } = useValues(githubMemberMappingsLogic)
     const { loadMappings } = useActions(githubMemberMappingsLogic)
-    const pagination = usePagination(mappings ?? [], { pageSize: 10, useUrl: false })
 
     return (
         <div className="flex flex-col gap-2 border-t border-primary pt-3">
@@ -190,28 +206,16 @@ export function GitHubMemberMappings(): JSX.Element {
                 Members can confirm their own GitHub username. To grant role membership, sync requires a personal GitHub
                 OAuth connection or approval from an organization admin or owner.
             </p>
-            {mappings === null && mappingsLoading ? (
-                <LemonSkeleton className="h-8 w-full rounded" />
-            ) : loadError ? (
-                <div className="flex flex-wrap items-center gap-2">
-                    <p className="m-0 text-xs text-secondary">Couldn't load GitHub member mappings.</p>
-                    <LemonButton size="xsmall" type="secondary" onClick={loadMappings}>
-                        Try again
-                    </LemonButton>
-                </div>
-            ) : (
-                <>
-                    {pagination.dataSourcePage.map((mapping) => (
-                        <MemberMappingRow key={mapping.id} mapping={mapping} />
-                    ))}
-                    {mappings?.length ? (
-                        <PaginationControl {...pagination} nouns={['member', 'members']} />
-                    ) : (
-                        <p className="m-0 text-xs text-secondary">No GitHub member mappings yet.</p>
-                    )}
-                    {isAdminOrOwner && <AddMemberMappingRow />}
-                </>
-            )}
+            <GitHubMappingList
+                items={mappings ?? []}
+                noun="member"
+                renderRow={(mapping) => <MemberMappingRow key={mapping.id} mapping={mapping} />}
+                loading={mappings === null && mappingsLoading}
+                retry={loadError ? loadMappings : undefined}
+                emptyMessage="No GitHub member mappings yet."
+            >
+                {isAdminOrOwner && <AddMemberMappingRow />}
+            </GitHubMappingList>
         </div>
     )
 }

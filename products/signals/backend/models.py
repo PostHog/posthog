@@ -4996,13 +4996,15 @@ class AnomalyScoringDueInsight(TeamScopedRootMixin, UUIDModel):
         ]
 
 
-class GitHubMemberMapping(UUIDModel):
+class GitHubMemberMapping(ModelActivityMixin, UUIDModel):
     """Organization-scoped mapping between a GitHub login and a PostHog organization member.
 
     Maintained by the Self-driving identity and role mapping service so callers across PostHog
     can resolve ``github_login <-> OrganizationMembership`` from indexed Postgres rows without
     calling GitHub or an LLM at read time.
     """
+
+    activity_logging_on_delete = True
 
     class Status(models.TextChoices):
         VERIFIED = "verified", "Verified"

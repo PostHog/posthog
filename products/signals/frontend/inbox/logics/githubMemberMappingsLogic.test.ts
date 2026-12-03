@@ -58,7 +58,10 @@ describe('githubMemberMappingsLogic', () => {
         })
         useMocks({
             get: {
-                '/api/projects/:team_id/signals/github_identity/': { mappings: [PROPOSED_ADA, PROPOSED_GRACE] },
+                '/api/projects/:team_id/signals/github_identity/': {
+                    mappings: [PROPOSED_ADA, PROPOSED_GRACE],
+                    sync_status: 'idle',
+                },
             },
             post: {
                 '/api/projects/:team_id/signals/github_identity/': async ({ request }) => {

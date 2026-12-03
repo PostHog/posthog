@@ -52,9 +52,6 @@ def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
         return
     github_team_name = _extract_nonempty_str(team_data, "name") or github_team_slug
 
-    member_data = payload.get("member") if delivery.event_type == "membership" else None
-    member_login = _extract_nonempty_str(member_data, "login") if isinstance(member_data, Mapping) else None
-
     enqueue_github_identity_webhook(
         installation_id=installation_id,
         action=action,
@@ -62,7 +59,6 @@ def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
         github_team_id=github_team_id,
         github_team_slug=github_team_slug,
         github_team_name=github_team_name,
-        member_login=member_login,
     )
 
 

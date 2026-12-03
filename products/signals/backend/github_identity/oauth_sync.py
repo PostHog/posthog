@@ -67,6 +67,7 @@ def load_live_oauth_identities(
     *,
     user_ids: Collection[int] | None = None,
     logins: frozenset[str] | None = None,
+    account_ids: set[int] | None = None,
 ) -> list[LiveOAuthMemberIdentity]:
     members = OrganizationMembership.objects.filter(organization_id=organization_id, user__is_active=True)
     if user_ids is not None:
@@ -79,11 +80,15 @@ def load_live_oauth_identities(
         login=Lower(KeyTextTransform("login", "extra_data")),
         account_id=Coalesce(KeyTextTransform("id", "extra_data"), "uid", output_field=TextField()),
     )
-    if logins is not None:
-        # Select candidates by either login before applying the personal integration's precedence.
+    if logins is not None or account_ids is not None:
+        candidate = (
+            Q(login__in=logins)
+            if logins is not None
+            else Q(account_id__in=[str(account_id) for account_id in account_ids or ()])
+        )
         members = members.filter(
-            Q(user_id__in=personal.filter(login__in=logins).values("user_id"))
-            | Q(user_id__in=social.filter(login__in=logins).values("user_id"))
+            Q(user_id__in=personal.filter(candidate).values("user_id"))
+            | Q(user_id__in=social.filter(candidate).values("user_id"))
         )
 
     members_by_user = {m.user_id: m for m in members.select_related("user").order_by("user_id")}
@@ -143,6 +148,14 @@ def seed_verified_oauth_member_mappings(organization_id: UUID) -> int:
                     organization_id=organization_id,
                     github_login=login,
                 )
+            if (
+                row.status == GitHubMemberMapping.Status.CONFIRMED
+                and row.role_sync_approved_by_id is not None
+                and row.github_user_id is not None
+                and row.github_user_id != identity.github_user_id
+            ):
+                # A new owner of the previous username cannot replace the original account's approval.
+                continue
             if (
                 row.github_login != login
                 or row.status != GitHubMemberMapping.Status.VERIFIED

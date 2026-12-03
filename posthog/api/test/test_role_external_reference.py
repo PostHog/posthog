@@ -1,4 +1,4 @@
-from django.utils import timezone
+from datetime import UTC, datetime
 
 from parameterized import parameterized
 from rest_framework import status
@@ -75,6 +75,18 @@ class TestRoleExternalReferenceAPI(APILicensedTest):
         self.assertIsNotNone(response.json()["reference"])
         self.assertEqual(response.json()["reference"][expected_key], expected_value)
 
+    def test_only_admins_can_read_role_matching_evidence(self) -> None:
+        ref_id = self._create_reference().json()["id"]
+        RoleExternalReference.objects.filter(organization=self.organization, id=ref_id).update(
+            match_reason="Repository ownership matches."
+        )
+        url = f"{self._base_url()}/"
+        assert self.client.get(url).json()["results"][0]["match_reason"] == "Repository ownership matches."
+
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        assert self.client.get(url).json()["results"][0]["match_reason"] is None
+
     def test_lookup_requires_identifier(self) -> None:
         response = self.client.get(f"{self._base_url()}/lookup/?provider=github&provider_organization_id=posthog")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -83,7 +95,7 @@ class TestRoleExternalReferenceAPI(APILicensedTest):
     def test_lookup_ignores_proposed_and_orphaned_references(self, sync_mode: RoleSyncMode, orphaned: bool) -> None:
         reference_id = self._create_reference().json()["id"]
         RoleExternalReference.objects.filter(organization=self.organization, id=reference_id).update(
-            sync_mode=sync_mode, orphaned_at=timezone.now() if orphaned else None
+            sync_mode=sync_mode, orphaned_at=datetime(2025, 1, 1, tzinfo=UTC) if orphaned else None
         )
         response = self.client.get(
             f"{self._base_url()}/lookup/",
@@ -235,7 +247,7 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
                 provider_role_slug=old_reference.provider_role_slug,
                 provider_role_name=old_reference.provider_role_name,
                 desired_user_ids=[self.user.pk],
-                synced_at=timezone.now(),
+                synced_at=old_reference.updated_at,
             )
         )
         self.ref_a.refresh_from_db()

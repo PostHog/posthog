@@ -12,9 +12,14 @@ import {
     signalsGithubIdentityList,
     signalsGithubIdentityRejectCreate,
 } from 'products/signals/frontend/generated/api'
-import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated/api.schemas'
+import type {
+    GitHubMemberMappingApi,
+    GitHubMemberMappingListResponseApi,
+} from 'products/signals/frontend/generated/api.schemas'
 
 import { saveMappingChange, updateMapping } from './githubMappingChanges'
+
+export type GitHubSyncStatus = GitHubMemberMappingListResponseApi['sync_status']
 
 const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/
 
@@ -49,7 +54,7 @@ export interface githubMemberMappingsLogicActions {
     addManualMemberMappingFinished: (updated?: GitHubMemberMappingApi) => {
         updated: GitHubMemberMappingApi | undefined
     }
-    loadMappings: () => any
+    loadMappings: (_: void) => void
     loadMappingsFailure: (
         error: string,
         errorObject?: any
@@ -59,10 +64,10 @@ export interface githubMemberMappingsLogicActions {
     }
     loadMappingsSuccess: (
         mappings: GitHubMemberMappingApi[],
-        payload?: any
+        payload?: void
     ) => {
         mappings: GitHubMemberMappingApi[]
-        payload?: any
+        payload?: void
     }
     reassignMapping: (
         mapping: GitHubMemberMappingApi,
@@ -71,8 +76,8 @@ export interface githubMemberMappingsLogicActions {
         mapping: GitHubMemberMappingApi
         memberId: string | null
     }
-    receivedSyncStatus: (active: boolean) => {
-        active: boolean
+    receivedSyncStatus: (status: GitHubSyncStatus) => {
+        status: import('products/signals/frontend/generated/api.schemas').GitHubMemberMappingListResponseSyncStatusEnumApi
     }
     reviewMapping: (
         mapping: GitHubMemberMappingApi,
@@ -128,18 +133,19 @@ export const githubMemberMappingsLogic = kea<githubMemberMappingsLogicType>([
         rowActionFinished: (mappingId: string, updated?: GitHubMemberMappingApi | null) => ({ mappingId, updated }),
         addManualMemberMapping: true,
         addManualMemberMappingFinished: (updated?: GitHubMemberMappingApi) => ({ updated }),
-        receivedSyncStatus: (active: boolean) => ({ active }),
+        receivedSyncStatus: (status: GitHubSyncStatus) => ({ status }),
     }),
     loaders(({ values, actions }) => ({
         mappings: [
             null as GitHubMemberMappingApi[] | null,
             {
-                loadMappings: async () => {
+                loadMappings: async (_: void, breakpoint) => {
                     if (values.currentTeamId == null) {
                         return []
                     }
                     const response = await signalsGithubIdentityList(String(values.currentTeamId))
-                    actions.receivedSyncStatus(response.sync_in_progress)
+                    breakpoint()
+                    actions.receivedSyncStatus(response.sync_status)
                     return [...response.mappings]
                 },
             },

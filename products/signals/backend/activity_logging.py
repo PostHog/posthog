@@ -1,4 +1,4 @@
-"""Activity-log hooks for SignalScoutConfig, SignalSourceConfig and SignalTeamConfig changes.
+"""Activity-log hooks for Signals configuration and GitHub role-sync approvals.
 
 `ModelActivityMixin.save()` only *emits* `model_activity_signal` — it does not persist
 anything. These receivers are the consumers that turn the emitted signal into a stored
@@ -27,9 +27,56 @@ from posthog.models.signals import model_activity_signal, mutable_receiver
 from posthog.models.user import User
 
 from .enums import SIGNAL_SOURCE_PRODUCT_LABELS, SignalSourceProduct
-from .models import SignalScoutConfig, SignalSourceConfig, SignalTeamConfig
+from .models import GitHubMemberMapping, SignalScoutConfig, SignalSourceConfig, SignalTeamConfig
 
 logger = structlog.get_logger(__name__)
+
+
+def _role_sync_approval(row: GitHubMemberMapping | None) -> dict[str, str | int | None] | None:
+    if row is None or row.role_sync_approved_by_id is None or row.organization_member_id is None:
+        return None
+    return {
+        "mapping_id": str(row.pk),
+        "organization_member_id": str(row.organization_member_id),
+        "github_login": row.github_login,
+        "github_user_id": row.github_user_id,
+        "approved_by_id": row.role_sync_approved_by_id,
+    }
+
+
+@mutable_receiver(model_activity_signal, sender=GitHubMemberMapping)
+def handle_github_role_sync_approval_change(
+    sender: type[GitHubMemberMapping],
+    before_update: GitHubMemberMapping | None,
+    after_update: GitHubMemberMapping | None,
+    user: User | None,
+    was_impersonated: bool = False,
+    **kwargs: Any,
+) -> None:
+    before = _role_sync_approval(before_update)
+    after = _role_sync_approval(after_update)
+    instance = after_update or before_update
+    if before == after or instance is None:
+        return
+
+    for member_id in {state["organization_member_id"] for state in (before, after) if state is not None}:
+        change = Change(
+            type="OrganizationMembership",
+            action="changed",
+            field="github_role_sync_approval",
+            before=before if before and before["organization_member_id"] == member_id else None,
+            after=after if after and after["organization_member_id"] == member_id else None,
+        )
+        log_activity(
+            organization_id=instance.organization_id,
+            team_id=None,
+            user=user,
+            was_impersonated=was_impersonated,
+            scope="OrganizationMembership",
+            item_id=str(member_id),
+            activity="updated",
+            detail=Detail(name=instance.github_login, changes=[change]),
+        )
 
 
 @dataclasses.dataclass(frozen=True)

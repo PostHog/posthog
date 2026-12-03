@@ -17580,6 +17580,7 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
+     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -17611,6 +17612,7 @@ export namespace Schemas {
         | "posthog_ai"
         | "experiments"
         | "signal_report"
+        | "github_identity"
         | "autoresearch"
         | "signals_scout"
         | "scout_suggestions"
@@ -21104,6 +21106,7 @@ export namespace Endpoints {
                     | "posthog_ai"
                     | "experiments"
                     | "signal_report"
+                    | "github_identity"
                     | "autoresearch"
                     | "signals_scout"
                     | "scout_suggestions"

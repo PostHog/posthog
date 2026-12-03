@@ -6,6 +6,7 @@ from datetime import datetime
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
+from django.db.models.signals import post_save
 from django.utils import timezone
 
 from posthog.models import OrganizationMembership, User
@@ -177,15 +178,19 @@ def propose_external_role_reference(
 def _lock_current_reference(
     organization_id: UUID | str, reference: contracts.ExternalRoleReference
 ) -> RoleExternalReference | None:
-    # A GitHub request can finish after an admin pauses, repoints, or deletes the mapping.
+    # Provider reads finish outside the transaction. An admin can change the binding while they run.
     return (
         RoleExternalReference.objects.select_for_update()
         .select_related("role")
         .filter(
             organization_id=organization_id,
-            id=reference.id,
             role__organization_id=organization_id,
-            updated_at=reference.updated_at,
+            id=reference.id,
+            role_id=reference.role_id,
+            sync_mode=reference.sync_mode,
+            provider=reference.provider,
+            provider_organization_id=reference.provider_organization_id,
+            provider_role_id=reference.provider_role_id,
         )
         .first()
     )
@@ -203,7 +208,11 @@ def refresh_external_role_reference(
     synced_at: datetime,
 ) -> bool:
     row = _lock_current_reference(organization_id, reference)
-    if row is None or row.updated_at > synced_at:
+    if (
+        row is None
+        or (row.last_synced_at and row.last_synced_at > synced_at)
+        or (row.orphaned_at and row.orphaned_at >= synced_at)
+    ):
         return False
     _clear_orphaned_slug(
         organization_id=organization_id,
@@ -242,7 +251,7 @@ def set_external_role_sync(
     synced_at: datetime | None,
 ) -> contracts.ExternalRoleReference:
     row = _lock_current_reference(organization_id, reference)
-    if row is None:
+    if row is None or row.updated_at != reference.updated_at:
         raise ExternalRoleSyncConflictError()
     row.sync_mode = sync_mode
     if synced_at is not None:
@@ -260,6 +269,7 @@ def set_external_role_sync(
     return _to_external_role_reference_dto(row)
 
 
+@transaction.atomic
 def mark_external_role_references_orphaned(
     *,
     organization_id: UUID | str,
@@ -267,12 +277,18 @@ def mark_external_role_references_orphaned(
     orphaned_at: datetime | None = None,
 ) -> int:
     stamp = orphaned_at or timezone.now()
-    return RoleExternalReference.objects.filter(
+    candidates = RoleExternalReference.objects.filter(
         updated_at__lte=stamp,
         organization_id=organization_id,
+        role__organization_id=organization_id,
         id__in=reference_ids,
         orphaned_at__isnull=True,
-    ).update(orphaned_at=stamp, updated_at=timezone.now())
+    )
+    rows = list(candidates.select_related("role").select_for_update().order_by("role_id", "pk"))
+    for row in rows:
+        if row.sync_mode == contracts.RoleSyncMode.AUTO:
+            _reconcile_role_memberships(row.role, ())
+    return candidates.filter(pk__in=[row.pk for row in rows]).update(orphaned_at=stamp, updated_at=timezone.now())
 
 
 def _reconcile_role_memberships(role: Role, desired_user_ids: Collection[int]) -> None:
@@ -283,13 +299,33 @@ def _reconcile_role_memberships(role: Role, desired_user_ids: Collection[int]) -
             user__in=humans.filter(id__in=desired_user_ids, is_active=True),
         ).values_list("user_id", "id")
     )
-    memberships = RoleMembership.objects.filter(role=role, user__in=humans)
+    memberships = RoleMembership.objects.filter(role=role, role__organization_id=role.organization_id, user__in=humans)
     current = dict(memberships.values_list("user_id", "organization_member_id"))
     removed = current.keys() - desired.keys()
     if removed:
         memberships.filter(user_id__in=removed).delete()
-    for user_id, member_id in desired.items():
-        if current.get(user_id) != member_id:
-            RoleMembership.objects.update_or_create(
-                role=role, user_id=user_id, defaults={"organization_member_id": member_id}
+    changed = [
+        RoleMembership(role=role, user_id=user_id, organization_member_id=member_id)
+        for user_id, member_id in desired.items()
+        if current.get(user_id) != member_id
+    ]
+    if changed:
+        memberships.bulk_create(
+            changed,
+            update_conflicts=True,
+            unique_fields=["role", "user"],
+            update_fields=["organization_member", "updated_at"],
+            batch_size=500,
+        )
+        # bulk_create bypasses the role-membership receivers that invalidate cached access.
+        for saved in memberships.filter(user_id__in=[row.user_id for row in changed]):
+            saved.role = role
+            created = saved.user_id not in current
+            post_save.send(
+                sender=RoleMembership,
+                instance=saved,
+                created=created,
+                raw=False,
+                using=saved._state.db,
+                update_fields=None if created else frozenset({"organization_member", "updated_at"}),
             )

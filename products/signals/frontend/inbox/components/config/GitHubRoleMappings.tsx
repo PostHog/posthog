@@ -1,24 +1,60 @@
 import { useActions, useValues } from 'kea'
 
 import { IconPlus, IconRefresh, IconX } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonInput, LemonSelect, LemonSkeleton, LemonTag, Link } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonInput, LemonSelect, LemonTag, Link } from '@posthog/lemon-ui'
 
-import { PaginationControl, usePagination } from 'lib/lemon-ui/PaginationControl'
 import { urls } from 'scenes/urls'
 
+import type { RoleSyncActionModeEnumApi } from 'products/signals/frontend/generated/api.schemas'
+
 import { GitHubRoleMappingRow, githubRoleMappingsLogic } from '../../logics/githubRoleMappingsLogic'
+import { GitHubMappingList } from './GitHubMappingList'
+
+const ROLE_STATUS_TAGS = {
+    orphaned: { label: 'Team unavailable', type: 'warning' },
+    auto: { label: 'Auto-sync on', type: 'success' },
+    proposed: { label: 'Proposed', type: 'highlight' },
+    manual: null,
+} as const
+
+const SYNC_ACTIONS = {
+    manual: { label: 'Pause sync', attr: 'signals-github-role-pause-sync' },
+    once: { label: 'Sync once', attr: 'signals-github-role-sync-once' },
+    auto: { label: 'Keep in sync', attr: 'signals-github-role-keep-in-sync' },
+}
+
+function RoleSyncActions({ row, savingReason }: { row: GitHubRoleMappingRow; savingReason?: string }): JSX.Element {
+    const { applyReferenceSync } = useActions(githubRoleMappingsLogic)
+    const modes: RoleSyncActionModeEnumApi[] =
+        row.sync_mode === 'auto' ? ['manual'] : row.orphaned_at ? [] : ['once', 'auto']
+    const needsRefresh = !/^\d+$/.test(row.provider_role_id)
+    return (
+        <>
+            {modes.map((mode) => (
+                <LemonButton
+                    key={mode}
+                    size="xsmall"
+                    type="secondary"
+                    onClick={() => applyReferenceSync(row, mode)}
+                    disabledReason={
+                        mode !== 'manual' && needsRefresh ? 'Sync GitHub teams first to find this team' : savingReason
+                    }
+                    data-attr={SYNC_ACTIONS[mode].attr}
+                >
+                    {SYNC_ACTIONS[mode].label}
+                </LemonButton>
+            ))}
+        </>
+    )
+}
 
 function MappingRow({ row }: { row: GitHubRoleMappingRow }): JSX.Element {
     const { roleOptions, isAdminOrOwner, savingReferenceIds } = useValues(githubRoleMappingsLogic)
-    const { setTeamRole, applyReferenceSync } = useActions(githubRoleMappingsLogic)
+    const { setTeamRole } = useActions(githubRoleMappingsLogic)
     const saving = Boolean(savingReferenceIds[row.id])
     const savingReason = saving ? 'Saving mapping' : undefined
-    const orphaned = Boolean(row.orphaned_at)
-    const automatic = row.sync_mode === 'auto'
+    const tag = ROLE_STATUS_TAGS[row.orphaned_at ? 'orphaned' : row.sync_mode]
     const roleName = roleOptions.find(({ value }) => value === row.role)?.label
-    const syncDisabledReason = /^\d+$/.test(row.provider_role_id)
-        ? savingReason
-        : 'Sync GitHub teams first to find this team'
 
     return (
         <div className="flex flex-wrap items-center gap-2 py-0.5">
@@ -29,63 +65,21 @@ function MappingRow({ row }: { row: GitHubRoleMappingRow }): JSX.Element {
             >
                 {row.handle}
             </span>
-            {orphaned ? (
-                <LemonTag size="small" type="warning">
-                    Deleted on GitHub
+            {tag && (
+                <LemonTag size="small" type={tag.type}>
+                    {tag.label}
                 </LemonTag>
-            ) : automatic ? (
-                <LemonTag size="small" type="success">
-                    Auto-sync on
-                </LemonTag>
-            ) : (
-                row.sync_mode === 'proposed' && (
-                    <LemonTag size="small" type="highlight">
-                        Proposed
-                    </LemonTag>
-                )
             )}
             {isAdminOrOwner ? (
                 <>
-                    {automatic ? (
-                        <LemonButton
-                            size="xsmall"
-                            type="secondary"
-                            disabledReason={savingReason}
-                            onClick={() => applyReferenceSync(row, 'manual')}
-                        >
-                            Pause sync
-                        </LemonButton>
-                    ) : (
-                        !orphaned && (
-                            <>
-                                <LemonButton
-                                    size="xsmall"
-                                    type="secondary"
-                                    disabledReason={syncDisabledReason}
-                                    onClick={() => applyReferenceSync(row, 'once')}
-                                    data-attr="signals-github-role-sync-once"
-                                >
-                                    Sync once
-                                </LemonButton>
-                                <LemonButton
-                                    size="xsmall"
-                                    type="secondary"
-                                    disabledReason={syncDisabledReason}
-                                    onClick={() => applyReferenceSync(row, 'auto')}
-                                    data-attr="signals-github-role-keep-in-sync"
-                                >
-                                    Keep in sync
-                                </LemonButton>
-                            </>
-                        )
-                    )}
+                    <RoleSyncActions row={row} savingReason={savingReason} />
                     <LemonSelect
                         size="small"
                         className="w-48"
                         value={row.role}
                         options={roleOptions}
                         placeholder="Select PostHog role"
-                        disabledReason={orphaned ? 'This team was deleted on GitHub' : savingReason}
+                        disabledReason={row.orphaned_at ? 'This team is unavailable' : savingReason}
                         loading={saving}
                         onChange={(roleId) => setTeamRole(row, roleId)}
                         data-attr="signals-github-role-mapping-select"
@@ -154,34 +148,61 @@ function AddMappingRow(): JSX.Element {
     )
 }
 
+function RoleMappingList(): JSX.Element {
+    const { roleOptions, rows, initialLoading, loadError, syncOutcome, isAdminOrOwner } =
+        useValues(githubRoleMappingsLogic)
+    const { reloadAll } = useActions(githubRoleMappingsLogic)
+    const hasRoles = roleOptions.length > 0
+    const emptyMessage = hasRoles ? (
+        'No GitHub teams mapped yet.'
+    ) : isAdminOrOwner ? (
+        <>
+            <Link to={urls.settings('organization-roles')}>Create an organization role</Link> to map your first team.
+        </>
+    ) : (
+        'An organization admin or owner can create a role to map your first team.'
+    )
+
+    return (
+        <GitHubMappingList
+            items={rows}
+            noun="team"
+            renderRow={(row) => <MappingRow key={row.id} row={row} />}
+            loading={initialLoading}
+            retry={loadError ? reloadAll : undefined}
+            emptyMessage={emptyMessage}
+            notice={
+                syncOutcome?.skipped_missing_members_permission && (
+                    <LemonBanner type="warning">
+                        Grant the GitHub App read access to organization members to sync team rosters.
+                    </LemonBanner>
+                )
+            }
+        >
+            {isAdminOrOwner && hasRoles && <AddMappingRow />}
+        </GitHubMappingList>
+    )
+}
+
 export function GitHubRoleMappings(): JSX.Element {
-    const {
-        githubIntegrations,
-        roleOptions,
-        rows,
-        initialLoading,
-        loadError,
-        syncOutcome,
-        syncOutcomeLoading,
-        backgroundSyncActive,
-        isAdminOrOwner,
-    } = useValues(githubRoleMappingsLogic)
-    const { reloadAll, syncGithubTeams } = useActions(githubRoleMappingsLogic)
-    const pagination = usePagination(rows, { pageSize: 10, useUrl: false })
+    const { githubIntegrations, syncOutcomeLoading, syncStatus, isAdminOrOwner } = useValues(githubRoleMappingsLogic)
+    const { syncGithubTeams } = useActions(githubRoleMappingsLogic)
+    const running = syncStatus === 'running'
+    const failed = syncStatus === 'failed'
     return (
         <div className="flex flex-col gap-2 border-t border-primary pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="m-0 text-xs font-semibold text-default">GitHub team role sync</h4>
-                {isAdminOrOwner && githubIntegrations.length > 0 && (
+                {isAdminOrOwner && (failed || githubIntegrations.length > 0) && (
                     <LemonButton
                         size="xsmall"
                         type="secondary"
                         icon={<IconRefresh />}
-                        loading={syncOutcomeLoading || backgroundSyncActive}
+                        loading={syncOutcomeLoading || running}
                         onClick={syncGithubTeams}
                         data-attr="signals-github-teams-sync-now"
                     >
-                        {backgroundSyncActive ? 'Syncing teams' : 'Sync GitHub teams'}
+                        {running ? 'Syncing teams' : failed ? 'Retry sync' : 'Sync GitHub teams'}
                     </LemonButton>
                 )}
             </div>
@@ -190,44 +211,10 @@ export function GitHubRoleMappings(): JSX.Element {
                 Syncing a roster adds approved team members and removes people outside the approved roster from the
                 role.
             </p>
-            {initialLoading ? (
-                <LemonSkeleton className="h-8 w-full rounded" />
-            ) : loadError ? (
-                <div className="flex flex-wrap items-center gap-2">
-                    <p className="m-0 text-xs text-secondary">Couldn't load GitHub team role mappings.</p>
-                    <LemonButton size="xsmall" type="secondary" onClick={reloadAll}>
-                        Try again
-                    </LemonButton>
-                </div>
-            ) : (
-                <>
-                    {syncOutcome?.skipped_missing_members_permission && (
-                        <LemonBanner type="warning">
-                            Grant the GitHub App read access to organization members to sync team rosters.
-                        </LemonBanner>
-                    )}
-                    {pagination.dataSourcePage.map((row) => (
-                        <MappingRow key={row.id} row={row} />
-                    ))}
-                    {rows.length > 0 ? (
-                        <PaginationControl {...pagination} nouns={['team', 'teams']} />
-                    ) : (
-                        <p className="m-0 text-xs text-secondary">
-                            {roleOptions.length > 0 ? (
-                                'No GitHub teams mapped yet.'
-                            ) : isAdminOrOwner ? (
-                                <>
-                                    <Link to={urls.settings('organization-roles')}>Create an organization role</Link> to
-                                    map your first team.
-                                </>
-                            ) : (
-                                'An organization admin or owner can create a role to map your first team.'
-                            )}
-                        </p>
-                    )}
-                    {isAdminOrOwner && roleOptions.length > 0 && <AddMappingRow />}
-                </>
+            {failed && (
+                <LemonBanner type="error">GitHub team sync failed. Your mappings may be out of date.</LemonBanner>
             )}
+            <RoleMappingList />
         </div>
     )
 }

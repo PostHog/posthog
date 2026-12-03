@@ -3,6 +3,7 @@ import time
 from contextlib import suppress
 from datetime import datetime, timedelta
 from decimal import Decimal
+from uuid import UUID
 
 from django.conf import settings
 from django.core.cache import cache
@@ -1886,68 +1887,147 @@ def refresh_signal_repository_activity(after_team_id: int | None = None, after_r
         )
 
 
+@shared_task(
+    bind=True,
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    max_retries=None,
+    soft_time_limit=5 * 60,
+    time_limit=6 * 60,
+    autoretry_for=(OperationalError,),
+    retry_backoff=True,
+)
+@skip_team_scope_audit
+def revoke_disconnected_github_role_memberships(self: Task, *, organization_id: str, github_org: str) -> None:
+    from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
+        GitHubIdentitySyncBusy,
+        org_sync_lock,
+        revoke_disconnected_github_roles,
+    )
+
+    try:
+        with org_sync_lock(organization_id):
+            revoke_disconnected_github_roles(UUID(organization_id), github_org)
+    except GitHubIdentitySyncBusy as error:
+        raise self.retry(exc=error, countdown=30)
+
+
 _GITHUB_IDENTITY_FANOUT_STEP_SECONDS = 5
 
 
 @shared_task(
     ignore_result=True,
     queue=CeleryQueue.DEFAULT.value,
-    max_retries=0,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    max_retries=5,
     soft_time_limit=5 * 60,
     time_limit=6 * 60,
 )
 @skip_team_scope_audit
 def sync_all_github_identity_mappings() -> None:
     from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
+        enqueue_github_identity_sync,
         list_organizations_with_github_identity_candidates,
     )
 
-    org_ids = list_organizations_with_github_identity_candidates()
-    for index, org_id in enumerate(org_ids):
-        sync_organization_github_identity_task.apply_async(
-            kwargs={"organization_id": str(org_id)},
-            countdown=index * _GITHUB_IDENTITY_FANOUT_STEP_SECONDS,
+    for index, org_id in enumerate(list_organizations_with_github_identity_candidates()):
+        enqueue_github_identity_sync(
+            org_id, allow_sandbox=True, reason="daily", countdown=index * _GITHUB_IDENTITY_FANOUT_STEP_SECONDS
         )
 
 
+def _github_identity_retry_delay(error: Exception, *, attempt: int, force: bool) -> int | None:
+    if attempt >= 5 or (isinstance(error, GitHubIntegrationError) and error.status_code in (401, 403, 404)):
+        return None
+    delay = 30 * 2**attempt
+    if isinstance(error, GitHubRateLimitError):
+        return max(delay, error.retry_after or 0)
+    if isinstance(error, GitHubEgressBudgetExhausted) and error.scope:
+        pace = github_installation_pace_seconds(error.scope, priority=Priority.NORMAL if force else Priority.BATCH)
+        return max(delay, int(pace))
+    return delay
+
+
 @shared_task(
+    bind=True,
     ignore_result=True,
     queue=CeleryQueue.LONG_RUNNING.value,
-    max_retries=1,
-    default_retry_delay=120,
+    max_retries=None,
+    acks_late=True,
+    reject_on_worker_lost=True,
     soft_time_limit=22 * 60,
     time_limit=25 * 60,
 )
 @skip_team_scope_audit
 def sync_organization_github_identity_task(
+    self: Task,
     organization_id: str,
-    force: bool = False,
+    github_org: str,
     allow_sandbox: bool = True,
+    team_id: str | None = None,
+    job: str | None = None,
+    debounce: str | None = None,
+    attempt: int = 0,
 ) -> None:
     from products.signals.backend.github_identity.service import sync_organization_github_identity  # noqa: PLC0415
     from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
-        clear_org_sync_in_progress,
-        release_org_sync_debounce_lock,
+        SYNC_TIMEOUT,
+        GitHubIdentitySyncBusy,
+        org_sync_lock,
+        reconcile_webhook_team,
+        set_sync_job_status,
     )
 
+    org_id = UUID(organization_id)
+    force = job is not None
+    set_sync_job_status(job, "running")
     try:
-        sync_organization_github_identity(
-            organization_id=organization_id,
-            force=force,
-            allow_sandbox=allow_sandbox,
-        )
-    finally:
-        if force:
-            clear_org_sync_in_progress(organization_id)
-        elif allow_sandbox:
-            release_org_sync_debounce_lock(organization_id)
+        with org_sync_lock(organization_id):
+            if debounce and cache.get(debounce) == self.request.id:
+                # Events queued during execution must reserve a fresh delivery.
+                cache.delete(debounce)
+            if team_id:
+                reconcile_webhook_team(org_id, normalized_org=github_org, provider_role_id=team_id)
+            else:
+                result = sync_organization_github_identity(
+                    organization_id=org_id,
+                    github_org_login=github_org,
+                    force=force,
+                    allow_sandbox=allow_sandbox,
+                    progress_key=f"signals:github_identity:progress:{self.request.id}" if self.request.id else None,
+                )
+                if job and result.matcher_failed:
+                    raise RuntimeError("GitHub identity matching failed.")
+                if job and result.skipped_missing_members_permission:
+                    raise GitHubIntegrationError("GitHub team membership is unavailable.", status_code=403)
+    except GitHubIdentitySyncBusy as error:
+        raise self.retry(exc=error, countdown=30)
+    except (
+        GitHubRateLimitError,
+        GitHubEgressBudgetExhausted,
+        GitHubIntegrationError,
+        SoftTimeLimitExceeded,
+        OperationalError,
+    ) as error:
+        delay = _github_identity_retry_delay(error, attempt=attempt, force=force)
+        if delay is not None:
+            set_sync_job_status(job, "running", timeout=delay + SYNC_TIMEOUT)
+            raise self.retry(exc=error, countdown=delay, kwargs={**(self.request.kwargs or {}), "attempt": attempt + 1})
+        set_sync_job_status(job, "failed")
+        raise
+    except Exception:
+        set_sync_job_status(job, "failed")
+        raise
+    set_sync_job_status(job, "succeeded")
 
 
 @shared_task(
     ignore_result=True,
     queue=CeleryQueue.DEFAULT.value,
-    max_retries=1,
-    default_retry_delay=60,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    max_retries=5,
     soft_time_limit=5 * 60,
     time_limit=6 * 60,
 )
@@ -1960,7 +2040,6 @@ def process_github_identity_webhook_task(
     github_team_id: int,
     github_team_slug: str,
     github_team_name: str,
-    member_login: str | None = None,
 ) -> None:
     from products.signals.backend.github_identity.triggers import handle_github_identity_webhook  # noqa: PLC0415
 
@@ -1971,5 +2050,4 @@ def process_github_identity_webhook_task(
         github_team_id=github_team_id,
         github_team_slug=github_team_slug,
         github_team_name=github_team_name,
-        member_login=member_login,
     )

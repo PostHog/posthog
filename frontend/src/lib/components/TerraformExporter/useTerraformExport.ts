@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { fetchAllPages } from 'lib/utils/async'
+import { loadAllPages } from 'lib/utils/pagination'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { DashboardType, HogFunctionType, InsightModel } from '~/types'
@@ -135,8 +135,8 @@ async function exportAccessControl(
         api.get<{ access_controls: AccessControlRule[] }>(`api/projects/${projectId}/access_controls`),
         // nosemgrep: prefer-codegen-api -- the access control endpoints are excluded from the OpenAPI schema
         api.get<{ access_controls: AccessControlRule[] }>(`api/projects/${projectId}/resource_access_controls`),
-        fetchAllPages((offset) => rolesList(organizationId, { offset })),
-        fetchAllPages((offset) => membersList(organizationId, { offset })),
+        loadAllPages((offset) => rolesList(organizationId, { offset })),
+        loadAllPages((offset) => membersList(organizationId, { offset })),
     ])
 
     if (checkStale()) {

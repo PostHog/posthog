@@ -1190,7 +1190,7 @@ export interface GitHubMemberMappingApi {
     readonly role_sync_approved: boolean
     /** Confidence score between 0.0 and 1.0. */
     readonly confidence: number
-    /** Human-readable explanation for how this mapping was established or proposed. */
+    /** Matching evidence for organization admins and owners. */
     readonly reason: string
     /**
      * When automated evaluation last checked this GitHub handle.
@@ -1201,9 +1201,32 @@ export interface GitHubMemberMappingApi {
     readonly updated_at: string
 }
 
+/**
+ * * `idle` - idle
+ * * `running` - running
+ * * `succeeded` - succeeded
+ * * `failed` - failed
+ */
+export type GitHubMemberMappingListResponseSyncStatusEnumApi =
+    (typeof GitHubMemberMappingListResponseSyncStatusEnumApi)[keyof typeof GitHubMemberMappingListResponseSyncStatusEnumApi]
+
+export const GitHubMemberMappingListResponseSyncStatusEnumApi = {
+    Idle: 'idle',
+    Running: 'running',
+    Succeeded: 'succeeded',
+    Failed: 'failed',
+} as const
+
 export interface GitHubMemberMappingListResponseApi {
     /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
     readonly mappings: readonly GitHubMemberMappingApi[]
+    /** Status of the latest requested GitHub sync.
+     *
+     * * `idle` - idle
+     * * `running` - running
+     * * `succeeded` - succeeded
+     * * `failed` - failed */
+    readonly sync_status: GitHubMemberMappingListResponseSyncStatusEnumApi
     /** True while a background GitHub identity and role sync is running for this organization. */
     readonly sync_in_progress: boolean
 }
@@ -1255,16 +1278,6 @@ export interface ApplyRoleSyncRequestApi {
 }
 
 export interface GitHubIdentitySyncResponseApi {
-    /** Members verified directly from GitHub OAuth connections. */
-    readonly verified_members: number
-    /** Unlinked GitHub handles matched as new member proposals. */
-    readonly proposed_members: number
-    /** Existing GitHub role references refreshed. */
-    readonly updated_roles: number
-    /** Pre-existing PostHog roles matched as sync proposals without mutating members. */
-    readonly proposed_roles: number
-    /** Previously synced references marked orphaned because their GitHub team was deleted. */
-    readonly orphaned_references: number
     /** True when at least one GitHub organization installation lacked `members: read` permission. */
     readonly skipped_missing_members_permission: boolean
     /** True when an on-demand background sandbox sync was queued for the organization. */

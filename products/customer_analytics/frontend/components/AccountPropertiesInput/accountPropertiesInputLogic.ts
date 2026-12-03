@@ -2,11 +2,11 @@ import { MakeLogicType, afterMount, connect, kea, listeners, path } from 'kea'
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
+import { loadAllPages } from 'lib/utils/pagination'
 import { projectLogic } from 'scenes/projectLogic'
 
 import { customPropertyDefinitionsList } from 'products/customer_analytics/frontend/generated/api'
 import type { CustomPropertyDefinitionApi } from 'products/customer_analytics/frontend/generated/api.schemas'
-import { loadAllPages } from 'products/customer_analytics/frontend/utils'
 
 const DEFINITIONS_PAGE_SIZE = 300
 

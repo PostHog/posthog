@@ -11,7 +11,16 @@ const teams = [
     { slug: 'team-legacy', role: 'Legacy Infra', mode: 'auto' },
 ]
 
-function Block({ empty = false, failLoad = false }: { empty?: boolean; failLoad?: boolean }): JSX.Element {
+function Block({
+    empty = false,
+    failLoad = false,
+    failedSync = false,
+}: {
+    empty?: boolean
+    failLoad?: boolean
+    failedSync?: boolean
+}): JSX.Element {
+    let syncStatus = failedSync ? 'failed' : 'idle'
     const roles = teams.map(({ slug, role }) => ({ id: slug, name: role }))
     const references = empty
         ? []
@@ -46,11 +55,17 @@ function Block({ empty = false, failLoad = false }: { empty?: boolean; failLoad?
                     },
                 ],
             },
-            '/api/projects/:id/signals/github_identity/': { mappings: [], sync_in_progress: false },
-            '/api/organizations/:id/roles/': { results: roles },
+            '/api/projects/:id/signals/github_identity/': () => [200, { mappings: [], sync_status: syncStatus }],
+            '/api/organizations/:id/roles/options/': { results: roles },
             '/api/organizations/:id/role_external_references/': failLoad
                 ? [500, { detail: 'Internal error' }]
                 : { results: references },
+        },
+        post: {
+            '/api/projects/:id/signals/github_identity/sync/': () => {
+                syncStatus = 'succeeded'
+                return [200, { sync_queued: true, skipped_missing_members_permission: false }]
+            },
         },
     })
     return (
@@ -84,4 +99,9 @@ export const EmptyNoMappingsYet: Story = {
 export const LoadError: Story = {
     parameters: { testOptions: { waitForSelector: "text=Couldn't load GitHub team role mappings." } },
     render: () => <Block failLoad />,
+}
+
+export const FailedSync: Story = {
+    parameters: { testOptions: { waitForSelector: ['text=Retry sync', 'text=@acme-org/team-workflows'] } },
+    render: () => <Block failedSync />,
 }
