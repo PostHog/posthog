@@ -366,6 +366,7 @@ def queried_access_controlled_resources(
         # the rows of `system.metalytics`.
         if "system.metalytics" in table_names:
             scopes |= metalytics_access_scopes()
+            scopes_from_system_tables |= metalytics_access_scopes()
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.

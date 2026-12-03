@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Optional, cast
 
 from posthog.hogql import ast
 from posthog.hogql.base import Expr
@@ -180,17 +180,57 @@ def _known_object_types() -> ast.Expr:
     )
 
 
-def _readable_by_table(object_type: str, table: str, id_columns: tuple[str, ...]) -> ast.Expr:
+def _is_own_instance_id(expr: ast.Expr, context: HogQLContext) -> bool:
+    field_type = expr.type
+    while isinstance(field_type, ast.FieldAliasType):
+        field_type = field_type.type
+    if not isinstance(field_type, ast.FieldType) or not isinstance(field_type.table_type, ast.BaseTableType):
+        return False
+    name = field_type.name
+    if isinstance(field_type.table_type, ast.ColumnAliasedTableType):
+        name = field_type.table_type.alias_to_original.get(name, name)
+    return name == "instance_id" and isinstance(field_type.table_type.resolve_database_table(context), _MetalyticsTable)
+
+
+def _requested_object_ids(node: ast.SelectQuery, context: HogQLContext) -> list[str] | None:
+    """The object ids a query pins this table's `instance_id` to in a top-level condition of its WHERE, or None.
+
+    Rows outside those ids never reach the result, so the readable-id reads below can skip every other object.
+    """
+    conjuncts = node.where.exprs if isinstance(node.where, ast.And) else [node.where] if node.where else []
+    for condition in conjuncts:
+        if not isinstance(condition, ast.CompareOperation) or not _is_own_instance_id(condition.left, context):
+            continue
+        if condition.op == ast.CompareOperationOp.Eq and isinstance(condition.right, ast.Constant):
+            values = [condition.right.value]
+        elif condition.op == ast.CompareOperationOp.In and isinstance(condition.right, ast.Tuple):
+            if not all(isinstance(value, ast.Constant) for value in condition.right.exprs):
+                continue
+            values = [cast(ast.Constant, value).value for value in condition.right.exprs]
+        else:
+            continue
+        return sorted({value.split(":", 1)[1] for value in values if isinstance(value, str) and ":" in value})
+    return None
+
+
+def _readable_by_table(
+    object_type: str, table: str, id_columns: tuple[str, ...], requested_ids: list[str] | None
+) -> ast.Expr:
     # `toString` keeps one set type for every row: object ids are strings, and a table id can be a number or a UUID.
-    not_listed = [
-        ast.CompareOperation(
-            op=ast.CompareOperationOp.NotIn,
-            left=clone_expr(_OBJECT_ID),
-            right=ast.SelectQuery(
-                select=[ast.Call(name="toString", args=[ast.Field(chain=[column])])],
-                select_from=ast.JoinExpr(table=ast.Field(chain=list[str | int](table.split(".")))),
+    def readable_ids(column: str) -> ast.SelectQuery:
+        column_id = ast.Call(name="toString", args=[ast.Field(chain=[column])])
+        return ast.SelectQuery(
+            select=[column_id],
+            select_from=ast.JoinExpr(table=ast.Field(chain=list[str | int](table.split(".")))),
+            where=None
+            if requested_ids is None
+            else ast.CompareOperation(
+                op=ast.CompareOperationOp.In, left=clone_expr(column_id), right=ast.Constant(value=requested_ids)
             ),
         )
+
+    not_listed = [
+        ast.CompareOperation(op=ast.CompareOperationOp.NotIn, left=clone_expr(_OBJECT_ID), right=readable_ids(column))
         for column in id_columns
     ]
     return ast.Not(expr=ast.And(exprs=[_object_type_is(object_type), *not_listed]))
@@ -200,7 +240,7 @@ def _hidden(object_type: str) -> ast.Expr:
     return ast.Not(expr=_object_type_is(object_type))
 
 
-def object_access_guards(context: HogQLContext) -> list[Expr]:
+def object_access_guards(context: HogQLContext, requested_ids: list[str] | None = None) -> list[Expr]:
     """Conditions that keep only the views of objects the reader may view.
 
     Views of an object type this module does not know are dropped. A reader whose rules do not narrow a resource keeps
@@ -225,7 +265,7 @@ def object_access_guards(context: HogQLContext) -> list[Expr]:
         if not database.has_table(table) or (checked and not _postgres_reads_available()):
             guards.append(_hidden(object_type))
         elif checked:
-            guards.append(_readable_by_table(object_type, table, id_columns))
+            guards.append(_readable_by_table(object_type, table, id_columns, requested_ids))
     for object_type, resource in RESOURCE_GATED_OBJECT_TYPES:
         if user_access_control is None or (narrowed is not None and resource in narrowed):
             guards.append(_hidden(object_type))
@@ -258,7 +298,7 @@ class _MetalyticsTable(ScopedLazyTable):
         assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.where is not None
         # The resolver reads the table from here and does not look `app_metrics` up in the Database.
         rows.select_from.table_schema = _MetalyticsRowsTable()
-        rows.where = ast.And(exprs=[rows.where, *object_access_guards(context)])
+        rows.where = ast.And(exprs=[rows.where, *object_access_guards(context, _requested_object_ids(node, context))])
         return rows
 
     def to_printed_clickhouse(self, context: HogQLContext) -> str:

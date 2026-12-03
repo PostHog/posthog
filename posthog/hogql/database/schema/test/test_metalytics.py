@@ -4,6 +4,7 @@ from parameterized import parameterized
 
 from posthog.schema import HogQLQuery
 
+from posthog.hogql import ast
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE
 from posthog.hogql.query import execute_hogql_query
 
@@ -16,6 +17,7 @@ from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.test.fixtures import create_app_metric2
 
+from products.access_control.backend.facade.user_access_control import WAREHOUSE_ACCESS_SCOPES
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.product_analytics.backend.facade.models import Insight
@@ -128,6 +130,27 @@ class TestMetalytics(NonAtomicBaseTest):
 
     @parameterized.expand(
         [
+            ("readable dashboard", "dashboard shared", 1),
+            ("denied dashboard", "dashboard secret", 0),
+            ("readable insight by short id", "insight shared", 1),
+            ("denied insight by short id", "insight secret by short id", 0),
+        ]
+    )
+    def test_metalytics_for_one_object_follows_its_access(self, _name: str, key: str, expected_views: int) -> None:
+        self._rule("dashboard", str(self.dashboards["secret"].id), "none")
+        self._rule("insight", str(self.insights["secret"].id), "none")
+
+        response = execute_hogql_query(
+            "SELECT sum(views) FROM system.metalytics WHERE instance_id = {instance_id}",
+            team=self.team,
+            user=self.user,
+            placeholders={"instance_id": ast.Constant(value=self.instance_ids[key])},
+        )
+
+        assert response.results == [(expected_views,)]
+
+    @parameterized.expand(
+        [
             ("without the dashboard scope", ["query:read", "activity_log:read"], []),
             (
                 "with the dashboard scope",
@@ -158,9 +181,12 @@ class TestMetalytics(NonAtomicBaseTest):
 
         assert response.results == [("hog_function", "run-1")]
 
-    def test_metalytics_results_are_cached_per_object_access(self) -> None:
+    @parameterized.expand(
+        [("a member", frozenset()), ("a principal that bypasses warehouse rules", WAREHOUSE_ACCESS_SCOPES)]
+    )
+    def test_metalytics_results_are_cached_per_object_access(self, _name: str, bypassed: frozenset[str]) -> None:
         resources = queried_access_controlled_resources(
-            HogQLQuery(query="SELECT sum(views) FROM system.metalytics"), self.team
+            HogQLQuery(query="SELECT sum(views) FROM system.metalytics"), self.team, bypassed_scopes=bypassed
         )
 
         assert (
@@ -171,6 +197,7 @@ class TestMetalytics(NonAtomicBaseTest):
                 "experiment_saved_metric",
                 "insight",
                 "session_recording",
+                "warehouse_view",
             }
             <= resources
         )
