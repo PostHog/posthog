@@ -156,6 +156,7 @@ from ..logic.traces.trace_metrics import (
     bucket_starts,
     has_no_previous_window,
     has_too_many_buckets,
+    last_bucket_partial,
     previous_window,
     tiles_of,
     zoned_selection,
@@ -213,12 +214,7 @@ from ..logic.traces.tree import TreeNode
 from ..logic.traces.turn import Turn, TurnSide, TurnSides, missing_reason, preview, shown, unread_reason
 from ..logic.traces.turn_queries import load_turn_sources
 from ..logic.traces.turn_sides import page_turn_sides
-from ..logic.traces.turn_timing import (
-    SLOW_TRACE_S as SLOW_TRACE_S,
-    SLOW_WAIT_MS,
-    TurnTiming,
-    turn_verdicts,
-)
+from ..logic.traces.turn_timing import TurnTiming, turn_verdicts
 from ..logic.traces.url_segments import (
     MalformedUrlSegmentError as MalformedUrlSegmentError,
     decode_url_segment as decode_url_segment,
@@ -323,7 +319,6 @@ def load_trace_list(
         items=_list_items(team, user, selection.window, page.positions, loaded),
         counts=_to_list_counts(read.counts) if cursor is None and read.counts is not None else None,
         next_cursor=next_cursor(page),
-        slow_after_ms=SLOW_WAIT_MS,
     )
 
 
@@ -599,11 +594,16 @@ def load_trace_metrics(team: Team, user: User, selection: TraceSelection) -> Cal
     if has_too_many_buckets(zoned.window, size) or has_no_previous_window(zoned.window):
         raise TraceMetricsTooHeavyError()
     rows = cached_trace_metrics(team, user, zoned, size)
-    return lambda: _to_trace_metrics(zoned.window, size, rows, metrics_insight_queries(team, zoned, size))
+    read_at = now()
+    return lambda: _to_trace_metrics(zoned.window, size, rows, metrics_insight_queries(team, zoned, size), read_at)
 
 
 def _to_trace_metrics(
-    window: TraceWindow, size: BucketSize, rows: TraceMetricsRows, insight_queries: Mapping[MetricKey, str]
+    window: TraceWindow,
+    size: BucketSize,
+    rows: TraceMetricsRows,
+    insight_queries: Mapping[MetricKey, str],
+    read_at: datetime,
 ) -> contracts.TraceMetrics:
     previous = previous_window(window)
     starts = bucket_starts(window, size)
@@ -614,6 +614,7 @@ def _to_trace_metrics(
         previous_date_to=previous.end,
         bucket_size=contracts.TraceMetricBucketSize(size.value),
         bucket_starts=starts,
+        last_bucket_partial=last_bucket_partial(window, size, starts, read_at),
         tiles=[
             contracts.TraceMetricTile(
                 key=contracts.TraceMetricKey(tile.key.value),
@@ -645,7 +646,6 @@ def _to_list_counts(counts: SelectionCounts) -> contracts.TraceListCounts:
         total=counts.total,
         errors=counts.errors,
         feedback=counts.feedback,
-        slow=counts.slow,
         needs_review=counts.needs_review,
     )
 
@@ -928,7 +928,6 @@ def _to_list_item(trace: Trace, review: TraceReviewState) -> contracts.TraceList
         first_error=trace.first_error_text,
         tools_called=list(trace.tools_called),
         is_support_trace=trace.is_support_trace,
-        is_slow=trace.is_slow,
         review=_to_review_status(review) if review.review or review.queue else None,
     )
 

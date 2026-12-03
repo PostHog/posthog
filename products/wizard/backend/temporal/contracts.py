@@ -46,3 +46,12 @@ class PreparedGitRepositoryWorkspace:
     use_local_wizard_source: bool = False
     # None means the repository's default branch.
     base_branch: str | None = None
+
+
+@frozen
+class WizardAppSelectionStep:
+    """Where a cloud run stands after app discovery: waiting for a pick, ready to run, or with nothing to set up."""
+
+    # The run waits for its creator to pick an app.
+    waits: bool = False
+    nothing_to_set_up: bool = False
