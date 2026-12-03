@@ -307,9 +307,15 @@ def remind_onboarding(integration: WorkspaceIntegration, slack_user_id: str) -> 
     current = _current(checked)
     if current is None or not current.shown:
         return
-    text = (
-        f"<@{slack_user_id}> Your PostHog setup is waiting at step {current.number} of {len(checked)}, "
-        f"{current.step.title}. Pick it up above when you have a minute, or skip the steps you don't need."
+    step = current.step
+    text = f"<@{slack_user_id}> Your PostHog setup is waiting at step {current.number} of {len(checked)}, {step.title}."
+    if step.reminder_hint:
+        text += f" {step.reminder_hint}"
+    # A step that cannot be skipped has no Skip button and refuses a skip click, so the reminder does not offer it.
+    text += (
+        " Pick it up above when you have a minute, or skip the steps you don't need."
+        if step.skippable
+        else " Pick it up above when you have a minute."
     )
     SlackIntegration(integration).client.chat_postMessage(
         channel=state.channel, thread_ts=state.root_ts, text=text, blocks=[section_block(text)]

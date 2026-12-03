@@ -79,6 +79,9 @@ class FirstPromoterReportConfig:
     # Top-level response field each row is grouped by (e.g. `campaign`), or None for the
     # program-wide overview. Grouped reports nest their per-period buckets under `sub_data`.
     dimension: str | None = None
+    # False for reports whose documented rows carry only whole-window totals in `data`, with no
+    # `sub_data` buckets: each dimension value becomes one row of all-time totals.
+    per_period: bool = True
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,15 @@ FIRST_PROMOTER_ENDPOINTS: dict[str, FirstPromoterEndpointConfig] = {
         primary_key=["source", "period"],
         report=FirstPromoterReportConfig(columns=TRAFFIC_SOURCES_REPORT_COLUMNS, dimension="source"),
         description="Monthly traffic, conversion rates and attributed revenue per referral traffic source.",
+    ),
+    "reports_urls": FirstPromoterEndpointConfig(
+        name="reports_urls",
+        path="/reports/urls",
+        primary_key=["url"],
+        # The URLs report accepts the traffic sources metric set (plus `url`, which every row
+        # already carries at the top level).
+        report=FirstPromoterReportConfig(columns=TRAFFIC_SOURCES_REPORT_COLUMNS, dimension="url", per_period=False),
+        description="All-time affiliate clicks, conversions and attributed revenue per landing page URL.",
     ),
 }
 

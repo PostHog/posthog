@@ -18,6 +18,24 @@ describe('sendFromCodePrompt', () => {
         expect(prompt.includes('AppHost: https://eu.posthog.com')).toBe(appHost !== null)
         expect(prompt).toContain('enableLocalEvaluation: false')
         expect(prompt).toContain('Go: also feature_flag:read')
+        expect(prompt).toContain('posthog-go for Go')
+    })
+
+    it("names an existing email by its template key and lets PostHog pick the project's sender", () => {
+        const prompt = sendFromCodePrompt({ ...input, from: null, appHost: null, templateKey: 'password-reset' })
+
+        expect(prompt).toContain('Send the PostHog email with the template key "password-reset" from our server code.')
+        expect(prompt).toContain('- the template key "password-reset", exactly as it is')
+        expect(prompt).toContain(
+            'If our code already sends it, keep everything that send passes, such as attachments or bcc, and ask me before you drop anything the SDK does not take.'
+        )
+        expect(prompt).toContain(
+            "If our code already sends this email with a from address, keep that address. Otherwise leave out the from address, so PostHog picks the project's sender."
+        )
+        expect(prompt).toContain(
+            'an idempotency key of 1 to 255 visible ASCII characters with no spaces, built from ids that name this one email and stay the same when you send it again'
+        )
+        expect(prompt).not.toContain('No sending domain is verified')
     })
 
     it('keeps a sender name with a line break on its own line', () => {

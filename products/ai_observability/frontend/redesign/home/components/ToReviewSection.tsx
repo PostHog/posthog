@@ -99,11 +99,6 @@ function TraceRow({
                         Error
                     </LemonTag>
                 ) : null}
-                {item.isSlow ? (
-                    <LemonTag type="warning" size="small" className="shrink-0">
-                        Slow
-                    </LemonTag>
-                ) : null}
                 <span className="ml-auto shrink-0 whitespace-nowrap text-xs tabular-nums text-secondary" translate="no">
                     {latencyMs !== null ? formatLatencyMs(latencyMs) : '-'} ·{' '}
                     {costUsd !== null ? formatCostUsd(costUsd) : '-'}
