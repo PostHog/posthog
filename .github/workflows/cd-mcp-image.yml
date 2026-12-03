@@ -94,7 +94,7 @@ jobs:
 
     deploy:
         name: Trigger MCP deployment
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         # Sized past TIMEOUT_SECONDS of the Django wait below.
         timeout-minutes: 345
         needs: build
