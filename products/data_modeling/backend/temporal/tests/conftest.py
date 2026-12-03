@@ -59,7 +59,7 @@ def bucket_name(request) -> Iterator[str]:
         endpoint_url=settings.OBJECT_STORAGE_ENDPOINT,
         aws_access_key_id=settings.OBJECT_STORAGE_ACCESS_KEY_ID,
         aws_secret_access_key=settings.OBJECT_STORAGE_SECRET_ACCESS_KEY,
-        config=Config(connect_timeout=2, retries={"max_attempts": 0}),
+        config=Config(connect_timeout=2, read_timeout=10, retries={"max_attempts": 0}),
     )
     # Best effort: a test that never touched storage, or ran with storage down, must not fail here.
     try:
