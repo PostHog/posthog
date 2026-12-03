@@ -1,10 +1,16 @@
+import json
+import hashlib
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
+import pytest
 from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from posthog.onnx_model_integrity import MANIFEST_FILE, ModelIntegrityError, verify_model_files
 from posthog.temporal.ai_observability.sentiment import model
 from posthog.temporal.ai_observability.sentiment.model import classify
 from posthog.temporal.ai_observability.sentiment.schema import SentimentResult
@@ -137,3 +143,74 @@ class TestClassifyBatch:
             assert first.result(timeout=5)[0].label == "positive"
 
         assert len(set(built_for_threads)) == 2
+
+
+def bake(model_dir: Path) -> Path:
+    """Write a model directory and its manifest the way the image bake does."""
+    model_dir.mkdir(parents=True, exist_ok=True)
+    files = {"model.onnx": b"onnx graph", "config.json": b"{}", "tokenizer.json": b"{}"}
+    for name, content in files.items():
+        (model_dir / name).write_bytes(content)
+    manifest = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
+    (model_dir / MANIFEST_FILE).write_text(json.dumps(manifest))
+    return model_dir
+
+
+def _tamper_model(model_dir: Path) -> None:
+    (model_dir / "model.onnx").write_bytes(b"crafted graph")
+
+
+def _add_external_data(model_dir: Path) -> None:
+    (model_dir / "model.onnx_data").write_bytes(b"tensors")
+
+
+def _delete_listed_file(model_dir: Path) -> None:
+    (model_dir / "tokenizer.json").unlink()
+
+
+def _delete_manifest(model_dir: Path) -> None:
+    (model_dir / MANIFEST_FILE).unlink()
+
+
+def _rewrite_manifest_digest(model_dir: Path) -> None:
+    manifest = json.loads((model_dir / MANIFEST_FILE).read_text())
+    manifest["model.onnx"] = "0" * 64
+    (model_dir / MANIFEST_FILE).write_text(json.dumps(manifest))
+
+
+def _corrupt_manifest(model_dir: Path) -> None:
+    (model_dir / MANIFEST_FILE).write_text("not json")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _tamper_model,
+        _add_external_data,
+        _delete_listed_file,
+        _delete_manifest,
+        _rewrite_manifest_digest,
+        _corrupt_manifest,
+    ],
+)
+def test_verify_rejects_a_model_directory_that_differs_from_its_manifest(
+    tmp_path: Path, change: Callable[[Path], None]
+) -> None:
+    model_dir = bake(tmp_path / "model")
+    change(model_dir)
+
+    with pytest.raises(ModelIntegrityError):
+        verify_model_files(model_dir)
+
+
+def test_verify_accepts_the_files_the_bake_wrote(tmp_path: Path) -> None:
+    verify_model_files(bake(tmp_path / "model"))
+
+
+def test_live_model_refuses_to_load_a_tampered_model_onnx(tmp_path: Path) -> None:
+    model_dir = bake(tmp_path / "model")
+    _tamper_model(model_dir)
+
+    with patch.object(model, "ONNX_CACHE_DIR", model_dir), patch.dict(model._model_cache, clear=True):
+        with pytest.raises(ModelIntegrityError, match="model.onnx"):
+            model._load_model()

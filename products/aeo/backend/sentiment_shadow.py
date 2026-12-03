@@ -30,6 +30,7 @@ from posthog.api.capture import capture_internal
 from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import team_distinct_id
 from posthog.models.team import Team
+from posthog.onnx_model_integrity import verify_model_files
 from posthog.ph_client import get_feature_flag_or_none
 from posthog.sync import database_sync_to_async
 from posthog.temporal.ai_observability.team_capture import get_team_api_token
@@ -393,6 +394,8 @@ def _aspect_model() -> _AspectModel:
             onnx_path = ASPECT_MODEL_CACHE / "model.onnx"
             if not onnx_path.exists():
                 raise FileNotFoundError(f"Aspect sentiment model not found at {onnx_path}")
+            # Raises ModelIntegrityError when a file differs from the bake's manifest, before ONNX Runtime parses it.
+            verify_model_files(ASPECT_MODEL_CACHE)
             from onnxruntime import SessionOptions  # noqa: PLC0415 -- the worker image's ML dependencies
             from optimum.onnxruntime import ORTModelForSequenceClassification  # noqa: PLC0415
             from transformers import AutoTokenizer  # noqa: PLC0415

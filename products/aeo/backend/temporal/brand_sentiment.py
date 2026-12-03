@@ -30,6 +30,7 @@ from temporalio.common import RetryPolicy, WorkflowIDConflictPolicy, WorkflowIDR
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.exceptions_capture import capture_exception
+from posthog.onnx_model_integrity import ModelIntegrityError
 from posthog.sync import database_sync_to_async
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
@@ -265,9 +266,9 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     """Score the run's answers that name the brand and have no sentiment yet, then the backlog, for as
     long as the time budget allows.
 
-    A missing model is a deployment problem, not a data problem, so the activity reports it and
-    leaves the rows unscored instead of retrying: the next run picks nothing up either, and the
-    rows read as "not scored yet" until the worker image carries the model."""
+    A missing model, or one that fails its SHA256 manifest, is a deployment problem, not a data problem, so
+    the activity reports it and leaves the rows unscored instead of retrying: the next run picks nothing up
+    either, and the rows read as "not scored yet" until the worker image carries the model."""
     started = time.monotonic()
     batch = await database_sync_to_async(_load_pending, thread_sensitive=False)(inputs)
     pending = batch.answers
@@ -292,7 +293,7 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     # Fails fast when the worker image lacks the ONNX dependencies, before any answer is classified.
     try:
         import posthog.temporal.ai_observability.sentiment.model  # noqa: F401, PLC0415 -- ONNX deps
-    except (ImportError, FileNotFoundError) as error:
+    except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
         return _model_unavailable(inputs, pending, error)
 
     # A pass that runs out of time keeps what it saved; the rest waits for the next pass instead of a
@@ -306,7 +307,7 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         group = pending[start : start + ANSWERS_PER_WRITE]
         try:
             all_scores = await _classify([sentence.text for answer in group for sentence in answer.sentences])
-        except (ImportError, FileNotFoundError) as error:
+        except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
             return _model_unavailable(inputs, pending, error)
         scored: list[_ScoredAnswer] = []
         position = 0
@@ -340,7 +341,7 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         group_brands = brands[start : start + BRANDS_PER_WRITE]
         try:
             all_scores = await _classify([sentence.text for brand in group_brands for sentence in brand.sentences])
-        except (ImportError, FileNotFoundError) as error:
+        except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
             return _model_unavailable(inputs, pending, error)
         brand_scores: dict[str, AnswerSentiment] = {}
         position = 0
@@ -443,6 +444,9 @@ def _model_unavailable(
     logger.warning(
         "aeo_brand_sentiment_model_unavailable", team_id=inputs.team_id, run_id=inputs.run_id, error=str(error)
     )
+    if isinstance(error, ModelIntegrityError):
+        # A model file that changed after the bake is a possible tampering, not only a broken image.
+        capture_exception(error)
     return {"scored": 0, "answers": len(pending), "error": "model_unavailable"}
 
 

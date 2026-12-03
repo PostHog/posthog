@@ -17,8 +17,11 @@ from temporalio.testing import ActivityEnvironment
 from posthog.models.organization import Organization
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
+from posthog.onnx_model_integrity import ModelIntegrityError
 from posthog.temporal.ai_observability.sentiment.schema import SentimentResult
+from posthog.temporal.ai_observability.sentiment.tests.test_model import bake
 
+from products.aeo.backend import sentiment_shadow
 from products.aeo.backend.engines import CitationCheck, own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, CheckMode
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
@@ -397,6 +400,18 @@ async def test_shadow_labeler_failures_leave_the_live_scores_intact(settings) ->
     assert await sync_to_async(live_labels)() == ("positive", "negative")
 
 
+def test_aspect_model_refuses_to_load_a_tampered_model_onnx(tmp_path) -> None:
+    model_dir = bake(tmp_path / "aspect")
+    (model_dir / "model.onnx").write_bytes(b"crafted graph")
+
+    with (
+        patch.object(sentiment_shadow, "ASPECT_MODEL_CACHE", model_dir),
+        patch.dict(sentiment_shadow._aspect_cache, clear=True),
+    ):
+        with pytest.raises(ModelIntegrityError, match="model.onnx"):
+            sentiment_shadow._aspect_model()
+
+
 @pytest.mark.asyncio
 async def test_jev_shadow_returns_at_its_deadline_while_the_request_is_still_running() -> None:
     released = threading.Event()
@@ -597,7 +612,14 @@ async def test_activity_drops_scores_of_checks_re_keyed_while_the_model_ran(sett
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [ImportError("No module named 'onnxruntime'"), FileNotFoundError("model.onnx")])
+@pytest.mark.parametrize(
+    "error",
+    [
+        ImportError("No module named 'onnxruntime'"),
+        FileNotFoundError("model.onnx"),
+        ModelIntegrityError("SHA256 mismatch for model.onnx"),
+    ],
+)
 async def test_activity_leaves_rows_unscored_when_the_model_is_unavailable(settings, error: Exception) -> None:
     team = await sync_to_async(_team)()
     await sync_to_async(create_own_brand)(team, "example.com")

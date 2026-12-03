@@ -3,10 +3,15 @@
 
 import os
 import sys
+import json
+import hashlib
 from pathlib import Path
 
 CACHE_DIR = Path(os.environ.get("POSTHOG_SENTIMENT_MODEL_CACHE", "/tmp/posthog-sentiment-onnx-cache"))
-REQUIRED_FILES = ("model.onnx", "tokenizer.json", "config.json")
+# The worker refuses to load the model without this manifest (posthog/onnx_model_integrity.py),
+# so a cache from before the manifest existed is exported again.
+MANIFEST_FILE = "sha256-manifest.json"
+REQUIRED_FILES = ("model.onnx", "tokenizer.json", "config.json", MANIFEST_FILE)
 
 MODEL_NAME = "cardiffnlp/twitter-roberta-base-sentiment-latest"
 MODEL_REVISION = "3216a57f2a0d9c45a2e6c20157c20c49fb4bf9c7"
@@ -52,6 +57,13 @@ def main() -> None:
     labels = {r["label"]: r["score"] for r in result}
     assert labels.get("positive", 0) > 0.5, f"Smoke test failed: expected positive > 0.5, got {labels}"
     print(f"Smoke test passed: positive={labels['positive']:.4f}")
+
+    manifest = {
+        path.relative_to(CACHE_DIR).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in CACHE_DIR.rglob("*")
+        if path.is_file() and path.name != MANIFEST_FILE
+    }
+    (CACHE_DIR / MANIFEST_FILE).write_text(json.dumps(manifest, indent=2, sort_keys=True))
     print(f"Model saved to {CACHE_DIR}")
 
 
