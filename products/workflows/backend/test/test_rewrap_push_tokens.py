@@ -82,6 +82,7 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
         assert [(e["distinct_id"], list(e["properties"]["$set"])) for e in captured] == [("old", [f"{APP_KEY}:a"])]
         assert _fernet(PRIMARY_KEY).decrypt(captured[0]["properties"]["$set"][f"{APP_KEY}:a"].encode()) == b"old-token"
         assert captured[0]["options"] == {"process_person_profile": True}
+        assert captured[0]["properties"]["$update_person_last_seen_at"] is False
         assert "re-emitted=1 unreadable=1 failed=0" in out
 
     def test_skips_a_token_removed_after_the_scan(self) -> None:

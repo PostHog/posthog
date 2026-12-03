@@ -127,7 +127,7 @@ class Command(BaseCommand):
                         "event": "$set",
                         "distinct_id": persons[person_uuid].distinct_ids[0],
                         "event_uuid": str(uuid.uuid4()),
-                        "properties": {"$set": rewrap},
+                        "properties": {"$set": rewrap, "$update_person_last_seen_at": False},
                         "options": {"process_person_profile": True},
                     }
                     for person_uuid, rewrap in to_set.items()
