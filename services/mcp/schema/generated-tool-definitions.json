@@ -8340,7 +8340,7 @@
         "feature_flag": "feature-flag-replication"
     },
     "feature-flag-replication-links-delete": {
-        "description": "Stop sending feature flags between two projects. The flags that replicated between them become normal flags and nothing is deleted, but later changes stop replicating. Confirm with the user first.",
+        "description": "Stop sending feature flags between two projects. The flags that replicated between them become normal flags and nothing is deleted, but later changes stop replicating. Requires admin access to the current project, which can be either side of the link. Confirm with the user first.",
         "category": "Feature flags",
         "feature": "flags",
         "summary": "Remove a flag replication link",
