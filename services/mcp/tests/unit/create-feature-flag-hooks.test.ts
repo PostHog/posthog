@@ -187,6 +187,8 @@ describe('createFeatureFlagHooks next-step note', () => {
 })
 
 describe('createFeatureFlagHooks batch check', () => {
+    const BATCH_FLAG = { ...FLAG, active: false, created_by: { id: 5 } }
+
     function minutesAgo(minutes: number): string {
         return new Date(Date.now() - minutes * 60 * 1000).toISOString()
     }
@@ -200,7 +202,6 @@ describe('createFeatureFlagHooks batch check', () => {
         const context = {
             stateManager: {
                 getProjectId: async () => '7',
-                getUser: async () => ({ id: 5 }),
                 getAnalyticsContext: async () => ({ organizationId: 'org-1', projectUuid: 'project-1' }),
             },
             getDistinctId: async () => 'user-1',
@@ -221,10 +222,7 @@ describe('createFeatureFlagHooks batch check', () => {
         vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
         const { context, request } = batchContext(minutes.map(minutesAgo))
 
-        const result = (await createFeatureFlagHooks.afterResponse(context, {}, { ...FLAG, active: false })) as Record<
-            string,
-            unknown
-        >
+        const result = (await createFeatureFlagHooks.afterResponse(context, {}, BATCH_FLAG)) as Record<string, unknown>
 
         const note = OFF_FLAG_NOTE + NEXT_STEP_TAIL
         expect(result._agentNote).toBe(batch ? `${BATCH_NOTE} ${note}` : note)
@@ -239,8 +237,23 @@ describe('createFeatureFlagHooks batch check', () => {
     it('skips the batch lookup when the launch flag is off', async () => {
         const { context, request } = batchContext([0, 1, 2, 3, 4].map(minutesAgo))
 
-        await createFeatureFlagHooks.afterResponse(context, {}, { ...FLAG, active: false })
+        await createFeatureFlagHooks.afterResponse(context, {}, BATCH_FLAG)
 
+        expect(request.mock.calls.map(([opts]) => (opts as { path: string }).path)).toEqual([
+            '/api/projects/7/releases/flag_suggestions/',
+        ])
+    })
+
+    it('skips the batch lookup when the response names no creator', async () => {
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+        const { context, request } = batchContext([0, 1, 2, 3, 4].map(minutesAgo))
+
+        const result = (await createFeatureFlagHooks.afterResponse(context, {}, { ...FLAG, active: false })) as Record<
+            string,
+            unknown
+        >
+
+        expect(result._agentNote).toBe(OFF_FLAG_NOTE + NEXT_STEP_TAIL)
         expect(request.mock.calls.map(([opts]) => (opts as { path: string }).path)).toEqual([
             '/api/projects/7/releases/flag_suggestions/',
         ])

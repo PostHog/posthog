@@ -11,7 +11,7 @@ export const HOOK_SOURCE_HASHES: Record<string, readonly string[]> = {
     'experiments/listExperimentsHooks': ['039dcb062b79'],
     'experiments/updateExperimentHooks': ['dc26f14d64e9'],
     'featureFlags/conditionIdHooks': ['8715ed7c6985'],
-    'featureFlags/createFeatureFlagHooks': ['d11c8de9d15f', '9685e728dcac', 'a125c15b02b6'],
+    'featureFlags/createFeatureFlagHooks': ['d11c8de9d15f', '9685e728dcac', '94b1055b99db'],
     'featureFlags/updateFeatureFlagHooks': ['f668908fbf86', '95b78e4811e6'],
     'groups/findGroupHooks': ['73a2295afd75'],
     'logs/groupByRedactionHooks': ['8758a390e643'],

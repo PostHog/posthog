@@ -61,18 +61,15 @@ export const BATCH_NOTE =
     'another flag tool, plan the switch of the code along with the flags, because a migrated flag launches only ' +
     'when the code moves over.'
 
-async function isRecentBatch(context: Context): Promise<boolean> {
+async function isRecentBatch(context: Context, creatorId: number): Promise<boolean> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), BATCH_CHECK_TIMEOUT_MS)
     try {
-        const [projectId, user] = await Promise.all([
-            context.stateManager.getProjectId(),
-            context.stateManager.getUser(),
-        ])
+        const projectId = await context.stateManager.getProjectId()
         const page = await context.api.request<{ results?: { created_at?: string }[] }>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/`,
-            query: { created_by_id: user.id, order: '-created_at', limit: BATCH_SIZE },
+            query: { created_by_id: creatorId, order: '-created_at', limit: BATCH_SIZE },
             signal: controller.signal,
         })
         const created = (page.results ?? [])
@@ -132,7 +129,9 @@ async function afterResponse(context: Context, _params: unknown, result: unknown
         return withReleases
     }
     const note = nextStepNote(flag)
-    return withAgentNote(withReleases, (await isRecentBatch(context)) ? `${BATCH_NOTE} ${note}` : note)
+    const creatorId = isRecord(flag.created_by) ? flag.created_by.id : undefined
+    const batch = typeof creatorId === 'number' && (await isRecentBatch(context, creatorId))
+    return withAgentNote(withReleases, batch ? `${BATCH_NOTE} ${note}` : note)
 }
 
 export default { afterResponse } satisfies ToolHooks<unknown>
