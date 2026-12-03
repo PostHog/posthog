@@ -144,6 +144,9 @@ UNRESTRICTED_ACTIVITY_OVERVIEW_CACHE_TTL_SECONDS = 5 * 60
 # at most once in this window. A concurrent refresh gets the cached entry instead of a second run.
 ACTIVITY_OVERVIEW_REFRESH_COOLDOWN_SECONDS = 5
 
+_IS_ERROR_SQL = "toString(properties.$mcp_is_error) IN ('true', '1') AS is_error"
+_ERROR_CALLS_SQL = "countIf(matches AND is_error) AS error_calls"
+
 # One row per $session_id, aggregated straight from events. The column shape
 # (min/max/count/groupUniqArray/argMax) maps 1:1 onto a future AggregatingMergeTree
 # if per-team volume ever warrants materialising it. The __UPPERCASE__ markers are
@@ -166,7 +169,7 @@ ACTIVITY_OVERVIEW_REFRESH_COOLDOWN_SECONDS = 5
 # null-wrapped in SELECT but the raw column in HAVING/ORDER, so the search HAVING would
 # mismatch the GROUP BY key and ClickHouse rejects it. The bare field renders the raw
 # column consistently across SELECT/GROUP/HAVING/ORDER.
-_MCP_SESSIONS_SQL = """
+_MCP_SESSIONS_SQL = f"""
 SELECT
     session_id,
     min(timestamp) AS session_start,
@@ -176,7 +179,7 @@ SELECT
     groupUniqArrayIf(tool_name, matches) AS tools_used,
     argMaxIf(event_distinct_id, timestamp, matches) AS distinct_id,
     argMaxIf(client_name, timestamp, matches) AS mcp_client_name,
-    countIf(matches AND is_error) AS error_calls
+    {_ERROR_CALLS_SQL}
 FROM (
     __PAGE_SESSIONS__
     SELECT
@@ -185,12 +188,12 @@ FROM (
         distinct_id AS event_distinct_id,
         properties.$mcp_tool_name AS tool_name,
         properties.$mcp_client_name AS client_name,
-        toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,
-        {shared_filters} AS matches
+        {_IS_ERROR_SQL},
+        {{shared_filters}} AS matches
     FROM events
-    WHERE event = {event}
-        AND timestamp >= {scan_from}
-        AND timestamp <= {scan_to}
+    WHERE event = {{event}}
+        AND timestamp >= {{scan_from}}
+        AND timestamp <= {{scan_to}}
         -- $session_id is a materialised String column — '' (not NULL) for sessionless
         -- events — so a bare `!= ''` drops them without a coalesce.
         AND $session_id != ''
@@ -198,7 +201,7 @@ FROM (
 )
 GROUP BY session_id
 -- Session-level inclusion: at least one *matching* event inside the requested window.
-HAVING countIf(matches AND timestamp >= {window_from} AND timestamp <= {window_to}) > 0
+HAVING countIf(matches AND timestamp >= {{window_from}} AND timestamp <= {{window_to}}) > 0
     __SEARCH__
     __HAS_ERRORS__
 ORDER BY __ORDER__
@@ -268,8 +271,8 @@ _PAGE_SESSIONS_FILTER = """AND timestamp >= tupleElement(page_sessions, 1)
         AND timestamp <= tupleElement(page_sessions, 2)
         AND has(tupleElement(page_sessions, 3), $session_id)"""
 
-_PAGE_IS_ERROR_SQL = "toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,"
-_PAGE_ERROR_CALLS_SQL = ", countIf(matches AND is_error) AS error_calls"
+_PAGE_IS_ERROR_SQL = f"{_IS_ERROR_SQL},"
+_PAGE_ERROR_CALLS_SQL = f", {_ERROR_CALLS_SQL}"
 
 _PAGE_SQL = "LIMIT {limit} OFFSET {offset}"
 # The page query already skipped `offset` rows. The limit stays explicit because HogQL caps a
@@ -726,7 +729,7 @@ FROM (
         properties.$mcp_tool_name AS tool,
         $session_id AS session_id,
         coalesce(properties.$mcp_intent, '') != '' AS has_intent,
-        toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,
+        {_IS_ERROR_SQL},
         {mcp_harness.HARNESS_TOKEN_SQL} AS h,
         {mcp_harness.HARNESS_DISPLAY_NAME_SQL} AS client_display
     FROM events
@@ -805,7 +808,7 @@ FROM (
         timestamp,
         properties.$mcp_tool_name AS tool,
         properties.$mcp_intent AS intent,
-        toString(properties.$mcp_is_error) IN ('true', '1') AS is_error,
+        {_IS_ERROR_SQL},
         if(toString(properties.$mcp_is_error) IN ('true', '1'),
            coalesce(nullIf(toString(properties.$mcp_error_message), ''), toString(properties.$mcp_response)),
            NULL) AS error_raw,
