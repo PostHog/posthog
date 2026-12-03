@@ -19,7 +19,16 @@ function tileRadius(shape: TileShape): string {
           : `${CORNER}px`
 }
 
-export function TileFace({ tile, count }: { tile: TileStep; count: number | undefined }): JSX.Element {
+export function TileFace({
+    tile,
+    count,
+    badge,
+}: {
+    tile: TileStep
+    count: number | undefined
+    /** Replaces the tile's setting badge, for a step whose badge loads its own data. */
+    badge?: React.ReactNode
+}): JSX.Element {
     return (
         <div className="relative" data-tile-anchor>
             <div
@@ -35,11 +44,12 @@ export function TileFace({ tile, count }: { tile: TileStep; count: number | unde
                 {tile.icon}
             </div>
             {count !== undefined && <TileBadge placement="count">{humanFriendlyLargeNumber(count)}</TileBadge>}
-            {tile.badge && (
-                <TileBadge placement="setting" color={tile.color}>
-                    {tile.badge}
-                </TileBadge>
-            )}
+            {badge ??
+                (tile.badge && (
+                    <TileBadge placement="setting" color={tile.color}>
+                        {tile.badge}
+                    </TileBadge>
+                ))}
             {tile.invalid && (
                 <Tooltip title={NEEDS_ATTENTION}>
                     <span

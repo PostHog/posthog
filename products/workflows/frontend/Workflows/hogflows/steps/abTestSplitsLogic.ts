@@ -13,7 +13,7 @@ export type ABTestSplit = Record<string, number>
 
 type FlagVariant = { key: string; rollout_percentage?: number }
 
-export function experimentSplit(experiment: ExperimentApi): ABTestSplit {
+export function experimentSplit(experiment: Pick<ExperimentApi, 'feature_flag'>): ABTestSplit {
     const multivariate = experiment.feature_flag?.filters?.multivariate as { variants?: FlagVariant[] } | undefined
     const variants = multivariate?.variants ?? []
     return Object.fromEntries(variants.map((variant) => [variant.key, variant.rollout_percentage ?? 0]))
