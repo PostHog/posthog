@@ -1086,6 +1086,37 @@ describe('emailTemplaterLogic', () => {
             expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining({ design: DESIGN_TYPED_LATER }))
         })
 
+        it('reads the canvas again when an edit lands while a later save overtakes an earlier read', async () => {
+            jest.useFakeTimers()
+            const heldExports: (() => void)[] = []
+            logic.actions.setEmailEditorRef({
+                editor: {
+                    ...fakeEditorRef().editor,
+                    exportHtml: (callback: (data: any) => void) => {
+                        const design = editorDesign
+                        heldExports.push(() => callback({ html: '<p>read</p>', design }))
+                    },
+                },
+            } as unknown as EditorRef)
+            const DESIGN_EDITED_AGAIN = { body: { id: 'edited-again', rows: [{ id: 'r4' }] } }
+            editorDesign = DESIGN_EDITED
+            editorListeners['design:updated']()
+            logic.actions.flushPendingDesignEdit()
+            logic.actions.flushPendingDesignEdit()
+            const [earlierRead, laterRead] = heldExports
+            laterRead()
+            await jest.advanceTimersByTimeAsync(0)
+            editorDesign = DESIGN_EDITED_AGAIN
+            editorListeners['design:updated']()
+            earlierRead()
+            await jest.advanceTimersByTimeAsync(0)
+            heldExports[2]?.()
+            await jest.advanceTimersByTimeAsync(0)
+            jest.useRealTimers()
+
+            expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining({ design: DESIGN_EDITED_AGAIN }))
+        })
+
         it('propagates an edit made immediately after a design load', async () => {
             // The load rebaselines via design:loaded...
             expect(editorListeners['design:loaded']).toBeTruthy()

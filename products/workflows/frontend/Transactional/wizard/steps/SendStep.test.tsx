@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
@@ -227,6 +227,48 @@ describe('SendStep', () => {
             }
         }
     )
+
+    it("keeps a reopened wizard's test running when the closed wizard's test ends", async () => {
+        const heldSends: (() => void)[] = []
+        useMocks({
+            post: {
+                '/api/environments/:team_id/hog_flows/:id/invocations/': async ({ request }) => {
+                    invocations.push({ url: request.url, body: (await request.json()) as Record<string, any> })
+                    if (invocations.length <= 2) {
+                        await new Promise<void>((resolve) => heldSends.push(resolve))
+                    }
+                    return [200, testResult]
+                },
+            },
+        })
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await waitFor(() => expect(invocations).toHaveLength(1))
+
+        cleanup()
+        logic.unmount()
+        logic.mount()
+        logic.actions.updateDraft({ name: 'Password reset' })
+        logic.actions.chooseTestSender()
+        logic.actions.updateEmail({ subject: 'Reset your password', html: '<p>Hi</p>' })
+        logic.actions.setStep('send')
+        render(
+            <Provider>
+                <SendStep />
+            </Provider>
+        )
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await waitFor(() => expect(invocations).toHaveLength(2))
+        heldSends[0]()
+        await waitFor(() =>
+            expect(events).toContainEqual(expect.objectContaining({ event: 'workflows test email sent' }))
+        )
+        await act(async () => {})
+        fireEvent.click(screen.getByText('Send me a test'))
+        heldSends[1]()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(invocations).toHaveLength(2)
+    })
 
     it('takes the person back to the content step instead of testing an email without a subject', async () => {
         logic.actions.updateDraft({ email: { ...logic.values.draft.email, subject: '' } })

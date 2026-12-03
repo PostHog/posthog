@@ -257,8 +257,11 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         testSendResult: [
             null as HogflowTestResult | null,
             {
-                sendTestEmail: async () => {
-                    if (!(await latestEmailEditSaved()) || values.draft.sensitive) {
+                sendTestEmail: async (_, breakpoint) => {
+                    const editSaved = await latestEmailEditSaved()
+                    // Each breakpoint ends a closed wizard's test without a result, which would land in a reopened one.
+                    breakpoint()
+                    if (!editSaved || values.draft.sensitive) {
                         return null
                     }
                     if (values.firstInvalidStep) {
@@ -286,11 +289,10 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                                       : null,
                         })
                     } catch (error) {
-                        if (disposables.isDisposed) {
-                            return null
-                        }
+                        breakpoint()
                         throw error
                     }
+                    breakpoint()
                     return values.draft === draft ? result : null
                 },
             },

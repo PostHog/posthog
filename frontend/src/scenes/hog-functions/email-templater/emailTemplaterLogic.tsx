@@ -1454,13 +1454,13 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                     }
                     return
                 }
+                if (cache.designEdits !== editsBeforeExport) {
+                    continue
+                }
                 // A test send, Save and the edit debounce can read at once. A read that started before one already
                 // handed over holds an older canvas, and would put the older email back.
                 if (read < session.lastReadHandedOver) {
                     return
-                }
-                if (cache.designEdits !== editsBeforeExport) {
-                    continue
                 }
                 cache.pendingDesignEdit = false
                 session.lastReadHandedOver = read
