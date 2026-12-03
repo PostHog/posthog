@@ -55,7 +55,7 @@ jobs:
             packages: ${{ steps.filter.outputs.agent == 'true' && 'true' || steps.filter.outputs.packages }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               if: github.event_name == 'pull_request'
               with:
                   persist-credentials: false
@@ -64,7 +64,7 @@ jobs:
 
             # Own rate-limit bucket; the shared GITHUB_TOKEN goes hot at merge peaks.
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               # forks can't read org secrets, so fall back to github.token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -116,7 +116,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
 
@@ -128,7 +128,7 @@ jobs:
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
 
@@ -141,7 +141,7 @@ jobs:
             # lint forbids. Saves are gated to master pushes below.
             - name: Restore pnpm store
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: desktop-pnpm-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}
@@ -174,7 +174,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
 
@@ -186,7 +186,7 @@ jobs:
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
 
@@ -199,7 +199,7 @@ jobs:
             # lint forbids. Saves are gated to master pushes below.
             - name: Restore pnpm store
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: desktop-pnpm-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}
@@ -207,7 +207,7 @@ jobs:
 
             - name: Restore Playwright browsers cache
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               id: playwright-cache
               with:
                   path: ~/.cache/ms-playwright
@@ -217,7 +217,7 @@ jobs:
 
             - name: Restore Electron binary cache
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ~/.cache/electron
                   key: electron-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}
@@ -261,7 +261,7 @@ jobs:
 
             - name: Upload Playwright report
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               # Keys off the step outcome, not failure(): the test step is continue-on-error, so a
               # failing suite no longer reds the job on its own and failure() would never fire here.
               if: ${{ !cancelled() && steps.run-e2e.outcome == 'failure' }}
@@ -283,7 +283,7 @@ jobs:
 
             - name: Upload web Playwright report
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/upload-artifact@v7.0.1
+              uses: actions/upload-artifact@v7.0.2
               if: ${{ !cancelled() && steps.run-web-e2e.outcome == 'failure' }}
               with:
                   name: web-playwright-report
@@ -330,7 +330,7 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
 
@@ -342,7 +342,7 @@ jobs:
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
 
@@ -355,7 +355,7 @@ jobs:
             # lint forbids. Saves are gated to master pushes below.
             - name: Restore pnpm store
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: desktop-pnpm-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}
@@ -369,7 +369,7 @@ jobs:
             - name: Save pnpm store
               if: github.ref == 'refs/heads/master'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/save@v5.0.3
+              uses: actions/cache/save@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: desktop-pnpm-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}

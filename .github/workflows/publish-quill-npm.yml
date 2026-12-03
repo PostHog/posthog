@@ -39,7 +39,7 @@ jobs:
             id-token: write
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
 
             - name: Install pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -50,7 +50,7 @@ jobs:
 
             - name: Set up Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.2.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
                   registry-url: https://registry.npmjs.org
@@ -203,7 +203,7 @@ jobs:
             - name: Notify Slack
               if: ${{ !cancelled() }}
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_BOT_TOKEN }}

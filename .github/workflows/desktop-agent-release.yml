@@ -35,7 +35,7 @@ jobs:
         steps:
             - name: Checkout repository
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
 
@@ -47,7 +47,7 @@ jobs:
 
             - name: Set up Node 24
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
                   package-manager-cache: false
@@ -147,7 +147,7 @@ jobs:
               # Slack is a courtesy: a failed post must not stop the pin bump below.
               continue-on-error: true
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: slackapi/slack-github-action@v3.0.1
+              uses: slackapi/slack-github-action@v3.0.5
               with:
                   method: chat.postMessage
                   token: ${{ secrets.SLACK_DEVEX_BOT_TOKEN }}
