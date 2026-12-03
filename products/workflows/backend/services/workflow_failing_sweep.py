@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 import structlog
 
@@ -52,7 +53,13 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
     # Metrics are hourly, so the window is the last 24 complete hours.
     until = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
     window = (until - WINDOW, until)
-    candidates = {(runs.team_id, runs.flow_id): runs for runs in _fetch_flows_over_failed_runs(window)}
+    candidates: dict[tuple[int, str], FlowRuns] = {}
+    for runs in _fetch_flows_over_failed_runs(window):
+        if _is_uuid(runs.flow_id):
+            candidates[(runs.team_id, runs.flow_id)] = runs
+        else:
+            # The workflow lookup would reject the whole batch, so one bad metric row would stop every team's sweep.
+            logger.error("messaging_failure_sweep_malformed_flow_id", team_id=runs.team_id, flow_id=runs.flow_id)
     # The sweep covers every team; each workflow counts only under the team its metrics came from, by the pair key.
     flows = {
         (flow.team_id, str(flow.id)): flow
@@ -91,6 +98,14 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
         # Fails the task, so the error alerting sees workflows that go unreported.
         raise SweepReportsFailed(f"{unreported} of {len(failing)} failing workflows were not reported")
     return SweepResult(failing=len(failing), recovered=recovered)
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 class SweepReportsFailed(Exception):

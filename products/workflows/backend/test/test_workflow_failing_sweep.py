@@ -209,6 +209,24 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         assert sweep_failing_workflows(started).recovered == 0
         assert list(self.open_episodes()) == [str(newer.id)]
 
+    def test_a_metric_row_with_a_malformed_workflow_id_does_not_stop_the_sweep(self) -> None:
+        failing = self.flow("Welcome")
+        self.metric(failing, "failed", 12)
+        create_app_metric2(
+            team_id=self.team.id,
+            app_source="hog_flow",
+            app_source_id="not-a-workflow-id",
+            instance_id="",
+            metric_kind="failure",
+            metric_name="failed",
+            count=6,
+            timestamp=timezone.now() - timedelta(hours=1),
+        )
+
+        sweep_failing_workflows(timezone.now())
+
+        assert list(self.open_episodes()) == [str(failing.id)]
+
     def test_a_report_that_raises_does_not_stop_the_others_and_fails_the_sweep(self) -> None:
         broken = self.flow("Broken")
         self.metric(broken, "failed", 12)
