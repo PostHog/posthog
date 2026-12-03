@@ -61,11 +61,26 @@ class ExposureBucket:
 
 
 def exposure_by_bucket(
-    team: Team, edits: Sequence[WatchedEdit], start: datetime, end: datetime, bucket: timedelta
+    team: Team,
+    edits: Sequence[WatchedEdit],
+    start: datetime,
+    end: datetime,
+    bucket: timedelta,
+    sample_one_in: int = 1,
 ) -> dict[str, list[ExposureBucket]]:
     """The exposure of each edit in each bucket of `[start, end)`, by edit id, oldest bucket first. A bucket in which
-    nobody carried the flag after the edit has no entry."""
-    counts = counts_by_bucket(team, edits, _counts, start, end, bucket, query_type="flag_exposure_by_bucket")
+    nobody carried the flag after the edit has no entry. `sample_one_in` counts only the people of one in that many
+    distinct ids."""
+    counts = counts_by_bucket(
+        team,
+        edits,
+        _counts,
+        start,
+        end,
+        bucket,
+        query_type="flag_exposure_by_bucket",
+        sample_one_in=sample_one_in,
+    )
     return {edit.id: _buckets(edit, counts[edit.id]) for edit in edits}
 
 
