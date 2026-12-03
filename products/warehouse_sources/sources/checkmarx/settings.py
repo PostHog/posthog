@@ -46,6 +46,8 @@ class CheckmarxFanOutConfig:
     # Only parents whose `engines` list holds this scanner are requested, so a per-engine endpoint
     # is not called for scans that never ran that engine. Parents without an `engines` list are kept.
     parent_engine: Optional[str] = None
+    # Extra query params filled from the parent row: query param name -> parent field.
+    parent_params: dict[str, str] = field(default_factory=dict)
 
 
 @frozen
@@ -60,9 +62,10 @@ class CheckmarxEndpointConfig:
     # Stable datetime field used for Delta partitioning (never an updated-at style field).
     partition_key: Optional[str] = None
     page_size: int = 100
-    # "offset" sends offset/limit and stops on a short page. "page" sends page/per_page (1-based) and
-    # follows the response's `has_next` flag.
-    pagination: Literal["offset", "page"] = "offset"
+    # "offset" sends offset/limit and "from_to" sends from/to; both stop on a short page. "page" sends
+    # page/per_page (1-based) and follows the response's `has_next` flag. "page_limit" sends
+    # page/limit (1-based) and stops on a short page.
+    pagination: Literal["offset", "from_to", "page", "page_limit"] = "offset"
     # Query params sent on every request to this endpoint.
     params: dict[str, str] = field(default_factory=dict)
     # False for endpoints that return their whole collection in one response.
@@ -73,12 +76,18 @@ class CheckmarxEndpointConfig:
     single_object: bool = False
     # Set when the endpoint returns a {key: [values]} tag map: each key/value pair becomes a row.
     tag_map: bool = False
+    # Set when the endpoint returns a {key: object} map: each object becomes a row, with its key
+    # under this column.
+    keyed_map_field: Optional[str] = None
     # Treat a 404 as no rows, for per-scan endpoints that have nothing for some scans.
     ignore_not_found: bool = False
     # Query param carrying the incremental watermark, on the endpoints that accept one.
     from_date_param: Optional[str] = None
     # Set to request this endpoint once per row of a parent endpoint.
     fan_out: Optional[CheckmarxFanOutConfig] = None
+    # Fields read from this endpoint's rows when it is the parent of a fan-out.
+    id_field: str = "id"
+    created_at_field: str = "createdAt"
     # Safety overlap subtracted from the incremental watermark on every run. Fan-out endpoints key
     # their watermark on scan creation time, but a scan's results only exist once the scan finishes —
     # re-pulling a window of recent scans picks up results of scans that were still running (and
@@ -288,6 +297,101 @@ CHECKMARX_ENDPOINTS: dict[str, CheckmarxEndpointConfig] = {
         fan_out=_scans_fan_out(None, parent_engine="apisec"),
         incremental_lookback=timedelta(days=7),
         ignore_not_found=True,
+    ),
+    # Branch names scanned in each project. The endpoint returns a bare array of strings.
+    "project_branches": CheckmarxEndpointConfig(
+        name="project_branches",
+        path="/api/projects/branches",
+        data_key=None,
+        scalar_row_field="branch",
+        primary_keys=["project_id", "branch"],
+        partition_key="project_created_at",
+        fan_out=CheckmarxFanOutConfig(
+            parent="projects",
+            parent_id_field="project_id",
+            parent_created_at_field="project_created_at",
+            id_param="project-id",
+        ),
+    ),
+    # The most recent scan of each project, returned as a {project id: scan} map. Its timestamps
+    # change with every new scan, so the table is not partitioned.
+    "project_last_scans": CheckmarxEndpointConfig(
+        name="project_last_scans",
+        path="/api/projects/last-scan",
+        data_key=None,
+        keyed_map_field="project_id",
+        primary_keys=["project_id"],
+    ),
+    # Policies carry no creation time, and the list has no date filter.
+    "policies": CheckmarxEndpointConfig(
+        name="policies",
+        path="/api/policy_management_service_uri/policies/v2",
+        data_key="policies",
+        pagination="page_limit",
+    ),
+    # The result of every policy that applies to a scan, and whether the scan breaks the build.
+    # One row per scan; the endpoint needs the scan's project id too.
+    "policy_evaluations": CheckmarxEndpointConfig(
+        name="policy_evaluations",
+        path="/api/policy_management_service_uri/evaluation",
+        data_key=None,
+        paginated=False,
+        single_object=True,
+        primary_keys=["scan_id"],
+        partition_key="scan_created_at",
+        incremental_fields=[_SCAN_CREATED_AT_INCREMENTAL_FIELD],
+        fan_out=CheckmarxFanOutConfig(
+            parent="scans",
+            parent_id_field="scan_id",
+            parent_created_at_field="scan_created_at",
+            id_param="scanId",
+            parent_params={"astProjectId": "projectId"},
+        ),
+        incremental_lookback=timedelta(days=7),
+        ignore_not_found=True,
+    ),
+    # Risk Orchestration: the risks of each project across all scanners. The `fromDate` filter is on
+    # first detection, so a later state or status change would be missed; full refresh only.
+    "risks": CheckmarxEndpointConfig(
+        name="risks",
+        path="/api/risks/",
+        data_key="risks",
+        page_size=200,
+        primary_keys=["project_id", "id"],
+        partition_key="project_created_at",
+        fan_out=CheckmarxFanOutConfig(
+            parent="projects",
+            parent_id_field="project_id",
+            parent_created_at_field="project_created_at",
+            id_param="projectId",
+        ),
+        ignore_not_found=True,
+    ),
+    # DAST environments (the targets DAST scans run against). The list has no date filter.
+    "dast_environments": CheckmarxEndpointConfig(
+        name="dast_environments",
+        path="/api/dast/scans/environments",
+        data_key="environments",
+        pagination="from_to",
+        primary_keys=["environmentId"],
+        partition_key="created",
+        id_field="environmentId",
+        created_at_field="created",
+    ),
+    # DAST scans, listed per environment. The list has no date filter.
+    "dast_scans": CheckmarxEndpointConfig(
+        name="dast_scans",
+        path="/api/dast/scans/scans",
+        data_key="scans",
+        pagination="from_to",
+        primary_keys=["environment_id", "scanId"],
+        partition_key="created",
+        fan_out=CheckmarxFanOutConfig(
+            parent="dast_environments",
+            parent_id_field="environment_id",
+            parent_created_at_field="environment_created_at",
+            id_param="environmentId",
+        ),
     ),
 }
 
