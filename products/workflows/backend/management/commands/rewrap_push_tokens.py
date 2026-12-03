@@ -1,16 +1,17 @@
 import json
 import uuid
+import base64
 from typing import Any
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandParser
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from posthog.api.capture import capture_batch_internal
 from posthog.api.integration_push_tokens import DEVICE_SUBSCRIPTION_PREFIX
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
-from posthog.helpers.encrypted_fields import EncryptedFieldMixin
 from posthog.models.integration import Integration
 from posthog.models.person.util import get_persons_by_uuids
 from posthog.models.team import Team
@@ -48,8 +49,10 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:
         live = options["live_run"]
-        cipher = EncryptedFieldMixin()
-        primary = Fernet(cipher.keys[0])
+        # Only the keys the push sender holds. EncryptedFieldMixin also trusts legacy SECRET_KEY-derived keys,
+        # which would turn a value the sender rejects into one it accepts.
+        ring = [Fernet(base64.urlsafe_b64encode(k.encode("utf-8"))) for k in settings.ENCRYPTION_SALT_KEYS]
+        primary, cipher = ring[0], MultiFernet(ring)
         team_ids = (
             [options["team_id"]]
             if options["team_id"]
@@ -105,6 +108,7 @@ class Command(BaseCommand):
                     for person_uuid, rewrap in sets.items()
                     if person_uuid in distinct_ids
                 ]
+                failed += len(sets) - len(events)
                 if not live or not events:
                     rewrapped += len(events)
                     continue
@@ -128,7 +132,7 @@ class Command(BaseCommand):
         self.stdout.write(f"Done. {verb}={rewrapped} unreadable={unreadable} failed={failed}")
 
 
-def _rewrap(properties: str, cipher: EncryptedFieldMixin, primary: Fernet) -> tuple[dict[str, str], int]:
+def _rewrap(properties: str, cipher: MultiFernet, primary: Fernet) -> tuple[dict[str, str], int]:
     rewrap: dict[str, str] = {}
     unreadable = 0
     for key, value in json.loads(properties).items():
@@ -140,7 +144,7 @@ def _rewrap(properties: str, cipher: EncryptedFieldMixin, primary: Fernet) -> tu
         except InvalidToken:
             pass
         try:
-            rewrap[key] = cipher.encrypt(cipher.decrypt(value))
+            rewrap[key] = cipher.rotate(value.encode("utf-8")).decode("utf-8")
         except InvalidToken:
             # No key in the ring opens it, so leave it. The sender already ignores it.
             unreadable += 1

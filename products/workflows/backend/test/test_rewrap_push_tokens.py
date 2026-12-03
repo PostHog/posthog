@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 from parameterized import parameterized
 
 from posthog.api.capture import CaptureInternalResult
+from posthog.helpers.encrypted_fields import EncryptedFieldMixin
 from posthog.models.integration import Integration
 from posthog.redis import get_client
 
@@ -85,6 +86,29 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
         _, out = self._run("--live-run", person_processing_disabled=True)
 
         assert "re-emitted=0 unreadable=1 failed=1" in out
+
+    def test_counts_a_person_with_no_distinct_id_as_failed(self) -> None:
+        with patch(
+            "products.workflows.backend.management.commands.rewrap_push_tokens.get_persons_by_uuids", return_value=[]
+        ):
+            captured, out = self._run("--live-run")
+
+        assert captured == []
+        assert "re-emitted=0 unreadable=1 failed=1" in out
+
+    def test_leaves_a_token_on_a_legacy_secret_key_alone(self) -> None:
+        legacy = Fernet(EncryptedFieldMixin().keys[-1])
+        _create_person(
+            team=self.team,
+            distinct_ids=["legacy"],
+            properties={f"{APP_KEY}:d": legacy.encrypt(b"planted-token").decode()},
+        )
+        flush_persons_and_events()
+
+        captured, out = self._run("--live-run")
+
+        assert [e["distinct_id"] for e in captured] == ["old"]
+        assert "unreadable=2" in out
 
     @parameterized.expand([("dry_run", (), False), ("kill_switch", ("--live-run",), True)])
     def test_emits_nothing(self, _name: str, args: tuple[str, ...], stopped: bool) -> None:
