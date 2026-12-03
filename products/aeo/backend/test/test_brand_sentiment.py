@@ -22,14 +22,19 @@ from posthog.temporal.ai_observability.sentiment.schema import SentimentResult
 from posthog.temporal.ai_observability.sentiment.tests.test_model import bake
 
 from products.aeo.backend import sentiment_shadow
+from products.aeo.backend.brand import brand_pattern
 from products.aeo.backend.engines import CitationCheck, own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, CheckMode
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.seeding import PromptCandidate, upsert_prompts
-from products.aeo.backend.sentiment import UNSCORABLE
+from products.aeo.backend.sentiment import UNSCORABLE, brand_sentences
 from products.aeo.backend.sentiment_shadow import ShadowMention, _jev_labels
-from products.aeo.backend.temporal.brand_sentiment import AEOBrandSentimentInputs, classify_aeo_brand_sentiment
+from products.aeo.backend.temporal.brand_sentiment import (
+    AEOBrandSentimentInputs,
+    _shadow_brand,
+    classify_aeo_brand_sentiment,
+)
 from products.aeo.backend.test.factories import create_own_brand, store_what_the_runner_stores
 from products.ml_inference.backend.facade.contracts import ChoiceAnswer, DecisionAnswer, DecisionRequest, DecisionResult
 
@@ -398,6 +403,20 @@ async def test_shadow_labeler_failures_leave_the_live_scores_intact(settings) ->
         return own, rival
 
     assert await sync_to_async(live_labels)() == ("positive", "negative")
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        pytest.param("Example is fast. Later, EXAMPLE is cheap.", "Example", id="one_own_brand"),
+        pytest.param("Example is fast. Sample is slow.", "", id="two_own_brands"),
+        pytest.param("Example and Sample both work.", "", id="two_own_brands_in_one_sentence"),
+    ],
+)
+def test_shadow_labels_only_answers_that_name_one_own_brand(answer: str, expected: str) -> None:
+    domains = ["example.com", "sample.org"]
+
+    assert _shadow_brand(brand_sentences(answer, domains), brand_pattern(domains)) == expected
 
 
 def test_aspect_model_refuses_to_load_a_tampered_model_onnx(tmp_path) -> None:

@@ -10,6 +10,7 @@ and writes those labels to the answer's brand rows.
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 import asyncio
@@ -156,10 +157,21 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
         sentences = brand_sentences(text, target_domains)
         if not sentences:
             continue
-        named = pattern.search(sentences[0].text) if pattern else None
-        brand = named.group(0) if named else ""
-        pending.append(_PendingAnswer(check_id=str(check_id), sentences=sentences, brand=brand))
+        pending.append(
+            _PendingAnswer(check_id=str(check_id), sentences=sentences, brand=_shadow_brand(sentences, pattern))
+        )
     return _PendingBatch(answers=pending, own_domains_key=key)
+
+
+def _shadow_brand(sentences: Sequence[BrandSentence], pattern: re.Pattern[str] | None) -> str:
+    """The own brand's name as the answer writes it, or "" when the answer names more than one own brand.
+
+    The live label reads the sentences of every own brand, and the shadow labelers judge one brand by name. An
+    answer that names two own brands would compare different targets, so it gets no shadow label."""
+    matches = [match for sentence in sentences for match in pattern.finditer(sentence.text)] if pattern else []
+    if len({match.group(0).lower() for match in matches}) != 1:
+        return ""
+    return matches[0].group(0)
 
 
 def _write_scores(team_id: int, own_domains_key: str, scored: Sequence[_ScoredAnswer]) -> int:
