@@ -356,6 +356,29 @@ class TestPrepareCaptureInternalBatch(SimpleTestCase):
         assert "$session_id" not in entry.get("properties", {})
         assert "$window_id" not in entry.get("properties", {})
 
+    @parameterized.expand(
+        [
+            ("number", 123),
+            ("object", {"id": "s1"}),
+            ("array", ["s1"]),
+            ("boolean", True),
+            ("null", None),
+        ]
+    )
+    def test_non_string_session_and_window_ids_stay_in_properties(self, _name: str, value: Any) -> None:
+        events = [
+            _make_event(properties={"$session_id": value, "$window_id": value}),
+            _make_event(session_id="explicit", properties={"$session_id": value}),
+        ]
+        payload, _ = prepare_capture_internal_batch(events, token="tok", event_source="test")
+        legacy_only, explicit = payload["batch"]
+        assert "session_id" not in legacy_only
+        assert "window_id" not in legacy_only
+        assert legacy_only["properties"]["$session_id"] == value
+        assert legacy_only["properties"]["$window_id"] == value
+        assert explicit["session_id"] == "explicit"
+        assert explicit["properties"]["$session_id"] == value
+
     def test_distinct_id_fallback_from_properties(self) -> None:
         events = [{"event": "e", "properties": {"distinct_id": "from_props"}}]
         payload, _ = prepare_capture_internal_batch(events, token="tok", event_source="test")

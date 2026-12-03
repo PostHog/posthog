@@ -272,6 +272,19 @@ def _resolve_scalar(
     return legacy
 
 
+def _pop_string_property(props: dict[str, Any], key: str) -> Optional[str]:
+    """Remove and return ``props[key]`` only when it is a string.
+
+    Capture v1 rejects the whole request when a top-level ``session_id`` or ``window_id``
+    is not a string, so any other value stays in ``properties``, as legacy capture kept it.
+    """
+    value = props.get(key)
+    if not isinstance(value, str):
+        return None
+    del props[key]
+    return value
+
+
 @frozen
 class EventIdentity:
     """The two fields the routing checks had to read, kept named so a caller
@@ -316,13 +329,13 @@ def _normalize_options_and_properties(
 
     session_id: Optional[str] = _resolve_scalar(
         event_dict.get("session_id"),
-        props.pop("$session_id", None),
+        _pop_string_property(props, "$session_id"),
         field="session_id",
         event_source=event_source,
     )
     window_id: Optional[str] = _resolve_scalar(
         event_dict.get("window_id"),
-        props.pop("$window_id", None),
+        _pop_string_property(props, "$window_id"),
         field="window_id",
         event_source=event_source,
     )
@@ -924,6 +937,9 @@ def capture_batch_internal(
     │ session_id              │ $session_id                │ None/omitted │
     │ window_id               │ $window_id                 │ None/omitted │
     └─────────────────────────┴────────────────────────────┴──────────────┘
+
+    A ``$session_id`` or ``$window_id`` property moves only when it is a string; any other
+    value stays in ``properties``.
 
     When an option and its legacy $-property are both set, the option wins and
     ``capture_v1_internal_option_conflict`` counts the conflict; nothing is logged.  The
