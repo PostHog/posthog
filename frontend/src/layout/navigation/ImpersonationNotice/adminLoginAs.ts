@@ -1,4 +1,5 @@
 import { getCookie } from 'lib/api'
+import { uuid } from 'lib/utils/dom'
 
 import { usersRetrieve } from '~/generated/core/api'
 import type { UserApi } from '~/generated/core/api.schemas'
@@ -7,6 +8,8 @@ import { ImpersonationSessionUncertainError } from './ImpersonationSessionUncert
 
 // The admin OAuth2 success page posts on this channel. Keep the name in sync with posthog/admin/oauth_views.py.
 const ADMIN_OAUTH2_CHANNEL = 'posthog_admin_oauth2'
+// An abandoned attempt must not fire its login-as when a later sign-in completes.
+const ADMIN_OAUTH2_TIMEOUT_MS = 5 * 60 * 1000
 
 async function isAdminOAuth2Verified(): Promise<boolean> {
     const authCheckResponse = await fetch('/admin/auth_check', {
@@ -27,8 +30,9 @@ async function ensureAdminOAuth2(): Promise<void> {
     const left = window.screen.width / 2 - width / 2
     const top = window.screen.height / 2 - height / 2
 
+    const attempt = uuid()
     const authWindow = window.open(
-        '/admin/oauth2/success',
+        `/admin/oauth2/success?attempt=${attempt}`,
         'admin_oauth2',
         `width=${width},height=${height},top=${top},left=${left},toolbar=no,location=no,directories=no,status=no,menubar=no,scrollbars=yes,resizable=yes`
     )
@@ -49,9 +53,14 @@ async function ensureAdminOAuth2(): Promise<void> {
         let settled = false
         let checkClosed: ReturnType<typeof setInterval> | null = null
         const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(ADMIN_OAUTH2_CHANNEL) : null
+        const timeout = setTimeout(() => {
+            cleanup()
+            reject(new Error('Admin authentication timed out. Please try impersonating again.'))
+        }, ADMIN_OAUTH2_TIMEOUT_MS)
 
         const cleanup = (): void => {
             settled = true
+            clearTimeout(timeout)
             if (checkClosed) {
                 clearInterval(checkClosed)
             }
@@ -59,6 +68,10 @@ async function ensureAdminOAuth2(): Promise<void> {
             window.removeEventListener('focus', confirmAfterPopupCloses)
             channel?.close()
         }
+
+        // Anyone can open the success page, and every tab hears the channel. Only the attempt this tab started counts.
+        const isThisAttempt = (event: MessageEvent): boolean =>
+            event.data?.type === 'oauth2_complete' && event.data.attempt === attempt
 
         const complete = (): void => {
             if (settled) {
@@ -72,7 +85,7 @@ async function ensureAdminOAuth2(): Promise<void> {
             if (event.origin !== window.location.origin) {
                 return
             }
-            if (event.data?.type === 'oauth2_complete') {
+            if (isThisAttempt(event)) {
                 complete()
             }
         }
@@ -96,7 +109,7 @@ async function ensureAdminOAuth2(): Promise<void> {
         window.addEventListener('message', handleMessage)
         if (channel) {
             channel.onmessage = (event: MessageEvent) => {
-                if (event.data?.type === 'oauth2_complete') {
+                if (isThisAttempt(event)) {
                     complete()
                 }
             }

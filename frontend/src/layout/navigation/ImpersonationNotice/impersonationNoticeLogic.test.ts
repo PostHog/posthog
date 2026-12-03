@@ -65,6 +65,17 @@ function mockMember(
     }
 }
 
+function getPopupAttempt(openSpy: jest.SpyInstance): string {
+    const popupUrl = new URL(openSpy.mock.calls[0][0] as string, window.location.origin)
+    return popupUrl.searchParams.get('attempt') as string
+}
+
+function postOnAdminOAuth2Channel(message: { type: string; attempt: string }): void {
+    const channel = new BroadcastChannel('posthog_admin_oauth2')
+    channel.postMessage(message)
+    channel.close()
+}
+
 function mockLocationReload(): { reload: jest.Mock; restore: () => void } {
     const originalLocation = window.location
     const reload = jest.fn()
@@ -403,25 +414,24 @@ describe('impersonationNoticeLogic', () => {
 
                 // The popup signals a successful admin OAuth2 grant — only then may the flow proceed
                 await new Promise((resolve) => setTimeout(resolve, 100))
+                const attempt = getPopupAttempt(openSpy)
                 if (delivery === 'opener') {
                     window.dispatchEvent(
                         new MessageEvent('message', {
                             origin: window.location.origin,
-                            data: { type: 'oauth2_complete' },
+                            data: { type: 'oauth2_complete', attempt },
                         })
                     )
                 } else {
                     // Without an opener reference, the popup reads as closed and only the channel reaches this tab.
                     ;(mockWindow as any).closed = true
-                    const channel = new BroadcastChannel('posthog_admin_oauth2')
-                    channel.postMessage({ type: 'oauth2_complete' })
-                    channel.close()
+                    postOnAdminOAuth2Channel({ type: 'oauth2_complete', attempt })
                 }
 
                 await reImpersonatePromise.toDispatchActions(['reImpersonate', 'loadUser']).toFinishAllListeners()
 
                 expect(openSpy).toHaveBeenCalledWith(
-                    '/admin/oauth2/success',
+                    `/admin/oauth2/success?attempt=${attempt}`,
                     'admin_oauth2',
                     expect.stringContaining('width=600')
                 )
@@ -694,7 +704,22 @@ describe('impersonationNoticeLogic', () => {
             fetchSpy.mockRestore()
         })
 
-        it('ignores OAuth2 postMessage events from different origins', async () => {
+        it.each([
+            {
+                source: 'a different origin',
+                send: (attempt: string) =>
+                    window.dispatchEvent(
+                        new MessageEvent('message', {
+                            origin: 'https://evil.example.com',
+                            data: { type: 'oauth2_complete', attempt },
+                        })
+                    ),
+            },
+            {
+                source: 'another attempt on the channel',
+                send: () => postOnAdminOAuth2Channel({ type: 'oauth2_complete', attempt: 'another-attempt' }),
+            },
+        ])('ignores OAuth2 completion messages from $source', async ({ send }) => {
             logic.actions.setSessionExpired({ email: 'test@example.com', userId: 123, isImpersonatedUntil: null })
 
             useMocks({
@@ -717,23 +742,17 @@ describe('impersonationNoticeLogic', () => {
             // Wait for popup to open
             await new Promise((resolve) => setTimeout(resolve, 100))
 
-            // Send postMessage from a different origin — must be ignored
-            window.dispatchEvent(
-                new MessageEvent('message', {
-                    origin: 'https://evil.example.com',
-                    data: { type: 'oauth2_complete' },
-                })
-            )
+            const attempt = getPopupAttempt(openSpy)
+            send(attempt)
 
             // Give the listener time to (incorrectly) process the message
             await new Promise((resolve) => setTimeout(resolve, 100))
+            expect(logic.values.isReImpersonating).toBe(true)
 
-            // The cross-origin message was correctly ignored, so the flow is still blocked.
-            // Only a legitimate same-origin `oauth2_complete` unblocks it.
             window.dispatchEvent(
                 new MessageEvent('message', {
                     origin: window.location.origin,
-                    data: { type: 'oauth2_complete' },
+                    data: { type: 'oauth2_complete', attempt },
                 })
             )
 
