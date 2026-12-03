@@ -23,6 +23,7 @@ class FlagDescription:
     multivariate: bool
     early_exit: bool
     remote_configuration: bool
+    device_bucketing: bool
     evaluation_runtime: str | None
     conditions: tuple[ConditionShape, ...]
     variants: tuple[float | None, ...]
@@ -55,6 +56,7 @@ def describe_flag(flag: FeatureFlag) -> FlagDescription | None:
         multivariate=bool(variants),
         early_exit=flag.early_exit,
         remote_configuration=bool(flag.is_remote_configuration),
+        device_bucketing=flag.bucketing_identifier == "device_id",
         evaluation_runtime=runtime if runtime in dict(flag.EVALUATION_RUNTIME_CHOICES) else None,
         conditions=conditions,
         variants=tuple(parse_percentage(variant.get("rollout_percentage")) for variant in variants),

@@ -16,6 +16,7 @@ FULL_PERSON_FLAG = FlagDescription(
     multivariate=False,
     early_exit=False,
     remote_configuration=False,
+    device_bucketing=False,
     evaluation_runtime="all",
     conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None),),
     variants=(),
@@ -72,6 +73,7 @@ class TestDescribeFlag(SimpleTestCase):
             multivariate=True,
             early_exit=True,
             remote_configuration=False,
+            device_bucketing=False,
             evaluation_runtime="all",
             conditions=(
                 ConditionShape(rollout=30.0, has_properties=True, aggregation=1),
@@ -121,6 +123,7 @@ class TestDescribeFlag(SimpleTestCase):
             ("blank_runtime", {"evaluation_runtime": ""}, {"evaluation_runtime": None}),
             ("server_runtime", {"evaluation_runtime": "server"}, {"evaluation_runtime": "server"}),
             ("remote_configuration", {"is_remote_configuration": True}, {"remote_configuration": True}),
+            ("device_bucketing", {"bucketing_identifier": "device_id"}, {"device_bucketing": True}),
         ]
     )
     def test_flag_state(self, _name: str, fields: dict[str, Any], expected: dict[str, Any]):
