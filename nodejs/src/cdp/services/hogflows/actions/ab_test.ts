@@ -58,7 +58,8 @@ export class ABTestHandler implements ActionHandler {
         const ownAssignment = event.event === ASSIGNED_EVENT && event.properties?.$workflow_id === invocation.hogFlow.id
         const givenCount = event.properties?.$hog_function_execution_count
         // Anyone can capture this property, so a negative seed would otherwise outlast the cap.
-        const captureChain = Number.isFinite(givenCount) ? Math.max(0, Math.floor(givenCount)) : 0
+        const captureChain =
+            typeof givenCount === 'number' && Number.isFinite(givenCount) ? Math.max(0, Math.floor(givenCount)) : 0
         // Only the two wired arms are in the test: no variant means the flag is off for this person,
         // and a variant added in the flag editor runs control.
         if (
