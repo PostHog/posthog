@@ -114,6 +114,10 @@ import type {
 import type { EndpointPlanClampApi } from 'products/endpoints/frontend/generated/api.schemas'
 import type { QueryUsageApi } from 'products/event_definitions/frontend/generated/api.schemas'
 import type { ExperimentFeatureFlagInputApi } from 'products/experiments/frontend/generated/api.schemas'
+import type {
+    FeatureFlagReplicaSourceApi,
+    FeatureFlagReplicationTargetApi,
+} from 'products/feature_flags/frontend/generated/api.schemas'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
 import type { CommentSlackThreadRefApi } from 'products/platform_features/frontend/generated/api.schemas'
 import type { InsightFilterOverrideContextApi } from 'products/product_analytics/frontend/generated/api.schemas'
@@ -4336,6 +4340,12 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     bucketing_identifier?: FeatureFlagBucketingIdentifier | null
     last_called_at?: string | null
     is_used_in_replay_settings?: boolean
+    /** One stable ID per release condition, set only on a flag that replicates to other projects or on a replica. */
+    condition_ids?: string[] | null
+    /** The projects this flag replicates to, with the state of each replica. */
+    replication?: FeatureFlagReplicationTargetApi[]
+    /** The flag this replica replicates in another project. */
+    replica_of?: FeatureFlagReplicaSourceApi | null
 }
 
 export type FeatureFlagWithV1Config = FeatureFlagType & { filters: FeatureFlagFilters }

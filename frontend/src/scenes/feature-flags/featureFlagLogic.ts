@@ -126,6 +126,11 @@ import type {
     FeatureFlagStatusResponseApi,
 } from 'products/feature_flags/frontend/generated/api.schemas'
 import {
+    conditionIdsForSave,
+    withConditionIdsAsSortKeys,
+} from 'products/feature_flags/frontend/replication/conditionIds'
+import { offerReplicationAfterCreate } from 'products/feature_flags/frontend/replication/offerReplication'
+import {
     RollbackReasonAnswer,
     RollbackReasonRequestFields,
     rollbackReasonRequestFields,
@@ -1444,6 +1449,7 @@ export interface featureFlagLogicValues {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -1470,6 +1476,10 @@ export interface featureFlagLogicValues {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -1499,6 +1509,7 @@ export interface featureFlagLogicValues {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -1525,6 +1536,10 @@ export interface featureFlagLogicValues {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -2003,6 +2018,7 @@ export interface featureFlagLogicActions {
         archived: boolean
         bucketing_identifier?: FeatureFlagBucketingIdentifier | null
         can_edit: boolean
+        condition_ids?: string[] | null
         created_at: string | null
         created_by: UserBasicType | null
         deleted: boolean
@@ -2029,6 +2045,8 @@ export interface featureFlagLogicActions {
         last_called_at?: string | null
         last_modified_by: UserBasicType | null
         name: string
+        replica_of?: null | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+        replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
         status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
         surveys: Survey[] | null
         tags: string[]
@@ -2043,6 +2061,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2069,6 +2088,10 @@ export interface featureFlagLogicActions {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -2212,6 +2235,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2238,6 +2262,10 @@ export interface featureFlagLogicActions {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -2253,6 +2281,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2279,6 +2308,10 @@ export interface featureFlagLogicActions {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -2397,6 +2430,7 @@ export interface featureFlagLogicActions {
         archived: boolean
         bucketing_identifier?: FeatureFlagBucketingIdentifier | null
         can_edit: boolean
+        condition_ids?: string[] | null
         created_at: string | null
         created_by: UserBasicType | null
         deleted: boolean
@@ -2423,6 +2457,8 @@ export interface featureFlagLogicActions {
         last_called_at?: string | null
         last_modified_by: UserBasicType | null
         name: string
+        replica_of?: null | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+        replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
         status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
         surveys: Survey[] | null
         tags: string[]
@@ -2437,6 +2473,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2463,6 +2500,10 @@ export interface featureFlagLogicActions {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -2478,6 +2519,7 @@ export interface featureFlagLogicActions {
         archived: boolean
         bucketing_identifier?: FeatureFlagBucketingIdentifier | null
         can_edit: boolean
+        condition_ids?: string[] | null
         created_at: string | null
         created_by: UserBasicType | null
         deleted: boolean
@@ -2504,6 +2546,8 @@ export interface featureFlagLogicActions {
         last_called_at?: string | null
         last_modified_by: UserBasicType | null
         name: string
+        replica_of?: null | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+        replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
         status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
         surveys: Survey[] | null
         tags: string[]
@@ -2518,6 +2562,7 @@ export interface featureFlagLogicActions {
             archived: boolean
             bucketing_identifier?: FeatureFlagBucketingIdentifier | null
             can_edit: boolean
+            condition_ids?: string[] | null
             created_at: string | null
             created_by: UserBasicType | null
             deleted: boolean
@@ -2544,6 +2589,10 @@ export interface featureFlagLogicActions {
             last_called_at?: string | null
             last_modified_by: UserBasicType | null
             name: string
+            replica_of?:
+                | null
+                | import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicaSourceApi
+            replication?: import('products/feature_flags/frontend/generated/api.schemas').FeatureFlagReplicationTargetApi[]
             status: 'ACTIVE' | 'ARCHIVED' | 'DELETED' | 'STALE' | 'UNKNOWN'
             surveys: Survey[] | null
             tags: string[]
@@ -3730,6 +3779,9 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         user_access_level,
                         status,
                         last_modified_by,
+                        condition_ids,
+                        replication,
+                        replica_of,
                         ...flagToKeep
                     } = sourceFlag
 
@@ -3767,7 +3819,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         }
                     }
 
-                    return variantKeyToIndexFeatureFlagPayloads(retrievedFlag)
+                    return variantKeyToIndexFeatureFlagPayloads(withConditionIdsAsSortKeys(retrievedFlag))
                 }
                 // For new flags, load default evaluation contexts and set default tags
                 if (props.id === 'new') {
@@ -3870,7 +3922,10 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             saveFeatureFlag: async (updatedFlag: Partial<FeatureFlagType>) => {
                 // Destructure all fields we want to exclude or handle specially
                 const flag = cleanFlag(updatedFlag)
-                const preparedFlag = indexToVariantKeyFeatureFlagPayloads(flag)
+                const preparedFlag = {
+                    ...indexToVariantKeyFeatureFlagPayloads(flag),
+                    condition_ids: conditionIdsForSave(updatedFlag),
+                }
 
                 try {
                     let savedFlag: FeatureFlagType
@@ -3925,7 +3980,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         )
                     }
                     savedFlag.id && refreshTreeItem('feature_flag', String(savedFlag.id))
-                    return variantKeyToIndexFeatureFlagPayloads(savedFlag)
+                    return variantKeyToIndexFeatureFlagPayloads(withConditionIdsAsSortKeys(savedFlag))
                 } catch (error: any) {
                     if (COHORT_REFUSAL_ERROR_CODES.has(error.code)) {
                         reportFailedToCreateFeatureFlagWithCohort(error.code, error.detail)
@@ -3969,7 +4024,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     }
                     savedFlag.id && refreshTreeItem('feature_flag', String(savedFlag.id))
 
-                    return variantKeyToIndexFeatureFlagPayloads(savedFlag)
+                    return variantKeyToIndexFeatureFlagPayloads(withConditionIdsAsSortKeys(savedFlag))
                 } catch (error: any) {
                     if (COHORT_REFUSAL_ERROR_CODES.has(error.code)) {
                         reportFailedToCreateFeatureFlagWithCohort(error.code, error.detail)
@@ -3997,7 +4052,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                         }
                     )
                     savedFlag.id && refreshTreeItem('feature_flag', String(savedFlag.id))
-                    return variantKeyToIndexFeatureFlagPayloads(savedFlag)
+                    return variantKeyToIndexFeatureFlagPayloads(withConditionIdsAsSortKeys(savedFlag))
                 },
                 // Shares the featureFlagActiveUpdate loader key (and its loading/success state)
                 updateFeatureFlagArchived: async ({
@@ -4023,7 +4078,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     if (archived && via) {
                         reportFeatureFlagArchived(via)
                     }
-                    return variantKeyToIndexFeatureFlagPayloads(savedFlag)
+                    return variantKeyToIndexFeatureFlagPayloads(withConditionIdsAsSortKeys(savedFlag))
                 },
             },
         ],
@@ -4130,7 +4185,7 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                     if (values.flagMutationCount !== mutationsBefore) {
                         return null
                     }
-                    return variantKeyToIndexFeatureFlagPayloads(retrievedFlag)
+                    return variantKeyToIndexFeatureFlagPayloads(withConditionIdsAsSortKeys(retrievedFlag))
                 },
             },
         ],
@@ -4746,6 +4801,14 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
             actions.setOriginalFeatureFlag(toFeatureFlagBaseline(featureFlag))
             actions.updateFlag(featureFlag)
             actions.loadFeatureFlagStatus()
+            if (
+                props.id === 'new' &&
+                featureFlag.id &&
+                values.currentTeamId &&
+                values.enabledFeatures[FEATURE_FLAGS.FEATURE_FLAG_REPLICATION]
+            ) {
+                void offerReplicationAfterCreate(values.currentTeamId, featureFlag.id)
+            }
             if (featureFlag.id && isOnFeatureFlagPage(props.id)) {
                 // Keep the list filter params from the flag URL through the post-save redirect,
                 // so the breadcrumb still returns to the filtered list. Only `list_`-prefixed
