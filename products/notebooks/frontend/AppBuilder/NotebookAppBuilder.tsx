@@ -1,10 +1,21 @@
 import './NotebookAppBuilder.scss'
 
 import { BindLogic, useActions, useValues } from 'kea'
+import { router } from 'kea-router'
+import posthog from 'posthog-js'
 import { type ComponentProps, useEffect, useState } from 'react'
 
 import { IconPlus } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonDialog, LemonInput, LemonMenu, LemonTabs, Spinner } from '@posthog/lemon-ui'
+import {
+    LemonBanner,
+    LemonButton,
+    LemonDialog,
+    LemonInput,
+    LemonMenu,
+    LemonModal,
+    LemonTabs,
+    Spinner,
+} from '@posthog/lemon-ui'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { cn } from 'lib/utils/css-classes'
@@ -25,6 +36,7 @@ import { isEmptyAppLayout } from './notebookAppLayout'
 import { notebookAppLogic } from './notebookAppLogic'
 import { NotebookAppPalette } from './NotebookAppPalette'
 import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
+import { NotebookAppSettings } from './NotebookAppSettings'
 import { NotebookAppSourceResult } from './NotebookAppSourceResult'
 import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
@@ -39,6 +51,16 @@ function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { vi
 export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Element {
     const logic = notebookAppLogic({ shortId })
     const [templateModalOpen, setTemplateModalOpen] = useState(false)
+    const [settingsOpen, setSettingsOpen] = useState(false)
+    const { searchParams } = useValues(router)
+    const choosingInitialTemplate = searchParams.template === 'choose'
+    const closeTemplateModal = (): void => {
+        setTemplateModalOpen(false)
+        if (choosingInitialTemplate) {
+            const { template: _, ...params } = searchParams
+            router.actions.replace(urls.notebook(shortId), params)
+        }
+    }
     const { staleNodeIds } = useValues(notebookNodeStalenessLogic({ shortId }))
     const { isRunning, progressLabel } = useValues(notebookRunLogic({ shortId }))
     const { isPhaiSandboxFlagOn } = useValues(aiShellLogic)
@@ -149,12 +171,33 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
             <NotebookAppEditorAgentContext shortId={shortId} canvasNodeId={canvas?.node_id} />
-            {editing && templateModalOpen && (
+            {editing && (templateModalOpen || choosingInitialTemplate) && (
                 <NotebookAppTemplateModal
                     shortId={shortId}
-                    emptyApp={emptyApp}
-                    onClose={() => setTemplateModalOpen(false)}
+                    emptyApp={emptyApp || choosingInitialTemplate}
+                    showBlankSlate={choosingInitialTemplate}
+                    onClose={closeTemplateModal}
                 />
+            )}
+            {editable && settingsOpen && (
+                <LemonModal title="App settings" onClose={() => setSettingsOpen(false)} width={640}>
+                    <div className="flex flex-col gap-3">
+                        <NotebookAppSettings layout={layout} onChange={changeLayout} />
+                        <NotebookCanvasSettings
+                            layout={layout}
+                            markdown={markdownEditorValue}
+                            cells={cells}
+                            variables={variables}
+                            onChange={changeLayout}
+                            onSource={openSource}
+                        />
+                    </div>
+                    <LemonModal.Footer>
+                        <LemonButton type="primary" onClick={() => setSettingsOpen(false)}>
+                            Done
+                        </LemonButton>
+                    </LemonModal.Footer>
+                </LemonModal>
             )}
             {canEditNotebook &&
                 !isTemplate &&
@@ -265,7 +308,14 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                               },
                                           ],
                                       },
-                                      { label: 'App settings', onClick: () => selectBlock(null) },
+                                      {
+                                          label: 'App settings',
+                                          'data-attr': 'notebook-app-settings',
+                                          onClick: () => {
+                                              setSettingsOpen(true)
+                                              posthog.capture('notebook app settings opened', { short_id: shortId })
+                                          },
+                                      },
                                       {
                                           label: 'Unpublish',
                                           status: 'danger' as const,
@@ -304,16 +354,6 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                 </main>
             )}
             {!emptyCanvas && prompt}
-            {editing && (
-                <NotebookCanvasSettings
-                    layout={layout}
-                    markdown={markdownEditorValue}
-                    cells={cells}
-                    variables={variables}
-                    onChange={changeLayout}
-                    onSource={openSource}
-                />
-            )}
             {preview && <NotebookAppPublicationChecks shortId={shortId} sourceSavingReason={sourceSavingReason} />}
             {isRunning && (
                 <LemonBanner type="info" className="mb-4">

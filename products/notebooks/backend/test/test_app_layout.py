@@ -252,7 +252,7 @@ class TestNotebookAppLayout(APIBaseTest):
         super().setUp()
         self.app_flag = self.enterContext(
             patch(
-                "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+                "posthog.ph_client.posthoganalytics.get_feature_flag",
                 return_value=True,
             )
         )
@@ -296,6 +296,18 @@ class TestNotebookAppLayout(APIBaseTest):
         assert not {"app_draft", "app_published", "app_revision"}.intersection(response.json())
         response = self.client.patch(url, {"app_revision": 0, "app_draft": LAYOUT}, format="json")
         assert response.status_code == 403
+
+    @parameterized.expand([(None, 200), ("US", 403)])
+    def test_persisted_app_builder_flag_applies_only_outside_cloud(self, deployment: str | None, expected: int) -> None:
+        self.app_flag.return_value = None
+        notebook = Notebook.objects.create(team=self.team, created_by=self.user)
+        url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/"
+        with self.settings(CLOUD_DEPLOYMENT=deployment, PERSISTED_FEATURE_FLAGS=["notebook-app-builder"]):
+            response = self.client.patch(url, {"app_revision": 0, "app_draft": LAYOUT}, format="json")
+            assert response.status_code == expected, response.json()
+            response = self.client.get(url)
+            assert response.status_code == 200
+            assert ("app_draft" in response.json()) == (expected == 200)
 
     def test_app_reads_and_writes_resolve_a_remotely_targeted_project(self) -> None:
         remote_checks: list[tuple[str, str]] = []

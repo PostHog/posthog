@@ -81,7 +81,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         notebookShortId: 'notebook-1',
         nodeId: 'globe',
         prompt: 'Render a globe',
-        model: 'claude-sonnet-4-6' as const,
+        model: 'claude-sonnet-5' as const,
         isEditable: true,
         persistNotebook: jest.fn(async () => undefined),
         getContent: jest.fn(() => null),
@@ -360,7 +360,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
         const statusCallsBeforeUnmount = jest.mocked(notebooksWidgetStatus).mock.calls.length
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'regenerate')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5', 'regenerate')
         await expectLogic(logic).toDispatchActions(['generationRequestStarted'])
 
         logic.unmount()
@@ -393,7 +393,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget.html',
@@ -445,7 +445,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget.html',
@@ -491,7 +491,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-v1.html',
@@ -807,7 +807,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-old.html',
@@ -867,7 +867,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-v1.html',
@@ -922,7 +922,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             version_operation: 'initial',
             prompt_delta: 'Render a globe',
             effective_prompt: 'Render a globe',
-            model: 'claude-sonnet-4-6',
+            model: 'claude-sonnet-5',
             created_at: '2026-08-26T12:00:00Z',
             build_status: 'ready',
             artifact_url: 'https://example.com/widget-v1.html',
@@ -1007,7 +1007,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'queued',
                 phase: 'queued',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: null,
             },
@@ -1018,7 +1018,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget(prompt, 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget(prompt, 'claude-sonnet-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(notebooksWidgetGenerate).toHaveBeenCalledTimes(1)
@@ -1029,7 +1029,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             expect.objectContaining({
                 prompt: expectedPrompt,
                 generation_id: expect.any(String),
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5',
                 generation_operation: 'initial',
             }),
             expect.objectContaining({ signal: expect.anything() })
@@ -1046,7 +1046,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'queued',
                 phase: 'queued',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: null,
             },
@@ -1067,7 +1067,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
 
         logic.actions.loadStatus()
         await expectLogic(logic, () =>
-            logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+            logic.actions.generateWidget('Render a globe', 'claude-sonnet-5', 'initial')
         ).toDispatchActions(['generationRequestStarted', 'statusReceived', 'generationRequestFinished'])
 
         expect(logic.values.status?.active_job?.status).toBe('queued')
@@ -1241,7 +1241,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                     version_operation: 'initial',
                     prompt_delta: 'Render a globe',
                     effective_prompt: 'Render a globe',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5',
                     created_at: '2026-08-26T12:00:00Z',
                     build_status: 'ready',
                     artifact_url: null,
@@ -1305,7 +1305,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        await logic.asyncActions.generateWidget('Use a darker background', 'claude-sonnet-4-6', 'improve', versionId)
+        await logic.asyncActions.generateWidget('Use a darker background', 'claude-sonnet-5', 'improve', versionId)
 
         expect(prepareInsightDataframes).toHaveBeenCalledWith(['insight_df'])
         expect(notebooksWidgetGenerate).not.toHaveBeenCalled()
@@ -1413,7 +1413,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'queued',
                 phase: 'queued',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: null,
             },
@@ -1431,7 +1431,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(props.persistNotebook).toHaveBeenCalledTimes(2)
@@ -1452,7 +1452,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                           id: generationId,
                           status: 'queued',
                           phase: 'queued',
-                          model: 'claude-sonnet-4-6',
+                          model: 'claude-sonnet-5',
                           created_at: '2026-08-26T12:00:00Z',
                           started_at: null,
                       },
@@ -1464,7 +1464,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.status?.active_job?.status).toBe('queued')
@@ -1483,7 +1483,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(notebooksWidgetStatus).toHaveBeenCalledTimes(1)
@@ -1502,7 +1502,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        logic.actions.generateWidget('Render a globe', 'claude-sonnet-4-6', 'initial')
+        logic.actions.generateWidget('Render a globe', 'claude-sonnet-5', 'initial')
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.generationError).toBe('Keep widget instructions to 20,000 characters or fewer.')
@@ -1584,7 +1584,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                 id: '00000000-0000-0000-0000-000000000001',
                 status: 'generating',
                 phase: 'generating',
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5',
                 created_at: '2026-08-26T12:00:00Z',
                 started_at: '2026-08-26T12:00:01Z',
             },
@@ -1615,7 +1615,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                     id: '00000000-0000-0000-0000-000000000001',
                     status: 'generating',
                     phase: 'generating',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5',
                     created_at: '2026-08-26T12:00:00Z',
                     started_at: '2026-08-26T12:00:01Z',
                 },
@@ -1640,7 +1640,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
             getWidgetWorkingStatus({
                 elapsedSeconds: 30,
                 hasVersions: false,
-                model: 'claude-sonnet-4-6',
+                model: 'claude-sonnet-5',
                 phase: 'reviewing_source',
             })
         ).toEqual({
@@ -1666,7 +1666,7 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
                     id: '00000000-0000-0000-0000-000000000001',
                     status: 'generating',
                     phase: 'generating_source',
-                    model: 'claude-sonnet-4-6',
+                    model: 'claude-sonnet-5',
                     created_at: '2026-08-26T12:00:00Z',
                     started_at: '2026-08-26T12:00:00Z',
                 },

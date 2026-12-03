@@ -11,10 +11,12 @@ import { NotebookLaunchReviewForm } from './NotebookLaunchReviewForm'
 export function NotebookAppTemplateModal({
     shortId,
     emptyApp,
+    showBlankSlate = false,
     onClose,
 }: {
     shortId: string
     emptyApp: boolean
+    showBlankSlate?: boolean
     onClose: () => void
 }): JSX.Element {
     const [configuringReview, setConfiguringReview] = useState(false)
@@ -28,11 +30,31 @@ export function NotebookAppTemplateModal({
                 <NotebookLaunchReviewForm
                     shortId={shortId}
                     emptyApp={emptyApp}
+                    replaceLayout={showBlankSlate}
                     saving={savedNotebookLoading}
                     onClose={onClose}
                 />
             ) : (
-                <LemonModal.Content>
+                <LemonModal.Content className="flex flex-col gap-3">
+                    {showBlankSlate && (
+                        <LemonButton
+                            type="secondary"
+                            fullWidth
+                            sideIcon={<IconChevronRight />}
+                            data-attr="notebook-app-blank-slate"
+                            onClick={() => {
+                                posthog.capture('notebook app blank slate selected', { short_id: shortId })
+                                onClose()
+                            }}
+                        >
+                            <span className="flex flex-col gap-1 py-1">
+                                <strong>Blank slate</strong>
+                                <span className="font-normal text-secondary">
+                                    Describe your app and generate its first version.
+                                </span>
+                            </span>
+                        </LemonButton>
+                    )}
                     <LemonButton
                         type="secondary"
                         fullWidth

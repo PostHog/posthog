@@ -49,10 +49,6 @@
         border-radius: var(--radius);
     }
 
-    &__canvas-legacy {
-        padding-inline-start: 8rem;
-    }
-
     &__canvas-loading {
         display: flex;
         gap: 0.5rem;
@@ -63,8 +59,8 @@
 
     &__canvas-tools {
         position: absolute;
-        bottom: 0.25rem;
-        left: 0.5rem;
+        top: 0.5rem;
+        right: 0.5rem;
         display: flex;
         gap: 0.25rem;
         align-items: center;
@@ -81,8 +77,8 @@
 
     &__canvas-menu {
         position: absolute;
-        bottom: 100%;
-        left: 0;
+        top: 100%;
+        right: 0;
         width: min(20rem, 85cqw);
     }
 

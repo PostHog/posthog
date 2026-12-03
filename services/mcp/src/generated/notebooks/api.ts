@@ -901,13 +901,13 @@ export const NotebooksWidgetGenerateBody = () => zod.object({
         ),
     generation_id: zod.string().describe('Idempotency key for this generation job.'),
     model: zod
-        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5', 'claude-opus-5-5'])
+        .enum(['claude-sonnet-5', 'claude-opus-5', 'claude-opus-5-5'])
         .describe(
-            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
+            '\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         )
         .default(notebooksWidgetGenerateBodyModelDefault)
         .describe(
-            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
+            'AI model used to generate the widget.\n\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         ),
     generation_operation: zod
         .enum(['initial', 'regenerate', 'improve'])

@@ -25,6 +25,7 @@ import {
     appBuilderDemoResults,
     appBuilderDemoVariables,
 } from './notebookAppBuilderFixtures'
+import { newCanvasAppLayout } from './notebookAppLayout'
 
 const SHORT_ID = 'app-builder-demo'
 const savedChartRun = '00000000-0000-4000-8000-000000000061'
@@ -124,6 +125,9 @@ const meta: Meta = {
                 '/api/oauth/connected-apps': [],
                 '/api/organizations/:id/product_push_campaign/active': () => [204, null],
                 '/api/projects/:team_id/notebooks/app-builder-demo': () => [200, currentNotebook()],
+                '/api/projects/:team_id/notebooks/app-builder-demo/widgets/:node_id/status': {
+                    lifecycle_status: 'awaiting_generation',
+                },
                 '/api/projects/:team_id/notebooks/app-builder-demo/app_release': () => [
                     200,
                     {
@@ -278,6 +282,47 @@ export const Builder: Story = {
         await waitFor(() => expect(saved.app_draft.blocks.at(-1)?.text).toContain('Review notes'))
         expect(saved.app_draft.blocks.at(-1)).toMatchObject({ width: 5, height: 240 })
         expect(saved.app_published.blocks).toHaveLength(layout.blocks.length)
+    },
+}
+
+export const NewAppSettings: Story = {
+    parameters: {
+        pageUrl: `${urls.notebook(SHORT_ID)}?view=builder&template=choose`,
+        testOptions: { waitForSelector: '[aria-label="App title"]' },
+    },
+    beforeEach: () => {
+        launchNotebook = {
+            ...structuredClone(notebook),
+            content: buildMarkdownNotebookContent(''),
+            variables: [],
+            app_draft: newCanvasAppLayout(),
+            app_published: null,
+        }
+    },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        const body = within(document.body)
+        const chooser = within(await body.findByRole('dialog', {}, { timeout: 60000 }))
+        await waitFor(() => expect(chooser.getByRole('button', { name: 'Feature launch review' })).toBeVisible())
+        await userEvent.click(chooser.getByRole('button', { name: /Blank slate/ }))
+        await waitFor(() => expect(body.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(router.values.searchParams.template).toBeUndefined()
+        expect(await canvas.findByText('Describe your app above to generate its first version.')).toBeVisible()
+        await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
+        await userEvent.click(await body.findByText('App settings', { exact: true }))
+        const settings = within(await body.findByRole('dialog'))
+        await userEvent.clear(settings.getByRole('textbox', { name: 'App title' }))
+        await userEvent.type(settings.getByRole('textbox', { name: 'App title' }), 'My first app')
+        await userEvent.click(settings.getByText('App data and controls'))
+        expect(settings.getByRole('button', { name: 'Switch to grid' })).toBeVisible()
+        await userEvent.click(settings.getByRole('button', { name: 'Done' }))
+        await userEvent.click(canvas.getByRole('button', { name: 'Save draft' }))
+        await waitFor(() => expect(launchNotebook?.app_draft?.title).toBe('My first app'))
+        await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
+        await userEvent.click(await body.findByText('App settings', { exact: true }))
+        expect(within(await body.findByRole('dialog')).getByRole('textbox', { name: 'App title' })).toHaveValue(
+            'My first app'
+        )
     },
 }
 
@@ -586,7 +631,7 @@ const demoFlag = {
 }
 const launchEvents = ['checkout opened', 'order placed']
 export const LaunchReview: Story = {
-    parameters: { pageUrl: urls.notebook(SHORT_ID) },
+    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=builder&template=choose` },
     beforeEach: () => {
         launchNotebook = { ...structuredClone(notebook), app_draft: null, app_published: null }
     },
@@ -674,11 +719,7 @@ export const LaunchReview: Story = {
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
         const body = within(document.body)
-        await userEvent.click(await canvas.findByRole('button', { name: 'Create app' }, { timeout: 60000 }))
-        const start = await canvas.findByRole('button', { name: 'Start from a template' }, { timeout: 60000 })
-        expect(canvas.queryByRole('button', { name: 'Feature launch review' })).not.toBeInTheDocument()
-        await userEvent.click(start)
-        const dialog = within(await body.findByRole('dialog'))
+        const dialog = within(await body.findByRole('dialog', {}, { timeout: 60000 }))
         await waitFor(() => expect(dialog.getByRole('heading', { name: 'Choose a template' })).toBeVisible())
         expect(dialog.queryByRole('button', { name: 'Feature flag' })).not.toBeInTheDocument()
         await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
@@ -693,12 +734,12 @@ export const LaunchReview: Story = {
             await waitFor(() => expect(option).not.toBeInTheDocument())
             expect(dialog.getByRole('button', { name: field })).toHaveTextContent(value)
         }
-        expect(launchNotebook?.app_draft).toBeNull()
+        const initialDraft = structuredClone(launchNotebook?.app_draft)
         failNextDraftSave = true
         await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
         expect(await dialog.findByText('The notebook changed. Try saving the draft again.')).toBeVisible()
         expect(dialog.getByRole('button', { name: 'Feature flag' })).toHaveTextContent(demoFlag.key)
-        expect(launchNotebook?.app_draft).toBeNull()
+        expect(launchNotebook?.app_draft).toEqual(initialDraft)
         await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
         await waitFor(() => expect(launchNotebook?.app_draft?.blocks).toHaveLength(3))
         expect(launchNotebook?.app_published).toBeNull()

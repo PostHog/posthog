@@ -41,11 +41,13 @@ function eventFunnel(entry: string, adoption: string): FunnelsQuery | undefined 
 export function NotebookLaunchReviewForm({
     shortId,
     emptyApp,
+    replaceLayout = false,
     saving,
     onClose,
 }: {
     shortId: string
     emptyApp: boolean
+    replaceLayout?: boolean
     saving: boolean
     onClose: () => void
 }): JSX.Element {
@@ -182,6 +184,7 @@ export function NotebookLaunchReviewForm({
                                 flagKey: flag.key,
                                 flagValue: flagValue.trim(),
                                 funnel,
+                                replaceLayout,
                             })
                             if (logic.values.error) {
                                 setSaveError(logic.values.error)

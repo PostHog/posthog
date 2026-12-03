@@ -1,5 +1,6 @@
 import { useValues } from 'kea'
 import { router } from 'kea-router'
+import posthog from 'posthog-js'
 
 import { LemonButton, LemonTabs } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
@@ -52,11 +53,20 @@ export function NotebooksScene(): JSX.Element {
                                 minAccessLevel={AccessControlLevel.Editor}
                             >
                                 {todayRailNav ? (
-                                    <Button data-attr="new-notebook-app" render={<LinkPrimitive to={newAppUrl} />}>
+                                    <Button
+                                        data-attr="new-notebook-app"
+                                        render={<LinkPrimitive to={newAppUrl} />}
+                                        onClick={() => posthog.capture('notebook app creation started')}
+                                    >
                                         Build an app
                                     </Button>
                                 ) : (
-                                    <LemonButton type="secondary" data-attr="new-notebook-app" to={newAppUrl}>
+                                    <LemonButton
+                                        type="secondary"
+                                        data-attr="new-notebook-app"
+                                        to={newAppUrl}
+                                        onClick={() => posthog.capture('notebook app creation started')}
+                                    >
                                         Build an app
                                     </LemonButton>
                                 )}

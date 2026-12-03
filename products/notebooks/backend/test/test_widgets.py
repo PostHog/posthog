@@ -415,9 +415,10 @@ class TestWidgetGeneration(SimpleTestCase):
         assert serializer.is_valid(), serializer.errors
         assert serializer.validated_data["model"] == "claude-sonnet-5"
 
-    def test_generate_request_rejects_an_unlisted_model(self) -> None:
+    @parameterized.expand([("not-a-model",), ("claude-haiku-4-5",), ("claude-sonnet-4-6",)])
+    def test_generate_request_rejects_an_unlisted_model(self, model: str) -> None:
         serializer = WidgetGenerateRequestSerializer(
-            data={"prompt": "Render a globe", "generation_id": str(uuid4()), "model": "not-a-model"}
+            data={"prompt": "Render a globe", "generation_id": str(uuid4()), "model": model}
         )
 
         assert not serializer.is_valid()
@@ -992,9 +993,7 @@ class TestWidgetData(APIBaseTest):
         self.notebook.save(update_fields=["app_published"])
         assert plan_viewer_queries(self.team.id, self.notebook.pk, 0, {"region": "Europe"}) == []
 
-    @patch(
-        "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
-    )
+    @patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=True)
     def test_draft_widget_resolves_only_its_declared_dataframe_without_a_release(self, _flag) -> None:
         instance = self._mapping()
         run = self._region_query_run("points", NotebookNodeRun.Status.RUNNING)
@@ -1401,7 +1400,7 @@ class TestWidgetData(APIBaseTest):
             parent_version=initial_version,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt_delta="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             generator_version="4",
             generation_cost_usd=Decimal("0.123456"),
             input_contract=initial_version.input_contract,
@@ -1431,7 +1430,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it darker",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             status=GeneratedWidgetGenerationJob.Status.FAILED,
             phase="failed",
             error_code="generation_failed",
@@ -1509,7 +1508,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             base_version=instance.pinned_version,
             input_contract=instance.pinned_version.input_contract if instance.pinned_version else [],
             schema_hash="",
@@ -1662,7 +1661,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Render a globe",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.INITIAL,
             )
@@ -1716,7 +1715,7 @@ class TestWidgetData(APIBaseTest):
         url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/"
         with (
             patch(
-                "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+                "posthog.ph_client.posthoganalytics.get_feature_flag",
                 return_value=True,
             ),
             patch("products.canvas.backend.facade.notebooks.get_canvas_generation_state", return_value=state),
@@ -1745,7 +1744,7 @@ class TestWidgetData(APIBaseTest):
         assert response.status_code == 200, response.json()
         self.notebook.refresh_from_db()
         with patch(
-            "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+            "posthog.ph_client.posthoganalytics.get_feature_flag",
             return_value=True,
         ):
             release_response = self.client.get(f"{url}app_release/")
@@ -1810,7 +1809,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Render a globe",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.INITIAL,
             )
@@ -1914,7 +1913,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Make it lighter",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=uuid4(),
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=uuid4(),
@@ -1940,7 +1939,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Make it lighter",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=uuid4(),
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=current_version.id,
@@ -1960,7 +1959,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Render a globe",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=uuid4(),
                 operation=GeneratedWidgetVersion.Operation.INITIAL,
             )
@@ -1980,7 +1979,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Render a globe",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=uuid4(),
                 operation=GeneratedWidgetVersion.Operation.INITIAL,
             )
@@ -2011,7 +2010,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.INITIAL,
             prompt="Render a globe",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             input_contract=[],
             schema_hash="",
         )
@@ -2039,7 +2038,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             base_version=current_version,
             input_contract=current_version.input_contract,
             schema_hash="",
@@ -2064,7 +2063,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Make it lighter",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=current_version.id,
@@ -2085,7 +2084,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Make it darker",
                 user_id=self.user.id,
                 inspection=WidgetInputInspection(resolved_inputs=[]),
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=current_version.id,
@@ -2123,7 +2122,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.INITIAL,
             prompt="Render a globe",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             input_contract=[],
             schema_hash="",
         )
@@ -2140,7 +2139,7 @@ class TestWidgetData(APIBaseTest):
                 prompt="Make it lighter",
                 user_id=self.user.id,
                 inspection=inspection,
-                model="claude-sonnet-4-6",
+                model="claude-sonnet-5",
                 generation_id=generation_id,
                 operation=GeneratedWidgetVersion.Operation.IMPROVE,
                 expected_current_version_id=self._pinned_version(instance).id,
@@ -2226,7 +2225,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.INITIAL,
             prompt="Render a globe",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             input_contract=[],
             schema_hash="",
         )
@@ -2272,7 +2271,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             base_version=base_version,
             input_contract=[],
             schema_hash="",
@@ -2337,7 +2336,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=operation,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             base_version=base_version,
             input_contract=[],
             schema_hash="schema",
@@ -2443,7 +2442,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             base_version=base_version,
             input_contract=[],
             schema_hash="schema",
@@ -2482,7 +2481,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             base_version=instance.pinned_version,
             input_contract=[],
             schema_hash="",
@@ -2510,7 +2509,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.IMPROVE,
             prompt="Make it lighter",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             status=GeneratedWidgetGenerationJob.Status.GENERATING,
             started_at=timezone.now(),
             base_version=current_version,
@@ -2549,7 +2548,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.INITIAL,
             prompt="Render a globe",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             input_contract=[],
             schema_hash="",
         )
@@ -2598,7 +2597,7 @@ class TestWidgetData(APIBaseTest):
             requested_by=self.user,
             operation=GeneratedWidgetVersion.Operation.INITIAL,
             prompt="Render a globe",
-            model="claude-sonnet-4-6",
+            model="claude-sonnet-5",
             input_contract=[],
             schema_hash="",
         )

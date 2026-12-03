@@ -28,7 +28,7 @@ from products.notebooks.backend.models import Notebook, NotebookAppRelease, Note
 CAPACITY = '<PythonV2 nodeId="capacity" code="print(orders * minutes // 60)" />'
 
 
-@patch("products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True)
+@patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=True)
 class TestAppCompute(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()

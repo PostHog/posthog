@@ -24,29 +24,21 @@ WIDGET_SECURITY_REVIEW_TIMEOUT_SECONDS = 60.0
 WIDGET_SECURITY_REVIEW_MAX_TOKENS = 2_048
 
 WIDGET_MODEL_TIMEOUT_SECONDS: dict[str, float] = {
-    "claude-haiku-4-5": 120.0,
-    "claude-sonnet-4-6": 210.0,
     "claude-sonnet-5": 300.0,
     "claude-opus-5": 420.0,
     "claude-opus-5-5": 420.0,
 }
 WIDGET_MODEL_TOTAL_BUDGET_SECONDS: dict[str, float] = {
-    "claude-haiku-4-5": 120.0,
-    "claude-sonnet-4-6": 210.0,
     "claude-sonnet-5": 300.0,
     "claude-opus-5": 420.0,
     "claude-opus-5-5": 420.0,
 }
 WIDGET_MODEL_MAX_TOKENS: dict[str, int] = {
-    "claude-haiku-4-5": 8_192,
-    "claude-sonnet-4-6": 12_288,
     "claude-sonnet-5": 16_384,
     "claude-opus-5": 16_384,
     "claude-opus-5-5": 32_768,
 }
 WIDGET_MODEL_TEMPERATURE: dict[str, float] = {
-    "claude-haiku-4-5": 0.2,
-    "claude-sonnet-4-6": 0.2,
     "claude-sonnet-5": 1,
     "claude-opus-5": 1,
 }

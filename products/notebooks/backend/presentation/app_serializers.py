@@ -5,7 +5,6 @@ from typing import Any
 from django.contrib.auth.models import AnonymousUser
 from django.db import models
 
-import posthoganalytics
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
@@ -13,6 +12,7 @@ from posthog.hogql.errors import BaseHogQLError, ExposedHogQLError
 
 from posthog.exceptions import Conflict
 from posthog.models import Team, User
+from posthog.ph_client import get_feature_flag_or_none
 from posthog.utils import flag_identity, get_safe_cache, safe_cache_set
 
 
@@ -23,7 +23,7 @@ def notebook_app_builder_enabled(user: User | AnonymousUser, team: Team) -> bool
     if identity is None:
         return False
     evaluate = partial(
-        posthoganalytics.feature_enabled,
+        get_feature_flag_or_none,
         "notebook-app-builder",
         identity.distinct_id,
         groups=identity.groups,
@@ -33,7 +33,7 @@ def notebook_app_builder_enabled(user: User | AnonymousUser, team: Team) -> bool
     )
     local = evaluate(only_evaluate_locally=True)
     if local is not None:
-        return local
+        return local is True
 
     cache_key = f"notebooks:app-builder:{team.pk}:{user.pk}"
     cached = get_safe_cache(cache_key)

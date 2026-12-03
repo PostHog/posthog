@@ -19,16 +19,6 @@ export type WidgetModelInfo = {
 }
 
 export const WIDGET_MODEL_INFO: Record<WidgetModel, WidgetModelInfo> = {
-    'claude-haiku-4-5': {
-        name: 'Claude Haiku 4.5',
-        estimateLabel: '~1 min',
-        estimatedSeconds: 60,
-    },
-    'claude-sonnet-4-6': {
-        name: 'Claude Sonnet 4.6',
-        estimateLabel: '~2 min',
-        estimatedSeconds: 120,
-    },
     'claude-sonnet-5': {
         name: 'Claude Sonnet 5',
         estimateLabel: '~3 min',
@@ -49,16 +39,6 @@ export function isWidgetModel(model: string | null | undefined): model is Widget
 }
 
 const WIDGET_MODEL_OPTIONS: LemonSelectOptions<WidgetModel> = [
-    {
-        value: 'claude-haiku-4-5',
-        label: `Fast - ${WIDGET_MODEL_INFO['claude-haiku-4-5'].name} (${WIDGET_MODEL_INFO['claude-haiku-4-5'].estimateLabel})`,
-        tooltip: 'Returns simpler widgets more quickly.',
-    },
-    {
-        value: 'claude-sonnet-4-6',
-        label: `Balanced - ${WIDGET_MODEL_INFO['claude-sonnet-4-6'].name} (${WIDGET_MODEL_INFO['claude-sonnet-4-6'].estimateLabel})`,
-        tooltip: 'Balances generation time and visual detail.',
-    },
     {
         value: 'claude-sonnet-5',
         label: `High quality - ${WIDGET_MODEL_INFO['claude-sonnet-5'].name} (${WIDGET_MODEL_INFO['claude-sonnet-5'].estimateLabel})`,

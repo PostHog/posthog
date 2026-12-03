@@ -346,8 +346,6 @@ export interface ReusableWidgetReviewRequestApi {
 }
 
 /**
- * * `claude-haiku-4-5` - claude-haiku-4-5
- * * `claude-sonnet-4-6` - claude-sonnet-4-6
  * * `claude-sonnet-5` - claude-sonnet-5
  * * `claude-opus-5` - claude-opus-5
  * * `claude-opus-5-5` - claude-opus-5-5
@@ -356,8 +354,6 @@ export type WidgetGenerateRequestModelEnumApi =
     (typeof WidgetGenerateRequestModelEnumApi)[keyof typeof WidgetGenerateRequestModelEnumApi]
 
 export const WidgetGenerateRequestModelEnumApi = {
-    ClaudeHaiku45: 'claude-haiku-4-5',
-    ClaudeSonnet46: 'claude-sonnet-4-6',
     ClaudeSonnet5: 'claude-sonnet-5',
     ClaudeOpus5: 'claude-opus-5',
     ClaudeOpus55: 'claude-opus-5-5',
@@ -386,8 +382,6 @@ export interface WidgetGenerateRequestApi {
     generation_id: string
     /** AI model used to generate the widget.
      *
-     * * `claude-haiku-4-5` - claude-haiku-4-5
-     * * `claude-sonnet-4-6` - claude-sonnet-4-6
      * * `claude-sonnet-5` - claude-sonnet-5
      * * `claude-opus-5` - claude-opus-5
      * * `claude-opus-5-5` - claude-opus-5-5 */
@@ -1903,8 +1897,6 @@ export interface NotebookWidgetGenerateRequestApi {
     generation_id: string
     /** AI model used to generate the widget.
      *
-     * * `claude-haiku-4-5` - claude-haiku-4-5
-     * * `claude-sonnet-4-6` - claude-sonnet-4-6
      * * `claude-sonnet-5` - claude-sonnet-5
      * * `claude-opus-5` - claude-opus-5
      * * `claude-opus-5-5` - claude-opus-5-5 */

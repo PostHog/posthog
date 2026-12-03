@@ -120,7 +120,10 @@ export function NotebookScene(): JSX.Element {
                 content,
                 buildApp
                     ? (logic) => {
-                          router.actions.replace(urls.notebook(logic.props.shortId), { view: 'builder' })
+                          router.actions.replace(urls.notebook(logic.props.shortId), {
+                              view: 'builder',
+                              template: 'choose',
+                          })
                       }
                     : undefined
             )

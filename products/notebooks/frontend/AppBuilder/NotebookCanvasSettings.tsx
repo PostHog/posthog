@@ -106,6 +106,8 @@ export function NotebookCanvasSettings({
                 {root && (
                     <LemonButton
                         size="small"
+                        type="secondary"
+                        data-attr="notebook-app-switch-to-grid"
                         onClick={() =>
                             LemonDialog.open({
                                 title: 'Switch to a grid of cards?',
@@ -119,7 +121,7 @@ export function NotebookCanvasSettings({
                             })
                         }
                     >
-                        Switch to grid of cards
+                        Switch to grid
                     </LemonButton>
                 )}
             </div>
