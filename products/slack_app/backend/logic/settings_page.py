@@ -32,10 +32,7 @@ from products.slack_app.backend.facade.types import (
     SlackWorkspaceSettings,
     WorkspaceSettingsError,
 )
-from products.slack_app.backend.feature_flags import (
-    is_slack_app_byos_enabled,
-    is_slack_app_chatgpt_apps_setting_enabled,
-)
+from products.slack_app.backend.feature_flags import is_slack_app_byos_enabled
 from products.slack_app.backend.logic.feature_tips.state import parse_state, set_tips_enabled
 from products.slack_app.backend.logic.workspace_setup import is_installer_or_project_admin, is_linked_slack_admin
 from products.slack_app.backend.models import (
@@ -229,11 +226,8 @@ def _personal_settings(
 def _chatgpt_plan_runs_slack_tasks(integration: WorkspaceIntegration, user: User) -> bool:
     from products.tasks.backend.facade import api as tasks_facade  # noqa: PLC0415 — keeps tasks off this import path
 
-    # The plan check reads one row, so it runs before the two flag calls.
-    return (
-        tasks_facade.can_bill_plan_unattended(user, "codex")
-        and is_slack_app_chatgpt_apps_setting_enabled(integration, user.distinct_id)
-        and is_slack_app_byos_enabled(integration, user.distinct_id)
+    return tasks_facade.can_bill_plan_unattended(user, "codex") and is_slack_app_byos_enabled(
+        integration, user.distinct_id
     )
 
 

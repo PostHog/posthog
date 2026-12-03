@@ -42604,8 +42604,8 @@
     "query-error-tracking-issue": {
         "name": "query-error-tracking-issue",
         "kind": "http",
-        "requires": [],
-        "hooks": null,
+        "requires": ["hook:signals/errorTrackingIssueReportsHooks"],
+        "hooks": "signals/errorTrackingIssueReportsHooks",
         "uiApp": "error-issue",
         "request": {
             "method": "POST",
@@ -42641,7 +42641,7 @@
             ],
             "injectBody": {},
             "softDelete": null,
-            "transformBody": false
+            "transformBody": true
         },
         "response": {
             "list": false,
@@ -42669,8 +42669,8 @@
     "query-error-tracking-issue-events": {
         "name": "query-error-tracking-issue-events",
         "kind": "http",
-        "requires": [],
-        "hooks": null,
+        "requires": ["hook:signals/errorTrackingIssueReportsHooks"],
+        "hooks": "signals/errorTrackingIssueReportsHooks",
         "uiApp": "error-details",
         "request": {
             "method": "POST",
@@ -42722,7 +42722,7 @@
             ],
             "injectBody": {},
             "softDelete": null,
-            "transformBody": false
+            "transformBody": true
         },
         "response": {
             "list": false,

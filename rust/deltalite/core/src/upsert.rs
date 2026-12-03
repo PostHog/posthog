@@ -58,17 +58,29 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::errors::{Error, Result};
 use crate::limits::{
-    check_source_size, estimate_pk_set_bytes, resolve_max_source_bytes, Budget, ProcessLimits,
-    SourceFootprint,
+    check_source_size, estimate_hash_copy_bytes, estimate_pk_set_bytes, resolve_max_source_bytes,
+    Budget, ProcessLimits, SourceFootprint,
 };
+use crate::pkhash::{cache_signature, KeyHasher};
+use crate::pkindex::format::Partition;
+use crate::pkindex::naming::{parse_data_file, SegmentId};
+use crate::pkindex::resolve::{
+    resolve, CacheLookup, CandidateFile, Carry, IndexDecision, PartitionPlan, ReadStats,
+};
+use crate::pkindex::write::{
+    learned_entry, partition_of, Fallbacks, IndexedEntry, OutputKeys, PartitionIndexOutcome,
+    SegmentAssembly, UpsertIndex,
+};
+use crate::pkindex::PkIndexMode;
 use crate::pkset::PkSet;
-use crate::probecache::{
-    file_key, key_signature, sorted_intersect, CollectedKeys, KeyCollector, ProbeCache,
-};
+use crate::probecache::{file_key, sorted_intersect, CollectedKeys, KeyCollector, ProbeCache};
 use crate::readahead::{max_row_group_pair_fetch_bytes, ReadAheadStore};
 use crate::schema::{cast_to_schema, unknown_columns};
 use crate::smallfile::{fetch_small_file, reads_whole, SmallFileStore};
 use crate::writer::StreamingWriter;
+
+mod cross;
+use cross::CrossPartition;
 
 /// One logical group of work: a partition value (or the whole table when unpartitioned).
 const WHOLE_TABLE: &str = "__deltalite_whole_table__";
@@ -89,6 +101,19 @@ pub const DEFAULT_MAX_FETCH_BYTES: usize = 128 * 1024 * 1024;
 /// the footer of a file with on the order of a hundred columns, and over-fetching on a
 /// small file costs bytes, which are cheap, not a round trip, which is not.
 const FOOTER_SIZE_HINT: usize = 64 * 1024;
+/// Largest file a reader of every column fetches in one request (see [`FileRead`]).
+const WHOLE_FILE_READ_MAX: usize = 8 * 1024 * 1024;
+
+/// What a reader reads of a data file, which decides when it fetches the file in one GET.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileRead {
+    /// Some columns (the probe): only a file the footer read already holds is read whole.
+    Columns,
+    /// Every column (a rewrite or a compaction): the reader fetches the whole file anyway,
+    /// so a file up to [`WHOLE_FILE_READ_MAX`] (and the fetch cap) costs one request
+    /// instead of a footer read plus the data reads.
+    AllColumns,
+}
 
 /// Read batch size (in rows) that keeps a decoded batch near `target_bytes`, derived from
 /// the widest row group's average *uncompressed* bytes/row.
@@ -207,7 +232,10 @@ pub struct UpsertOptions {
     pub partition_key: Option<String>,
     /// Extra `commitInfo` metadata (e.g. `run_uuid` / `batch_index` idempotency tags).
     pub commit_metadata: Option<HashMap<String, Value>>,
-    /// Concurrent partition workers within this call.
+    /// Concurrent partition workers within this call. When a batch rewrites many small
+    /// files, the partitions spend most of their time waiting on storage round trips, and
+    /// up to the process-wide ceiling (8) more of them cut the wall time. The default stays
+    /// 2 so that a deltalite upgrade alone changes nothing; the caller raises it.
     pub max_parallel_partitions: usize,
     /// How the rewrite set is chosen. See [`PruneStrategy`].
     pub prune_strategy: PruneStrategy,
@@ -285,6 +313,18 @@ pub struct UpsertOptions {
     /// stored one; an older source row is not written and the stored row stays. Must not
     /// be null in the source. Empty replaces every matched row.
     pub order_columns: Vec<String>,
+    /// How this call uses the persisted PK index (see [`crate::pkindex`]). `Off` reads
+    /// and writes nothing and names files as delta-rs does.
+    pub pk_index: PkIndexMode,
+    /// Index segments read at once while planning.
+    pub pk_index_read_concurrency: usize,
+    /// Identify a row by its primary key alone, not by its key and partition: a source
+    /// row replaces a stored row with its key in ANY partition, and is written to its own
+    /// partition (see [`cross`]). Duplicate keys anywhere in the batch are an error, and
+    /// `order_columns` is not supported. Without the index's help (see `pk_index`) every
+    /// live file of the table is a candidate. No effect on an unpartitioned table or a
+    /// key that holds the partition column.
+    pub match_across_partitions: bool,
 }
 
 impl Default for UpsertOptions {
@@ -309,6 +349,9 @@ impl Default for UpsertOptions {
             limits: ProcessLimits::global().clone(),
             probe_cache: Some(ProbeCache::global().clone()),
             order_columns: Vec::new(),
+            pk_index: PkIndexMode::Off,
+            pk_index_read_concurrency: 16,
+            match_across_partitions: false,
         }
     }
 }
@@ -320,6 +363,9 @@ pub struct UpsertStats {
     pub version: i64,
     /// Distinct partitions the batch touched.
     pub partitions_touched: usize,
+    /// Partitions rewritten only because they held a key of the batch, with no source
+    /// row of their own (`match_across_partitions`). Part of `partitions_touched`.
+    pub partitions_matched_only: usize,
     /// Existing files tombstoned (rewritten).
     pub files_removed: usize,
     /// New files written.
@@ -373,6 +419,37 @@ pub struct UpsertStats {
     /// Wall-clock ms spent on post-commit checkpoint/log-cleanup maintenance. Non-zero
     /// only on checkpoint-boundary commits.
     pub maintenance_ms: u64,
+    /// Candidate files a PK index entry said may hold a source key (rewritten unread in
+    /// mode `On`, probed in `Shadow`).
+    pub files_index_hit: usize,
+    /// Candidate files a PK index entry proved key-free (carried over unread in `On`).
+    pub files_index_skipped: usize,
+    /// Candidate files neither the probe cache nor the index decided; they are probed.
+    pub files_index_unknown: usize,
+    /// Index segments read while planning.
+    pub pk_index_segments_read: usize,
+    /// Object-store requests of those reads.
+    pub pk_index_requests: usize,
+    pub pk_index_bytes_read: u64,
+    /// Wall-clock ms of index planning (part of `plan_ms`).
+    pub pk_index_read_ms: u64,
+    /// Entries for files this upsert wrote, in its segment.
+    pub pk_index_entries_written: usize,
+    /// Entries for older files in its segment: learned by a probe that read every key,
+    /// or copied from a segment whose last live file of the partition this upsert removes.
+    pub pk_index_learned_entries: usize,
+    pub pk_index_segment_bytes: usize,
+    pub pk_index_write_ms: u64,
+    /// The segment PUT failed; the commit went ahead without it.
+    pub pk_index_write_failed: bool,
+    /// Shadow mode: files the index said hold no source key, where the probe found one.
+    /// Must stay 0.
+    pub pk_index_shadow_false_negatives: usize,
+    /// Shadow mode: index hits the probe did not confirm (hash collisions).
+    pub pk_index_shadow_false_positives: usize,
+    /// Why files were probed or written without an entry, by reason (the labels of
+    /// `deltalite_pk_index_fallback_total`).
+    pub pk_index_fallbacks: std::collections::BTreeMap<&'static str, usize>,
 }
 
 /// Per-table memo for the file-stats scan in [`columns_needing_relax`], which otherwise
@@ -433,6 +510,10 @@ pub(crate) struct TargetFile {
     /// Footer the probe parsed, handed to the rewrite so a hit file is opened once. Lives
     /// only as long as this partition's rewrite: the reader task consumes it.
     pub(crate) metadata: Option<Arc<ParquetMetaData>>,
+    /// `numRecords` of the Add stats, which a PK index entry must match.
+    pub(crate) num_records: Option<u64>,
+    /// What planning decided from the probe cache and the PK index.
+    pub(crate) index: IndexDecision,
 }
 
 /// Which rows of one source batch belong to a partition. Chosen so the common shapes
@@ -536,6 +617,8 @@ struct PartitionWork {
     source: PartitionSource,
     rewrite: Vec<TargetFile>,
     carried: usize,
+    /// The set of every source key, when the upsert matches across partitions.
+    pkset: Option<Arc<PkSet>>,
 }
 
 struct PartitionOutcome {
@@ -555,6 +638,7 @@ struct PartitionOutcome {
     removed_keys: Vec<String>,
     /// Key hashes of the files this partition wrote, stored once the commit lands.
     written_keys: Vec<(String, CollectedKeys)>,
+    index: PartitionIndexOutcome,
 }
 
 /// A unit of byte budget: one permit from the per-call budget and one from the
@@ -836,6 +920,7 @@ async fn upsert_with_relax(
     // Before the relax, so a refused batch never makes a metadata commit.
     let table_schema = RecordBatchWriter::for_table(table)?.arrow_schema();
     check_order_columns(&source_batches, &source_schema, &table_schema, &opts)?;
+    cross::check_options(&opts, table.snapshot()?.metadata().partition_columns())?;
     let relax_started = Instant::now();
     let relax = columns_needing_relax(table, &source_batches, &source_schema, relax_cache).await?;
     if relax.is_empty() {
@@ -1063,12 +1148,17 @@ async fn upsert_inner(
     let source_rows: usize = cast.iter().map(RecordBatch::num_rows).sum();
 
     // --- Source-size guard: fail at the front door, not as an OOM mid-rewrite. -------
-    let footprint = source_footprint(
+    let mut footprint = source_footprint(
         &cast,
         &table_schema,
         &opts.primary_keys,
         &opts.order_columns,
     )?;
+    let hash_copies =
+        usize::from(opts.pk_index.reads()) + usize::from(opts.match_across_partitions);
+    footprint.pk_set_bytes = footprint
+        .pk_set_bytes
+        .saturating_add(estimate_hash_copy_bytes(source_rows, hash_copies));
     check_source_size(&footprint, resolve_max_source_bytes(opts.max_source_bytes))?;
 
     let batches = Arc::new(cast);
@@ -1086,21 +1176,71 @@ async fn upsert_inner(
 
     // Index of the first PK column in the table schema, for stats-based pruning.
     let pk0_idx = table_schema.index_of(&opts.primary_keys[0]).ok();
+    let cross_applies = cross::applies(&opts, partition_col.as_deref());
+    let mut cross = if cross_applies {
+        Some(CrossPartition::build(
+            &batches,
+            &table_schema,
+            &opts.primary_keys,
+            pk0_idx,
+        )?)
+    } else {
+        None
+    };
+    // `None` unless the call asked for the PK index and the PK types have a stable hash.
+    let index = if opts.pk_index.writes() {
+        pk_types(&table_schema, &opts.primary_keys)
+            .ok()
+            .and_then(|t| {
+                UpsertIndex::new(
+                    opts.pk_index,
+                    &opts.primary_keys,
+                    &t,
+                    partition_col.as_deref(),
+                )
+            })
+    } else {
+        None
+    };
+    let index_reads = index
+        .as_ref()
+        .is_some_and(|i| i.reads() && opts.prune_strategy == PruneStrategy::Probe);
+    // Per-call budgets; the process-global ones in `opts.limits` apply on top.
+    let budgets = Budgets::new(
+        opts.max_buffered_bytes,
+        opts.max_fetch_bytes,
+        opts.limits.clone(),
+    );
 
     let plan_started = Instant::now();
     let values: Vec<&str> = groups.iter().map(|(v, _)| v.as_str()).collect();
     let files_by_group = list_files_by_partition(table, partition_col.as_deref(), &values).await?;
-    let mut work = Vec::with_capacity(groups.len());
-    for ((value, source), files) in groups.into_iter().zip(files_by_group) {
+    let mut planned: Vec<(String, PartitionSource, Vec<TargetFile>)> = groups
+        .into_iter()
+        .zip(files_by_group)
+        .map(|((value, source), files)| (value, source, files))
+        .collect();
+    if let (Some(cross), Some(col)) = (&mut cross, partition_col.as_deref()) {
+        cross
+            .add_other_partitions(table, col, &mut planned, &opts)
+            .await?;
+    }
+    let mut work = Vec::with_capacity(planned.len());
+    let mut live_segments: Vec<Vec<(SegmentId, usize)>> = Vec::new();
+    for (value, source, files) in planned {
+        if index_reads {
+            live_segments.push(segments_of(&files));
+        }
         // Stats-based pruning is free (the Add-action stats are already in memory), so
         // both `Stats` and `Probe` apply it; `Probe` then verifies the survivors by
         // reading their PK columns inside the partition worker.
         let (rewrite, carried) = match opts.prune_strategy {
             PruneStrategy::None => (files, 0usize),
             PruneStrategy::Stats | PruneStrategy::Probe => {
-                let src_range = match pk0_idx {
-                    Some(idx) => source_pk_range(&source, idx)?,
-                    None => None,
+                let src_range = match (&cross, pk0_idx) {
+                    (Some(cross), _) => cross.source_range.clone(),
+                    (None, Some(idx)) => source_pk_range(&source, idx)?,
+                    (None, None) => None,
                 };
                 prune_by_pk_stats(files, src_range.as_ref(), &opts.primary_keys)
             }
@@ -1110,7 +1250,28 @@ async fn upsert_inner(
             source,
             rewrite,
             carried,
+            pkset: cross.as_ref().map(|c| c.pkset.clone()),
         });
+    }
+
+    let index_read = match (&index, index_reads) {
+        (Some(ix), true) => Some(
+            resolve_with_index(
+                table,
+                ix,
+                &mut work,
+                live_segments,
+                &table_schema,
+                &opts,
+                &budgets,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
+
+    if let Some(cross) = &mut cross {
+        cross.drop_settled(&mut work, opts.pk_index == PkIndexMode::On);
     }
 
     let plan_ms = plan_started.elapsed().as_millis() as u64;
@@ -1119,12 +1280,6 @@ async fn upsert_inner(
     let rewrite_started = Instant::now();
     let partitions_touched = work.len();
     let semaphore = Arc::new(Semaphore::new(opts.max_parallel_partitions.max(1)));
-    // Per-call budgets; the process-global ones in `opts.limits` apply on top.
-    let budgets = Budgets::new(
-        opts.max_buffered_bytes,
-        opts.max_fetch_bytes,
-        opts.limits.clone(),
-    );
     let opts = Arc::new(opts);
     let mut handles = Vec::new();
 
@@ -1143,7 +1298,9 @@ async fn upsert_inner(
         let opts = opts.clone();
         let pcol = partition_col.clone();
         let budgets = budgets.clone();
-        handles.push(tokio::spawn(async move {
+        let index = index.clone();
+        let match_only = w.source.rows == 0;
+        let handle = tokio::spawn(async move {
             let r = rewrite_partition(
                 &table,
                 w,
@@ -1152,12 +1309,14 @@ async fn upsert_inner(
                 &opts,
                 budgets,
                 effective_target_file_size,
+                index,
             )
             .await;
             drop(local_permit);
             drop(global_permit);
             r
-        }));
+        });
+        handles.push((match_only, handle));
     }
 
     let mut stats = UpsertStats {
@@ -1168,11 +1327,20 @@ async fn upsert_inner(
     let mut actions: Vec<Action> = Vec::new();
     let mut removed_keys: Vec<String> = Vec::new();
     let mut written_keys: Vec<(String, CollectedKeys)> = Vec::new();
+    let mut index_entries: Vec<IndexedEntry> = Vec::new();
+    let mut removed_paths: Vec<String> = Vec::new();
+    let carry = index_read.map(|(read, carry)| {
+        apply_index_read(&mut stats, read);
+        carry
+    });
 
-    for h in handles {
+    for (match_only, h) in handles {
         let outcome = h
             .await
             .map_err(|e| Error::Generic(format!("partition worker panicked: {e}")))??;
+        if match_only && outcome.files_removed > 0 {
+            stats.partitions_matched_only += 1;
+        }
         stats.files_added += outcome.files_added;
         stats.files_removed += outcome.files_removed;
         stats.files_probed += outcome.files_probed;
@@ -1187,6 +1355,15 @@ async fn upsert_inner(
         actions.extend(outcome.actions);
         removed_keys.extend(outcome.removed_keys);
         written_keys.extend(outcome.written_keys);
+        let ix = outcome.index;
+        stats.pk_index_shadow_false_negatives += ix.shadow_false_negatives;
+        stats.pk_index_shadow_false_positives += ix.shadow_false_positives;
+        ix.fallbacks.merge_into(&mut stats.pk_index_fallbacks);
+        index_entries.extend(ix.entries);
+        removed_paths.extend(ix.removed);
+    }
+    if let Some(cross) = &cross {
+        cross.finish(&mut stats);
     }
 
     let rewrite_ms = rewrite_started.elapsed().as_millis() as u64;
@@ -1203,16 +1380,47 @@ async fn upsert_inner(
         return Ok((stats, snapshot.clone()));
     }
 
+    // --- Index segment: written before the commit, never failing it ----------------
+    let segment = match &index {
+        Some(ix) => {
+            if let Some(carry) = carry {
+                index_entries.extend(carried_entries(ix, carry, &removed_paths, &actions));
+            }
+            Some(write_index_segment(table, ix, index_entries, &mut stats).await)
+        }
+        None => None,
+    };
+
     // --- Commit ----------------------------------------------------------------------
-    let committed = commit_partition_overwrite(
-        table,
-        snapshot,
-        actions,
-        &partition_columns,
-        opts.commit_max_retries,
-        opts.commit_metadata.clone(),
-    )
-    .await?;
+    // A cross-partition upsert read the whole table, so it checks concurrent commits
+    // itself (see `cross::commit`); the others rely on delta-rs's retry and conflict check.
+    let committed = match &cross {
+        Some(cross) => {
+            cross::commit(
+                table,
+                snapshot,
+                actions,
+                &partition_columns,
+                &opts,
+                &cross.pkset,
+                cross.source_range.as_ref(),
+                &table_schema,
+                &budgets,
+            )
+            .await?
+        }
+        None => {
+            commit_partition_overwrite(
+                table,
+                snapshot,
+                actions,
+                &partition_columns,
+                opts.commit_max_retries,
+                opts.commit_metadata.clone(),
+            )
+            .await?
+        }
+    };
 
     // Only a landed commit makes the written files live and the removed files dead. Before
     // it, a written file may be an orphan that no snapshot ever names.
@@ -1220,7 +1428,11 @@ async fn upsert_inner(
         cache.remove_all(removed_keys.iter().map(String::as_str));
         let signature = pk_signature(&table_schema, &opts.primary_keys, &partition_col)?;
         for (key, keys) in written_keys {
-            keys.store(key, signature);
+            keys.store(cache, key, signature);
+        }
+        if let (Some(segment), PruneStrategy::Probe) = (segment, opts.prune_strategy) {
+            let trust_index = opts.pk_index == PkIndexMode::On;
+            segment.store_in_cache(cache, table.table_url().as_str(), signature, trust_index);
         }
     }
 
@@ -1245,6 +1457,174 @@ async fn upsert_inner(
         "upsert committed"
     );
     Ok((stats, committed.state))
+}
+
+/// Segments named by `files` (UUIDv8 names), each once, with how many files name it.
+fn segments_of(files: &[TargetFile]) -> Vec<(SegmentId, usize)> {
+    let mut named: Vec<SegmentId> = files
+        .iter()
+        .filter_map(|f| parse_data_file(&f.path).map(|(s, _)| s))
+        .collect();
+    named.sort_unstable();
+    let mut out: Vec<(SegmentId, usize)> = Vec::new();
+    for s in named {
+        match out.last_mut() {
+            Some((last, n)) if *last == s => *n += 1,
+            _ => out.push((s, 1)),
+        }
+    }
+    out
+}
+
+/// Decide the candidate files of `work` from the probe cache and the PK index before the
+/// partition workers run (see [`crate::pkindex::resolve`]), and record the decisions on
+/// the files.
+async fn resolve_with_index(
+    table: &DeltaTable,
+    index: &UpsertIndex,
+    work: &mut [PartitionWork],
+    live_segments: Vec<Vec<(SegmentId, usize)>>,
+    table_schema: &SchemaRef,
+    opts: &UpsertOptions,
+    budgets: &Budgets,
+) -> Result<(ReadStats, Carry)> {
+    let hasher = KeyHasher::new(&pk_types(table_schema, &opts.primary_keys)?)?;
+    let mut pk_idx = Vec::with_capacity(opts.primary_keys.len());
+    for pk in &opts.primary_keys {
+        pk_idx.push(table_schema.index_of(pk)?);
+    }
+    let mut plans = Vec::with_capacity(work.len());
+    for (w, live_segments) in work.iter().zip(live_segments) {
+        // A set shared across partitions sorts its hashes once for all of them.
+        let source_hashes = match &w.pkset {
+            Some(pkset) => pkset.sorted_key_hashes().ok_or_else(|| {
+                Error::Generic("index planning on a PK set built without hashes".into())
+            })?,
+            None => partition_source_hashes(&w.source, &hasher, &pk_idx)?,
+        };
+        let candidates = w
+            .rewrite
+            .iter()
+            .map(|f| CandidateFile {
+                path: &f.path,
+                size: f.size,
+                num_records: f.num_records,
+                partition: index.partition_of(f.remove.partition_values.as_ref()),
+            })
+            .collect();
+        plans.push(PartitionPlan {
+            source_hashes,
+            candidates,
+            live_segments,
+        });
+    }
+    let store = table.object_store();
+    let table_url = table.table_url().as_str().to_string();
+    let cache = opts
+        .probe_cache
+        .as_deref()
+        .filter(|c| c.enabled())
+        .map(|cache| CacheLookup {
+            cache,
+            table_url: &table_url,
+            signature: index.signature,
+        });
+    let (decisions, stats, carry) = resolve(
+        &store,
+        index,
+        &plans,
+        cache,
+        budgets,
+        opts.pk_index_read_concurrency,
+    )
+    .await;
+    drop(plans);
+    for (w, decisions) in work.iter_mut().zip(decisions) {
+        for (f, d) in w.rewrite.iter_mut().zip(decisions) {
+            f.index = d;
+        }
+    }
+    Ok((stats, carry))
+}
+
+/// The sorted hashes of the matchable keys of `source`, selected as `rewrite_partition`
+/// selects them for its PkSet; rows with a NULL component are not hashed.
+fn partition_source_hashes(
+    source: &PartitionSource,
+    hasher: &KeyHasher,
+    pk_idx: &[usize],
+) -> Result<Arc<[u64]>> {
+    let mut hashes = Vec::with_capacity(source.rows);
+    for (b, sel) in source.parts() {
+        let n = sel.len(b.num_rows());
+        if n == 0 {
+            continue;
+        }
+        let cols = pk_idx
+            .iter()
+            .map(|&ci| sel.select_array(b.column(ci)))
+            .collect::<Result<Vec<_>>>()?;
+        hasher.hash_columns(&cols, n, &mut hashes)?;
+    }
+    hashes.sort_unstable();
+    hashes.dedup();
+    Ok(hashes.into())
+}
+
+/// The entries `carry` copies into this attempt's segment, given the files the workers
+/// remove and the files `actions` add (see [`Carry::into_entries`]).
+fn carried_entries(
+    index: &UpsertIndex,
+    carry: Carry,
+    removed_paths: &[String],
+    actions: &[Action],
+) -> Vec<IndexedEntry> {
+    let segment = index.file_ids.segment();
+    let named: HashSet<Partition> = actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Add(add) => Some(add),
+            _ => None,
+        })
+        .filter(|add| parse_data_file(&add.path).is_some_and(|(s, _)| s == segment))
+        .map(|add| partition_of(&add.partition_values, index.partition_col.as_deref()))
+        .collect();
+    let removed: HashSet<&str> = removed_paths.iter().map(String::as_str).collect();
+    carry.into_entries(&removed, &named)
+}
+
+fn apply_index_read(stats: &mut UpsertStats, read: ReadStats) {
+    stats.files_index_hit += read.index_hits;
+    stats.files_index_skipped += read.index_misses;
+    stats.files_index_unknown += read.unknown;
+    stats.pk_index_segments_read += read.segments_read;
+    stats.pk_index_requests += read.requests;
+    stats.pk_index_bytes_read += read.bytes_read;
+    stats.pk_index_read_ms += read.read_ms;
+    read.fallbacks.merge_into(&mut stats.pk_index_fallbacks);
+}
+
+/// Build this attempt's segment from the workers' entries and PUT it. A failed PUT is
+/// recorded in `stats` and does not stop the commit.
+async fn write_index_segment(
+    table: &DeltaTable,
+    index: &UpsertIndex,
+    entries: Vec<IndexedEntry>,
+    stats: &mut UpsertStats,
+) -> SegmentAssembly {
+    let mut segment = SegmentAssembly::new(index);
+    let mut fallbacks = Fallbacks::default();
+    for e in entries {
+        segment.add(e, &mut fallbacks);
+    }
+    fallbacks.merge_into(&mut stats.pk_index_fallbacks);
+    let written = segment.put(&table.object_store()).await;
+    stats.pk_index_entries_written = written.entries_written;
+    stats.pk_index_learned_entries = written.learned_entries;
+    stats.pk_index_segment_bytes = written.bytes;
+    stats.pk_index_write_ms = written.write_ms;
+    stats.pk_index_write_failed = written.failed;
+    segment
 }
 
 /// Best-effort delete of the files `actions` added, which no commit references.
@@ -1968,6 +2348,8 @@ fn target_file(v: &LogicalFileView) -> TargetFile {
         stats: v.stats(),
         remove: v.remove_action(true),
         metadata: None,
+        num_records: v.num_records().map(|n| n as u64),
+        index: IndexDecision::Undecided,
     }
 }
 
@@ -1975,7 +2357,8 @@ fn target_file(v: &LogicalFileView) -> TargetFile {
 /// without I/O; otherwise the footer is read with [`FOOTER_SIZE_HINT`] so it arrives in
 /// one round trip.
 ///
-/// A file no larger than the hint is read whole in one request (see
+/// A file no larger than the hint, or for [`FileRead::AllColumns`] no larger than
+/// [`WHOLE_FILE_READ_MAX`] and the fetch cap, is read whole in one request (see
 /// `crate::smallfile`). The fetch permit for those bytes is taken before the request and
 /// returned with the builder; it is the reader's one fetch permit for this file, so the
 /// caller must not take another.
@@ -1983,6 +2366,7 @@ pub(crate) async fn open_builder(
     store: &Arc<dyn ObjectStore>,
     f: &TargetFile,
     budgets: &Budgets,
+    read: FileRead,
 ) -> Result<(
     ParquetRecordBatchStreamBuilder<ParquetObjectReader>,
     Option<FetchPermit>,
@@ -1997,7 +2381,13 @@ pub(crate) async fn open_builder(
             None,
         ));
     }
-    if reads_whole(f.size, FOOTER_SIZE_HINT as u64) {
+    let whole_max = match read {
+        FileRead::Columns => FOOTER_SIZE_HINT,
+        FileRead::AllColumns => WHOLE_FILE_READ_MAX
+            .min(budgets.fetch_cap_bytes())
+            .max(FOOTER_SIZE_HINT),
+    };
+    if reads_whole(f.size, whole_max as u64) {
         let fetch = budgets.acquire_fetch(f.size as usize).await?;
         if let Some(file) = fetch_small_file(store, &path, f.size).await? {
             let store: Arc<dyn ObjectStore> =
@@ -2241,6 +2631,9 @@ fn build_pk_columns(
 /// Exactness of the negative answer is what licenses skipping the file: a PK column
 /// absent from the file reads as all-NULL, and SQL NULL never matches, so such a file
 /// is an exact negative without any I/O beyond the footer.
+///
+/// The last value is whether the probe streamed every row the footer counts, so that the
+/// collector saw every key of the file.
 #[allow(clippy::too_many_arguments)]
 async fn probe_file(
     store: &Arc<dyn ObjectStore>,
@@ -2252,8 +2645,8 @@ async fn probe_file(
     opts: &UpsertOptions,
     budgets: &Budgets,
     mut collector: Option<&mut KeyCollector>,
-) -> Result<(bool, Arc<ParquetMetaData>)> {
-    let (builder, held_fetch) = open_builder(store, f, budgets).await?;
+) -> Result<(bool, Arc<ParquetMetaData>, bool)> {
+    let (builder, held_fetch) = open_builder(store, f, budgets, FileRead::Columns).await?;
     let metadata = builder.metadata().clone();
     let file_schema = builder.schema().clone();
 
@@ -2270,7 +2663,7 @@ async fn probe_file(
         } else {
             // The column is physically absent (file predates schema evolution): every
             // row has NULL for this PK component, and NULL never matches.
-            return Ok((false, metadata));
+            return Ok((false, metadata, false));
         }
     }
 
@@ -2286,7 +2679,7 @@ async fn probe_file(
             &pk_types,
         )?;
         let hashes = collector.as_mut().and_then(|c| c.reserve(1));
-        return Ok((pkset.probe_columns(&cols, 1, hashes)?, metadata));
+        return Ok((pkset.probe_columns(&cols, 1, hashes)?, metadata, false));
     }
 
     // Fetch budget before any data is fetched; held until the stream is gone.
@@ -2316,11 +2709,13 @@ async fn probe_file(
     // like the rewrite path so `probe_concurrency x partitions x upserts` cannot hold
     // unaccounted memory. Estimate-then-top-up, same as `filter_file`.
     let mut estimate_bytes = INITIAL_PROBE_ESTIMATE_BYTES;
+    let mut rows_seen = 0usize;
     loop {
         let mut permit = budgets.acquire_bytes(estimate_bytes).await?;
         let Some(batch) = stream.try_next().await? else {
             break;
         };
+        rows_seen += batch.num_rows();
         let actual = batch.get_array_memory_size();
         budgets.top_up(&mut permit, actual).await?;
         estimate_bytes = actual.max(16 * 1024);
@@ -2338,12 +2733,13 @@ async fn probe_file(
         if hit {
             drop(stream);
             drop(fetch);
-            return Ok((true, metadata));
+            return Ok((true, metadata, false));
         }
     }
     drop(stream);
     drop(fetch);
-    Ok((false, metadata))
+    let complete = i64::try_from(rows_seen).ok() == Some(metadata.file_metadata().num_rows());
+    Ok((false, metadata, complete))
 }
 
 /// What the probe cache contributes to one partition's probe.
@@ -2351,8 +2747,8 @@ struct ProbeCacheView<'a> {
     cache: Arc<ProbeCache>,
     table_url: &'a str,
     signature: u64,
-    /// Sorted hashes of the partition's source keys.
-    source_hashes: Vec<u64>,
+    /// Sorted hashes of the source keys the partition matches.
+    source_hashes: Arc<[u64]>,
 }
 
 /// Result of [`probe_files`].
@@ -2363,6 +2759,7 @@ struct Probed {
     skipped: usize,
     /// Files decided from the probe cache, with no read.
     cached: usize,
+    index: PartitionIndexOutcome,
 }
 
 /// Probe `files` with bounded concurrency. Order is preserved. Up to one reader wave of
@@ -2372,6 +2769,11 @@ struct Probed {
 /// With a cache, a cached file is decided from its key hashes, and a probed file that
 /// holds no match is cached: the probe read all of its keys to prove that. A file that
 /// holds a match is not cached, because this upsert removes it.
+///
+/// With the PK index, planning may have decided a file already (`TargetFile::index`). In
+/// mode `On` such a file is not read; in `Shadow` it is probed and the two answers are
+/// compared. A probed file without a valid entry that holds no match becomes a learned
+/// entry for the segment instead of a cache entry (the cache gets it after the commit).
 #[allow(clippy::too_many_arguments)]
 async fn probe_files(
     store: &Arc<dyn ObjectStore>,
@@ -2383,19 +2785,32 @@ async fn probe_files(
     opts: &UpsertOptions,
     budgets: &Budgets,
     cache: Option<&ProbeCacheView<'_>>,
+    index: Option<&UpsertIndex>,
 ) -> Result<Probed> {
     let results = futures::stream::iter(files.into_iter().map(|f| {
         let store = store.clone();
         async move {
+            let shadow = index.is_some_and(UpsertIndex::shadow);
+            match f.index {
+                IndexDecision::Cache { hit } => return Ok::<_, Error>((f, hit, None, true, None)),
+                IndexDecision::Index { hit } if !shadow => {
+                    return Ok((f, hit, None, false, None));
+                }
+                _ => {}
+            }
             let key = cache.map(|c| file_key(c.table_url, &f.path));
-            if let (Some(c), Some(key)) = (cache, &key) {
+            if let (Some(c), Some(key), IndexDecision::Undecided) = (cache, &key, f.index) {
                 if let Some(hashes) = c.cache.get(key, c.signature) {
                     let hit = sorted_intersect(&c.source_hashes, &hashes);
-                    return Ok::<_, Error>((f, hit, None, true));
+                    return Ok((f, hit, None, true, None));
                 }
             }
-            let mut collector = cache.and_then(|c| c.cache.collector());
-            let (hit, metadata) = probe_file(
+            let learn = index.filter(|ix| ix.should_learn(&f.path, f.index));
+            let mut collector = match learn {
+                Some(ix) => Some(ix.pool.collector()),
+                None => cache.and_then(|c| c.cache.collector()),
+            };
+            let (hit, metadata, complete) = probe_file(
                 &store,
                 &f,
                 pkset,
@@ -2407,10 +2822,34 @@ async fn probe_files(
                 collector.as_mut(),
             )
             .await?;
-            if let (false, Some(c), Some(key), Some(collector)) = (hit, cache, key, collector) {
-                collector.store(key, c.signature);
-            }
-            Ok((f, hit, Some(metadata), false))
+            let learned = match (learn, collector) {
+                (Some(ix), Some(collector)) if !hit => {
+                    let mut fallbacks = Fallbacks::default();
+                    let entry = if complete {
+                        learned_entry(
+                            &f.path,
+                            f.size,
+                            f.num_records,
+                            ix.partition_of(f.remove.partition_values.as_ref()),
+                            metadata.file_metadata().num_rows(),
+                            collector,
+                            &mut fallbacks,
+                        )
+                    } else {
+                        fallbacks.note("incomplete_probe");
+                        None
+                    };
+                    Some((entry, fallbacks))
+                }
+                (None, Some(collector)) if !hit => {
+                    if let (Some(c), Some(key)) = (cache, key) {
+                        collector.store(&c.cache, key, c.signature);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            Ok((f, hit, Some(metadata), false, learned))
         }
     }))
     .buffered(opts.probe_concurrency.max(1));
@@ -2421,9 +2860,19 @@ async fn probe_files(
         keep: Vec::new(),
         skipped: 0,
         cached: 0,
+        index: PartitionIndexOutcome::default(),
     };
-    while let Some((mut f, hit, metadata, cached)) = results.try_next().await? {
+    while let Some((mut f, hit, metadata, cached, learned)) = results.try_next().await? {
         out.cached += usize::from(cached);
+        match (f.index, metadata.is_some()) {
+            (IndexDecision::Index { .. }, false) => out.index.index_decided += 1,
+            (decision, true) => out.index.shadow_check(decision, hit, &f.path),
+            _ => {}
+        }
+        if let Some((entry, fallbacks)) = learned {
+            out.index.entries.extend(entry);
+            out.index.fallbacks.absorb(fallbacks);
+        }
         if hit {
             if out.keep.len() < retained_footer_limit {
                 f.metadata = metadata;
@@ -2456,96 +2905,11 @@ fn pk_signature(
     primary_keys: &[String],
     partition_col: &Option<String>,
 ) -> Result<u64> {
-    Ok(key_signature(
+    Ok(cache_signature(
         primary_keys,
         &pk_types(table_schema, primary_keys)?,
         partition_col.as_deref(),
     ))
-}
-
-/// Collects the key hashes of each file a partition writes, so that the next upsert does
-/// not probe a file this one wrote. Every batch the writer receives is in the table
-/// schema with the partition column, so its PK columns encode exactly as a later probe
-/// of the written file encodes them.
-struct OutputKeys {
-    cache: Arc<ProbeCache>,
-    pk_idx: Vec<usize>,
-    pk_types: Vec<DataType>,
-    current: Option<KeyCollector>,
-    /// Decoded path of each written file with its key hashes.
-    done: Vec<(String, CollectedKeys)>,
-}
-
-impl OutputKeys {
-    fn new(
-        cache: Arc<ProbeCache>,
-        table_schema: &SchemaRef,
-        primary_keys: &[String],
-    ) -> Result<Self> {
-        let mut pk_idx = Vec::with_capacity(primary_keys.len());
-        for pk in primary_keys {
-            pk_idx.push(table_schema.index_of(pk).map_err(|_| {
-                Error::SchemaMismatch(format!(
-                    "primary key column '{pk}' not found in table schema"
-                ))
-            })?);
-        }
-        let current = cache.collector();
-        Ok(Self {
-            pk_types: pk_types(table_schema, primary_keys)?,
-            cache,
-            pk_idx,
-            current,
-            done: Vec::new(),
-        })
-    }
-
-    /// Record the keys of `batch`, which goes into the open output file.
-    fn note_write(&mut self, pkset: &PkSet, batch: &RecordBatch) -> Result<()> {
-        let Some(hashes) = self
-            .current
-            .as_mut()
-            .and_then(|c| c.reserve(batch.num_rows()))
-        else {
-            return Ok(());
-        };
-        let cast_opts = CastOptions {
-            safe: false,
-            ..Default::default()
-        };
-        let mut cols: Vec<Arc<dyn Array>> = Vec::with_capacity(self.pk_idx.len());
-        for (&ci, ty) in self.pk_idx.iter().zip(&self.pk_types) {
-            let col = batch.column(ci);
-            cols.push(if col.data_type() == ty {
-                col.clone()
-            } else {
-                cast_with_options(col, ty, &cast_opts)?
-            });
-        }
-        pkset.hash_columns(&cols, batch.num_rows(), hashes)
-    }
-
-    /// Attach the keys recorded so far to the file a flush closed, if it closed one.
-    fn note_flush(&mut self, new_adds: &[Add]) {
-        if new_adds.is_empty() {
-            return;
-        }
-        let finished = std::mem::replace(&mut self.current, self.cache.collector());
-        // One partition per writer gives one file per flush; anything else is not cached.
-        if let ([add], Some(keys)) = (new_adds, finished.and_then(KeyCollector::finish)) {
-            let path = percent_encoding::percent_decode_str(&add.path)
-                .decode_utf8_lossy()
-                .into_owned();
-            self.done.push((path, keys));
-        }
-    }
-
-    fn into_written(self, table_url: &str) -> Vec<(String, CollectedKeys)> {
-        self.done
-            .into_iter()
-            .map(|(path, keys)| (file_key(table_url, &path), keys))
-            .collect()
-    }
 }
 
 /// Per-file result from a reader task.
@@ -2566,7 +2930,7 @@ pub(crate) async fn open_rewrite_stream(
     read_ahead_row_groups: bool,
     read_batch_size: usize,
 ) -> Result<(ParquetRecordBatchStream<ParquetObjectReader>, FetchPermit)> {
-    let (mut builder, held_fetch) = open_builder(store, f, budgets).await?;
+    let (mut builder, held_fetch) = open_builder(store, f, budgets, FileRead::AllColumns).await?;
     // Reserve the compressed bytes the reader will hold before it fetches any data.
     // Taken once per file and before any decode budget (see `Budgets::acquire_fetch`).
     let fetch = match held_fetch {
@@ -2688,6 +3052,41 @@ async fn filter_file(
     })
 }
 
+/// Build the PK set of `source` and count its duplicate keys, without materialising the
+/// full-width slice: only the (narrow) PK columns are selected, per source batch, and
+/// dropped as soon as they are encoded into the set. The set persists across sub-batches,
+/// so a duplicate anywhere in the rows counts.
+fn source_pkset(
+    source: &PartitionSource,
+    table_schema: &SchemaRef,
+    primary_keys: &[String],
+    keep_hashes: bool,
+) -> Result<(PkSet, usize)> {
+    let mut pkset = PkSet::with_hashes(table_schema, primary_keys, keep_hashes)?;
+    let mut pk_idx: Vec<usize> = Vec::with_capacity(primary_keys.len());
+    for pk in primary_keys {
+        pk_idx.push(table_schema.index_of(pk).map_err(|_| {
+            Error::SchemaMismatch(format!(
+                "primary key column '{pk}' not found in table schema"
+            ))
+        })?);
+    }
+    let mut duplicates = 0usize;
+    for (b, sel) in source.parts() {
+        let n = sel.len(b.num_rows());
+        if n == 0 {
+            continue;
+        }
+        let mut cols: Vec<Arc<dyn Array>> = Vec::with_capacity(pk_idx.len());
+        for &ci in &pk_idx {
+            cols.push(sel.select_array(b.column(ci))?);
+        }
+        duplicates += pkset.insert_columns(&cols, n)?;
+    }
+    Ok((pkset, duplicates))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn rewrite_partition(
     table: &DeltaTable,
     work: PartitionWork,
@@ -2696,57 +3095,47 @@ async fn rewrite_partition(
     opts: &Arc<UpsertOptions>,
     budgets: Budgets,
     target_file_size: usize,
+    index: Option<Arc<UpsertIndex>>,
 ) -> Result<PartitionOutcome> {
     let PartitionWork {
         value,
         source,
         mut rewrite,
         mut carried,
+        pkset: shared_pkset,
     } = work;
 
-    // Build the PK set from the partition's source rows without materialising the
-    // full-width slice: only the (narrow) PK columns are selected, per source batch,
-    // and dropped as soon as they are encoded into the set. Duplicate detection is
-    // unchanged -- the set persists across sub-batches, so a duplicate anywhere in the
-    // partition's rows still fires.
-    let mut pkset = PkSet::new(&table_schema, &opts.primary_keys)?;
-    {
-        let mut pk_idx: Vec<usize> = Vec::with_capacity(opts.primary_keys.len());
-        for pk in &opts.primary_keys {
-            pk_idx.push(table_schema.index_of(pk).map_err(|_| {
-                Error::SchemaMismatch(format!(
-                    "primary key column '{pk}' not found in table schema"
-                ))
-            })?);
-        }
-        let mut duplicates = 0usize;
-        for (b, sel) in source.parts() {
-            let n = sel.len(b.num_rows());
-            if n == 0 {
-                continue;
+    // The set of every source key when matching across partitions (its NULL-key rows are
+    // counted once, by the caller); else this partition's own.
+    let (pkset, null_pk_rows) = match shared_pkset {
+        Some(pkset) => (pkset, 0),
+        None => {
+            // Only the probe cache reads this set's hashes; without it the set matches
+            // exactly and skips hashing every source key.
+            let cache_on = opts.prune_strategy == PruneStrategy::Probe
+                && opts.probe_cache.as_ref().is_some_and(|c| c.enabled());
+            let (pkset, duplicates) =
+                source_pkset(&source, &table_schema, &opts.primary_keys, cache_on)?;
+            if duplicates > 0 {
+                // Stricter than MERGE on purpose: MERGE errors on duplicates that match an
+                // existing row but silently double-inserts ones that do not, breaking PK
+                // uniqueness. Refusing here leaves the table byte-identical.
+                return Err(Error::Generic(format!(
+                    "source batch contains {duplicates} duplicate primary-key tuple(s) in \
+                     partition '{value}'; the batch must be deduped keep-last before upsert"
+                )));
             }
-            let mut cols: Vec<Arc<dyn Array>> = Vec::with_capacity(pk_idx.len());
-            for &ci in &pk_idx {
-                cols.push(sel.select_array(b.column(ci))?);
-            }
-            duplicates += pkset.insert_columns(&cols, n)?;
+            let null_pk_rows = pkset.null_pk_rows;
+            // Insert phase done; from here the set is read-only and shared by every reader.
+            (Arc::new(pkset), null_pk_rows)
         }
-        if duplicates > 0 {
-            // Stricter than MERGE on purpose: MERGE errors on duplicates that match an
-            // existing row but silently double-inserts ones that do not, breaking PK
-            // uniqueness. Refusing here leaves the table byte-identical.
-            return Err(Error::Generic(format!(
-                "source batch contains {duplicates} duplicate primary-key tuple(s) in partition \
-                 '{value}'; the batch must be deduped keep-last before upsert"
-            )));
-        }
-    }
-    let null_pk_rows = pkset.null_pk_rows;
-    // Insert phase done; from here the set is read-only and shared by every reader.
-    let pkset = Arc::new(pkset);
+    };
     let guard = OrderGuard::build(&source, &table_schema, opts)?.map(Arc::new);
 
-    let writer = StreamingWriter::for_table(table)?;
+    let mut writer = StreamingWriter::for_table(table)?;
+    if let Some(ix) = &index {
+        writer = writer.with_file_ids(ix.file_ids.clone());
+    }
     let store: Arc<dyn ObjectStore> = table.object_store();
     let table_url = table.table_url().as_str().to_string();
     let cache = match opts.prune_strategy {
@@ -2759,6 +3148,7 @@ async fn rewrite_partition(
     // neither read again, rewritten, nor tombstoned.
     let mut files_probed = 0usize;
     let mut files_probe_cached = 0usize;
+    let mut index_outcome = PartitionIndexOutcome::default();
     let probe_started = Instant::now();
     if opts.prune_strategy == PruneStrategy::Probe && !rewrite.is_empty() {
         if pkset.is_empty() {
@@ -2773,7 +3163,9 @@ async fn rewrite_partition(
                     cache: cache.clone(),
                     table_url: &table_url,
                     signature: pk_signature(&table_schema, &opts.primary_keys, &partition_col)?,
-                    source_hashes: pkset.sorted_key_hashes(),
+                    source_hashes: pkset.sorted_key_hashes().ok_or_else(|| {
+                        Error::Generic("probe cache view of a PK set built without hashes".into())
+                    })?,
                 }),
                 None => None,
             };
@@ -2787,15 +3179,20 @@ async fn rewrite_partition(
                 opts,
                 &budgets,
                 probe_cache.as_ref(),
+                index.as_deref(),
             )
             .await?;
             rewrite = probed.keep;
             carried += probed.skipped;
             files_probe_cached = probed.cached;
-            files_probed = candidates - probed.cached;
+            files_probed = candidates - probed.cached - probed.index.index_decided;
+            index_outcome = probed.index;
         }
     }
     let probe_ms = probe_started.elapsed().as_millis() as u64;
+    if index.as_ref().is_some_and(|ix| ix.reads()) {
+        index_outcome.removed = rewrite.iter().map(|f| f.path.clone()).collect();
+    }
     let removed_keys: Vec<String> = match &cache {
         Some(_) => rewrite
             .iter()
@@ -2803,13 +3200,18 @@ async fn rewrite_partition(
             .collect(),
         None => Vec::new(),
     };
-    let mut writer_keys = match &cache {
-        Some(cache) => Some(OutputKeys::new(
+    let mut writer_keys = match (&index, &cache) {
+        (Some(ix), _) => Some(OutputKeys::for_index(
+            ix.pool.clone(),
+            &table_schema,
+            &opts.primary_keys,
+        )?),
+        (None, Some(cache)) => Some(OutputKeys::for_cache(
             cache.clone(),
             &table_schema,
             &opts.primary_keys,
         )?),
-        None => None,
+        (None, None) => None,
     };
 
     // Single writer task per partition: file count and output sizing behave exactly as
@@ -2994,7 +3396,14 @@ async fn rewrite_partition(
     let written_keys = match output_keys {
         Some(mut keys) => {
             keys.note_flush(&adds[before..]);
-            keys.into_written(&table_url)
+            if index.is_some() {
+                let (entries, fallbacks) = keys.into_entries(partition_col.as_deref());
+                index_outcome.entries.extend(entries);
+                index_outcome.fallbacks.absorb(fallbacks);
+                Vec::new()
+            } else {
+                keys.into_written(&table_url)
+            }
         }
         None => Vec::new(),
     };
@@ -3028,6 +3437,7 @@ async fn rewrite_partition(
         carried,
         removed_keys,
         written_keys,
+        index: index_outcome,
     })
 }
 
@@ -3365,6 +3775,51 @@ mod tests {
     // ---- small files ------------------------------------------------------------------
 
     #[tokio::test]
+    async fn a_reader_of_every_column_fetches_a_larger_file_in_one_request() {
+        // 20,000 uncompressed int64 values: about 160 KB, over the 64 KiB footer read.
+        let batch = int_batch(&(0..20_000).collect::<Vec<i64>>());
+        let mut encoded = Vec::new();
+        let mut writer =
+            parquet::arrow::ArrowWriter::try_new(&mut encoded, batch.schema(), None).unwrap();
+        writer.write(&batch).unwrap();
+        writer.close().unwrap();
+        assert!(encoded.len() > FOOTER_SIZE_HINT);
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let file = TargetFile {
+            size: encoded.len() as u64,
+            ..target_file(None)
+        };
+        object_store::ObjectStoreExt::put(
+            store.as_ref(),
+            &Path::from(file.path.as_str()),
+            encoded.into(),
+        )
+        .await
+        .unwrap();
+        let budgets = |fetch: usize| {
+            Budgets::new(
+                1 << 20,
+                fetch,
+                Arc::new(ProcessLimits::with_fetch(1, 1, 1 << 20, 64 << 20)),
+            )
+        };
+        // (read, fetch cap, whole-file read expected)
+        let cases = [
+            (FileRead::Columns, 8 << 20, false),
+            (FileRead::AllColumns, 8 << 20, true),
+            // A file over the fetch cap is read by ranges, as before.
+            (FileRead::AllColumns, 100 * 1024, false),
+        ];
+        for (read, cap, whole) in cases {
+            let (builder, fetch) = open_builder(&store, &file, &budgets(cap), read)
+                .await
+                .unwrap();
+            assert_eq!(fetch.is_some(), whole, "{read:?}, cap {cap}");
+            assert_eq!(builder.metadata().file_metadata().num_rows(), 20_000);
+        }
+    }
+
+    #[tokio::test]
     async fn a_small_file_is_fetched_only_under_its_fetch_permit() {
         let batch = int_batch(&[1, 2, 3]);
         let mut encoded = Vec::new();
@@ -3390,13 +3845,15 @@ mod tests {
         let whole_budget = budgets.acquire_fetch(usize::MAX).await.unwrap();
         let blocked = tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            open_builder(&store, &file, &budgets),
+            open_builder(&store, &file, &budgets, FileRead::Columns),
         )
         .await;
         assert!(blocked.is_err(), "the open must wait for the fetch budget");
 
         drop(whole_budget);
-        let (builder, fetch) = open_builder(&store, &file, &budgets).await.unwrap();
+        let (builder, fetch) = open_builder(&store, &file, &budgets, FileRead::Columns)
+            .await
+            .unwrap();
         assert!(fetch.is_some(), "the reader holds the permit for the file");
         assert_eq!(builder.metadata().file_metadata().num_rows(), 3);
     }
@@ -3410,6 +3867,8 @@ mod tests {
             stats: stats.map(|s| s.to_string()),
             remove: Remove::default(),
             metadata: None,
+            num_records: None,
+            index: IndexDecision::Undecided,
         }
     }
 

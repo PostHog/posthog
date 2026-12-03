@@ -1,7 +1,10 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from datetime import timedelta
 from typing import TYPE_CHECKING, Protocol
 
 from posthog.dataclasses import frozen
+
+from products.exports.backend.facade.contracts import AssetRenderRequest
 
 if TYPE_CHECKING:
     from products.exports.backend.models.exported_asset import ExportedAsset
@@ -62,3 +65,34 @@ def _registration(export_format: str, kind: str | None) -> _Registration | None:
     if kind is None:
         return None
     return _export_format_handlers.get((export_format, kind))
+
+
+AssetRenderStart = Callable[[AssetRenderRequest], Awaitable[None]]
+
+
+@frozen
+class AssetRenderer:
+    start: AssetRenderStart
+    timeout: timedelta
+
+
+_asset_renderers: dict[str, AssetRenderer] = {}
+
+
+def register_asset_renderer(*, export_formats: Iterable[str], start: AssetRenderStart, timeout: timedelta) -> None:
+    """Render exports of these formats with a product's renderer, which exports starts without importing it.
+
+    The generic exports API keeps the asset: it creates it, enforces limits and serves its content. The renderer
+    reads and records it through `start_asset_render`, `complete_asset_render` and `record_asset_render_failure`.
+    `timeout` bounds one render, so exports can tell a render still working from one that died silently.
+    """
+    renderer = AssetRenderer(start=start, timeout=timeout)
+    for export_format in export_formats:
+        existing = _asset_renderers.get(export_format)
+        if existing is not None and existing != renderer:
+            raise ValueError(f"A renderer is already registered for {export_format} exports.")
+        _asset_renderers[export_format] = renderer
+
+
+def get_asset_renderer(export_format: str) -> AssetRenderer | None:
+    return _asset_renderers.get(export_format)
