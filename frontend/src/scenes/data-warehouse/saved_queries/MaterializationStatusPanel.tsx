@@ -31,6 +31,7 @@ import { MaterializationRunError } from 'products/data_warehouse/frontend/shared
 
 import { IncrementalConfigOptions } from '../editor/IncrementalConfigFields'
 import { dataWarehouseViewsLogic } from './dataWarehouseViewsLogic'
+import { MaterializationChangeNotice } from './MaterializationChangeNotice'
 import { DEFAULT_JOBS_PAGE_SIZE, materializationJobsLogic } from './materializationJobsLogic'
 import {
     MATERIALIZATION_LOG_LEVELS,
@@ -38,7 +39,6 @@ import {
     formatWatermark,
     getMaterializationStatusMessage,
     jobLogsWindow,
-    refreshModeChange,
 } from './materializationJobUtils'
 import {
     SyncFrequencySelect,
@@ -156,7 +156,6 @@ export function MaterializationStatusPanel({
     const supportsIncremental = kind !== 'endpoint'
     const showIncremental = supportsIncremental && !!savedQuery.incremental?.enabled
     const lastRunMode = savedQuery.incremental_state?.last_run_mode
-    const { structuralChange, refreshModeChanged } = refreshModeChange(savedQuery.incremental, incrementalDraft)
     const startingFrequency = defaultCadenceWithin(savedQuery.sync_frequency_bounds, initialSyncFrequency)
     const cadenceOwnedElsewhere = modeDisabledReason(savedQuery.sync_frequency_bounds)
     const isPaused = !cadenceOwnedElsewhere && (!savedQuery.sync_frequency || savedQuery.sync_frequency === 'never')
@@ -288,15 +287,9 @@ export function MaterializationStatusPanel({
                                             draft={incrementalDraft}
                                             onChange={setIncrementalDraft}
                                         />
-                                        {refreshModeChanged && incrementalDraft.enabled && (
-                                            <div className="mt-2">
-                                                <div className="text-xs text-secondary mt-1">
-                                                    {structuralChange
-                                                        ? 'Changing these settings rebuilds the whole table on the next run. After that, runs update only new rows.'
-                                                        : 'The new lookback applies from the next run.'}
-                                                </div>
-                                            </div>
-                                        )}
+                                        <div className="mt-2">
+                                            <MaterializationChangeNotice viewId={viewId} />
+                                        </div>
                                     </fieldset>
                                 )}
                             </div>

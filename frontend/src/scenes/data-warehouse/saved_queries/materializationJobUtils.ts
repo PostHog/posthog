@@ -4,7 +4,7 @@ import { humanFriendlyDuration } from 'lib/utils/durations'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { EMPTY_INCREMENTAL_DRAFT, IncrementalConfigDraft } from 'scenes/data-warehouse/editor/IncrementalConfigFields'
 
-import { DataModelingJob, DataWarehouseSavedQuery, DataWarehouseSavedQueryIncremental, LogEntryLevel } from '~/types'
+import { DataModelingJob, DataWarehouseSavedQuery, LogEntryLevel } from '~/types'
 
 const LOGS_FILTER_FORMAT = 'YYYY-MM-DD HH:mm:ss'
 
@@ -181,24 +181,6 @@ export function refreshModePayload(
                 : null,
         snapshot: null,
     }
-}
-
-export function refreshModeChange(
-    savedIncremental: DataWarehouseSavedQueryIncremental | null | undefined,
-    incrementalDraft: IncrementalConfigDraft
-): { structuralChange: boolean; refreshModeChanged: boolean } {
-    // Key or unique-key edits change what the stored rows mean, so the next run rebuilds (via the
-    // definition fingerprint). A lookback-only change is operational and does not.
-    const structuralChange = savedIncremental?.enabled
-        ? !incrementalDraft.enabled ||
-          incrementalDraft.incrementalKey !== savedIncremental.incremental_key ||
-          [...incrementalDraft.uniqueKey].sort().join(',') !== [...savedIncremental.unique_key].sort().join(',')
-        : incrementalDraft.enabled
-    const lookbackChanged =
-        !!savedIncremental?.enabled &&
-        incrementalDraft.enabled &&
-        incrementalDraft.lookbackSeconds !== (savedIncremental.lookback_seconds ?? 0)
-    return { structuralChange, refreshModeChanged: structuralChange || lookbackChanged }
 }
 
 export const MATERIALIZATION_RUNNING_REASON = 'Materialization is currently running'

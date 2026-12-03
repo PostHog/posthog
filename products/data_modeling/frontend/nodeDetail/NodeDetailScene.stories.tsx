@@ -554,7 +554,17 @@ export const QuillMaterializationKeepsHistory: Story = {
                         },
                     ],
                 },
-                post: QuillMaterializationRefreshMode.parameters?.msw?.mocks?.post,
+                post: {
+                    ...QuillMaterializationRefreshMode.parameters?.msw?.mocks?.post,
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/': [
+                        200,
+                        {
+                            rebuilds: false,
+                            history_reset_required: true,
+                            history_reset_reason: 'Changing the unique key rebuilds the table.',
+                        },
+                    ],
+                },
             },
         },
     },

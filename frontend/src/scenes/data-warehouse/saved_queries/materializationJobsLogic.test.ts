@@ -44,6 +44,7 @@ describe('materializationJobsLogic', () => {
         document.dispatchEvent(new Event('visibilitychange'))
     }
 
+    const NO_REBUILD = { rebuilds: false, history_reset_required: false, history_reset_reason: null }
     let logic: ReturnType<typeof materializationJobsLogic.build>
     let checkCalls = 0
     // Read on every saved-query fetch, so a test can move the saved cadence between reloads.
@@ -83,6 +84,10 @@ describe('materializationJobsLogic', () => {
                     checkCalls += 1
                     return [200, ELIGIBLE_CHECK]
                 },
+                '/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/': [
+                    200,
+                    NO_REBUILD,
+                ],
             },
         }
     }
@@ -686,6 +691,74 @@ describe('materializationJobsLogic', () => {
             incremental: null,
             snapshot: { strategy: 'check', unique_key: ['id'] },
         })
+    })
+
+    it('asks before a save that deletes history, and sends the confirmation only after it', async () => {
+        const submitted: any[] = []
+        const mocks = apiMocks({
+            isMaterialized: true,
+            savedQueryExtras: { snapshot: { strategy: 'check', unique_key: ['id'] } },
+        })
+        mocks.post!['/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/'] = [
+            200,
+            {
+                rebuilds: false,
+                history_reset_required: true,
+                history_reset_reason: 'Changing the unique key rebuilds the table.',
+            },
+        ]
+        useMocks({
+            ...mocks,
+            patch: {
+                '/api/environments/:team_id/warehouse_saved_queries/:id/': async ({ request }) => {
+                    submitted.push(await request.json())
+                    return [200, { id: 'view-1' }]
+                },
+            },
+        })
+        logic = materializationJobsLogic({ viewId: 'view-1' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSavedQuerySuccess', 'loadIncrementalCheckSuccess'])
+        logic.actions.setIncrementalDraft({ uniqueKey: ['id', 'timestamp'] })
+
+        await expectLogic(logic, () => logic.actions.saveMaterializationChanges()).toDispatchActions([
+            'openHistoryResetConfirm',
+            'finishSavingMaterialization',
+        ])
+        expect(submitted).toHaveLength(0)
+        expect(logic.values.historyResetConfirmOpen).toBe(true)
+
+        logic.actions.closeHistoryResetConfirm()
+        expect(logic.values.historyResetConfirmOpen).toBe(false)
+        expect(submitted).toHaveLength(0)
+
+        await expectLogic(logic, () => logic.actions.confirmHistoryReset()).toDispatchActions([
+            'finishSavingMaterialization',
+        ])
+        expect(submitted).toHaveLength(1)
+        expect(submitted[0]).toMatchObject({
+            snapshot: { strategy: 'check', unique_key: ['id', 'timestamp'] },
+            confirm_history_reset: true,
+        })
+    })
+
+    it('loads whether a pending change rebuilds the table', async () => {
+        const mocks = apiMocks({ isMaterialized: true })
+        mocks.post!['/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/'] = [
+            200,
+            { rebuilds: true, history_reset_required: false, history_reset_reason: null },
+        ]
+        useMocks(mocks)
+        logic = materializationJobsLogic({ viewId: 'view-1' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadIncrementalCheckSuccess'])
+        await expectLogic(logic, () =>
+            logic.actions.setIncrementalDraft({ enabled: true, uniqueKey: ['id'] })
+        ).toDispatchActions(['loadMaterializationChangeSuccess'])
+        expect(logic.values.materializationChange?.rebuilds).toBe(true)
+
+        logic.actions.discardMaterializationChanges()
+        expect(logic.values.materializationChange).toBeNull()
     })
 
     it('keeps cadence and mode edits through polling and discards both together', async () => {
