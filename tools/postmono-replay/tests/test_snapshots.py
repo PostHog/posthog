@@ -41,3 +41,30 @@ def test_a_case_with_a_damaged_snapshot_does_not_load(tmp_path: Path, damage: st
         snapshot.unlink()
     with pytest.raises(SnapshotError):
         CaseGraph(snapshots).expanded(data, "case.json")
+
+
+@pytest.mark.parametrize(
+    "snapshot,message",
+    [
+        ("../escaped", "is not a sha256 hex digest"),
+        (7, "is not a sha256 hex digest"),
+        ("directory", "is missing"),
+        ("not-json", "is unreadable"),
+    ],
+)
+def test_a_snapshot_reference_that_names_no_snapshot_file_is_refused(
+    tmp_path: Path, snapshot: object, message: str
+) -> None:
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    (tmp_path / "escaped.json").write_text("{}")
+    if snapshot in ("directory", "not-json"):
+        digest = "a" * 64
+        target = snapshots / f"{digest}.json"
+        if snapshot == "directory":
+            target.mkdir()
+        else:
+            target.write_text("{not json")
+        snapshot = digest
+    with pytest.raises(SnapshotError, match=message):
+        GraphSnapshots(snapshots).expand({"snapshot": snapshot, "watched": {}})

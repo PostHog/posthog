@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from case_paths import is_plain_name, is_repo_path
 from floor import SafetyFloor
 from snapshots import CaseGraph
 
@@ -153,8 +154,13 @@ class Case:
             raise ValueError(f"{path.name}: tier {self.tier!r} is not one of {', '.join(TIERS)}")
         # materialize() writes these names under a scratch directory, so a `..` or a nested path would write outside it.
         for name in [*self.data["units"], *self.data.get("evidence", {})]:
-            if name in ("", ".", "..") or "/" in name or "\\" in name:
+            if not is_plain_name(name):
                 raise ValueError(f"{path.name}: {name!r} is not a plain file or directory name")
+        # faults.py writes each diff path under a scratch repo. A quoted path is never written there.
+        for line in self.data["diff"]:
+            file = line.partition("\t")[2] if isinstance(line, str) else ""
+            if not file.startswith('"') and not is_repo_path(file):
+                raise ValueError(f"{path.name}: diff line {line!r} names no relative path inside the repo")
         self.facts: dict[str, Any] = self.data["facts"]
         self.old: dict[str, Any] = self.data.get("old", {})
         self.old_after_full_pass: dict[str, Any] = self.data.get("old_after_full_pass", {})
@@ -255,6 +261,9 @@ class Policy:
         self.stages = [stage["name"] for stage in config.get("stages", [])]
         unit_glob = config.get("units", {}).get("glob", "")
         self.unit_glob = unit_glob if isinstance(unit_glob, str) else unit_glob[0]
+        # materialize() makes the unit directories under this glob's parent in a scratch directory.
+        if not is_repo_path(self.unit_glob):
+            raise ValueError(f"{config_path}: [units] glob {self.unit_glob!r} is no relative path inside the repo")
 
 
 class Replay:

@@ -80,7 +80,7 @@
         },
         "core": {
             "decisions": ["review.defer[2]"],
-            "full": false,
+            "full": true,
             "obligations": [
                 {
                     "kind": "selected",
@@ -89,17 +89,18 @@
                 {
                     "kind": "test_cascade",
                     "witness": ["apps/gamma/test_api.py"]
+                },
+                {
+                    "kind": "uncertain",
+                    "witness": ["gamma is not in the graph's units table, so nothing says whether it is isolated"]
                 }
             ],
             "variants": {
                 "fast": {
-                    "files": ["shared/test_core.py"],
-                    "rest_later": ["gate"],
-                    "run": "subset"
+                    "run": "full"
                 },
                 "slow": {
-                    "later": ["gate"],
-                    "run": "deferred"
+                    "run": "full"
                 }
             },
             "verdict": "run"

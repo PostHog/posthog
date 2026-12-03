@@ -210,10 +210,10 @@ class ObligationBuilder:
         if owner not in graph.watched and any(graph.covers.match(file) for file in files):
             # A unit the units table leaves out reads as non-isolated. When the producer missed an isolated unit, a
             # changed test file there cascades as a `test_cascade`, which a stage can defer, where its watched list
-            # could make it a contract change. `watched` has an entry for every unit the table lists.
+            # could make it a contract change for the suites too. So every target gets the doubt, as without a graph.
+            # `watched` has an entry for every unit the table lists.
             witness = f"{owner} is not in the graph's units table, so nothing says whether it is isolated"
-            for unit in self.inventory.ids:
-                self.obligations.add(unit, "uncertain", [witness])
+            self.obligations.add_all("uncertain", [witness])
         if owner not in graph.isolated:
             self.importers_walked = True
             # A test file beside code of any other unit, isolated or not, or beside any file `_tests_only` does not

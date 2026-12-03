@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 import faults
-from faults import DEFAULT_CANDIDATE, FaultInjection, Picker
+from faults import DEFAULT_CANDIDATE, CaseHistory, FaultInjection, Picker
 from replay import Case
 
 HERE = Path(__file__).parent
@@ -104,3 +104,15 @@ def test_faults_fail_when_no_case_runs(tmp_path: Path, monkeypatch: pytest.Monke
     with pytest.raises(SystemExit) as exit_:
         faults.main()
     assert exit_.value.code == 1
+
+
+@pytest.mark.parametrize("status", ["M", "D"])
+@pytest.mark.parametrize("escape", ["relative", "absolute"])
+def test_case_history_writes_nothing_outside_its_repo(tmp_path: Path, status: str, escape: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep\n")
+    file = "../outside.txt" if escape == "relative" else str(outside)
+    assert CaseHistory().commit(repo, [f"{status}\t{file}"]) is None
+    assert outside.read_text() == "keep\n"

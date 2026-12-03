@@ -204,14 +204,31 @@ def test_the_gate_fails_when_a_gate_tier_has_no_case(
     assert exit_.value.code == 1
 
 
-@pytest.mark.parametrize("field,name", [("evidence", "../escaped.json"), ("units", "../escaped")])
-def test_a_case_naming_a_path_outside_its_scratch_directory_is_refused(tmp_path: Path, field: str, name: str) -> None:
+@pytest.mark.parametrize(
+    "field,name,message",
+    [
+        ("evidence", "../escaped.json", "not a plain file or directory name"),
+        ("units", "../escaped", "not a plain file or directory name"),
+        ("diff", "D\t../escaped.py", "no relative path inside the repo"),
+        ("diff", "M\t/tmp/escaped.py", "no relative path inside the repo"),
+    ],
+)
+def test_a_case_naming_a_path_outside_its_scratch_directory_is_refused(
+    tmp_path: Path, field: str, name: str, message: str
+) -> None:
     case = json.loads((CASES / "model_file.json").read_text())
     if field == "evidence":
         case["evidence"][name] = {"format": 1}
     else:
-        case["units"].append(name)
+        case[field].append(name)
     path = tmp_path / "model_file.json"
     path.write_text(json.dumps(case))
-    with pytest.raises(ValueError, match="not a plain file or directory name"):
+    with pytest.raises(ValueError, match=message):
         Case(path)
+
+
+def test_a_unit_glob_outside_the_repo_is_refused(tmp_path: Path) -> None:
+    config = tmp_path / "postmono.toml"
+    config.write_text(CONFIG.read_text().replace('glob = "products/*"', 'glob = "../products/*"', 1))
+    with pytest.raises(ValueError, match="no relative path inside the repo"):
+        Replay(config, Candidate(DEFAULT_CANDIDATE))

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from postmono.globs import GlobOverlap, GlobSet, is_literal
+from postmono.paths import is_plain_name, is_repo_path
 
 KINDS = (
     "changed",
@@ -25,6 +26,15 @@ ALL_OTHER_KINDS = "*"
 UNITS_GROUP = "units"
 EVIDENCE_KINDS = ("graph", "selector", "reach", "links")
 FULL_PASS_FACT = "full_pass"
+TOP_LEVEL_KEYS = ("admit", "units", "suites", "shared", "run_all", "inputs", "evidence", "stages")
+ADMIT_KEYS = ("paths", "start_only", "runtime", "joins", "joins_always", "joins_with_shared")
+UNITS_KEYS = ("glob", "tests", "models", "data", "tests_beside", "subset_from")
+SUITE_KEYS = ("variants", "subset_from", "empty_ok", "empty_ok_beside")
+PATHS_KEYS = ("paths",)
+INPUT_KEYS = ("path", "units")
+EVIDENCE_KEYS = ("kind", "file", "triggers")
+STAGE_KEYS = ("name", "defer", "after_full_pass", "everything")
+ROW_KEYS = ("groups", "kinds", "later", "why", "unless_shared", "unless_triggered")
 
 
 class ConfigError(Exception):
@@ -158,7 +168,11 @@ class Config:
 
 
 class ConfigReader:
-    """Reads postmono.toml and refuses any policy the planner could not honor."""
+    """Reads postmono.toml and refuses any policy the planner could not honor.
+
+    A key the reader does not know is refused too. A misspelled key would read as absent, and an absent rule or row
+    condition narrows the plan.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -177,113 +191,174 @@ class ConfigReader:
         return config
 
     def _build(self, data: dict[str, Any], digest: str) -> Config:
-        admit = self._table(data, "admit")
-        units = self._table(data, "units")
-        unit_globs = units.get("glob", [])
-        if isinstance(unit_globs, str):
-            unit_globs = [unit_globs]
-        if not unit_globs:
-            raise ConfigError("[units] glob names no unit directories")
+        self._keys(data, TOP_LEVEL_KEYS, "the config")
+        admit = self._table(data, "admit", "[admit]")
+        self._keys(admit, ADMIT_KEYS, "[admit]")
+        units = self._table(data, "units", "[units]")
+        self._keys(units, UNITS_KEYS, "[units]")
+        shared = self._table(data, "shared", "[shared]")
+        self._keys(shared, PATHS_KEYS, "[shared]")
+        run_all = self._table(data, "run_all", "[run_all]")
+        self._keys(run_all, PATHS_KEYS, "[run_all]")
+        suites = self._table(data, "suites", "[suites]")
+        evidence = self._table(data, "evidence", "[evidence]")
         return Config(
             digest=digest,
-            admit=GlobSet(self._strings(admit, "paths")),
-            start_only=GlobSet(self._strings(admit, "start_only")),
-            runtime=GlobSet(self._strings(admit, "runtime")),
-            joins=GlobSet(self._strings(admit, "joins")),
-            joins_always=GlobSet(self._strings(admit, "joins_always")),
-            joins_with_shared=GlobSet(self._strings(admit, "joins_with_shared")),
-            unit_globs=tuple(unit_globs),
-            tests=GlobSet(self._strings(units, "tests")),
-            models=GlobSet(self._strings(units, "models")),
-            data=GlobSet(self._strings(units, "data")),
-            tests_beside=GlobSet(self._strings(units, "tests_beside")),
-            units_subset_from=units.get("subset_from"),
-            suites=tuple(self._suite(suite_id, table) for suite_id, table in sorted(data.get("suites", {}).items())),
-            shared=GlobSet(self._strings(self._table(data, "shared"), "paths")),
-            run_all=GlobSet(self._strings(self._table(data, "run_all"), "paths")),
-            inputs=tuple(self._input(table) for table in data.get("inputs", [])),
-            evidence=tuple(self._evidence(name, table) for name, table in sorted(data.get("evidence", {}).items())),
-            stages=tuple(self._stage(table) for table in data.get("stages", [])),
+            admit=GlobSet(self._globs(admit, "paths", "[admit]")),
+            start_only=GlobSet(self._globs(admit, "start_only", "[admit]")),
+            runtime=GlobSet(self._globs(admit, "runtime", "[admit]")),
+            joins=GlobSet(self._globs(admit, "joins", "[admit]")),
+            joins_always=GlobSet(self._globs(admit, "joins_always", "[admit]")),
+            joins_with_shared=GlobSet(self._globs(admit, "joins_with_shared", "[admit]")),
+            unit_globs=self._unit_globs(units),
+            tests=GlobSet(self._globs(units, "tests", "[units]")),
+            models=GlobSet(self._globs(units, "models", "[units]")),
+            data=GlobSet(self._globs(units, "data", "[units]")),
+            tests_beside=GlobSet(self._globs(units, "tests_beside", "[units]")),
+            units_subset_from=self._optional_name(units, "subset_from", "[units]"),
+            suites=tuple(self._suite(suite_id, suites[suite_id]) for suite_id in sorted(suites)),
+            shared=GlobSet(self._globs(shared, "paths", "[shared]")),
+            run_all=GlobSet(self._globs(run_all, "paths", "[run_all]")),
+            inputs=tuple(self._input(table) for table in self._rows(data, "inputs", "[[inputs]]")),
+            evidence=tuple(self._evidence(name, evidence[name]) for name in sorted(evidence)),
+            stages=tuple(self._stage(table) for table in self._rows(data, "stages", "[[stages]]")),
         )
 
-    def _table(self, data: dict[str, Any], name: str) -> dict[str, Any]:
-        table = data.get(name, {})
+    def _keys(self, table: dict[str, Any], known: tuple[str, ...], where: str) -> None:
+        unknown = sorted(set(table) - set(known))
+        if unknown:
+            raise ConfigError(f"{where} has unknown keys {', '.join(unknown)}")
+
+    def _table(self, data: dict[str, Any], key: str, where: str) -> dict[str, Any]:
+        table = data.get(key, {})
         if not isinstance(table, dict):
-            raise ConfigError(f"[{name}] must be a table")
+            raise ConfigError(f"{where} must be a table")
         return table
 
-    def _strings(self, table: dict[str, Any], key: str) -> list[str]:
+    def _rows(self, data: dict[str, Any], key: str, where: str) -> list[dict[str, Any]]:
+        rows = data.get(key, [])
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            raise ConfigError(f"{where} must be an array of tables")
+        return rows
+
+    def _strings(self, table: dict[str, Any], key: str, where: str) -> list[str]:
         value = table.get(key, [])
-        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            raise ConfigError(f"{key} must be a list of strings")
+        if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+            raise ConfigError(f"{where} {key} must be a list of non-empty strings")
         return value
 
-    def _suite(self, suite_id: str, table: dict[str, Any]) -> Suite:
-        variants = self._strings(table, "variants")
+    def _globs(self, table: dict[str, Any], key: str, where: str) -> list[str]:
+        """A list of path globs. Each one, less a leading `!`, must stay inside the repo and be spelled as git spells
+        a path, so that it can match a changed file."""
+        patterns = self._strings(table, key, where)
+        for pattern in patterns:
+            if not is_repo_path(pattern.removeprefix("!")):
+                raise ConfigError(f"{where} {key} names {pattern!r}, which is no relative path inside the repo")
+        return patterns
+
+    def _optional_name(self, table: dict[str, Any], key: str, where: str) -> str | None:
+        value = table.get(key)
+        if value is not None and not (isinstance(value, str) and value):
+            raise ConfigError(f"{where} {key} must be a non-empty string")
+        return value
+
+    def _flag(self, table: dict[str, Any], key: str, where: str) -> bool:
+        value = table.get(key, False)
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where} {key} must be true or false")
+        return value
+
+    def _unit_globs(self, units: dict[str, Any]) -> tuple[str, ...]:
+        # Inventory.scan globs these from --root, so a pattern that left the repo would name directories outside it.
+        if isinstance(units.get("glob"), str):
+            units = {**units, "glob": [units["glob"]]}
+        patterns = self._globs(units, "glob", "[units]")
+        if not patterns:
+            raise ConfigError("[units] glob names no unit directories")
+        excludes = [pattern for pattern in patterns if pattern.startswith("!")]
+        if excludes:
+            raise ConfigError(f"[units] glob cannot exclude, but names {', '.join(excludes)}")
+        return tuple(patterns)
+
+    def _suite(self, suite_id: str, table: Any) -> Suite:
+        where = f"suite {suite_id!r}"
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table")
+        self._keys(table, SUITE_KEYS, where)
+        variants = self._strings(table, "variants", where)
         if not variants:
-            raise ConfigError(f"suite {suite_id!r} has no variants")
+            raise ConfigError(f"{where} has no variants")
         return Suite(
             id=suite_id,
             variants=tuple(variants),
-            subset_from=table.get("subset_from"),
-            empty_ok=GlobSet(self._strings(table, "empty_ok")),
-            empty_ok_beside=GlobSet(self._strings(table, "empty_ok_beside")),
+            subset_from=self._optional_name(table, "subset_from", where),
+            empty_ok=GlobSet(self._globs(table, "empty_ok", where)),
+            empty_ok_beside=GlobSet(self._globs(table, "empty_ok_beside", where)),
         )
 
     def _input(self, table: dict[str, Any]) -> InputRule:
+        self._keys(table, INPUT_KEYS, "an [[inputs]] row")
         path = table.get("path")
         if not isinstance(path, str):
             raise ConfigError("an [[inputs]] row needs a path")
-        units = self._strings(table, "units")
+        where = f"[[inputs]] {path!r}"
+        paths = self._globs({"path": [path]}, "path", where)
+        units = self._strings(table, "units", where)
         if not units:
-            raise ConfigError(f"[[inputs]] {path!r} names no units")
-        return InputRule(path=path, paths=GlobSet([path]), units=tuple(units))
+            raise ConfigError(f"{where} names no units")
+        return InputRule(path=path, paths=GlobSet(paths), units=tuple(units))
 
-    def _evidence(self, name: str, table: dict[str, Any]) -> EvidenceSource:
+    def _evidence(self, name: str, table: Any) -> EvidenceSource:
+        where = f"evidence {name!r}"
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table")
+        self._keys(table, EVIDENCE_KEYS, where)
         kind = table.get("kind")
         if kind not in EVIDENCE_KINDS:
-            raise ConfigError(f"evidence {name!r} has kind {kind!r}, expected one of {', '.join(EVIDENCE_KINDS)}")
+            raise ConfigError(f"{where} has kind {kind!r}, expected one of {', '.join(EVIDENCE_KINDS)}")
         file = table.get("file")
         if not isinstance(file, str):
-            raise ConfigError(f"evidence {name!r} needs a file")
+            raise ConfigError(f"{where} needs a file")
         # The file is read from the evidence directory, and a path could leave it for a place a change controls.
-        if file in ("", ".", "..") or "/" in file or "\\" in file:
-            raise ConfigError(f"evidence {name!r} file {file!r} is not a plain file name")
-        triggers = self._strings(table, "triggers")
+        if not is_plain_name(file):
+            raise ConfigError(f"{where} file {file!r} is not a plain file name")
+        triggers = self._globs(table, "triggers", where)
         if kind == "reach" and not triggers:
-            raise ConfigError(f"reach evidence {name!r} needs triggers")
+            raise ConfigError(f"reach {where} needs triggers")
         return EvidenceSource(name=name, file=file, kind=kind, triggers=GlobSet(triggers))
 
     def _stage(self, table: dict[str, Any]) -> Stage:
         name = table.get("name")
-        if not isinstance(name, str):
+        if not isinstance(name, str) or not name:
             raise ConfigError("a [[stages]] row needs a name")
-        rows = [
-            self._row(name, f"{name}.defer[{index}]", row, None) for index, row in enumerate(table.get("defer", []))
-        ]
+        self._keys(table, STAGE_KEYS, f"stage {name!r}")
+        defer = self._rows(table, "defer", f"stage {name!r} defer")
+        after_full_pass = self._rows(table, "after_full_pass", f"stage {name!r} after_full_pass")
+        rows = [self._row(name, f"{name}.defer[{index}]", row, None) for index, row in enumerate(defer)]
         rows += [
             self._row(name, f"{name}.after_full_pass[{index}]", row, FULL_PASS_FACT)
-            for index, row in enumerate(table.get("after_full_pass", []))
+            for index, row in enumerate(after_full_pass)
         ]
-        return Stage(name=name, rows=tuple(rows), everything=bool(table.get("everything", False)))
+        return Stage(name=name, rows=tuple(rows), everything=self._flag(table, "everything", f"stage {name!r}"))
 
     def _row(self, stage: str, row_id: str, table: dict[str, Any], fact: str | None) -> DeferRow:
+        self._keys(table, ROW_KEYS, row_id)
         later = table.get("later")
         if not isinstance(later, str):
             raise ConfigError(f"{row_id} needs a later stage")
-        unless_shared = table.get("unless_shared", False)
-        if not isinstance(unless_shared, bool):
-            raise ConfigError(f"{row_id} unless_shared must be true or false")
+        why = table.get("why", "")
+        if not isinstance(why, str):
+            raise ConfigError(f"{row_id} why must be a string")
         return DeferRow(
             id=row_id,
             stage=stage,
-            groups=tuple(self._strings(table, "groups")),
-            kinds=tuple(self._strings(table, "kinds")),
+            groups=tuple(self._strings(table, "groups", row_id)),
+            kinds=tuple(self._strings(table, "kinds", row_id)),
             later=later,
-            why=table.get("why", ""),
+            why=why,
             fact=fact,
-            unless_shared=unless_shared,
-            unless_triggered=tuple(self._strings(table, "unless_triggered")),
+            unless_shared=self._flag(table, "unless_shared", row_id),
+            unless_triggered=tuple(self._strings(table, "unless_triggered", row_id)),
         )
 
 

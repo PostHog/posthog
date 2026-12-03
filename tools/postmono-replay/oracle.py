@@ -34,7 +34,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from record import DJANGO_VARIANT_FILES, FIXED_DATE, SCHEMA_TRIGGERS, Checkout, DiscoverLog, EvidenceBuilder, run
+from record import DJANGO_VARIANT_FILES, FIXED_DATE, GIT, SCHEMA_TRIGGERS, Checkout, DiscoverLog, EvidenceBuilder, run
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TURBO = REPO_ROOT / "node_modules" / ".bin" / "turbo"
@@ -224,9 +224,11 @@ class ScratchTree(Checkout):
 
     def ensure(self) -> None:
         if not self.path.exists():
-            run(["git", "worktree", "add", "--detach", str(self.path), self.base], cwd=REPO_ROOT)
-        # turbo-discover.js prefers ./node_modules/.bin/turbo over the caching shim on PATH. The checkout hook of
-        # `git worktree add` can install one, so it goes before every simulation.
+            run([*GIT, "worktree", "add", "--detach", str(self.path), self.base], cwd=REPO_ROOT)
+        # A plain directory inside another checkout would make the reset below run on that checkout.
+        self._refuse_foreign_worktree()
+        # turbo-discover.js prefers ./node_modules/.bin/turbo over the caching shim on PATH. An earlier `git worktree
+        # add` with hooks on could have installed one, so it goes before every simulation.
         shutil.rmtree(self.path / "node_modules", ignore_errors=True)
         self.restore(None)
 
@@ -235,11 +237,11 @@ class ScratchTree(Checkout):
         repo's post-checkout hook, which installs node_modules into the tree. From a committed head only the files
         that differ change. Without one, the whole tree is reset and stray files under products/ go."""
         if head is None:
-            run(["git", "read-tree", "-u", "--reset", self.base], cwd=self.path)
-            run(["git", "clean", "--quiet", "-fd", "--", "products"], cwd=self.path)
+            run([*GIT, "read-tree", "-u", "--reset", self.base], cwd=self.path)
+            run([*GIT, "clean", "--quiet", "-fd", "--", "products"], cwd=self.path)
         else:
-            run(["git", "read-tree", "-m", "-u", head, self.base], cwd=self.path)
-        run(["git", "update-ref", "--no-deref", "HEAD", self.base], cwd=self.path)
+            run([*GIT, "read-tree", "-m", "-u", head, self.base], cwd=self.path)
+        run([*GIT, "update-ref", "--no-deref", "HEAD", self.base], cwd=self.path)
 
     def tracked(self) -> list[str]:
         """Tracked files, without symlinks. A modify writes through a file symlink to its target, so the link

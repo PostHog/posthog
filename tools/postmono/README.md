@@ -9,6 +9,7 @@ uv run --no-project tools/postmono/run.py check --root .
 ```
 
 Exit code 2 means no plan was written: the config, the facts or the diff could not be read, or `--require-stamps` came without `--base` and `--head`.
+A diff line must have the status `A`, `M`, `D` or `T` and one path, relative and with no empty, `.` or `..` segment, so a rename line from a diff without `--no-renames` is refused.
 The caller then runs everything.
 
 ## How a plan is made
@@ -70,6 +71,8 @@ The caller then runs everything.
 It also refuses a `[run_all]` path, an `[[inputs]]` path or a reach trigger that `[admit]` never admits, since rules only see admitted files.
 A path without wildcards must be admitted itself; a glob must overlap an `[admit] paths` or `runtime` glob, and excludes and `start_only` are not checked for it.
 It refuses a second graph or links evidence source, since `pick` reads only one of each.
+It refuses a key it does not know in any table or row, since a misspelled rule or row condition would read as absent, and a value of the wrong type.
+Every glob, less a leading `!`, must be a relative path spelled as git spells one: no leading `/`, no empty, `.` or `..` segment. `[units] glob` takes no `!` pattern.
 With `--root`, it also refuses an `[[inputs]]` row that names a unit with no directory.
 
 ## Evidence lookup
@@ -114,7 +117,7 @@ A unit the graph does not list counts as non-isolated, so a producer must list e
 The file needs a `units` table with `isolated` true or false on every entry, a `watched` list on every isolated unit, `covers`, and an `imports` table, which may leave out a unit that imports nothing.
 Without them the graph reads as malformed, which widens the plan.
 A graph whose `units` or `imports` names a unit with no directory, as a key or an imported unit, is unusable: every cascade it would decide is `uncertain`, and the plan's evidence entry names the unit.
-A changed file under a unit the `units` table leaves out, when `covers` matches it, makes every unit `uncertain`, since nothing says whether that unit is isolated.
+A changed file under a unit the `units` table leaves out, when `covers` matches it, makes every unit and suite `uncertain`, since nothing says whether that unit is isolated.
 
 **Selector evidence** (`kind = "selector"`):
 

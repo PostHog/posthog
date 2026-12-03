@@ -45,6 +45,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from case_paths import is_plain_name
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO = "PostHog/posthog"
 WORKFLOW = "ci-backend.yml"
@@ -818,9 +820,16 @@ def full_sha(value: str) -> str:
     return value
 
 
+def plain_run_id(value: str) -> str:
+    """Refuses a run id that is no plain name: the recorder names its download directory and its case file after it."""
+    if not is_plain_name(value):
+        raise argparse.ArgumentTypeError(f"{value!r} is not a plain run id")
+    return value
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("runs", nargs="+", help="Depot CI run ids of the backend workflow")
+    parser.add_argument("runs", nargs="+", type=plain_run_id, help="Depot CI run ids of the backend workflow")
     parser.add_argument("--workdir", type=Path, required=True, help="holds the worktree, shims and downloads")
     parser.add_argument("--out", type=Path, required=True, help="the directory the case files go to")
     parser.add_argument(

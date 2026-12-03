@@ -229,6 +229,24 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
             'links = { kind = "links", file = "links.json" }\nmore_links = { kind = "links", file = "more-links.json" }',
             "only one links evidence source",
         ),
+        ('glob = ["apps/*", "libs/*"]', "glob = 123", "glob must be a list"),
+        ('glob = ["apps/*", "libs/*"]', 'glob = ["apps/*", 7]', "glob must be a list"),
+        ('glob = ["apps/*", "libs/*"]', 'glob = ["../*"]', "no relative path inside the repo"),
+        ('glob = ["apps/*", "libs/*"]', 'glob = ["/srv/*"]', "no relative path inside the repo"),
+        ('glob = ["apps/*", "libs/*"]', 'glob = ["apps/*", "!apps/alpha"]', "cannot exclude"),
+        ('"libs/**", "shared/**"', '"libs/**", "!shared/../**"', "no relative path inside the repo"),
+        ('paths = ["shared/**", "templates/**"]', 'paths = ["shared/**", ""]', "list of non-empty strings"),
+        ('empty_ok = ["shared/scripts/**"]', 'empty_ok = ["/shared/scripts/**"]', "no relative path inside the repo"),
+        ('path = "apps/alpha/catalog/**"', 'path = "apps/alpha/../alpha/catalog/**"', "no relative path"),
+        ('triggers = ["shared/schema.json",', 'triggers = ["shared//schema.json",', "no relative path"),
+        ('imports = { kind = "graph", file = "graph.json" }', 'imports = "graph.json"', "evidence 'imports' must be a"),
+        ("[[inputs]]\npath", "[inputs.catalog]\npath", r"\[\[inputs\]\] must be an array of tables"),
+        ("[suites.core]\n", "suites = 1\n[suites_core]\n", "unknown keys suites_core"),
+        ('unless_shared = true\nwhy = "reviews', 'unles_shared = true\nwhy = "reviews', "unknown keys unles_shared"),
+        ('name = "nightly"\neverything = true', 'name = "nightly"\neverything = "false"', "true or false"),
+        ('why = "the chooser\'s subset runs"', "why = 1", "why must be a string"),
+        ('name = "nightly"\neverything = true', 'name = "nightly"\ndefer = ["units"]', "defer must be an array"),
+        ('subset_from = "chooser"\n\n[suites', "subset_from = 1\n\n[suites", "subset_from must be"),
     ],
     ids=[
         "unknown-kind",
@@ -248,6 +266,24 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         "evidence-file-leaves-its-directory",
         "evidence-file-is-absolute",
         "second-links-source",
+        "unit-glob-not-a-list",
+        "unit-glob-not-strings",
+        "unit-glob-leaves-root",
+        "unit-glob-absolute",
+        "unit-glob-excludes",
+        "admit-glob-leaves-root",
+        "shared-glob-empty",
+        "suite-glob-absolute",
+        "inputs-glob-leaves-root",
+        "trigger-glob-double-slash",
+        "evidence-entry-not-a-table",
+        "inputs-not-an-array",
+        "unknown-top-level-key",
+        "unknown-row-key",
+        "everything-not-a-bool",
+        "why-not-a-string",
+        "defer-not-an-array",
+        "units-subset-from-not-a-string",
     ],
 )
 def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, tmp_path: Path) -> None:
@@ -269,6 +305,14 @@ def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, t
         ({"stage": "review"}, 'M\t"apps/alpha/api.py\n'),
         ({"stage": "review"}, 'M\t"apps/alpha/\\q.py"\n'),
         ({"stage": "review"}, 'M\t"apps/alpha/\\377.py"\n'),
+        ({"stage": "review"}, "R100\tlibs/delta/api.py\tlibs/delta/new.py\n"),
+        ({"stage": "review"}, "C\tlibs/delta/api.py\n"),
+        ({"stage": "review"}, "\tlibs/delta/api.py\n"),
+        ({"stage": "review"}, "M\tlibs/delta/a\x01pi.py\n"),
+        ({"stage": "review"}, "M\t/libs/delta/api.py\n"),
+        ({"stage": "review"}, "M\tlibs/delta/../delta/api.py\n"),
+        ({"stage": "review"}, 'M\t"libs/delta/./api.py"\n'),
+        ("[" * 100_000, "M\tapps/alpha/api.py\n"),
     ],
     ids=[
         "facts-missing",
@@ -278,11 +322,21 @@ def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, t
         "quoted-path-unclosed",
         "quoted-path-unknown-escape",
         "quoted-path-not-utf8",
+        "rename-line-with-two-paths",
+        "copy-status",
+        "empty-status",
+        "raw-control-character",
+        "absolute-path",
+        "dot-dot-segment",
+        "quoted-dot-segment",
+        "facts-nested-too-deep",
     ],
 )
-def test_bad_input_writes_no_plan(facts: dict[str, Any] | None, diff: str, tmp_path: Path) -> None:
+def test_bad_input_writes_no_plan(facts: dict[str, Any] | str | None, diff: str, tmp_path: Path) -> None:
     facts_file = tmp_path / "facts.json"
-    if facts is not None:
+    if isinstance(facts, str):
+        facts_file.write_text(facts)
+    elif facts is not None:
         facts_file.write_text(json.dumps(facts))
     (tmp_path / "diff.txt").write_text(diff)
     out = tmp_path / "plan.json"
@@ -378,6 +432,42 @@ def test_a_stamp_for_another_revision_reads_as_missing(
     assert graph["present"] is (reason == "")
     assert graph["reason"].startswith(reason.replace("HEAD", head))
     assert graph["sha256"] == hashlib.sha256((tmp_path / "evidence" / "graph.json").read_bytes()).hexdigest()
+
+
+def test_evidence_nested_too_deep_reads_as_unreadable(tmp_path: Path) -> None:
+    write_evidence(tmp_path, {})
+    (tmp_path / "graph.json").write_text("[" * 100_000)
+    (tmp_path / "diff.txt").write_text("M\tapps/alpha/api.py\n")
+    out = tmp_path / "plan.json"
+    argv = [
+        "pick",
+        "--root",
+        str(MODEL_REPO),
+        "--evidence-dir",
+        str(tmp_path),
+        "--diff-file",
+        str(tmp_path / "diff.txt"),
+    ]
+    assert Cli().run([*argv, "--stage", "review", "--out", str(out)]) == 0
+    assert "graph.json is unreadable" in json.loads(out.read_text())["evidence"]["imports"]["reason"]
+
+
+def test_git_diff_of_a_path_that_is_not_utf8_writes_no_plan(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    shutil.copytree(MODEL_REPO, root)
+    git(root, "init", "--quiet")
+    git(root, "add", ".")
+    git(root, "commit", "--quiet", "-m", "base")
+    plumbing = {"cwd": root, "capture_output": True, "check": True}
+    blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=b"", **plumbing).stdout.strip()
+    entries = subprocess.run(["git", "ls-tree", "-z", "HEAD"], **plumbing).stdout
+    entries += b"100644 blob " + blob + b"\t\xff.py\0"
+    tree = subprocess.run(["git", "mktree", "-z"], input=entries, **plumbing).stdout.decode().strip()
+    head = git(root, "commit-tree", "-p", "HEAD", "-m", "head", tree)
+    out = tmp_path / "plan.json"
+    argv = ["pick", "--root", str(root), "--base", "HEAD", "--head", head, "--stage", "review", "--out", str(out)]
+    assert Cli().run(argv) == EXIT_NO_PLAN
+    assert not out.exists()
 
 
 def test_require_stamps_with_a_diff_file_writes_no_plan(tmp_path: Path) -> None:

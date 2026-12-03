@@ -1,3 +1,4 @@
+import sys
 import json
 import shutil
 import zipfile
@@ -649,3 +650,14 @@ def test_graph_evidence_reads_the_answer_with_the_revisions_own_code(
         },
         "imports": imports,
     }
+
+
+@pytest.mark.parametrize("run", ["../escaped", "/tmp/escaped", ".."])
+def test_recorder_refuses_a_run_id_that_is_no_plain_name(
+    run: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["record.py", run, "--workdir", str(tmp_path / "work"), "--out", str(tmp_path)])
+    with pytest.raises(SystemExit) as exit_:
+        record.main()
+    assert exit_.value.code == 2
+    assert not (tmp_path / "work").exists()

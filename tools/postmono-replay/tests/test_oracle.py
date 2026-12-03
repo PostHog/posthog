@@ -18,6 +18,7 @@ from oracle import (
     StageRun,
     WorkflowGuards,
 )
+from record import RecordError
 
 MATRIX = [
     {"group": "a", "legs": [{"filters": "--filter=@posthog/products-feature-flags --filter=@posthog/products-demo"}]}
@@ -150,6 +151,18 @@ def scratch(tmp_path: Path) -> ScratchTree:
     )
     tree.base = git(tree.path, "rev-parse", "HEAD").strip()
     return tree
+
+
+def test_scratch_tree_refuses_to_reuse_a_directory_inside_another_repo(scratch: ScratchTree, tmp_path: Path) -> None:
+    (scratch.path / "products/alpha/backend/logic.py").write_text("an edit of the enclosing repo\n")
+    (scratch.path / "products/alpha/keep.py").write_text("an untracked file of the enclosing repo\n")
+    (scratch.path / "nested" / "wt").mkdir(parents=True)
+    tree = ScratchTree(scratch.path / "nested", scratch.base)
+
+    with pytest.raises(RecordError, match="is not a worktree of its own"):
+        tree.ensure()
+    assert (scratch.path / "products/alpha/backend/logic.py").read_text() == "an edit of the enclosing repo\n"
+    assert (scratch.path / "products/alpha/keep.py").exists()
 
 
 def test_tracked_files_leave_out_symlinks(scratch: ScratchTree) -> None:

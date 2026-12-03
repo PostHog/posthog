@@ -7,8 +7,12 @@ from typing import Any
 
 from postmono.config import Config, ConfigError
 from postmono.globs import GlobSet
+from postmono.paths import is_repo_path
 
 C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+# The statuses `git diff --name-status --no-renames` gives for two commits. R and C lines carry two paths, U, X and B
+# need a merge, a git bug or -B, so a line with any other status was not written by that command.
+DIFF_STATUSES = ("A", "M", "D", "T")
 
 
 class InputError(Exception):
@@ -32,7 +36,8 @@ class ChangeReader:
         command = ["git", "diff", "--name-status", "--no-renames", "-z", base, head]
         try:
             output = subprocess.run(command, cwd=root, capture_output=True, text=True, check=True).stdout
-        except (OSError, subprocess.CalledProcessError) as error:
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            # A ValueError is a path that is not text in the locale's encoding.
             raise InputError(f"cannot diff {base}..{head}: {error}") from error
         fields = [item for item in output.split("\0") if item]
         if len(fields) % 2 != 0:
@@ -90,10 +95,21 @@ class ChangeReader:
             status, separator, file = line.partition("\t")
             if not separator or not file:
                 raise InputError(f"diff line {line!r} is not '<status>\\t<path>'")
+            # git quotes a name with a control character, so a raw one is a line git did not write, such as one
+            # ending in the \r of a CRLF file. The tab of a rename line's second path is one too.
+            if not file.startswith('"') and any(ord(char) < 32 or ord(char) == 127 for char in file):
+                raise InputError(f"diff line {line!r} has more than one path or a control character in its path")
             pairs.append((status, self._unquote(file)))
         return self._build(pairs)
 
     def _build(self, pairs: list[tuple[str, str]]) -> ChangeSet:
+        """Refuses a status or a path that the planner would misread. Read as written, such a path would match no glob
+        and run nothing."""
+        for status, file in pairs:
+            if status not in DIFF_STATUSES:
+                raise InputError(f"diff status {status!r} of {file!r} is not one of {', '.join(DIFF_STATUSES)}")
+            if not is_repo_path(file):
+                raise InputError(f"diff path {file!r} is no relative path inside the repo")
         files = sorted({file for _, file in pairs})
         deleted = frozenset(file for status, file in pairs if status.startswith("D"))
         return ChangeSet(files=tuple(files), deleted=deleted)
@@ -133,7 +149,7 @@ class FactsReader:
         try:
             raw = path.read_bytes()
             data = json.loads(raw)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             raise InputError(f"cannot read facts {path}: {error}") from error
         return self._build(data, raw)
 
@@ -430,7 +446,7 @@ class EvidenceReader:
         self.digests[file] = hashlib.sha256(raw).hexdigest()
         try:
             data = json.loads(raw)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             return None, f"{file} is unreadable: {error}"
         if not isinstance(data, dict) or data.get("format") != self.FORMAT:
             return None, f"{file} is not format {self.FORMAT}"
@@ -549,14 +565,6 @@ class EvidenceReader:
             targets=frozenset(targets),
         )
 
-    def _is_repo_path(self, path: str) -> bool:
-        """Whether `path` is spelled the way the diff spells a repo path.
-
-        Links match changed paths by string comparison, so `apps//x`, `./apps/x` or `apps/x/` would match no changed
-        path and drop every change the link carries.
-        """
-        return all(part not in ("", ".", "..") for part in path.split("/"))
-
     def _links(self, file: str) -> LinksEvidence:
         data, reason = self._load(file)
         if data is None:
@@ -573,8 +581,10 @@ class EvidenceReader:
                 isinstance(entry, dict) and isinstance(entry.get("link"), str) and isinstance(entry.get("target"), str)
             ):
                 return LinksEvidence(False, f"malformed: {file} has a link entry without a link and a target", ())
+            # Links match changed paths by string comparison, so `apps//x`, `./apps/x` or `apps/x/` would match no
+            # changed path and drop every change the link carries.
             for path in (entry["link"], entry["target"]):
-                if not self._is_repo_path(path):
+                if not is_repo_path(path):
                     return LinksEvidence(
                         False, f"malformed: {file} has the link path {path!r}, which is not normalized", ()
                     )

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from case_paths import is_repo_path
 from floor import SafetyFloor
 from replay import DEFAULT_CANDIDATE, EVIDENCE_DIR, REPO_DIR, Case, ExecutedSet, Policy, load_cases, refused_on_purpose
 
@@ -185,7 +186,8 @@ class CaseHistory:
         pairs: list[tuple[str, str]] = []
         for line in diff:
             status, _, file = line.partition("\t")
-            if status not in self.STATUSES or not file or file.startswith('"'):
+            # Each path is written under `repo`, so one that leaves it would overwrite a file outside.
+            if status not in self.STATUSES or file.startswith('"') or not is_repo_path(file):
                 return None
             pairs.append((status, file))
         try:
