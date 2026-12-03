@@ -8,6 +8,7 @@ export type TicketSidebarWidgetKey =
     | 'session_recording'
     | 'recent_events'
     | 'exceptions'
+    | 'llm_chats'
     | 'previous_tickets'
     | 'activity'
 
@@ -48,6 +49,11 @@ export const TICKET_SIDEBAR_WIDGETS: TicketSidebarWidgetDefinition[] = [
         key: 'exceptions',
         title: 'Exceptions',
         description: 'Exceptions from the session the ticket came from.',
+    },
+    {
+        key: 'llm_chats',
+        title: 'Recent LLM chats',
+        description: "The customer's latest LLM traces from AI observability.",
     },
     {
         key: 'previous_tickets',

@@ -21,6 +21,7 @@ const slots: TicketSidebarWidgetSlots = {
     session_recording: { content: placeholder },
     recent_events: { content: placeholder },
     exceptions: { content: placeholder },
+    llm_chats: { content: placeholder },
     previous_tickets: { content: placeholder },
     activity: { content: placeholder },
 }
