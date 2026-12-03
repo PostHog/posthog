@@ -10,7 +10,6 @@ import { parseCsvParam, parseNumericParam, parseSortParam } from '../utils/urlPa
 import { buildObservationListParams, DEFAULT_OBSERVATION_TABLE_FILTERS } from './observationListParams'
 import { scannerObservationsLogic } from './scannerObservationsLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
-import { observationsDrilldownSearchParams } from './scannerOverviewLogic'
 import { ReplayScanner } from './types'
 
 describe('scannerObservationsLogic', () => {
@@ -512,18 +511,17 @@ describe('scannerObservationsLogic', () => {
     })
 
     describe('observations drill-down round-trip', () => {
-        // Guards the URL contract between the Overview chart drill-down and this logic's urlToAction:
-        // a param rename on either side breaks the drill-down silently.
+        // Shared links into the list carry these params, so renaming one breaks them silently.
         it('restores the drill-down search params into the observations table filters', async () => {
             const sidLogic = scannerObservationsLogic({ id: 'sid' })
             sidLogic.mount()
             try {
-                const params = observationsDrilldownSearchParams({
-                    day: '2026-05-04',
-                    interval: 'day',
-                    scannerType: 'monitor',
+                router.actions.push(urls.replayVision('sid'), {
+                    tab: 'observations',
+                    date_from: '2026-05-04',
+                    date_to: '2026-05-04',
+                    verdict: 'yes',
                 })
-                router.actions.push(urls.replayVision('sid'), params!)
                 await expectLogic(sidLogic).toFinishAllListeners()
                 expect(sidLogic.values.observationFilters.dateFrom).toBe('2026-05-04')
                 expect(sidLogic.values.observationFilters.dateTo).toBe('2026-05-04')

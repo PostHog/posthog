@@ -56,7 +56,7 @@ export function similarSearchQuery(observation: ReplayObservationApi): string | 
 }
 
 export function searchTabUrl(params: Record<string, string> = {}): string {
-    return combineUrl(urls.replayVision(), { tab: ReplayScannerTab.Search, ...params }).url
+    return combineUrl(urls.replayVisionSearch(), params).url
 }
 
 export function searchReturnParams(

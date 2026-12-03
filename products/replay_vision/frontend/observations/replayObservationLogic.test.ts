@@ -203,7 +203,7 @@ describe('replayObservationLogic', () => {
         try {
             await expectLogic(logic).toDispatchActions(['loadObservationSuccess'])
             const { breadcrumbs } = sceneLogic.values
-            expect(breadcrumbs[breadcrumbs.length - 2].path).toBe('/replay-vision?tab=search&q=true')
+            expect(breadcrumbs[breadcrumbs.length - 2].path).toBe('/replay-vision/search?q=true')
         } finally {
             logic.unmount()
         }
@@ -215,7 +215,7 @@ describe('replayObservationLogic', () => {
         {
             label: 'the highlight feed',
             params: { from: 'highlights', t: 12 },
-            expected: '/replay-vision?tab=highlights',
+            expected: '/replay-vision',
         },
         { label: 'the recording', params: { from: 'recording' }, expected: '/replay/sess-1' },
         {

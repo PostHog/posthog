@@ -21,10 +21,16 @@ export function CreateScannerButton({
     acceptedLabel,
     dataAttr,
     size = 'small',
+    type = 'primary',
+    fullWidth = false,
+    className,
 }: {
     acceptedLabel: string
     dataAttr: string
     size?: 'small' | 'medium'
+    type?: 'primary' | 'tertiary'
+    fullWidth?: boolean
+    className?: string
 }): JSX.Element {
     const { dataProcessingAccepted, dataProcessingApprovalDisabledReason } = useValues(aiConsentLogic)
     const { push } = useActions(router)
@@ -42,8 +48,11 @@ export function CreateScannerButton({
 
     const button = (
         <LemonButton
-            type="primary"
+            type={type}
             size={size}
+            fullWidth={fullWidth}
+            center={fullWidth}
+            className={className}
             icon={dataProcessingAccepted || canApproveConsent ? <IconPlus /> : undefined}
             disabledReason={getReplayVisionEditDisabledReason()}
             data-attr={dataAttr}

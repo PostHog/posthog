@@ -32,12 +32,8 @@ const meta: Meta = {
 }
 export default meta
 
-export const ScannersList: StoryObj = {
-    parameters: { pageUrl: `${urls.replayVision()}?tab=scanners` },
-}
-
-export const ScannersListReplayOff: StoryObj = {
-    parameters: { pageUrl: `${urls.replayVision()}?tab=scanners` },
+export const HomeReplayOff: StoryObj = {
+    parameters: { pageUrl: urls.replayVision() },
     decorators: [
         (Story) => {
             const { loadCurrentTeamSuccess } = useActions(teamLogic)
@@ -70,13 +66,13 @@ const emptyProjectDecorators = [
     }),
 ]
 
-export const ScannersListEmpty: StoryObj = {
+export const HomeNoScanners: StoryObj = {
     decorators: emptyProjectDecorators,
-    parameters: { pageUrl: `${urls.replayVision()}?tab=scanners` },
+    parameters: { pageUrl: urls.replayVision() },
 }
 
 export const UsageTab: StoryObj = {
-    parameters: { pageUrl: `${urls.replayVision()}?tab=usage` },
+    parameters: { pageUrl: urls.replayVisionUsage() },
 }
 
 // The other sessions in the first embedding card's feed group, as the scanner's observation list returns them.
@@ -155,6 +151,12 @@ export const HomeHighlightFeed: StoryObj = {
                 },
                 '/api/projects/:team_id/vision/scanners/highlight_feed/': {
                     has_more: false,
+                    highlight_count: 16,
+                    highlight_counts_by_scanner: {
+                        [scanners.results[0].id]: 12,
+                        [scanners.results[1].id]: 3,
+                        [scanners.results[3].id]: 1,
+                    },
                     results: [
                         {
                             observation: observation({
@@ -307,6 +309,8 @@ export const HomeHighlightFeedOnlyNewest: StoryObj = {
         mswDecorator({
             get: {
                 '/api/projects/:team_id/vision/scanners/highlight_feed/': {
+                    highlight_count: 0,
+                    highlight_counts_by_scanner: {},
                     results: [0, 1, 2].map((i) => ({
                         observation: observation({ id: `00000000-0000-0000-0000-0000000000f${i}` }),
                         reason: { kind: 'unviewed_recent' },
@@ -320,14 +324,20 @@ export const HomeHighlightFeedOnlyNewest: StoryObj = {
 export const HomeHighlightFeedEmpty: StoryObj = {
     decorators: [
         mswDecorator({
-            get: { '/api/projects/:team_id/vision/scanners/highlight_feed/': { results: [] } },
+            get: {
+                '/api/projects/:team_id/vision/scanners/highlight_feed/': {
+                    results: [],
+                    highlight_count: 0,
+                    highlight_counts_by_scanner: {},
+                },
+            },
         }),
     ],
 }
 
 // Billing hasn't clamped this org's limit yet, so the API still reports it as uncapped.
-export const StartupProgramCap: StoryObj = {
-    parameters: { pageUrl: `${urls.replayVision()}?tab=scanners` },
+export const UsageStartupProgramCap: StoryObj = {
+    parameters: { pageUrl: urls.replayVisionUsage() },
     decorators: [
         mswDecorator({
             get: {
@@ -344,9 +354,8 @@ export const StartupProgramCap: StoryObj = {
     ],
 }
 
-// The list shows a free-only scanner that ran out as stopped, with the free-credits reason on hover.
-export const ScannersListFreeCreditsUsed: StoryObj = {
-    parameters: { pageUrl: `${urls.replayVision()}?tab=scanners` },
+export const HomeFreeCreditsUsed: StoryObj = {
+    parameters: { pageUrl: urls.replayVision() },
     decorators: [
         mswDecorator({
             get: {

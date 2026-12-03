@@ -15,7 +15,6 @@ import { FEED_PAGE_SIZE, feedWindowPhrase, highlightFeedLogic } from '../highlig
 import { HighlightFeedBlockedBanner } from './HighlightFeedBlockedBanner'
 import { FILLER_REASON_KINDS, HighlightFeedRow } from './HighlightFeedCard'
 import { HighlightFeedEmptyState } from './HighlightFeedEmptyState'
-import { HighlightFeedHeader } from './HighlightFeedHeader'
 
 /**
  * Columns follow the scene's width, so cards stay a similar size and a wide window fills with them rather than empty margin.
@@ -173,8 +172,6 @@ export function HighlightFeedTab(): JSX.Element {
 
     return (
         <div className="@container flex flex-col gap-4">
-            {/* The empty state explains the feed on its own, and a project without scanners has nothing to filter. */}
-            {!(emptyReason === 'no-scanners' && items.length === 0) && <HighlightFeedHeader />}
             {/* The first render comes before the mount starts the load, and a filter change keeps the last
                 result until the new one lands, so an empty screen is only drawn from a finished load. */}
             {(feedItems === null && !feedFailed) || (feedItemsLoading && items.length === 0) || firstReveal ? (

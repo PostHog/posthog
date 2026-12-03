@@ -28,7 +28,6 @@ import {
     visionObservationsSearchViewedCreate,
 } from '../generated/api'
 import type { ObservationSearchResultApi } from '../generated/api.schemas'
-import { ReplayScannerTab } from '../replay_scanners/replayScannerSceneLogic'
 import { readSimilarSearchIntent } from './observationQueries'
 
 // The server's MAX_SEARCH_LIMIT. A larger value would 400.
@@ -590,10 +589,7 @@ export const observationSearchLogic = kea<observationSearchLogicType>([
 
     urlToAction(({ actions, values }) => {
         return {
-            [urls.replayVision()]: (_: unknown, searchParams: Record<string, unknown>) => {
-                if (searchParams.tab !== ReplayScannerTab.Search) {
-                    return
-                }
+            [urls.replayVisionSearch()]: (_: unknown, searchParams: Record<string, unknown>) => {
                 const scanner = typeof searchParams.scanner === 'string' ? searchParams.scanner : null
                 if (scanner !== values.scannerId) {
                     actions.setScannerId(scanner)

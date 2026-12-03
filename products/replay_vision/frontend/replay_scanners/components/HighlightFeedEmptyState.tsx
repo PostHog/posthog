@@ -1,9 +1,6 @@
 import { useActions, useValues } from 'kea'
-import { router } from 'kea-router'
 
 import { LemonButton } from '@posthog/lemon-ui'
-
-import { urls } from 'scenes/urls'
 
 import { RECORDINGS_BLOCK_CAUSE } from '../../logics/replayRecordingsLogic'
 import { HIGHLIGHT_FEED_BLOCKS, type HighlightFeedEmptyReason, isHighlightFeedBlock } from '../highlightFeedEmptyState'
@@ -23,9 +20,8 @@ function DashedNote({ children }: { children: React.ReactNode }): JSX.Element {
  * that would actually fill the feed, so a reader is never told to wait on scanners that cannot run.
  */
 export function HighlightFeedEmptyState({ reason }: { reason: HighlightFeedEmptyReason }): JSX.Element {
-    const { setOnlyMyScanners, setDateFrom } = useActions(highlightFeedLogic)
+    const { setDateFrom } = useActions(highlightFeedLogic)
     const { dateFrom } = useValues(highlightFeedLogic)
-    const { push } = useActions(router)
 
     if (reason === 'no-scanners') {
         return <HighlightFeedIntro />
@@ -45,35 +41,21 @@ export function HighlightFeedEmptyState({ reason }: { reason: HighlightFeedEmpty
         return (
             <DashedNote>
                 <span>No sessions to show. {block.cause}</span>
-                <LemonButton
-                    type="secondary"
-                    size="small"
-                    onClick={() => push(urls.replayVision(), { tab: block.tab })}
-                    data-attr={block.dataAttr}
-                >
-                    {block.actionLabel}
-                </LemonButton>
+                {block.action && (
+                    <LemonButton
+                        type="secondary"
+                        size="small"
+                        to={block.action.url()}
+                        data-attr={block.action.dataAttr}
+                    >
+                        {block.action.label}
+                    </LemonButton>
+                )}
             </DashedNote>
         )
     }
 
     const inWindow = feedWindowPhrase(dateFrom)
-
-    if (reason === 'filtered') {
-        return (
-            <DashedNote>
-                <span>No sessions from your scanners stood out {inWindow}.</span>
-                <LemonButton
-                    type="secondary"
-                    size="small"
-                    onClick={() => setOnlyMyScanners(false)}
-                    data-attr="vision-highlight-feed-show-all-scanners"
-                >
-                    Show all scanners
-                </LemonButton>
-            </DashedNote>
-        )
-    }
 
     const longerWindow = longerFeedWindow(dateFrom)
     return (

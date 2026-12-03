@@ -52,6 +52,8 @@ export const replayScannersStoryConfig: Pick<Meta, 'parameters' | 'decorators'> 
                 '/api/projects/:team_id/vision/scanners/creators/': { creators: [alice, bob] },
                 // Two picks, then each filler kind. Only the first carries a key moment, so the rest show no time on the tile.
                 '/api/projects/:team_id/vision/scanners/highlight_feed/': {
+                    highlight_count: 2,
+                    highlight_counts_by_scanner: { [scanners.results[0].id]: 2 },
                     results: [
                         {
                             observation: observation({

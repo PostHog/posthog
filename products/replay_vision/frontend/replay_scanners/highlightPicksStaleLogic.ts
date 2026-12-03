@@ -473,8 +473,7 @@ export const highlightPicksStaleLogic: LogicWrapper<highlightPicksStaleLogicType
                 scanners: ReplayScannerApi[],
                 quota: VisionQuotaApi | null,
                 recordingsBlock: RecordingsBlock | null
-            ): HighlightFeedEmptyReason =>
-                resolveHighlightFeedEmptyReason({ scanners, quota, recordingsBlock, hasFeedFilters: false }),
+            ): HighlightFeedEmptyReason => resolveHighlightFeedEmptyReason({ scanners, quota, recordingsBlock }),
         ],
         staleReason: [
             (s) => [s.picks, s.blockReason, s.droughtScannerIds, s.now],

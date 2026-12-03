@@ -2,13 +2,10 @@ import { waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
-import { userLogic } from 'scenes/userLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import type { ReplayScannerApi } from '../generated/api.schemas'
-import { visionScannersListLogic } from '../logics/visionScannersListLogic'
 import { highlightFeedLogic } from './highlightFeedLogic'
 
 jest.mock('lib/lemon-ui/LemonToast', () => ({ lemonToast: { success: jest.fn(), error: jest.fn() } }))
@@ -51,40 +48,6 @@ describe('highlightFeedLogic', () => {
         await expectLogic(logic).toDispatchActions(['loadFeed', 'loadFeedSuccess']).toFinishAllListeners()
         expect(logic.values.feedItems).toHaveLength(2)
         expect(new URL(feedSpy.mock.calls[0][0].request.url).searchParams.get('date_from')).toBe('-7d')
-
-        const owned = [{ id: 'scanner-a', created_by: userLogic.values.user } as unknown as ReplayScannerApi]
-        const lastCreatedBy = (): string | null =>
-            new URL(feedSpy.mock.calls.at(-1)[0].request.url).searchParams.get('created_by')
-        // The scope tabs are hidden for a viewer with no scanners, so a stored "mine" choice must not narrow the feed.
-        const requestsBefore = feedSpy.mock.calls.length
-        logic.actions.setOnlyMyScanners(true)
-        await expectLogic(logic).toFinishAllListeners()
-        expect(feedSpy.mock.calls).toHaveLength(requestsBefore)
-        // Owning a scanner applies the stored choice.
-        await expectLogic(logic, () => {
-            visionScannersListLogic.actions.loadScannersSuccess(owned)
-        })
-            .toDispatchActions(['loadFeed', 'loadFeedSuccess'])
-            .toFinishAllListeners()
-        expect(lastCreatedBy()).toBe(String(userLogic.values.user?.id))
-        // Losing the last owned scanner drops the scope, and the narrowed feed must reload without it.
-        await expectLogic(logic, () => {
-            visionScannersListLogic.actions.loadScannersSuccess([])
-        })
-            .toDispatchActions(['loadFeed', 'loadFeedSuccess'])
-            .toFinishAllListeners()
-        expect(lastCreatedBy()).toBeNull()
-        // A tab switch sends one request, not one per reload path.
-        visionScannersListLogic.actions.loadScannersSuccess(owned)
-        await expectLogic(logic).toDispatchActions(['loadFeed', 'loadFeedSuccess']).toFinishAllListeners()
-        const requestsBeforeSwitch = feedSpy.mock.calls.length
-        await expectLogic(logic, () => {
-            logic.actions.setOnlyMyScanners(false)
-        })
-            .toDispatchActions(['loadFeed', 'loadFeedSuccess'])
-            .toFinishAllListeners()
-        expect(feedSpy.mock.calls).toHaveLength(requestsBeforeSwitch + 1)
-        expect(lastCreatedBy()).toBeNull()
 
         await expectLogic(logic, () => {
             logic.actions.setDateFrom('-30d')
