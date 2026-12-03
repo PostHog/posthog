@@ -15,7 +15,6 @@ from rest_framework.views import APIView
 
 from posthog.auth import WidgetAuthentication
 from posthog.rate_limit import WidgetUploadIPThrottle
-from posthog.utils import get_ip_address
 
 from products.conversations.backend.api.serializers import WidgetAttachmentSerializer, WidgetAttachmentUploadSerializer
 from products.conversations.backend.api.widget import _widget_sender, _widget_team
@@ -79,7 +78,7 @@ class WidgetAttachmentView(APIView):
 
         # Taken after the type check, so a file that the endpoint refuses costs the uploader nothing
         # and cannot use up a budget that other customers share.
-        if not take_widget_upload_budget(team, uploader, get_ip_address(request)):
+        if not take_widget_upload_budget(team, uploader, WidgetUploadIPThrottle.client_address(request)):
             return Response({"error": "Too many uploads. Try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
         stored_content = strip_image_metadata(content, content_type)

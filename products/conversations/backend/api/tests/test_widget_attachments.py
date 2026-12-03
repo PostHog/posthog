@@ -205,11 +205,19 @@ class TestWidgetAttachmentsAPI(BaseTest):
             assert refused.status_code == status.HTTP_400_BAD_REQUEST
             assert self._upload(self.session).status_code == status.HTTP_201_CREATED
             assert self._upload(self.session).status_code == status.HTTP_429_TOO_MANY_REQUESTS
-            other_address = self.client.post(
+            claimed_address = self.client.post(
                 UPLOAD_URL,
                 {"file": SimpleUploadedFile("shot.png", _png_bytes(), "image/png"), **self.session},
                 format="multipart",
                 headers={**self.headers, "x-forwarded-for": "203.0.113.9"},
+            )
+            assert claimed_address.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+            other_address = self.client.post(
+                UPLOAD_URL,
+                {"file": SimpleUploadedFile("shot.png", _png_bytes(), "image/png"), **self.session},
+                format="multipart",
+                headers=self.headers,
+                REMOTE_ADDR="203.0.113.9",
             )
             assert other_address.status_code == status.HTTP_201_CREATED
 

@@ -1939,11 +1939,20 @@ class WidgetUploadIPThrottle(_CountedWidgetThrottle):
     scope = "widget_upload_ip"
     rate = "20/minute"
 
-    def get_cache_key(self, request: "Request", view: "APIView") -> str:
-        from posthog.utils import get_ip_address
+    @staticmethod
+    def client_address(request: "Request") -> str:
+        """The address to limit an upload by.
 
+        A client can send any X-Forwarded-For value, so the forwarded address counts only when the
+        trusted proxy chain vouches for it. Otherwise the limit applies to the connecting peer.
+        """
+        from posthog.utils import get_trusted_client_ip
+
+        return get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR") or ""
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
         token_digest = hashlib.sha256(request.headers.get("X-Conversations-Token", "").encode()).hexdigest()
-        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{get_ip_address(request)}"}
+        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{self.client_address(request)}"}
 
 
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)
