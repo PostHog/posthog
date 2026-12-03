@@ -27,6 +27,7 @@ MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 RESTART_COMMAND = "hogli start"
+RESTART_DETACHED_COMMAND = "hogli stop && hogli start -d"
 OUTPUT_WIDTH = 100
 
 

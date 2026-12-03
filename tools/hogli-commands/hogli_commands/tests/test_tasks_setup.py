@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import fcntl
+import contextlib
 import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -618,6 +620,34 @@ def test_json_reports_the_plan_checks_and_steps_with_secrets_masked(sandbox: San
     assert [step["topic"] for step in report["remaining"]] == ["token"]
     assert report["restart"] == _shared.RESTART_COMMAND
     assert not [secret for secret in _SECRETS if secret in result.stdout]
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize(
+    "lock,restart",
+    [
+        ("held", _shared.RESTART_DETACHED_COMMAND),
+        ("stale", _shared.RESTART_COMMAND),
+        (None, _shared.RESTART_COMMAND),
+    ],
+)
+def test_restart_hint_follows_a_detached_stack(sandbox: Sandbox, lock: str | None, restart: str, as_json: bool) -> None:
+    sandbox.write(".env", _CONFIGURED.replace(f"SANDBOX_API_URL=https://{_DNS}\n", ""))
+    lock_path = sandbox.root / setup.PHROCS_LOCK
+    if lock is not None:
+        lock_path.parent.mkdir(parents=True)
+        lock_path.touch()
+
+    with lock_path.open("a") if lock == "held" else contextlib.nullcontext() as held:
+        if held is not None:
+            fcntl.flock(held, fcntl.LOCK_EX)
+        result = sandbox.run(*(["--json"] if as_json else []), "--yes", "--non-interactive")
+
+    assert result.exit_code == 0, result.output
+    if as_json:
+        assert json.loads(result.stdout)["restart"] == restart
+    else:
+        assert f"  {restart}\n" in result.stdout
 
 
 def test_op_without_an_account_leaves_a_manual_step_and_never_prompts(sandbox: Sandbox) -> None:
