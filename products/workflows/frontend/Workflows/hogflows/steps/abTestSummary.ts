@@ -1,5 +1,6 @@
 import type { ExperimentApi } from 'products/experiments/frontend/generated/api.schemas'
 
+import type { HogFlow } from '../types'
 import { experimentSplit } from './abTestSplitsLogic'
 
 export type ABTestState = 'testing' | 'winner' | 'stopped'
@@ -208,4 +209,14 @@ export function abTestSplitText(
         return tested ? `Tested ${tested[0]}/${tested[1]}. ${now}` : now
     }
     return `Control ${live.control ?? 0}%, ${variantLabel('test', holdout)} ${live.test ?? 0}%`
+}
+
+/** The experiment of the A/B test a workflow's list row shows a pill for, or null for none. */
+export function listedABTestExperimentId(workflow: Pick<HogFlow, 'status' | 'actions'>): number | null {
+    // A disabled workflow's test reaches no one, so only live workflows show the pill.
+    if (workflow.status !== 'active') {
+        return null
+    }
+    const config = workflow.actions.find((action) => action.type === 'ab_test')?.config
+    return config && 'experiment_id' in config && typeof config.experiment_id === 'number' ? config.experiment_id : null
 }
