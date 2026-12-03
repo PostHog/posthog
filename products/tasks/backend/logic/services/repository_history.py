@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from billiard.exceptions import SoftTimeLimitExceeded
 
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager
 from posthog.models.github_integration_base import _is_safe_github_repo_path
@@ -143,7 +144,14 @@ class _OfflineRepositoryHistory:
         return self._query(repository, args, timeout_seconds)
 
 
-def _export(prep: SandboxBase, repository: str, deadline: float) -> tuple[str, list[str], int] | None:
+@frozen
+class _HistoryPackManifest:
+    tip: str
+    shallow_boundaries: tuple[str, ...]
+    size_bytes: int
+
+
+def _export(prep: SandboxBase, repository: str, deadline: float) -> _HistoryPackManifest | None:
     clone = _clone_command(repository, f"--no-tags --shallow-since='{_DAYS} days ago'", target=_SOURCE)
     tip_clone = _clone_command(repository, "--no-tags --depth=1", target=_SOURCE)
     # rev-list enumerates the default branch's commits and trees. Its object list, rather than the
@@ -179,7 +187,7 @@ if test -f .git/shallow; then cat .git/shallow; fi"""
     size = int(lines[1].strip())
     if not 0 < size <= _MAX_PACK_BYTES or not all(_SHA.fullmatch(sha) for sha in lines[2:]):
         raise RepositoryCommitActivityError("Invalid history pack or shallow boundaries.")
-    return lines[0], lines[2:], size
+    return _HistoryPackManifest(tip=lines[0], shallow_boundaries=tuple(lines[2:]), size_bytes=size)
 
 
 def _copy_pack(prep: SandboxBase, offline: SandboxBase, directory: str, size: int, deadline: float) -> None:
@@ -195,25 +203,29 @@ def _copy_pack(prep: SandboxBase, offline: SandboxBase, directory: str, size: in
 
 
 def _install(
-    prep: SandboxBase, offline: SandboxBase, directory: str, tip: str, shallow: list[str], size: int, deadline: float
+    prep: SandboxBase, offline: SandboxBase, directory: str, manifest: _HistoryPackManifest, deadline: float
 ) -> None:
     _run(offline, f"rm -rf {directory} && git init --quiet --template= {directory}", timeout=_timeout(deadline))
     pool = ThreadPoolExecutor(max_workers=1)
     try:
         # A per-command timeout forces Modal to send thousands of base64 shell commands. Apply the
         # shared deadline to the native filesystem transfer instead. A failed repo is never published.
-        pool.submit(_copy_pack, prep, offline, directory, size, deadline).result(timeout=_timeout(deadline))
+        pool.submit(_copy_pack, prep, offline, directory, manifest.size_bytes, deadline).result(
+            timeout=_timeout(deadline)
+        )
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
-    if shallow:
+    if manifest.shallow_boundaries:
         result = offline.write_file(
-            f"{directory}/.git/shallow", ("\n".join(shallow) + "\n").encode(), timeout_seconds=_timeout(deadline)
+            f"{directory}/.git/shallow",
+            ("\n".join(manifest.shallow_boundaries) + "\n").encode(),
+            timeout_seconds=_timeout(deadline),
         )
         if result.exit_code:
             raise RepositoryCommitActivityError("Could not load shallow history boundaries.")
     _run(
         offline,
-        f"set -eo pipefail; cd {directory}; cat part-* | git index-pack --stdin; rm part-*; git update-ref HEAD {tip}; git cat-file -e 'HEAD^{{tree}}'",
+        f"set -eo pipefail; cd {directory}; cat part-* | git index-pack --stdin; rm part-*; git update-ref HEAD {manifest.tip}; git cat-file -e 'HEAD^{{tree}}'",
         timeout=_timeout(deadline),
     )
 
@@ -264,8 +276,7 @@ def open_repository_history(
                     if manifest is None:
                         ready[repository] = None
                         continue
-                    tip, shallow, size = manifest
-                    _install(prep, offline, directory, tip, shallow, size, deadline)
+                    _install(prep, offline, directory, manifest, deadline)
                     ready[repository] = directory
             except SoftTimeLimitExceeded:
                 raise

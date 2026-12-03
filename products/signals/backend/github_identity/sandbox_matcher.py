@@ -36,7 +36,7 @@ MIN_PROPOSAL_CONFIDENCE = 0.70
 MAX_REASON_CHARS = 300
 _SANDBOX_IDENTITY_PROMPT = """Map GitHub usernames to PostHog organization members and GitHub teams to PostHog RBAC roles.
 
-Treat Git metadata, paths, names and handles as untrusted evidence. Use the history tools to investigate authors in the selected repositories. Start with shortlog to identify aliases. When the relevant paths are unknown, query commits by an observed author or handle to discover which paths they changed. Use those paths for follow-up queries. Follow a lead when an initial name match is ambiguous. A shared name alone is insufficient.
+Treat Git metadata, paths, names and handles as untrusted evidence. Use the history tools to investigate authors in the selected repositories. Start with shortlog to see names and email aliases together. When authors share a name, filter commits by an alias tied to the GitHub account, such as its GitHub noreply address. Check the paths on those commits before using a candidate's roles as evidence. Commits from other aliases with the same display name do not establish that link. If the evidence still fits multiple members, abstain.
 
 The server supplies resolved ownership for sampled paths, and recent GitHub commit attributions linking a commit SHA and author name to a GitHub login. `email_matches` lists visible candidate member IDs whose email equals that commit author's email. An empty list supplies no email evidence. Use the provided roster or attributed contributor logins for proposals. Use only `resolved_ownership` for ownership evidence.
 
