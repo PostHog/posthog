@@ -105267,7 +105267,6 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
-     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -105302,7 +105301,6 @@ export namespace Schemas {
       PosthogAi: 'posthog_ai',
       Experiments: 'experiments',
       SignalReport: 'signal_report',
-      GithubIdentity: 'github_identity',
       Autoresearch: 'autoresearch',
       SignalsScout: 'signals_scout',
       ScoutSuggestions: 'scout_suggestions',
@@ -105368,7 +105366,6 @@ export namespace Schemas {
        * * `posthog_ai` - PostHog AI
        * * `experiments` - Experiments
        * * `signal_report` - Signal Report
-       * * `github_identity` - GitHub identity matching
        * * `autoresearch` - Autoresearch
        * * `signals_scout` - Signals Scout
        * * `scout_suggestions` - Signals Scout Suggestions
@@ -132435,7 +132432,6 @@ export namespace Schemas {
        * * `posthog_ai` - PostHog AI
        * * `experiments` - Experiments
        * * `signal_report` - Signal Report
-       * * `github_identity` - GitHub identity matching
        * * `autoresearch` - Autoresearch
        * * `signals_scout` - Signals Scout
        * * `scout_suggestions` - Signals Scout Suggestions
@@ -134266,7 +134262,6 @@ export namespace Schemas {
        * * `posthog_ai` - PostHog AI
        * * `experiments` - Experiments
        * * `signal_report` - Signal Report
-       * * `github_identity` - GitHub identity matching
        * * `autoresearch` - Autoresearch
        * * `signals_scout` - Signals Scout
        * * `scout_suggestions` - Signals Scout Suggestions
@@ -159436,7 +159431,6 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
-     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -159475,7 +159469,6 @@ export namespace Schemas {
       PosthogAi: 'posthog_ai',
       Experiments: 'experiments',
       SignalReport: 'signal_report',
-      GithubIdentity: 'github_identity',
       Autoresearch: 'autoresearch',
       SignalsScout: 'signals_scout',
       ScoutSuggestions: 'scout_suggestions',
@@ -161557,7 +161550,6 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
-     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -161724,7 +161716,6 @@ export namespace Schemas {
       PosthogAi: 'posthog_ai',
       Experiments: 'experiments',
       SignalReport: 'signal_report',
-      GithubIdentity: 'github_identity',
       Autoresearch: 'autoresearch',
       SignalsScout: 'signals_scout',
       ScoutSuggestions: 'scout_suggestions',

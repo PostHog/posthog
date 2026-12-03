@@ -447,7 +447,6 @@ def _run_sandbox_matching_for_org(
         return _OrgSandboxEvaluation()
     mark_org_sandbox_evaluated(organization_id, github_org)
     sandbox_result = resolve_github_identity_in_sandbox(
-        user_id=user_id,
         organization_id=organization_id,
         team_id=team_id,
         github=github,

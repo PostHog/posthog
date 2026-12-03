@@ -60,21 +60,6 @@ VISIBLE_PROFILE = replace(get_task_profile("business_knowledge"), key="test.visi
 
 
 class TestVisibilityFollowsOriginProfiles(BaseTest):
-    def test_github_identity_task_and_run_are_private_even_to_the_creator(self) -> None:
-        task = Task.objects.create(
-            team=self.team,
-            created_by=self.user,
-            title="GitHub identity matching",
-            origin_product=Task.OriginProduct.SIGNALS_GITHUB_IDENTITY,
-            profile="signals.github_identity",
-            internal=True,
-        )
-        run = TaskRun.objects.create(team=self.team, task=task)
-
-        for query in (task_visibility_q, task_control_q):
-            assert not Task.objects.filter(id=task.id).filter(query(self.user.id, self.team.id)).exists()
-        assert not TaskRun.objects.filter(id=run.id).filter(task_run_visibility_q(self.user.id, self.team.id)).exists()
-
     @parameterized.expand(
         [
             ("read_kept_without_profile", Task, task_visibility_q, Task.OriginProduct.EXPERIMENTS, None, True),

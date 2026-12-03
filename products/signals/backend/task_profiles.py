@@ -158,21 +158,6 @@ REPO_SELECTION = replace(
 
 REPO_SELECTION_WITHOUT_REPORT = replace(REPO_SELECTION, key="signals.repo_selection_without_report", source_kind=None)
 
-GITHUB_IDENTITY = replace(
-    REPO_SELECTION_WITHOUT_REPORT,
-    key="signals.github_identity",
-    origin_product="github_identity",
-    read_without_channel=Read.CREATOR,
-    drive=DrivePolicy.OWNER,
-    api_visible=False,
-    github_access=GithubAccess.READ,
-    create_pr=False,
-    warm=None,
-    mcp_store_servers=False,
-    mcp_scopes=["user:read", "task:read", "internal_run:write"],
-)
-
-
 CUSTOM_AGENT = replace(
     _PIPELINE,
     key="signals.custom_agent",
@@ -266,7 +251,6 @@ PROFILES = (
     MONITORING_ASSESSMENT,
     REPO_SELECTION,
     REPO_SELECTION_WITHOUT_REPORT,
-    GITHUB_IDENTITY,
     CUSTOM_AGENT,
     CHAT,
     SCOUT,

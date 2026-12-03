@@ -60,7 +60,6 @@ SUBSCRIPTION_RUN_WITHHELD_SCOPES = frozenset({"llm_gateway:read"})
 SIGNALS_ORIGIN_PRODUCTS = frozenset(
     {
         Task.OriginProduct.SIGNAL_REPORT,
-        Task.OriginProduct.SIGNALS_GITHUB_IDENTITY,
         Task.OriginProduct.SIGNALS_SCOUT,
         Task.OriginProduct.SIGNALS_SCOUT_SUGGESTIONS,
         Task.OriginProduct.SIGNALS_CHAT,

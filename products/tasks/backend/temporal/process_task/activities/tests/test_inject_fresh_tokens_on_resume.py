@@ -126,9 +126,7 @@ class TestInjectFreshTokensOnResumeActivity:
                 ),
             )
 
-        resolve_readonly.assert_called_once_with(
-            context.team_id, repositories=context.repositories, github_integration_id=context.github_integration_id
-        )
+        resolve_readonly.assert_called_once_with(context.team_id, repositories=context.repositories)
         resolve_full.assert_not_called()
         # Both clones carry the token in their own `origin`, so both remotes are rewritten.
         rewritten = [c.args[0] for c in sandbox.execute.call_args_list if "x-access-token:ghs_readonly" in c.args[0]]

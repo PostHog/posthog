@@ -64,7 +64,6 @@ _ORIGIN_TO_GATEWAY_PRODUCT: dict[str, str] = {
     "review_hog": "review_hog",
     "scout_suggestions": "signals",
     "signal_report": "signals",
-    "github_identity": "signals",
     "signals_chat": "signals",
     "signals_scout": "signals",
     "slack": "slack_app",

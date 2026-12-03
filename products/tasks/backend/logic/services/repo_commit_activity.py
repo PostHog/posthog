@@ -9,6 +9,7 @@ runs; callers get plain data.
 import re
 import shlex
 from dataclasses import dataclass
+from posixpath import dirname
 
 import structlog
 
@@ -18,7 +19,6 @@ from posthog.models.integration import GitHubIntegration
 # Import names only — pulling `Sandbox` at module level would trigger the module's lazy
 # resolver and drag the modal/temporal runtime onto the Django startup path.
 from products.tasks.backend.logic.services.sandbox import (
-    WORKING_DIR,
     SandboxBase,
     SandboxConfig,
     SandboxTemplate,
@@ -140,20 +140,18 @@ def _tip_predates_window(sandbox: SandboxBase, repository: str, since_days: int)
     return result.exit_code == 0 and not result.stdout.strip()
 
 
-def _clone_command(repository: str, history_option: str) -> str:
+def _clone_command(repository: str, history_option: str, *, target: str | None = None) -> str:
     # `repository` passed first_for_team_repository's safe-path check, so it's plain
     # owner/repo and safe inside double quotes. The token placeholder expands from the
     # sandbox environment; the command string itself never contains the credential.
     org, repo = repository.split("/")
     repo_url = f'"https://x-access-token:${{GITHUB_TOKEN}}@github.com/{org}/{repo}.git"'
-    target_path = sandbox_repo_path(repository)
-    org_path = f"{WORKING_DIR}/repos/{org}"
+    target_path = target or sandbox_repo_path(repository)
     return (
         f"rm -rf {shlex.quote(target_path)} && "
-        f"mkdir -p {shlex.quote(org_path)} && "
-        f"cd {shlex.quote(org_path)} && "
+        f"mkdir -p {shlex.quote(dirname(target_path))} && "
         f"git clone --single-branch --no-checkout --filter=blob:none "
-        f"{history_option} {repo_url} {shlex.quote(repo)}"
+        f"{history_option} -- {repo_url} {shlex.quote(target_path)}"
     )
 
 

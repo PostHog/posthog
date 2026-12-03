@@ -1,12 +1,12 @@
 import json
-import asyncio
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import time_machine
 from posthog.test.base import APIBaseTest, BaseTest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
 from django.db import transaction
@@ -78,14 +78,6 @@ from products.signals.backend.quota import SelfDrivingQuotaGate
 from products.signals.backend.tasks import repair_disconnected_github_role_sources, sync_all_github_identity_mappings
 from products.signals.backend.test.test_github_identity_scheduler import queued_github_syncs
 from products.signals.backend.webhook_consumers import _handle_github_identity_delivery
-from products.tasks.backend.facade.agents import CustomPromptSandboxContext
-from products.tasks.backend.facade.profiles import GithubAccess
-
-
-def _mock_sandbox_session(output: GitHubIdentityAgentOutput) -> tuple[MagicMock, GitHubIdentityAgentOutput]:
-    session = MagicMock()
-    session.end = AsyncMock()
-    return session, output
 
 
 class TestIdentityMatcherInvariants(SimpleTestCase):
@@ -125,6 +117,7 @@ class TestIdentityMatcherInvariants(SimpleTestCase):
                 confidence=0.92,
                 reason="Discovered via git shortlog outside GitHub teams.",
             ),
+            AgentMemberDecision(github_login="invented-login", organization_member_id=member_c, confidence=1.0),
             AgentMemberDecision(
                 github_login="verified-oauth",
                 organization_member_id=member_b,
@@ -135,6 +128,7 @@ class TestIdentityMatcherInvariants(SimpleTestCase):
 
         resolutions = enforce_member_match_invariants(
             candidate_logins=["alice-gh", "alice-alt", "bob-gh", "contractor-gh"],
+            contributor_logins=frozenset({"repo-committer"}),
             decisions=decisions,
             valid_member_ids=frozenset({member_a, member_b, member_c}),
             excluded_logins=frozenset({"verified-oauth"}),
@@ -149,6 +143,7 @@ class TestIdentityMatcherInvariants(SimpleTestCase):
         assert by_login["contractor-gh"].organization_member_id is None
         assert by_login["repo-committer"].organization_member_id == member_c
         assert "verified-oauth" not in by_login
+        assert "invented-login" not in by_login
 
     def test_enforces_team_role_threshold_valid_ids_and_one_to_one_claiming(self) -> None:
         role_id = uuid4()
@@ -494,27 +489,46 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                     }
                 ],
             ),
+            patch.object(
+                GitHubIntegration,
+                "api_request",
+                return_value=MagicMock(
+                    status_code=200,
+                    json=lambda: [
+                        {
+                            "sha": "b" * 40,
+                            "author": {"login": "jcymbal", "type": "User"},
+                            "commit": {"author": {"name": "Jane", "email": self.unlinked_user.email.upper()}},
+                        }
+                    ],
+                ),
+            ),
             patch(
-                "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
-                new_callable=AsyncMock,
-                return_value=_mock_sandbox_session(agent_output),
-            ) as mock_start,
+                "products.signals.backend.github_identity.sandbox_matcher.open_repository_history",
+                return_value=nullcontext(MagicMock(repositories=("acme-org/monorepo",))),
+            ),
+            patch(
+                "products.signals.backend.github_identity.sandbox_matcher.run_history_agent", return_value=agent_output
+            ) as run_agent,
         ):
             outcome = sync_organization_github_identity(
                 organization_id=self.organization.id, github_org_login="acme-org", force=True
             )
 
-        assert mock_start.await_args is not None
-        sandbox_request = mock_start.await_args.kwargs
-        assert sandbox_request["context"].repositories == ("acme-org/monorepo",)
-        assert sandbox_request["context"].github_integration_id == self.integration.id
-        assert set(sandbox_request["context"].posthog_mcp_scopes) == {"user:read", "task:read", "internal_run:write"}
-        assert sandbox_request["context"].github_read_access is True
-        assert sandbox_request["profile"].api_visible is False
-        assert sandbox_request["profile"].mcp_store_servers is False
-        assert self.unlinked_user.email not in sandbox_request["prompt"]
-        assert self.unlinked_user.email in sandbox_request["files"][0].content
-        ownership = json.loads(sandbox_request["files"][0].content)["resolved_ownership"]
+        model_input = run_agent.call_args.kwargs["matching_inputs"]
+        assert self.unlinked_user.email not in model_input
+        payload = json.loads(model_input)
+        assert payload["repositories"] == ["acme-org/monorepo"]
+        assert payload["commit_attributions"] == [
+            {
+                "repository": "acme-org/monorepo",
+                "login": "jcymbal",
+                "sha": "b" * 40,
+                "name": "Jane",
+                "email_matches": [str(self.unlinked_membership.id)],
+            }
+        ]
+        ownership = payload["resolved_ownership"]
         assert [(entry["path"], entry["owners"]) for entry in ownership] == [
             ("products/errors/api.py", ["@acme-org/team-cymbal"])
         ]
@@ -1096,13 +1110,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             ),
             patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
             patch(
-                "products.signals.backend.github_identity.sandbox_matcher.get_or_create_signals_sandbox_env",
-                return_value="sandbox-env-1",
-            ),
-            patch(
-                "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
-                new_callable=AsyncMock,
-                return_value=_mock_sandbox_session(agent_output),
+                "products.signals.backend.github_identity.sandbox_matcher.run_history_agent", return_value=agent_output
             ),
         ):
             sync_organization_github_identity(
@@ -1116,19 +1124,7 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             ref.id for ref in access_control.list_external_role_references(organization_id=self.organization.id)
         ] == [orphaned_ref.id]
 
-    def test_sandbox_timeout_cancels_the_session_and_preserves_existing_roles_and_proposals(self) -> None:
-        cancelled = False
-
-        async def stalled_session(*, context: CustomPromptSandboxContext, **kwargs: object) -> None:
-            nonlocal cancelled
-            assert context.github_integration_id is None
-            assert context.github_read_access is False
-            assert context.github_access == GithubAccess.NONE
-            try:
-                await asyncio.Future()
-            finally:
-                cancelled = True
-
+    def test_matcher_timeout_preserves_existing_roles_and_proposals(self) -> None:
         create_role(name="Error Tracking", organization_id=self.organization.id)
         with (
             patch.object(
@@ -1143,21 +1139,13 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
             ),
             patch.object(GitHubIntegration, "list_all_cached_repositories", return_value=[]),
             patch(
-                "products.signals.backend.github_identity.sandbox_matcher.get_or_create_signals_sandbox_env",
-                return_value="sandbox-env-1",
+                "products.signals.backend.github_identity.sandbox_matcher.run_history_agent", side_effect=TimeoutError
             ),
-            patch(
-                "products.signals.backend.github_identity.sandbox_matcher.MultiTurnSession.start",
-                new_callable=AsyncMock,
-                side_effect=stalled_session,
-            ),
-            patch("products.signals.backend.github_identity.sandbox_matcher.SANDBOX_POLL_BUDGET_SECONDS", 0.02),
         ):
             outcome = sync_organization_github_identity(
                 organization_id=self.organization.id, github_org_login="acme-org", force=True
             )
 
-        assert cancelled
         assert is_org_sandbox_on_cooldown(self.organization.id, "acme-org")
         assert outcome.matcher_failed
         assert outcome.verified_members == 1

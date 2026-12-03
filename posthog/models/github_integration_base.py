@@ -206,6 +206,7 @@ class GitHubCommitAttribution:
     is_bot: bool
     # Git author display name — untrusted free text, for display only, never parse it.
     name: str | None = None
+    email: str | None = field(default=None, repr=False)
 
 
 @frozen
@@ -1315,6 +1316,7 @@ class GitHubIntegrationBase:
                         login=author["login"],
                         is_bot=author.get("type") == "Bot",
                         name=git_author.get("name") if isinstance(git_author.get("name"), str) else None,
+                        email=git_author.get("email") if isinstance(git_author.get("email"), str) else None,
                     )
                 )
             if len(body) < 100:

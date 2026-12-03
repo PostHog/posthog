@@ -189,7 +189,6 @@ class CustomPromptSandboxContext:
     Used when a scope grant is broader than the tools this caller should advertise, e.g. hiding
     ``docs-search`` from a non-PostHog support draft."""
     custom_image_id: str | None = None
-    github_integration_id: int | None = None
 
 
 class TurnPollTimeout(RuntimeError):
@@ -385,7 +384,6 @@ async def _create_task_and_trigger(
         title=title,
         description=description,
         user_id=context.user_id,
-        selected_github_integration_id=context.github_integration_id,
         repository=context.repository,
         repositories=list(context.repositories) or None,
         create_pr=False,

@@ -1261,9 +1261,7 @@ def mint_readonly_github_credential(integration: GitHubIntegration, repository: 
         raise
 
 
-def get_readonly_github_token(
-    team_id: int, repositories: Sequence[str] = (), *, github_integration_id: int | None = None
-) -> Optional[str]:
+def get_readonly_github_token(team_id: int, repositories: Sequence[str] = ()) -> Optional[str]:
     """Mint an ephemeral read-only GitHub token scoped to the sandbox repositories, or None.
 
     Resolves the same integration the repo-selection agent would use for this team, then mints an
@@ -1277,11 +1275,7 @@ def get_readonly_github_token(
     nicety, and its absence must not fail the run.
     """
     try:
-        integration = (
-            _available_github_integration(team_id, github_integration_id)
-            if github_integration_id is not None
-            else resolve_readonly_github_integration(team_id)
-        )
+        integration = resolve_readonly_github_integration(team_id)
         if integration is None:
             logger.info("No mintable team-level GitHub integration for team %d, skipping read-only token", team_id)
             return None
