@@ -41,7 +41,7 @@ Ask only when the request leaves open something that changes the flag:
 - Who should get it first?
 
 Give every question the answer you recommend and a short reason, so the person can just accept it, for example "I'd start with 10% of users, so a problem reaches few people".
-If the person said they are away, or asked for a draft without questions, decide with the defaults and list the open points in the report.
+If the person said they are away, or asked for a draft without questions, decide with your recommended answers and list the open points in the report.
 
 ## Step 2: Pick the flag type
 
