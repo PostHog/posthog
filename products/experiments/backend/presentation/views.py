@@ -26,7 +26,7 @@ from posthog.api.tagged_item import (
     TaggedItemViewSetMixin,
 )
 from posthog.api.utils import MAX_LISTED_IDS, action
-from posthog.auth import ProjectSecretAPIKeyAuthentication
+from posthog.auth import ProjectSecretAPIKeyAuthentication, SessionAuthentication
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated
 from posthog.models.activity_logging.activity_log import ActivityLog, get_activity_page
@@ -78,6 +78,7 @@ from products.experiments.backend.facade import (
 )
 from products.experiments.backend.facade.api import (
     RECALCULATION_TRIGGER_AGENT_MCP,
+    RECALCULATION_TRIGGER_API,
     get_experiment_health,
     get_latest_recalculation,
     get_recalculation_run,
@@ -1720,8 +1721,9 @@ class EnterpriseExperimentsViewSet(
         Returns 201 with the new pending recalculation, or 200 with the active one if a recalculation is
         already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
         a run that is already failed: every metric carries the `recalculation_window_too_long` error in
-        `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger within five
-        minutes after the latest completed run finished returns 429 with a Retry-After header. While recalculations are
+        `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger, or any request
+        authenticated with an API key or OAuth token, within five minutes after the latest completed run finished
+        returns 429 with a Retry-After header. While recalculations are
         paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
         include the `results` array — at POST time the workflow has just been queued and no per-metric
         results exist yet. Clients should poll `GET metrics_recalculation/{id}/` for results as the workflow
@@ -1731,8 +1733,12 @@ class EnterpriseExperimentsViewSet(
         request_serializer = RecalculateMetricsRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
 
-        is_mcp_client = request.headers.get("x-posthog-client") == "mcp"
-        trigger = RECALCULATION_TRIGGER_AGENT_MCP if is_mcp_client else request_serializer.validated_data["trigger"]
+        if request.headers.get("x-posthog-client") == "mcp":
+            trigger = RECALCULATION_TRIGGER_AGENT_MCP
+        elif not isinstance(request.successful_authenticator, SessionAuthentication):
+            trigger = RECALCULATION_TRIGGER_API
+        else:
+            trigger = request_serializer.validated_data["trigger"]
 
         # request.user is User | AnonymousUser at the DRF level; the viewset enforces auth so it's a User here.
         experiments_facade.assert_user_may_run_warehouse_native_sources(

@@ -598,6 +598,7 @@ RECALCULATION_REQUEST_TRIGGER_CHOICES: list[tuple[str, str]] = [
     (value, str(label)) for value, label in ExperimentMetricsRecalculation.RequestTrigger.choices
 ]
 RECALCULATION_TRIGGER_AGENT_MCP: str = ExperimentMetricsRecalculation.Trigger.AGENT_MCP.value
+RECALCULATION_TRIGGER_API: str = ExperimentMetricsRecalculation.Trigger.API.value
 
 
 def start_metrics_recalculation(

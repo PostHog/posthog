@@ -1882,7 +1882,8 @@ class RecalculateMetricsRequestSerializer(serializers.Serializer):
         default="manual",
         help_text=(
             "What triggered this recalculation (manual is the default for user-initiated runs). Only client "
-            "triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server."
+            "triggers are accepted; agent_mcp, api, timeseries_sync and scheduled are set by the server. A "
+            "request authenticated with an API key or OAuth token is recorded as api, whatever trigger it sends."
         ),
     )
 

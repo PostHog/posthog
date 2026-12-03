@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import time_machine
@@ -49,6 +50,16 @@ def _mean_metric(uuid: str) -> dict:
         "metric_type": "mean",
         "source": {"kind": "EventsNode", "event": "purchase"},
     }
+
+
+def _session_headers(test: APIBaseTest) -> dict[str, str]:
+    return {}
+
+
+def _personal_api_key_headers(test: APIBaseTest) -> dict[str, str]:
+    token = test.create_personal_api_key_with_scopes(["experiment:write"])
+    test.client.logout()
+    return {"Authorization": f"Bearer {token}"}
 
 
 _JOB_FIELDS = frozenset(
@@ -181,11 +192,15 @@ class TestMetricsRecalculationAPI(APIBaseTest):
             task_queue=settings.EXPERIMENTS_RECALCULATION_TASK_QUEUE,
         )
 
+    @parameterized.expand([("session", _session_headers), ("personal_api_key", _personal_api_key_headers)])
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_from_mcp_client_attributes_trigger_to_agent(self, mock_run, mock_connect):
+    def test_post_from_mcp_client_attributes_trigger_to_agent(
+        self, _name: str, auth_headers: Callable[[APIBaseTest], dict[str, str]], mock_run, mock_connect
+    ):
         exp = self._launched_experiment()
-        resp = self.client.post(self._post_url(exp.id), format="json", headers={"X-PostHog-Client": "mcp"})
+        headers = {**auth_headers(self), "X-PostHog-Client": "mcp"}
+        resp = self.client.post(self._post_url(exp.id), format="json", headers=headers)
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
         assert (
             ExperimentMetricsRecalculation.objects.get(experiment=exp).trigger
@@ -194,17 +209,41 @@ class TestMetricsRecalculationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("manual", ExperimentMetricsRecalculation.Trigger.MANUAL),
-            ("stale_refresh", ExperimentMetricsRecalculation.Trigger.STALE_REFRESH),
+            ("session_manual", _session_headers, "manual", ExperimentMetricsRecalculation.Trigger.MANUAL),
+            (
+                "session_stale_refresh",
+                _session_headers,
+                "stale_refresh",
+                ExperimentMetricsRecalculation.Trigger.STALE_REFRESH,
+            ),
+            (
+                "personal_api_key_manual",
+                _personal_api_key_headers,
+                "manual",
+                ExperimentMetricsRecalculation.Trigger.API,
+            ),
+            (
+                "personal_api_key_stale_refresh",
+                _personal_api_key_headers,
+                "stale_refresh",
+                ExperimentMetricsRecalculation.Trigger.API,
+            ),
         ]
     )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_without_mcp_header_honors_body_trigger(
-        self, trigger: str, expected_trigger: str, mock_run, mock_connect
+    def test_post_without_mcp_header_sets_trigger_by_credential(
+        self,
+        _name: str,
+        auth_headers: Callable[[APIBaseTest], dict[str, str]],
+        trigger: str,
+        expected_trigger: str,
+        mock_run,
+        mock_connect,
     ):
         exp = self._launched_experiment()
-        resp = self.client.post(self._post_url(exp.id), {"trigger": trigger}, format="json")
+        headers = auth_headers(self)
+        resp = self.client.post(self._post_url(exp.id), {"trigger": trigger}, format="json", headers=headers)
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
         assert ExperimentMetricsRecalculation.objects.get(experiment=exp).trigger == expected_trigger
 
@@ -343,10 +382,24 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         assert second.json()["id"] == first.json()["id"]
         assert ExperimentMetricsRecalculation.objects.filter(experiment=exp).count() == 1
 
+    @parameterized.expand(
+        [
+            ("session_manual", _session_headers, "manual"),
+            ("personal_api_key_window_advancing_trigger", _personal_api_key_headers, "stale_refresh"),
+        ]
+    )
     @mock.patch("products.experiments.backend.organization_flags.feature_enabled_or_false", return_value=True)
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_manual_inside_refresh_window_returns_429_without_a_workflow(self, mock_run, mock_connect, _mock_flag):
+    def test_post_inside_refresh_window_returns_429_without_a_workflow(
+        self,
+        _name: str,
+        auth_headers: Callable[[APIBaseTest], dict[str, str]],
+        trigger: str,
+        mock_run,
+        mock_connect,
+        _mock_flag,
+    ):
         exp = self._launched_experiment()
         now = timezone.now()
         ExperimentMetricsRecalculation.objects.create(
@@ -357,7 +410,9 @@ class TestMetricsRecalculationAPI(APIBaseTest):
             completed_at=now - timedelta(minutes=2),
         )
 
-        resp = self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json")
+        headers = auth_headers(self)
+
+        resp = self.client.post(self._post_url(exp.id), {"trigger": trigger}, format="json", headers=headers)
 
         assert resp.status_code == status.HTTP_429_TOO_MANY_REQUESTS, resp.content
         assert resp.json()["code"] == "recalculation_rate_limited"

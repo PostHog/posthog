@@ -51,6 +51,7 @@ _RATE_LIMITED_TRIGGERS = frozenset(
     {
         ExperimentMetricsRecalculation.Trigger.MANUAL,
         ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
+        ExperimentMetricsRecalculation.Trigger.API,
     }
 )
 

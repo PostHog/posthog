@@ -116319,7 +116319,7 @@ export namespace Schemas {
      * Request body for triggering a metrics recalculation.
      */
     export interface RecalculateMetricsRequest {
-      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, timeseries_sync and scheduled are set by the server.
+      /** What triggered this recalculation (manual is the default for user-initiated runs). Only client triggers are accepted; agent_mcp, api, timeseries_sync and scheduled are set by the server. A request authenticated with an API key or OAuth token is recorded as api, whatever trigger it sends.
        *
        * * `manual` - Manual
        * * `manual_retry` - Manual Retry
