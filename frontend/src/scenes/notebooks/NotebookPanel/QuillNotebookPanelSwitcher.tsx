@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { IconChevronDown, IconNotebook, IconPlus, IconSearch } from '@posthog/icons'
+import { IconChevronDown, IconNotebook, IconPlus } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
@@ -12,9 +12,6 @@ import {
     DropdownMenuRadioItem,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
-    InputGroup,
-    InputGroupAddon,
-    InputGroupInput,
     Tooltip,
     TooltipContent,
     TooltipTrigger,
@@ -26,10 +23,9 @@ import { SCRATCHPAD_NOTEBOOK, notebooksModel } from '~/models/notebooksModel'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { notebookLogic } from '../Notebook/notebookLogic'
-import { keepTypingInField } from '../NotebookSelectButton/keepTypingInField'
 import { NOTEBOOK_DROPDOWN_LIMIT, notebookSelectButtonLogic } from '../NotebookSelectButton/notebookSelectButtonLogic'
-import { QuillNotebookFilterMenu } from '../NotebookSelectButton/QuillNotebookFilterMenu'
 import { QuillNotebookMenuNote } from '../NotebookSelectButton/QuillNotebookMenuNote'
+import { QuillNotebookSearchHeader } from '../NotebookSelectButton/QuillNotebookSearchHeader'
 import { NotebookTarget } from '../types'
 import { notebookPanelLogic } from './notebookPanelLogic'
 
@@ -38,8 +34,8 @@ export function QuillNotebookPanelSwitcher(): JSX.Element {
     const { selectNotebook } = useActions(notebookPanelLogic)
     const { notebook } = useValues(notebookLogic({ shortId: selectedNotebook, target: NotebookTarget.Popover }))
     const logic = notebookSelectButtonLogic({})
-    const { showPopover, notebooksLoading, allNotebooks, searchQuery, createdBy } = useValues(logic)
-    const { setShowPopover, setSearchQuery, setCreatedBy, loadAllNotebooks } = useActions(logic)
+    const { showPopover, notebooksLoading, allNotebooks, searchQuery } = useValues(logic)
+    const { setShowPopover, loadAllNotebooks } = useActions(logic)
     const { createNotebook } = useActions(notebooksModel)
 
     const title =
@@ -84,22 +80,7 @@ export function QuillNotebookPanelSwitcher(): JSX.Element {
                 </TooltipContent>
             </Tooltip>
             <DropdownMenuContent align="start" className="w-80">
-                <div className="flex items-center gap-1 p-1">
-                    <InputGroup size="sm" className="flex-1">
-                        <InputGroupAddon align="inline-start">
-                            <IconSearch />
-                        </InputGroupAddon>
-                        <InputGroupInput
-                            placeholder="Search notebooks"
-                            aria-label="Search notebooks"
-                            value={searchQuery}
-                            onChange={(event) => setSearchQuery(event.target.value)}
-                            onKeyDown={keepTypingInField}
-                            autoFocus
-                        />
-                    </InputGroup>
-                    <QuillNotebookFilterMenu createdBy={createdBy} setCreatedBy={setCreatedBy} />
-                </div>
+                <QuillNotebookSearchHeader logicProps={{}} placeholder="Search notebooks" />
                 <DropdownMenuGroup>
                     <AccessControlAction
                         resourceType={AccessControlResourceType.Notebook}

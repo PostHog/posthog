@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { IconNotebook, IconPlus, IconSearch } from '@posthog/icons'
+import { IconNotebook, IconPlus } from '@posthog/icons'
 import {
     Badge,
     Button,
@@ -12,9 +12,6 @@ import {
     DropdownMenuLabel,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
-    InputGroup,
-    InputGroupAddon,
-    InputGroupInput,
 } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
@@ -24,13 +21,12 @@ import { notebooksModel } from '~/models/notebooksModel'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { NotebookListItemType } from '../types'
-import { keepTypingInField } from './keepTypingInField'
 import { createNotebookForResource, openNotebookForResource } from './notebookSelectActions'
 import type { NotebookSelectProps } from './NotebookSelectButton'
 import { NOTEBOOK_DROPDOWN_LIMIT, notebookSelectButtonLogic } from './notebookSelectButtonLogic'
-import { QuillNotebookFilterMenu } from './QuillNotebookFilterMenu'
 import { QuillNotebookMenuItem } from './QuillNotebookMenuItem'
 import { QuillNotebookMenuNote } from './QuillNotebookMenuNote'
+import { QuillNotebookSearchHeader } from './QuillNotebookSearchHeader'
 
 /**
  * Not rendered anywhere. The rail redesign (`today-rail-nav`) deprecates adding to notebooks from outside a notebook:
@@ -46,16 +42,9 @@ export function QuillNotebookSelectButton({
     // Inside a notebook, the resource is already in one, so the button hands it straight to the callback.
     const nodeLogic = useNotebookNode()
     const logic = notebookSelectButtonLogic({ resource })
-    const {
-        showPopover,
-        notebooksLoading,
-        notebooksContainingResource,
-        notebooksNotContainingResource,
-        searchQuery,
-        createdBy,
-    } = useValues(logic)
-    const { setShowPopover, setSearchQuery, setCreatedBy, loadNotebooksContainingResource, loadAllNotebooks } =
-        useActions(logic)
+    const { showPopover, notebooksLoading, notebooksContainingResource, notebooksNotContainingResource, searchQuery } =
+        useValues(logic)
+    const { setShowPopover, loadNotebooksContainingResource, loadAllNotebooks } = useActions(logic)
     const { createNotebook } = useActions(notebooksModel)
 
     useEffect(() => {
@@ -120,22 +109,7 @@ export function QuillNotebookSelectButton({
                 {triggerContent}
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-80">
-                <div className="flex items-center gap-1 p-1">
-                    <InputGroup size="sm" className="flex-1">
-                        <InputGroupAddon align="inline-start">
-                            <IconSearch />
-                        </InputGroupAddon>
-                        <InputGroupInput
-                            placeholder="Filter notebooks..."
-                            aria-label="Filter notebooks"
-                            value={searchQuery}
-                            onChange={(event) => setSearchQuery(event.target.value)}
-                            onKeyDown={keepTypingInField}
-                            autoFocus
-                        />
-                    </InputGroup>
-                    <QuillNotebookFilterMenu createdBy={createdBy} setCreatedBy={setCreatedBy} />
-                </div>
+                <QuillNotebookSearchHeader logicProps={{ resource }} placeholder="Search notebooks" />
                 <DropdownMenuGroup>
                     <AccessControlAction
                         resourceType={AccessControlResourceType.Notebook}
