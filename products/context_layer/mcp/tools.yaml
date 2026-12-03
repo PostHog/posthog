@@ -67,6 +67,113 @@ tools:
         title: Resolve this task's channel context page
         description: Resolve the current task's channel id to its context wiki page path for an unattended task run.
         feature_flag: context-layer
+    task-context-wiki-dream-check:
+        operation: context_layer_agent_dream_report_retrieve
+        enabled: true
+        scopes:
+            - task:read
+            - internal_run:write
+            - context_layer_internal:write
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Check a dream's context wiki draft
+        description: >
+            Check the wiki with this dream's draft applied. Findings in the lint category are structure errors that
+            block publishing; fix them before publishing. The other findings are the consolidation queue: stale,
+            orphaned, oversized, or unsourced pages, past review dates, and disagreements.
+        feature_flag: context-layer
+    task-context-wiki-dream-page-delete:
+        operation: context_layer_agent_dream_deletions_create
+        enabled: true
+        scopes:
+            - task:read
+            - internal_run:write
+            - context_layer_internal:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        title: Stage a context wiki page deletion for a dream
+        description: >
+            Stage the deletion of one page under org/, areas/, or decisions/ in this dream's draft. Nothing is published
+            until task-context-wiki-dream-publish. Pass the head_sha from reading the page as base_head.
+        feature_flag: context-layer
+    task-context-wiki-dream-page-retrieve:
+        operation: context_layer_agent_dream_pages_retrieve
+        enabled: true
+        scopes:
+            - task:read
+            - internal_run:write
+            - context_layer_internal:write
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Read a context wiki page for a dream
+        description: >
+            Read one context wiki page as this dream sees it, including its own staged edits. Returns content and
+            head_sha; pass that head_sha as base_head when staging an edit or deletion of the page. Reads are bounded.
+            Follow next_offset with the same head_sha and limit until complete is true, and join the chunks before
+            editing. On 409, discard the chunks and restart at offset zero.
+        param_overrides:
+            limit:
+                input_schema: WikiPageReadLimitSchema
+        feature_flag: context-layer
+    task-context-wiki-dream-page-update:
+        operation: context_layer_agent_dream_pages_update
+        enabled: true
+        scopes:
+            - task:read
+            - internal_run:write
+            - context_layer_internal:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        title: Stage a context wiki page edit for a dream
+        description: >
+            Stage the complete Markdown content of one page in this dream's draft. Nothing is published until
+            task-context-wiki-dream-publish. Pass the head_sha from reading the page, or from the page list for a new
+            page, as base_head. Dreams may edit pages under org/, areas/, and decisions/, and existing project overview,
+            Space, and Slack channel pages. Instruction files, generated indexes, and scripts cannot be edited.
+        feature_flag: context-layer
+    task-context-wiki-dream-pages-list:
+        operation: context_layer_agent_dream_tree_retrieve
+        enabled: true
+        scopes:
+            - task:read
+            - internal_run:write
+            - context_layer_internal:write
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: List context wiki pages for a dream
+        description: >
+            List every context wiki page path as this dream sees it: the published wiki plus the pages it staged,
+            without the pages it staged for deletion. Pass search to keep only pages whose path or content contains that
+            text. Pass the returned head_sha as base_head when staging a new page. Only the organization's running dream
+            can call this.
+        feature_flag: context-layer
+    task-context-wiki-dream-publish:
+        operation: context_layer_agent_dream_publish_create
+        enabled: true
+        scopes:
+            - task:read
+            - internal_run:write
+            - context_layer_internal:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        title: Publish a dream's context wiki draft
+        description: >
+            Publish every page this dream staged as one dream commit with the run summary. Nothing lands if any page
+            breaks the wiki structure (400, with the errors to fix) or changed after the dream read it (409; re-read it,
+            stage it again, and publish again). The draft is kept until a publish succeeds.
+        feature_flag: context-layer
     task-context-wiki-page-propose:
         operation: context_layer_agent_proposals_create
         enabled: true
@@ -120,111 +227,4 @@ tools:
             Replace the current task channel's context page. Read it first and pass head_sha as base_head. Shared pages
             require task-context-wiki-page-propose and human review. Instruction files, generated indexes, scripts, and
             other channels' pages cannot be edited.
-        feature_flag: context-layer
-    task-context-wiki-dream-pages-list:
-        operation: context_layer_agent_dream_tree_retrieve
-        enabled: true
-        scopes:
-            - task:read
-            - internal_run:write
-            - context_layer_internal:write
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: List context wiki pages for a dream
-        description: >
-            List every context wiki page path as this dream sees it: the published wiki plus the pages it staged, without
-            the pages it staged for deletion. Pass search to keep only pages whose path or content contains that text.
-            Pass the returned head_sha as base_head when staging a new page. Only the organization's running dream can
-            call this.
-        feature_flag: context-layer
-    task-context-wiki-dream-page-retrieve:
-        operation: context_layer_agent_dream_pages_retrieve
-        enabled: true
-        scopes:
-            - task:read
-            - internal_run:write
-            - context_layer_internal:write
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: Read a context wiki page for a dream
-        description: >
-            Read one context wiki page as this dream sees it, including its own staged edits. Returns content and
-            head_sha; pass that head_sha as base_head when staging an edit or deletion of the page. Reads are bounded.
-            Follow next_offset with the same head_sha and limit until complete is true, and join the chunks before
-            editing. On 409, discard the chunks and restart at offset zero.
-        param_overrides:
-            limit:
-                input_schema: WikiPageReadLimitSchema
-        feature_flag: context-layer
-    task-context-wiki-dream-page-update:
-        operation: context_layer_agent_dream_pages_update
-        enabled: true
-        scopes:
-            - task:read
-            - internal_run:write
-            - context_layer_internal:write
-        annotations:
-            readOnly: false
-            destructive: true
-            idempotent: true
-        title: Stage a context wiki page edit for a dream
-        description: >
-            Stage the complete Markdown content of one page in this dream's draft. Nothing is published until
-            task-context-wiki-dream-publish. Pass the head_sha from reading the page, or from the page list for a new
-            page, as base_head. Dreams may edit pages under org/, areas/, and decisions/, and existing project overview,
-            Space, and Slack channel pages. Instruction files, generated indexes, and scripts cannot be edited.
-        feature_flag: context-layer
-    task-context-wiki-dream-page-delete:
-        operation: context_layer_agent_dream_deletions_create
-        enabled: true
-        scopes:
-            - task:read
-            - internal_run:write
-            - context_layer_internal:write
-        annotations:
-            readOnly: false
-            destructive: true
-            idempotent: true
-        title: Stage a context wiki page deletion for a dream
-        description: >
-            Stage the deletion of one page under org/, areas/, or decisions/ in this dream's draft. Nothing is published
-            until task-context-wiki-dream-publish. Pass the head_sha from reading the page as base_head.
-        feature_flag: context-layer
-    task-context-wiki-dream-check:
-        operation: context_layer_agent_dream_report_retrieve
-        enabled: true
-        scopes:
-            - task:read
-            - internal_run:write
-            - context_layer_internal:write
-        annotations:
-            readOnly: true
-            destructive: false
-            idempotent: true
-        title: Check a dream's context wiki draft
-        description: >
-            Check the wiki with this dream's draft applied. Findings in the lint category are structure errors that
-            block publishing; fix them before publishing. The other findings are the consolidation queue: stale,
-            orphaned, oversized, or unsourced pages, past review dates, and disagreements.
-        feature_flag: context-layer
-    task-context-wiki-dream-publish:
-        operation: context_layer_agent_dream_publish_create
-        enabled: true
-        scopes:
-            - task:read
-            - internal_run:write
-            - context_layer_internal:write
-        annotations:
-            readOnly: false
-            destructive: true
-            idempotent: false
-        title: Publish a dream's context wiki draft
-        description: >
-            Publish every page this dream staged as one dream commit with the run summary. Nothing lands if any page
-            breaks the wiki structure (400, with the errors to fix) or changed after the dream read it (409; re-read it,
-            stage it again, and publish again). The draft is kept until a publish succeeds.
         feature_flag: context-layer

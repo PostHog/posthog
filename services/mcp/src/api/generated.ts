@@ -43893,6 +43893,48 @@ export namespace Schemas {
       truncated: boolean;
     }
 
+    export interface DreamPageDelete {
+      /**
+         * Repo-relative Markdown path of the page to delete.
+         * @maxLength 512
+         */
+      path: string;
+      /**
+         * The head_sha returned when reading the page you are deleting.
+         * @maxLength 64
+         */
+      base_head: string;
+    }
+
+    /**
+     * Request body for creating or replacing one wiki page.
+     */
+    export interface DreamPageWrite {
+      /**
+         * Repo-relative Markdown path inside the wiki's structure, for example `projects/12/spaces/general.md`.
+         * @maxLength 512
+         */
+      path: string;
+      /**
+         * The complete Markdown content for the page.
+         * @maxLength 1000000
+         */
+      content: string;
+      /**
+         * The head_sha returned when reading the page, or from the page list for a new page.
+         * @maxLength 64
+         */
+      base_head: string;
+    }
+
+    export interface DreamPublish {
+      /**
+         * The run summary: what changed and why, each deletion with its reason, and any wiki-miss lines.
+         * @maxLength 10000
+         */
+      summary: string;
+    }
+
     /**
      * One dreaming run: the merge commit it landed as, plus what it changed.
      */
@@ -149140,6 +149182,40 @@ export namespace Schemas {
       Verified: 'verified',
       Community: 'community',
     } as const;
+
+    export type ContextLayerAgentDreamPagesRetrieveParams = {
+    /**
+     * Head from the first chunk. Required for continuation. A changed head returns 409.
+     * @minLength 1
+     * @maxLength 64
+     */
+    head_sha?: string;
+    /**
+     * Maximum characters to read. Omit for the full page.
+     * @minimum 1
+     * @maximum 12000
+     */
+    limit?: number;
+    /**
+     * Character offset from next_offset.
+     * @minimum 0
+     */
+    offset?: number;
+    /**
+     * Repo-relative Markdown path of the page to read.
+     * @minLength 1
+     */
+    path: string;
+    };
+
+    export type ContextLayerAgentDreamTreeRetrieveParams = {
+    /**
+     * Only list pages whose path or content contains this text, ignoring case.
+     * @minLength 1
+     * @maxLength 200
+     */
+    search?: string;
+    };
 
     export type ContextLayerAgentPagesRetrieveParams = {
     /**

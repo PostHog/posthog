@@ -11,10 +11,15 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
 import type {
     ChannelWikiPageApi,
     CommitBundleApi,
+    ContextLayerAgentDreamPagesRetrieveParams,
+    ContextLayerAgentDreamTreeRetrieveParams,
     ContextLayerAgentPagesRetrieveParams,
     ContextLayerPagesRetrieveParams,
     ContextLayerProposalsListParams,
     ContextLayerStatusApi,
+    DreamPageDeleteApi,
+    DreamPageWriteApi,
+    DreamPublishApi,
     DreamRunDetailApi,
     DreamRunListApi,
     PaginatedWikiPageProposalListApi,
@@ -353,6 +358,176 @@ export const contextLayerAgentCommitsCreate = async (
         ...options,
         method: 'POST',
         body: formData,
+    })
+}
+
+export const getContextLayerAgentDreamDeletionsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/context_layer/agent/dream/deletions/`
+}
+
+/**
+ * The same organization wiki, reached by an agent run inside a sandbox.
+ *
+ * This exists as a second, project-nested route because a sandbox run token
+ * carries `scoped_teams`, and `APIScopePermission` accepts those only on a
+ * project-nested view — on the organization-scoped route above, every sandbox
+ * token is refused before it reaches any of this. The wiki is still one repo
+ * per organization; the project in the path is how a run token proves which
+ * organization it may act for, and is not a scope on the wiki itself.
+ * @summary Stage a page deletion in this dream's draft
+ */
+export const contextLayerAgentDreamDeletionsCreate = async (
+    projectId: string,
+    dreamPageDeleteApi: DreamPageDeleteApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getContextLayerAgentDreamDeletionsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(dreamPageDeleteApi),
+    })
+}
+
+export const getContextLayerAgentDreamPagesRetrieveUrl = (
+    projectId: string,
+    params: ContextLayerAgentDreamPagesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/context_layer/agent/dream/pages/?${stringifiedParams}`
+        : `/api/projects/${projectId}/context_layer/agent/dream/pages/`
+}
+
+/**
+ * The same organization wiki, reached by an agent run inside a sandbox.
+ *
+ * This exists as a second, project-nested route because a sandbox run token
+ * carries `scoped_teams`, and `APIScopePermission` accepts those only on a
+ * project-nested view — on the organization-scoped route above, every sandbox
+ * token is refused before it reaches any of this. The wiki is still one repo
+ * per organization; the project in the path is how a run token proves which
+ * organization it may act for, and is not a scope on the wiki itself.
+ * @summary Read a wiki page
+ */
+export const contextLayerAgentDreamPagesRetrieve = async (
+    projectId: string,
+    params: ContextLayerAgentDreamPagesRetrieveParams,
+    options?: RequestInit
+): Promise<WikiPageApi> => {
+    return apiMutator<WikiPageApi>(getContextLayerAgentDreamPagesRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getContextLayerAgentDreamPagesUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/context_layer/agent/dream/pages/`
+}
+
+/**
+ * The same organization wiki, reached by an agent run inside a sandbox.
+ *
+ * This exists as a second, project-nested route because a sandbox run token
+ * carries `scoped_teams`, and `APIScopePermission` accepts those only on a
+ * project-nested view — on the organization-scoped route above, every sandbox
+ * token is refused before it reaches any of this. The wiki is still one repo
+ * per organization; the project in the path is how a run token proves which
+ * organization it may act for, and is not a scope on the wiki itself.
+ * @summary Stage a page in this dream's draft
+ */
+export const contextLayerAgentDreamPagesUpdate = async (
+    projectId: string,
+    dreamPageWriteApi: DreamPageWriteApi,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getContextLayerAgentDreamPagesUpdateUrl(projectId), {
+        ...options,
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(dreamPageWriteApi),
+    })
+}
+
+export const getContextLayerAgentDreamPublishCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/context_layer/agent/dream/publish/`
+}
+
+/**
+ * Land every staged page as tonight's dream merge commit. Nothing lands when any check fails.
+ * @summary Publish this dream's draft
+ */
+export const contextLayerAgentDreamPublishCreate = async (
+    projectId: string,
+    dreamPublishApi: DreamPublishApi,
+    options?: RequestInit
+): Promise<ContextLayerStatusApi> => {
+    return apiMutator<ContextLayerStatusApi>(getContextLayerAgentDreamPublishCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(dreamPublishApi),
+    })
+}
+
+export const getContextLayerAgentDreamReportRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/context_layer/agent/dream/report/`
+}
+
+/**
+ * Structure errors (category `lint`), which block publishing, and health findings for the current head with this dream's draft applied.
+ * @summary Check the wiki with this dream's draft
+ */
+export const contextLayerAgentDreamReportRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<WikiHealthReportApi> => {
+    return apiMutator<WikiHealthReportApi>(getContextLayerAgentDreamReportRetrieveUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getContextLayerAgentDreamTreeRetrieveUrl = (
+    projectId: string,
+    params?: ContextLayerAgentDreamTreeRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/context_layer/agent/dream/tree/?${stringifiedParams}`
+        : `/api/projects/${projectId}/context_layer/agent/dream/tree/`
+}
+
+/**
+ * Every page path at the current head, with pages this dream staged added and staged deletions removed.
+ * @summary List wiki pages with this dream's draft
+ */
+export const contextLayerAgentDreamTreeRetrieve = async (
+    projectId: string,
+    params?: ContextLayerAgentDreamTreeRetrieveParams,
+    options?: RequestInit
+): Promise<WikiTreeApi> => {
+    return apiMutator<WikiTreeApi>(getContextLayerAgentDreamTreeRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

@@ -195,6 +195,162 @@ const taskContextWikiPageUpdate = (): ToolBase<
     },
 })
 
+const TaskContextWikiDreamPagesListSchema = () => {
+    const ContextLayerAgentDreamTreeRetrieveQueryParams = orvalSchemas.ContextLayerAgentDreamTreeRetrieveQueryParams()
+    return ContextLayerAgentDreamTreeRetrieveQueryParams
+}
+
+const taskContextWikiDreamPagesList = (): ToolBase<
+    ReturnType<typeof TaskContextWikiDreamPagesListSchema>,
+    Schemas.WikiTree
+> => ({
+    name: 'task-context-wiki-dream-pages-list',
+    schema: TaskContextWikiDreamPagesListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof TaskContextWikiDreamPagesListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.WikiTree>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/context_layer/agent/dream/tree/`,
+            query: {
+                search: params.search,
+            },
+        })
+        return result
+    },
+})
+
+const TaskContextWikiDreamPageRetrieveSchema = () => {
+    const ContextLayerAgentDreamPagesRetrieveQueryParams = orvalSchemas.ContextLayerAgentDreamPagesRetrieveQueryParams()
+    return ContextLayerAgentDreamPagesRetrieveQueryParams.extend({ limit: WikiPageReadLimitSchema })
+}
+
+const taskContextWikiDreamPageRetrieve = (): ToolBase<
+    ReturnType<typeof TaskContextWikiDreamPageRetrieveSchema>,
+    Schemas.WikiPage
+> => ({
+    name: 'task-context-wiki-dream-page-retrieve',
+    schema: TaskContextWikiDreamPageRetrieveSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof TaskContextWikiDreamPageRetrieveSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.WikiPage>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/context_layer/agent/dream/pages/`,
+            query: {
+                head_sha: params.head_sha,
+                limit: params.limit,
+                offset: params.offset,
+                path: params.path,
+            },
+        })
+        return result
+    },
+})
+
+const TaskContextWikiDreamPageUpdateSchema = () => {
+    const ContextLayerAgentDreamPagesUpdateBody = orvalSchemas.ContextLayerAgentDreamPagesUpdateBody()
+    return ContextLayerAgentDreamPagesUpdateBody
+}
+
+const taskContextWikiDreamPageUpdate = (): ToolBase<
+    ReturnType<typeof TaskContextWikiDreamPageUpdateSchema>,
+    unknown
+> => ({
+    name: 'task-context-wiki-dream-page-update',
+    schema: TaskContextWikiDreamPageUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof TaskContextWikiDreamPageUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.path !== undefined) {
+            body['path'] = params.path
+        }
+        if (params.content !== undefined) {
+            body['content'] = params.content
+        }
+        if (params.base_head !== undefined) {
+            body['base_head'] = params.base_head
+        }
+        const result = await context.api.request<unknown>({
+            method: 'PUT',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/context_layer/agent/dream/pages/`,
+            body,
+        })
+        return result
+    },
+})
+
+const TaskContextWikiDreamPageDeleteSchema = () => {
+    const ContextLayerAgentDreamDeletionsCreateBody = orvalSchemas.ContextLayerAgentDreamDeletionsCreateBody()
+    return ContextLayerAgentDreamDeletionsCreateBody
+}
+
+const taskContextWikiDreamPageDelete = (): ToolBase<
+    ReturnType<typeof TaskContextWikiDreamPageDeleteSchema>,
+    unknown
+> => ({
+    name: 'task-context-wiki-dream-page-delete',
+    schema: TaskContextWikiDreamPageDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof TaskContextWikiDreamPageDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.path !== undefined) {
+            body['path'] = params.path
+        }
+        if (params.base_head !== undefined) {
+            body['base_head'] = params.base_head
+        }
+        const result = await context.api.request<unknown>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/context_layer/agent/dream/deletions/`,
+            body,
+        })
+        return result
+    },
+})
+
+const TaskContextWikiDreamCheckSchema = () => z.object({})
+
+const taskContextWikiDreamCheck = (): ToolBase<
+    ReturnType<typeof TaskContextWikiDreamCheckSchema>,
+    Schemas.WikiHealthReport
+> => ({
+    name: 'task-context-wiki-dream-check',
+    schema: TaskContextWikiDreamCheckSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof TaskContextWikiDreamCheckSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.WikiHealthReport>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/context_layer/agent/dream/report/`,
+        })
+        return result
+    },
+})
+
+const TaskContextWikiDreamPublishSchema = () => {
+    const ContextLayerAgentDreamPublishCreateBody = orvalSchemas.ContextLayerAgentDreamPublishCreateBody()
+    return ContextLayerAgentDreamPublishCreateBody
+}
+
+const taskContextWikiDreamPublish = (): ToolBase<
+    ReturnType<typeof TaskContextWikiDreamPublishSchema>,
+    Schemas.ContextLayerStatus
+> => ({
+    name: 'task-context-wiki-dream-publish',
+    schema: TaskContextWikiDreamPublishSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof TaskContextWikiDreamPublishSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.summary !== undefined) {
+            body['summary'] = params.summary
+        }
+        const result = await context.api.request<Schemas.ContextLayerStatus>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/context_layer/agent/dream/publish/`,
+            body,
+        })
+        return result
+    },
+})
+
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'context-wiki-channel-resolve': contextWikiChannelResolve,
     'context-wiki-page-retrieve': contextWikiPageRetrieve,
@@ -203,4 +359,10 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'task-context-wiki-page-propose': taskContextWikiPagePropose,
     'task-context-wiki-page-retrieve': taskContextWikiPageRetrieve,
     'task-context-wiki-page-update': taskContextWikiPageUpdate,
+    'task-context-wiki-dream-pages-list': taskContextWikiDreamPagesList,
+    'task-context-wiki-dream-page-retrieve': taskContextWikiDreamPageRetrieve,
+    'task-context-wiki-dream-page-update': taskContextWikiDreamPageUpdate,
+    'task-context-wiki-dream-page-delete': taskContextWikiDreamPageDelete,
+    'task-context-wiki-dream-check': taskContextWikiDreamCheck,
+    'task-context-wiki-dream-publish': taskContextWikiDreamPublish,
 }
