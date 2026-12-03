@@ -269,13 +269,11 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                     // The recipient field stays editable while the send runs, so remember what this send used.
                     cache.pendingTest = { to: values.recipientEmail, content: values.email }
                     const configuration = testFlow(values, ownEmailTestAction(values, values.recipientEmail))
-                    return await api.hogFlows.createTestInvocation('new', {
+                    return await runTestStep(
                         configuration,
-                        globals: testGlobals(values, configuration.name, values.recipientEmail),
-                        // A test send is a real send. Mocking it would defeat the point.
-                        mock_async_functions: false,
-                        current_action_id: TEST_EMAIL_ACTION_ID,
-                    })
+                        testGlobals(values, configuration.name, values.recipientEmail),
+                        TEST_EMAIL_ACTION_ID
+                    )
                 },
             },
         ],
@@ -288,13 +286,11 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                     }
                     const to = values.user?.email ?? ''
                     const configuration = testFlow(values, toSandboxAction(ownEmailTestAction(values, to)))
-                    // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
-                    const result = await api.hogFlows.createTestInvocation('new', {
+                    const result = await runTestStep(
                         configuration,
-                        globals: { ...testGlobals(values, configuration.name, to), variables: sampleVariables(values) },
-                        mock_async_functions: false,
-                        current_action_id: TEST_EMAIL_ACTION_ID,
-                    })
+                        { ...testGlobals(values, configuration.name, to), variables: sampleVariables(values) },
+                        TEST_EMAIL_ACTION_ID
+                    )
                     reportEmailTest(configuration, TEST_EMAIL_ACTION_ID, result, {
                         surface: 'broadcast',
                         source: values.entrySource ?? undefined,
@@ -462,13 +458,21 @@ async function sendTestPush(
         },
     } as HogFlowAction
     const configuration = testFlow(values, pushAction)
-    const globals = testGlobals(values, configuration.name)
+    return await runTestStep(configuration, testGlobals(values, configuration.name), TEST_PUSH_ACTION_ID)
+}
+
+async function runTestStep(
+    configuration: HogFlow,
+    globals: CyclotronJobInvocationGlobals,
+    actionId: string
+): Promise<HogflowTestResult> {
     // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
     return await api.hogFlows.createTestInvocation('new', {
         configuration,
         globals,
+        // A test send is a real send. Mocking it would defeat the point.
         mock_async_functions: false,
-        current_action_id: TEST_PUSH_ACTION_ID,
+        current_action_id: actionId,
     })
 }
 
