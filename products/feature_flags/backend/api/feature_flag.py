@@ -3003,9 +3003,9 @@ class FeatureFlagSerializer(
     def _validate_flag_reference(self, flag_reference, *, required: bool, stored: bool = False) -> Optional[str]:
         """Validate a flag reference and return the referenced flag's key.
 
-        A flag the caller cannot read is an error when ``required`` (a dependency this write adds) and is
-        skipped otherwise (a stored reference). A stored reference to a deleted flag still fails, so a caller can
-        tell that a hidden flag no longer exists.
+        A flag the caller cannot read, or that does not exist, is an error when ``required`` (a dependency this
+        write adds) and is skipped otherwise (a stored reference). Both cases skip alike, so a caller cannot tell a
+        hidden flag from a deleted one.
         """
         flag_id = safe_int(flag_reference) if _is_canonical_flag_reference(flag_reference) else None
         if flag_id is None:
@@ -3022,7 +3022,7 @@ class FeatureFlagSerializer(
         try:
             flag = self._readable_flags(queryset).get()
         except FeatureFlag.DoesNotExist:
-            if required or not queryset.exists():
+            if required:
                 raise _missing_dependency_error(flag_id)
             return None
 

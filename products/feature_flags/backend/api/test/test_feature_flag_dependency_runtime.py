@@ -206,6 +206,15 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert response.json()["detail"] == f"Flag dependency references non-existent flag with ID {disabled.id}"
         assert "hidden_disabled" not in str(response.json())
 
+    def test_stored_dependency_on_a_deleted_flag_does_not_block_edits_like_a_hidden_one(self) -> None:
+        deleted = self._flag("deleted_dependency", "all")
+        dependent = self._flag("dependent", "all", filters=_depends_on(deleted.id))
+        FeatureFlag.objects.filter(pk=deleted.pk).update(deleted=True)
+
+        response = self._patch(dependent, {"filters": _depends_on(deleted.id, rollout_percentage=50)})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
     def _hidden_flag_as_member(
         self, key: str, runtime: str, filters: dict | None = None, active: bool = True
     ) -> FeatureFlag:
