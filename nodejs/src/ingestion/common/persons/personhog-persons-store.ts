@@ -119,7 +119,9 @@ export interface PersonhogPersonsStoreOptions {
      * How long a flush writes a lane again after a retriable transport error, counted from the start
      * of the first lane write that fails this way. Zero turns the retry off, and the first such error
      * fails the flush. A flush that retries holds the consumer's request open, so this budget plus one
-     * call in progress must end before the consumer's revoke drain timeout.
+     * call in progress must end before the consumer's revoke drain timeout. The budget bounds only the
+     * transport retries. After the transport recovers, a lane that a lifecycle op still fences waits
+     * for the fence wait budget instead, and that wait can end after the revoke drain timeout.
      */
     flushTransientRetryBudgetMs: number
     settleSamePersonMergesTeamAllowlist: string
