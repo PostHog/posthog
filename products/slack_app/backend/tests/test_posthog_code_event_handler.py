@@ -93,6 +93,18 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             **extra_headers,
         )
 
+    def _post_retry(self, payload: dict, retry_num: str, reason: str = "http_error") -> Any:
+        return self._post_event(payload, HTTP_X_SLACK_RETRY_NUM=retry_num, HTTP_X_SLACK_RETRY_REASON=reason)
+
+    @staticmethod
+    def _mention_payload(event_id: str) -> dict:
+        return {
+            "type": "event_callback",
+            "team_id": "T12345",
+            "event_id": event_id,
+            "event": {"type": "app_mention", "text": "hi", "channel": "C001", "user": "U123", "ts": "1234.5678"},
+        }
+
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
     def test_url_verification(self, mock_config):
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
@@ -137,58 +149,53 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
         self, _name, deliveries: list[tuple[str | None, str, int]], mock_config, mock_route
     ):
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
-        payload = {
-            "type": "event_callback",
-            "team_id": "T12345",
-            "event_id": "Ev_RETRY",
-            "event": {"type": "app_mention", "text": "hi", "channel": "C001", "user": "U123", "ts": "1234.5678"},
-        }
+        payload = self._mention_payload("Ev_RETRY")
         for retry_num, route_result, expected_status in deliveries:
             mock_route.return_value = route_result
-            retry_headers = (
-                {"HTTP_X_SLACK_RETRY_NUM": retry_num, "HTTP_X_SLACK_RETRY_REASON": "http_error"} if retry_num else {}
-            )
-            response = self._post_event(payload, **retry_headers)
+            response = self._post_retry(payload, retry_num) if retry_num else self._post_event(payload)
             assert response.status_code == expected_status, f"retry {retry_num}"
 
     @parameterized.expand(
         [
-            ("first_attempt_fails_so_a_later_retry_replays", "proxy_failed", 502, 202),
-            ("first_attempt_succeeds_so_a_later_retry_drops", "handled_locally", 202, 200),
+            ("forward_fails_so_a_later_retry_replays", 500, 502, 202),
+            ("forward_succeeds_so_a_later_retry_drops", 200, 202, 200),
         ]
     )
+    @override_settings(DEBUG=False)
+    @patch("products.slack_app.backend.api.requests.request")
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
-    def test_retry_during_the_first_attempt_is_deferred_until_it_has_an_outcome(
+    def test_retry_during_a_forward_is_deferred_until_the_forward_has_an_outcome(
         self,
         _name,
-        first_route_result: str,
+        forward_status: int,
         expected_first_status: int,
         expected_later_retry_status: int,
         mock_config,
         mock_route,
+        mock_request,
     ):
+        from products.slack_app.backend.api import _proxy_event_and_return_route
+
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
-        payload = {
-            "type": "event_callback",
-            "team_id": "T12345",
-            "event_id": "Ev_SLOW",
-            "event": {"type": "app_mention", "text": "hi", "channel": "C001", "user": "U123", "ts": "1234.5678"},
-        }
-        retry_statuses_during_first_attempt: list[int] = []
+        mock_route.side_effect = lambda request, *_args, **_kwargs: _proxy_event_and_return_route(
+            request, "us.posthog.com"
+        )
+        payload = self._mention_payload("Ev_SLOW")
+        retry_statuses_during_forward: list[int] = []
 
-        def slow_first_attempt(*_args, **_kwargs):
-            retry = self._post_event(payload, HTTP_X_SLACK_RETRY_NUM="1", HTTP_X_SLACK_RETRY_REASON="http_timeout")
-            retry_statuses_during_first_attempt.append(retry.status_code)
-            return first_route_result
+        def slow_forward(**_kwargs):
+            retry = self._post_retry(payload, "1", reason="http_timeout")
+            retry_statuses_during_forward.append(retry.status_code)
+            return MagicMock(status_code=forward_status)
 
-        mock_route.side_effect = slow_first_attempt
+        mock_request.side_effect = slow_forward
         first = self._post_event(payload)
-        mock_route.side_effect = None
-        mock_route.return_value = "handled_locally"
-        later_retry = self._post_event(payload, HTTP_X_SLACK_RETRY_NUM="2", HTTP_X_SLACK_RETRY_REASON="http_error")
+        mock_request.side_effect = None
+        mock_request.return_value = MagicMock(status_code=200)
+        later_retry = self._post_retry(payload, "2")
 
-        assert (retry_statuses_during_first_attempt, first.status_code, later_retry.status_code) == (
+        assert (retry_statuses_during_forward, first.status_code, later_retry.status_code) == (
             [503],
             expected_first_status,
             expected_later_retry_status,
@@ -208,15 +215,10 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             request, "us.posthog.com"
         )
         mock_request.side_effect = [MagicMock(status_code=500), MagicMock(status_code=200)]
-        payload = {
-            "type": "event_callback",
-            "team_id": "T12345",
-            "event_id": "Ev_FORWARD",
-            "event": {"type": "app_mention"},
-        }
+        payload = self._mention_payload("Ev_FORWARD")
 
         first = self._post_event(payload)
-        retry = self._post_event(payload, HTTP_X_SLACK_RETRY_NUM="1", HTTP_X_SLACK_RETRY_REASON="http_timeout")
+        retry = self._post_retry(payload, "1")
 
         assert (first.status_code, retry.status_code) == (502, 202)
         forwarded_headers = {key.lower(): value for key, value in mock_request.call_args.kwargs["headers"].items()}

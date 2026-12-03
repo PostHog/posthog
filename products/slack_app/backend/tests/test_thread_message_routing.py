@@ -731,19 +731,19 @@ class TestRouteThreadMessage(TestCase):
 
     @parameterized.expand(
         [
-            ("never_seen_before_the_edit", None, 20, {}, None),
-            ("reply_dropped_with_followups_off", "untagged_reply_followups_off", 20, {}, None),
-            ("original_mention_already_handled", "mention", 20, {}, "handled_as_mention"),
-            ("untagged_reply_already_dispatched", "untagged_reply", 20, {}, "handled_as_untagged_followup"),
-            ("second_edit_of_the_same_message", "edited_mention", 20, {}, "handled_as_edited_mention"),
-            ("replay_of_an_edit_whose_route_failed", "replayed_edited_mention", 20, {}, None),
-            ("posted_before_the_window", None, 2 * 60 * 60, {}, "too_old"),
-            ("message_changed_envelope", None, 20, {"subtype": "message_changed"}, "message_changed_envelope"),
+            ("never_seen_before_the_edit", None, 20, {}, False, None),
+            ("reply_dropped_with_followups_off", "untagged_reply_followups_off", 20, {}, False, None),
+            ("original_mention_already_handled", "mention", 20, {}, False, "handled_as_mention"),
+            ("untagged_reply_already_dispatched", "untagged_reply", 20, {}, False, "handled_as_untagged_followup"),
+            ("second_edit_of_the_same_message", "edited_mention", 20, {}, False, "handled_as_edited_mention"),
+            ("replay_of_an_edit_whose_route_failed", "edited_mention", 20, {}, True, None),
+            ("posted_before_the_window", None, 2 * 60 * 60, {}, False, "too_old"),
+            ("message_changed_envelope", None, 20, {"subtype": "message_changed"}, False, "message_changed_envelope"),
         ]
     )
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
     def test_edited_mention_runs_only_when_the_message_was_never_handled(
-        self, _name, earlier, posted_seconds_ago, edit_overrides, expected_ignore_cause
+        self, _name, earlier, posted_seconds_ago, edit_overrides, replayed, expected_ignore_cause
     ):
         from products.slack_app.backend.api import ROUTE_HANDLED_LOCALLY, SLACK_MENTION_DROPPED_EVENT
 
@@ -756,7 +756,6 @@ class TestRouteThreadMessage(TestCase):
             "untagged_reply_followups_off": untagged_reply,
             "mention": mention,
             "edited_mention": edited_mention,
-            "replayed_edited_mention": edited_mention,
         }
         if earlier == "untagged_reply_followups_off":
             self._set_creator_mode(UntaggedFollowupMode.NEVER)
@@ -771,7 +770,7 @@ class TestRouteThreadMessage(TestCase):
                 self._route(earlier_events[earlier])
             mock_start.reset_mock()
             mock_capture.reset_mock()
-            result = self._route(edited_mention, replayed=earlier == "replayed_edited_mention")
+            result = self._route(edited_mention, replayed=replayed)
 
         assert result == ROUTE_HANDLED_LOCALLY
         assert mock_start.called is (expected_ignore_cause is None)
