@@ -122,6 +122,13 @@ class TestExceptionRedaction:
             # A slug code, wrapped one level down, as GitHub and Linode return it.
             ("wrapped_slug", b'{"errors": [{"code": "missing_field"}]}', "code=missing_field"),
             ("oauth_style", b'{"error": "invalid_grant"}', "code=invalid_grant"),
+            # Orb's RFC 7807 shape: the error class is only the anchor of the `type` link.
+            (
+                "problem_type_with_anchor",
+                b'{"type": "https://docs.withorb.com/reference/error-responses#400-request-validation-errors",'
+                b' "status": 400, "title": "Request validation error", "detail": "account 4021"}',
+                "https://docs.withorb.com/reference/error-responses#400-request-validation-errors",
+            ),
         ]
     )
     @patch(f"{MODULE}.make_tracked_session")
@@ -149,6 +156,8 @@ class TestExceptionRedaction:
             ("prose_in_a_code_key", b'{"code": "account 4021 is past due"}'),
             # A link that carries state is not a docs link.
             ("link_with_query", b'{"more_info": "https://api.example.com/docs?account=4021"}'),
+            ("link_with_key_value_anchor", b'{"more_info": "https://api.example.com/docs#account=4021"}'),
+            ("link_with_prose_anchor", b'{"type": "https://api.example.com/docs#account 4021 is past due"}'),
             ("html_error_page", b"<html><body>account 4021 is past due</body></html>"),
             ("empty", b""),
         ]

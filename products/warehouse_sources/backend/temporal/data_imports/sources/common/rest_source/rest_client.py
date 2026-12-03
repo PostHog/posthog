@@ -107,6 +107,9 @@ _ERROR_LINK_KEYS = ("more_info", "documentation_url", "doc_url", "type")
 _ERROR_WRAPPER_KEYS = ("error", "errors", "meta")
 # An identifier: digits, a slug, a dotted or namespaced token. Anything with a space is prose.
 _ERROR_CODE_PATTERN = re.compile(r"^[A-Za-z0-9_.:/-]{1,64}$")
+# A docs anchor: one slug, such as "400-request-validation-errors". No separators that could carry a
+# key=value pair, and no spaces, so prose cannot hide in it.
+_ERROR_LINK_FRAGMENT_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _ERROR_LINK_LIMIT = 200
 
 
@@ -125,8 +128,11 @@ def _error_link_value(value: Any) -> Optional[str]:
         return None
     parts = urlsplit(value)
     # A docs link is a bare https URL. A query string or userinfo would be carrying state, which is
-    # exactly what must not reach the error message.
-    if parts.scheme != "https" or parts.query or parts.fragment or "@" in parts.netloc:
+    # exactly what must not reach the error message. A slug anchor is allowed: RFC 7807 APIs such
+    # as Orb name the error class only in the anchor of their `type` link.
+    if parts.scheme != "https" or parts.query or "@" in parts.netloc:
+        return None
+    if parts.fragment and not _ERROR_LINK_FRAGMENT_PATTERN.match(parts.fragment):
         return None
     return value
 
