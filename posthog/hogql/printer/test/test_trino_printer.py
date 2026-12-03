@@ -462,6 +462,10 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))",
         ),
         ("mapFromArrays(['a'], [toNullable(1)])['b']", "SELECT element_at(map("),
+        (
+            "mapFromArrays(['a'], [empty(user_id)])['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, FALSE))",
+        ),
         ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
         ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
         ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
