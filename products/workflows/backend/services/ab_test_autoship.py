@@ -13,6 +13,7 @@ from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, Exper
 
 from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.dataclasses import frozen
+from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team, User
 from posthog.user_permissions import user_can_access_team
@@ -97,13 +98,16 @@ def autoship_workflow_ab_tests(now: datetime) -> Iterator[ShippedTest]:
             try:
                 with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.AB_TEST_AUTOSHIP, team_id=flow.team_id):
                     result = _autoship(flow, experiment_id, holdout, now)
-            except Exception:
-                logger.exception(
-                    "workflow_ab_test_autoship_failed",
-                    team_id=flow.team_id,
-                    hog_flow_id=str(flow.id),
-                    step_id=step.get("id"),
-                    experiment_id=experiment_id,
+            except Exception as error:
+                # The test keeps its split until a later run ships it, so error tracking is where a stuck one shows.
+                capture_exception(
+                    error,
+                    {
+                        "team_id": flow.team_id,
+                        "hog_flow_id": str(flow.id),
+                        "step_id": step.get("id"),
+                        "experiment_id": experiment_id,
+                    },
                 )
                 continue
             if result:

@@ -312,9 +312,13 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             patch(f"{MODULE}.ab_tests_enabled", return_value=True),
             patch("products.experiments.backend.facade.queries.ExperimentQueryRunner", side_effect=runner),
             patch("products.experiments.backend.facade.lifecycle.ship_variant", side_effect=ship),
+            patch(f"{MODULE}.capture_exception") as capture,
         ):
             autoship_workflow_ab_tests_task()
             autoship_workflow_ab_tests_task()
+
+        # A refusal tells the creator, and any other failure goes to error tracking.
+        assert [call.args[0] for call in capture.call_args_list] == ([] if refused else [error])
 
         experiment = get_experiment(team=self.team, experiment_id=experiment_id)
         assert experiment is not None and experiment.conclusion == (None if refused else "won")
