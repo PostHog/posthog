@@ -19,8 +19,12 @@ from rest_framework.response import Response
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationRecord
+from posthog.permissions import is_service_auth, request_subject
 from posthog.rate_limit import TicketIssueTrackerBurstThrottle, TicketIssueTrackerSustainedThrottle
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.conversations.backend.models import Ticket, TicketExternalReference
 from products.conversations.backend.services.external_issues import (
     ExternalIssueError,
@@ -36,8 +40,6 @@ if TYPE_CHECKING:
     from rest_framework.throttling import BaseThrottle
 
     from posthog.models import Team
-
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 # Tracker data reaches well beyond support tickets, so a token also needs read access to integrations.
 _REQUIRED_SCOPES = {
@@ -183,9 +185,6 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         @property
         def team(self) -> Team: ...
 
-        @property
-        def user_access_control(self) -> UserAccessControl: ...
-
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
         scopes = _REQUIRED_SCOPES.get(self.action)
         if scopes:
@@ -199,10 +198,14 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
             throttles += [TicketIssueTrackerBurstThrottle(), TicketIssueTrackerSustainedThrottle()]
         return throttles
 
-    def _usable_integration(self, integration_id: int) -> IntegrationRecord:
+    def _usable_integration(self, request: Request, integration_id: int) -> IntegrationRecord:
         integration = get_issue_tracker_integration(self.team.id, integration_id)
         # The ticket permission says nothing about the integration, and a member can be denied one.
-        if not self.user_access_control.check_access_level_for_object(cast(Model, integration), "viewer"):
+        if not is_service_auth(request) and not authorization.check(
+            resource=resource_for_object(cast(Model, integration)),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        ):
             raise PermissionDenied("You do not have access to this integration.")
         return integration
 
@@ -256,7 +259,7 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         user = request.user if request.user.is_authenticated else None
 
         try:
-            integration = self._usable_integration(data["integration_id"])
+            integration = self._usable_integration(request, data["integration_id"])
             if "new_issue" in data:
                 reference = create_external_issue(
                     ticket=ticket, integration=integration, config=data["new_issue"], user=user
@@ -319,7 +322,7 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
         params = query.validated_data
         try:
             results = search_external_issues(
-                integration=self._usable_integration(params["integration_id"]),
+                integration=self._usable_integration(request, params["integration_id"]),
                 search=params["search"],
                 repository=params.get("repository"),
             )

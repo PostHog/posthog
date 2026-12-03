@@ -162,7 +162,7 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
         if operation == "search":
             response = self.client.get(
                 f"/api/projects/{self.team.id}/conversations/tickets/external_issue_search/",
-                {"integration_id": self.github.id, "repository": "web"},
+                {"integration_id": str(self.github.id), "repository": "web"},
             )
         else:
             response = self._link({"repository": "web", "number": 42})
@@ -185,21 +185,19 @@ class TestTicketExternalReferencesAPI(APIBaseTest):
             label="tracker", user=self.user, secure_value=hash_key_value(raw_key), scopes=scopes
         )
         self.client.logout()
-        headers = {"HTTP_AUTHORIZATION": f"Bearer {raw_key}"}
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw_key}")
 
         if method == "get":
             # No repository, so an allowed search stops at a 400 before calling GitHub.
             response = self.client.get(
                 f"/api/projects/{self.team.id}/conversations/tickets/external_issue_search/",
-                {"integration_id": self.github.id},
-                **headers,
+                {"integration_id": str(self.github.id)},
             )
         else:
             response = self.client.post(
                 self._url(),
                 {"integration_id": self.github.id, "existing_issue": {"repository": "web", "number": 42}},
                 content_type="application/json",
-                **headers,
             )
 
         assert response.status_code == expected_status, response.json()
