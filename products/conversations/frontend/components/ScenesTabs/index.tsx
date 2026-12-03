@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonTabs } from '@posthog/lemon-ui'
+import { LemonBadge, LemonTabs } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 
@@ -23,7 +23,14 @@ export function ScenesTabs(): JSX.Element {
                 activeKey={activeTab}
                 tabs={tabs.map((tab: SceneTabConfig) => ({
                     key: tab.key,
-                    label: tab.label,
+                    label: tab.count ? (
+                        <span className="flex items-center gap-1.5">
+                            <span>{tab.label}</span>
+                            <LemonBadge.Number count={tab.count} size="small" status="primary" maxDigits={3} />
+                        </span>
+                    ) : (
+                        tab.label
+                    ),
                 }))}
                 onChange={(key) => setTab(key as SceneTabKey)}
                 sceneInset
