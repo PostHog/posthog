@@ -120,7 +120,8 @@ export const clusteringJobsLogic = kea<clusteringJobsLogicType>([
                     lemonToast.success('Clustering job created')
                     return (await llmAnalyticsClusteringJobsList(projectId)).results
                 },
-                updateJob: async ({ id, ...data }: Partial<ClusteringJobApi> & { id: string }) => {
+                updateJob: async (payload: Partial<ClusteringJobApi> & { id: string }) => {
+                    const { id, ...data } = payload
                     const projectId = String(values.currentTeamIdStrict)
                     await llmAnalyticsClusteringJobsPartialUpdate(projectId, id, data)
                     lemonToast.success('Clustering job updated')
