@@ -241,8 +241,6 @@ def _should_proxy_bearer_lookup(request: HttpRequest, current_region: str) -> bo
     return not _bearer_exists_locally(token_value)
 
 
-_LOOKUP_STRATEGIES = frozenset({"token_lookup", "bearer_lookup"})
-
 _STRATEGY_CHECKS = {
     "body_region": _should_proxy_body_region,
     "token_lookup": _should_proxy_token_lookup,
@@ -268,20 +266,6 @@ class RegionProxyMixin:
     # endpoint's own wire envelope.
     error_envelope: ClassVar[Envelope]
 
-    def _rate_limited(self, throttle: RegionProxyThrottle, proxy_props: dict[str, str]) -> HttpResponse:
-        logger.warning("provisioning.proxy.rate_limited", **proxy_props)
-        capture_region_proxy_event("proxy_rate_limited", **proxy_props)
-        wait = throttle.wait()
-        return _error_response(
-            ProvisioningError(
-                "rate_limited",
-                RegionProxyThrottle.error_message,
-                status=429,
-                retry_after=max(1, int(wait)) if wait else None,
-            ),
-            self.error_envelope,
-        )
-
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         strategy = self.region_proxy_strategy
         if strategy is None:
@@ -298,22 +282,29 @@ class RegionProxyMixin:
         if request.META.get(f"HTTP_{PROXY_LOOP_HEADER.upper().replace('-', '_')}"):
             return super().dispatch(request, *args, **kwargs)  # type: ignore[misc]
 
-        target = _other_region_domain(current)
-        proxy_props = {
-            "strategy": strategy,
-            "from_region": current,
-            "to_domain": target,
-            "endpoint": request.path,
-        }
-        throttle = RegionProxyThrottle()
-        # Every anonymous lookup that misses ends in a forward, so the forwarding budget also bounds misses.
-        # Checking it before the lookup keeps an address that spent it off Redis and the database.
-        if strategy in _LOOKUP_STRATEGIES and throttle.is_exhausted(request):
-            return self._rate_limited(throttle, proxy_props)
-
         if _STRATEGY_CHECKS[strategy](request, current):
+            target = _other_region_domain(current)
+            proxy_props = {
+                "strategy": strategy,
+                "from_region": current,
+                "to_domain": target,
+                "endpoint": request.path,
+            }
+
+            throttle = RegionProxyThrottle()
             if not throttle.allow_http_request(request):
-                return self._rate_limited(throttle, proxy_props)
+                logger.warning("provisioning.proxy.rate_limited", **proxy_props)
+                capture_region_proxy_event("proxy_rate_limited", **proxy_props)
+                wait = throttle.wait()
+                return _error_response(
+                    ProvisioningError(
+                        "rate_limited",
+                        RegionProxyThrottle.error_message,
+                        status=429,
+                        retry_after=max(1, int(wait)) if wait else None,
+                    ),
+                    self.error_envelope,
+                )
 
             logger.info(
                 "provisioning.proxy.routing",
