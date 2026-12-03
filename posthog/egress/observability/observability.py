@@ -4,9 +4,10 @@ A domain-agnostic mechanism: each third-party API constructs one :class:`EgressO
 its own metric set and, when the API reports its budget, a parser for its rate-limit response headers.
 The domain's transport records every request through that instance.
 
-A domain declared with :class:`posthog.egress.transport.domain.EgressDomain` records on the one shared
-family below (``egress_api_*``), labeled by ``domain``, so it writes no metric code. The domains that
-shipped before the declaration keep their own metric names so existing dashboards stay valid.
+A new domain records on the one shared family below (``egress_api_*``) through
+:func:`shared_egress_metrics`, labeled by ``domain``, so it declares no counter or gauge of its own.
+The domains that shipped before the shared family keep their own metric names so existing dashboards
+stay valid.
 """
 
 import hashlib

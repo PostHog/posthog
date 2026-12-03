@@ -145,34 +145,33 @@ def test_only_reviewed_domains_run_a_flat_policy() -> None:
     assert flat == _FLAT_DOMAINS
 
 
-def _egress_domain_calls(domain: Path) -> list[ast.Call]:
+def _shared_metrics_calls(domain: Path) -> list[ast.Call]:
     return [
         node
         for tree in _domain_trees(domain)
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "EgressDomain"
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "shared_egress_metrics"
     ]
 
 
-def test_every_declared_domain_is_named_after_its_directory() -> None:
-    misnamed = []
-    for domain in _domain_dirs():
-        for call in _egress_domain_calls(domain):
-            name = next((keyword.value for keyword in call.keywords if keyword.arg == "name"), None)
-            if not (isinstance(name, ast.Constant) and name.value == domain.name):
-                misnamed.append(domain.name)
-    assert misnamed == []
+def _recorded_domain_name(call: ast.Call) -> str | None:
+    if call.args:
+        name = call.args[0]
+    else:
+        name = next((keyword.value for keyword in call.keywords if keyword.arg == "domain"), None)
+    if isinstance(name, ast.Constant) and isinstance(name.value, str):
+        return name.value
+    return None
 
 
-def test_only_reviewed_declared_domains_override_the_reserve() -> None:
-    # Any `reserve=` counts, because a custom ladder needs the same review as a flat one.
-    overriding = {
+def test_every_domain_on_the_shared_family_records_under_its_directory_name() -> None:
+    misnamed = [
         domain.name
         for domain in _domain_dirs()
-        for call in _egress_domain_calls(domain)
-        if any(isinstance(node, ast.keyword) and node.arg == "reserve" for node in ast.walk(call))
-    }
-    assert overriding <= _FLAT_DOMAINS
+        for call in _shared_metrics_calls(domain)
+        if _recorded_domain_name(call) != domain.name
+    ]
+    assert misnamed == []
 
 
 # The helpers that pass their own scope and that no other test proves to reach the gate. Dropping the
