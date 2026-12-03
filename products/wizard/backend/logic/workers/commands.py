@@ -6,13 +6,15 @@ from django.conf import settings
 
 from posthog.utils import get_instance_region
 
-from products.wizard.backend.facade.config import WIZARD_PULL_REQUEST_BRANCH_PREFIX
+from products.wizard.backend.facade.config import WIZARD_APP_DISCOVERY_MAX_BYTES, WIZARD_PULL_REQUEST_BRANCH_PREFIX
 from products.wizard.backend.facade.validation import is_context_mill_version, is_executable_wizard_version
 from products.wizard.backend.logic.artifacts.config import MAX_GIT_DIFF_BYTES
 from products.wizard.backend.logic.workers.config import (
     LOCAL_WIZARD_ARCHIVE_PATH,
     LOCAL_WIZARD_INSTALL_PATH,
     MAX_HANDOFF_BODY_BYTES,
+    WIZARD_APP_DISCOVERY_OUTPUT_PATH,
+    WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS,
     WIZARD_DIFF_OUTPUT_PATH,
     WIZARD_PACKAGE_INSTALL_PATH,
     WIZARD_TIMEOUT_SECONDS,
@@ -49,7 +51,17 @@ def build_wizard_command(
     *,
     use_local_wizard_source: bool = False,
     context_mill_version: str | None = None,
+    app: str | None = None,
+    discovery_only: bool = False,
+    reuse_install: bool = False,
 ) -> str:
+    """
+    Builds the command that runs the wizard in the sandbox.
+
+    `app` is the app the run works in, as a path from the repository root.
+    `discovery_only` stops the run at its app selection and saves the result to a file.
+    `reuse_install` keeps the package an earlier step of the same run installed.
+    """
     if not is_executable_wizard_version(wizard_version):
         raise InvalidWizardVersionError
 
@@ -80,7 +92,11 @@ def build_wizard_command(
             ),
         ]
 
-        executable = f"node {install_path}/node_modules/@posthog/wizard/dist/bin.js"
+        entry = f"{install_path}/node_modules/@posthog/wizard/dist/bin.js"
+        if reuse_install:
+            setup_commands = [f"{{ test -f {entry} || {{ {' && '.join(setup_commands)}; }}; }}"]
+
+        executable = f"node {entry}"
 
     invocation = [
         executable,
@@ -94,11 +110,23 @@ def build_wizard_command(
     if context_mill_version is not None:
         invocation.append(f"--context-mill-version {shlex.quote(context_mill_version)}")
 
+    if app is not None:
+        invocation.append(f"--project={shlex.quote(app)}")
+
+    if discovery_only:
+        invocation.append(f"--discovery-only --discovery-out {shlex.quote(WIZARD_APP_DISCOVERY_OUTPUT_PATH)}")
+
     if settings.DEBUG:
         invocation.append('--base-url "$POSTHOG_API_URL"')
 
+    timeout_seconds = WIZARD_APP_DISCOVERY_TIMEOUT_SECONDS if discovery_only else WIZARD_TIMEOUT_SECONDS
     commands = [*setup_commands, f"cd {shlex.quote(repository_path)}", " ".join(invocation)]
-    return f"timeout -k 30 {WIZARD_TIMEOUT_SECONDS} sh -c {shlex.quote(' && '.join(commands))}"
+    return f"timeout -k 30 {timeout_seconds} sh -c {shlex.quote(' && '.join(commands))}"
+
+
+def build_read_discovery_command() -> str:
+    # One byte past the limit, so an oversized result fails to parse instead of being cut to valid JSON.
+    return f"head -c {WIZARD_APP_DISCOVERY_MAX_BYTES + 1} {shlex.quote(WIZARD_APP_DISCOVERY_OUTPUT_PATH)}"
 
 
 def build_local_wizard_preparation_command() -> str:

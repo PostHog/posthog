@@ -1,5 +1,56 @@
 # hog
 
+## 1.0.2 — 2026-12-02
+
+### Patch changes
+
+- [d2fdfa5ba7c](https://github.com/PostHog/posthog/commit/d2fdfa5ba7c634f76f340938658f0115303d54c3) `hog api info`, `hog api schema` and `hog api call` now accept a tool name with the `posthog:` prefix that PostHog skills use, such as `posthog:project-get`. — Thanks @rafaeelaudibert!
+- Changes built into hog since v1.0.1, from these pull requests:
+
+  - [#145621](https://github.com/PostHog/posthog/pull/145621) chore(deps): Update posthog-node to 6.2.3
+  - [#145881](https://github.com/PostHog/posthog/pull/145881) fix(mcp): leave flag-gated skills out of hog
+  - [#146100](https://github.com/PostHog/posthog/pull/146100) feat(mcp): record refused learn skill names on the tool call event
+  - [#146105](https://github.com/PostHog/posthog/pull/146105) fix(mcp): run experiment-list when experiment-get-all is called
+  - [#146057](https://github.com/PostHog/posthog/pull/146057) chore(marketing-analytics): drop the setup plan mcp tool flag
+  - [#145346](https://github.com/PostHog/posthog/pull/145346) feat(mcp): move the analytics query tools to product analytics
+  - [#143434](https://github.com/PostHog/posthog/pull/143434) feat(conversations): add tags_mode to the ticket update endpoint
+  - [#145871](https://github.com/PostHog/posthog/pull/145871) fix(workflows): say when Email Impact can count a sensitive email's sessions
+  - [#131892](https://github.com/PostHog/posthog/pull/131892) feat(canvas): stop granting declared network origins to canvases
+  - [#146199](https://github.com/PostHog/posthog/pull/146199) feat(mcp): let a guidance rule run as an arm of a placement experiment
+  - [#144351](https://github.com/PostHog/posthog/pull/144351) perf(mcp): cut repeated work from the session handshake
+  - [#145934](https://github.com/PostHog/posthog/pull/145934) fix(notebooks): update the title when a tool edit changes the heading
+  - [#145675](https://github.com/PostHog/posthog/pull/145675) feat(signals): add goal presets to slack channel scout creation
+  - [#142653](https://github.com/PostHog/posthog/pull/142653) fix(mcp): keep query timeouts and bad tool input out of error tracking
+  - [#146202](https://github.com/PostHog/posthog/pull/146202) chore(business-knowledge): remove the product-business-knowledge flag
+  - [#144551](https://github.com/PostHog/posthog/pull/144551) feat(service-accounts): add detail page and api key management
+  - [#146253](https://github.com/PostHog/posthog/pull/146253) chore(deps): Update posthog-node to 6.3.0
+  - [#144515](https://github.com/PostHog/posthog/pull/144515) fix(mcp): keep the sessionless default project across token refreshes
+  - [#145579](https://github.com/PostHog/posthog/pull/145579) feat(today): make every rail item a custom place
+  - [#144811](https://github.com/PostHog/posthog/pull/144811) feat(data-catalog): search metrics by key terms in product prompts
+  - [#144810](https://github.com/PostHog/posthog/pull/144810) feat(data-catalog): tell agents to search metrics by key terms
+  - [#145733](https://github.com/PostHog/posthog/pull/145733) feat(signals): close inbox reports after 14 days without activity
+  - [#145932](https://github.com/PostHog/posthog/pull/145932) fix(engineering-analytics): reject bad dates and unknown keys
+  - [#145840](https://github.com/PostHog/posthog/pull/145840) fix(messaging): say email idempotency keys last 7 days, not 24 hours
+  - [#145790](https://github.com/PostHog/posthog/pull/145790) chore(metrics): say which PromQL form the quantile builder matches
+  - [#146191](https://github.com/PostHog/posthog/pull/146191) fix(signals): run canonical operational scouts at no charge
+  - [#142121](https://github.com/PostHog/posthog/pull/142121) feat(self-driving): point agents at the inbox list, with evals
+  - [#145844](https://github.com/PostHog/posthog/pull/145844) chore(web-analytics): split the web traffic guide out of its scout skill
+  - [#145900](https://github.com/PostHog/posthog/pull/145900) chore(cdp): split the data pipelines guide out of its scout skill
+  - [#145902](https://github.com/PostHog/posthog/pull/145902) chore(surveys): split the survey responses guide out of its scout skill
+  - [#145906](https://github.com/PostHog/posthog/pull/145906) chore(conversations): split the support inbox guide out of its scout skill
+  - [#145973](https://github.com/PostHog/posthog/pull/145973) chore(product-analytics): split the tracking coverage guide out of its scout skill
+  - [#140741](https://github.com/PostHog/posthog/pull/140741) fix(data-warehouse): derive source status from enabled tables everywhere
+  - [#146503](https://github.com/PostHog/posthog/pull/146503) chore(renovate): give each weekly group its own window
+  - [#145962](https://github.com/PostHog/posthog/pull/145962) chore(web-analytics): split the csp violations guide out of its scout skill
+  - [#146398](https://github.com/PostHog/posthog/pull/146398) fix(aeo): gate AI visibility skills on the access flag
+  - [#146365](https://github.com/PostHog/posthog/pull/146365) revert(messaging): remove message category support from code-sent emails
+  - [#124538](https://github.com/PostHog/posthog/pull/124538) fix(experiments): stop telling users about the setup context tool
+  - [#136057](https://github.com/PostHog/posthog/pull/136057) fix(dashboards): accept a json array for the tags list filter
+  - [#146642](https://github.com/PostHog/posthog/pull/146642) feat(dashboards): add a v2 dashboards list page with undoable delete
+
+- [1cc14fef256](https://github.com/PostHog/posthog/commit/1cc14fef256e80d2c346709e2626795f0244ac43) `hog setup --reviewed` counts only once setup has asked for the review, so an agent that passes it right after installing PostHog now reads the install rules again before setup finishes. — Thanks @rafaeelaudibert!
+- [331e5220aa5](https://github.com/PostHog/posthog/commit/331e5220aa518d9c69deb116839b60069764d30e) The install scripts now open by saying that they add PostHog to your project, and that the next step is to run `hog setup` in the project's folder. — Thanks @rafaeelaudibert!
+
 ## 1.0.1 — 2026-12-01
 
 ### Patch changes
