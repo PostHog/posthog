@@ -16,6 +16,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.storage.object_storage import ObjectStorageError, ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.ai_observability.backend.api.ai_blob import _StreamSlots
 from products.event_definitions.backend.models import PropertyDefinition
@@ -143,6 +144,37 @@ class TestAIBlobEndpoint(APIBaseTest):
         assert response.status_code == status.HTTP_403_FORBIDDEN
         mock_open.assert_not_called()
 
+    @patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True)
+    @patch_open_object
+    def test_object_grant_without_resource_access_is_denied(self, mock_open, _mock_flag) -> None:
+        mock_open.return_value = _stream("image/png")
+        self.organization.available_product_features = [
+            {"name": AvailableFeature.ACCESS_CONTROL, "key": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        reader = self._create_user("object-grant-reader@example.com")
+        membership = reader.organization_memberships.get(organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_analytics",
+            resource_id=None,
+            access_level="none",
+            organization_member=membership,
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_analytics",
+            resource_id="1",
+            access_level="viewer",
+            organization_member=membership,
+        )
+        self.client.force_login(reader)
+
+        response = self.client.get(self._url())
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        mock_open.assert_not_called()
+
     @patch_open_object
     def test_restriction_on_other_property_still_serves(self, mock_open) -> None:
         mock_open.return_value = _stream("image/png")
@@ -222,7 +254,11 @@ class TestAIBlobEndpoint(APIBaseTest):
             ("Audio/MPEG; codecs=x", "audio/mpeg", None),
             ("video/mp4", "video/mp4", None),
             ("application/pdf", "application/pdf", None),
+            ("image/heic", "image/heic", None),
             ("image/svg+xml", "application/octet-stream", "attachment"),
+            ("image/x+xml", "application/octet-stream", "attachment"),
+            ("video/x+xml", "application/octet-stream", "attachment"),
+            ("audio/x-unknown", "application/octet-stream", "attachment"),
             ("application/octet-stream", "application/octet-stream", "attachment"),
             ("text/html", "application/octet-stream", "attachment"),
             (None, "application/octet-stream", "attachment"),
