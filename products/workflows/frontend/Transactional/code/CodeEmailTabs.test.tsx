@@ -176,9 +176,7 @@ describe('CodeEmailTabs', () => {
         expect(screen.getByText(BANNER)).toBeInTheDocument()
         fireEvent.click(screen.getByText('API'))
         expect(screen.queryByText(BANNER)).not.toBeInTheDocument()
-        expect(document.querySelector('[data-attr=send-from-code-snippet]')).toHaveTextContent(
-            'templateKey: "password-reset"'
-        )
+        expect(document.querySelector('[data-attr=code-email-api-example]')).toHaveTextContent('password-reset')
 
         fireEvent.click(screen.getByText('Metrics'))
         await act(async () => {
@@ -205,6 +203,29 @@ describe('CodeEmailTabs', () => {
         expect(await screen.findByText('vs. 5 prior')).toBeInTheDocument()
         expect(screen.getByText('5')).toBeInTheDocument()
         expect(screen.queryByText('Workflows in progress')).not.toBeInTheDocument()
+    })
+
+    it('copies a prompt that sends this email from the API tab, and shows the code only once asked', async () => {
+        useMocks(mocks(() => [200, { id: 'flow-id', actions: [] }]))
+        const clipboard = {
+            text: '',
+            writeText: async (text: string): Promise<void> => {
+                clipboard.text = text
+            },
+        }
+        Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
+        renderTabs()
+
+        fireEvent.click(screen.getByText('API'))
+        expect(document.querySelector('[data-attr=send-from-code-snippet]')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Copy prompt to send this email'))
+        await waitFor(() => expect(clipboard.text).toContain('the template key "password-reset"'))
+
+        fireEvent.click(screen.getByText('Write the code yourself'))
+        expect(document.querySelector('[data-attr=send-from-code-snippet]')).toHaveTextContent(
+            'templateKey: "password-reset"'
+        )
     })
 
     it("lists this email's sends, each linked to its page with the filters to come back to", async () => {
