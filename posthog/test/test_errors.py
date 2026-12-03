@@ -167,6 +167,12 @@ class TestWrapClickhouseQueryError:
                 "file. (S3_ERROR)",
             ),
             (
+                "head_request_401",
+                "Code: 499. DB::Exception: Failed to get object info: No response body.. HTTP response code: 401: "
+                "while reading exports/part-0.csv: The table structure cannot be extracted from a CSV format "
+                "file. Please check your AWS credentials. (S3_ERROR)",
+            ),
+            (
                 "get_request_access_denied",
                 "Code: 499. DB::Exception: Access Denied: while reading key: exports/part-0.parquet, "
                 "from bucket: example-bucket. (S3_ERROR)",

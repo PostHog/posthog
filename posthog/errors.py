@@ -155,7 +155,12 @@ S3_ACCESS_DENIED_MESSAGE = (
 )
 # A HEAD request has no response body, so S3's denial reaches ClickHouse without "Access Denied".
 # A bare "Access Denied" would also match a denied bucket listing, which needs s3:ListBucket instead.
-_S3_ACCESS_DENIED_NEEDLES = ("Access Denied: while reading key:", "HTTP response code: 403")
+# A 401 means the bucket rejected the credentials, which a retry can't fix either.
+_S3_ACCESS_DENIED_NEEDLES = (
+    "Access Denied: while reading key:",
+    "HTTP response code: 403",
+    "HTTP response code: 401",
+)
 
 
 def _wrap_storage_file_changed_error(err: ServerException) -> "CHQueryErrorS3FileChangedDuringRead":
