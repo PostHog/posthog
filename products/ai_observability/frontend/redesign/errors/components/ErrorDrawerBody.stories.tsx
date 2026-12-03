@@ -72,3 +72,13 @@ export const NotFound: Story = {
         viewAllHref: null,
     },
 }
+
+export const RangeTooLong: Story = {
+    args: {
+        message: null,
+        item: null,
+        isNew: false,
+        detail: { status: 'range_too_long', detail: 'Pick a range of 90 days or less.' },
+        viewAllHref: null,
+    },
+}
