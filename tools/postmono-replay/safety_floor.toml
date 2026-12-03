@@ -1,0 +1,217 @@
+# The safety floor: what a plan must run, written from the design (end-state.md) and reviewed by hand.
+# Nothing here comes from turbo-discover.js or from postmono.toml, so agreement between the two planners, or a mistake
+# in the policy, cannot hide a bug. floor.py checks every plan of every replayed, generated or fault-injected case
+# against it. Suites, variants, stage names and admission are written here on purpose: a policy edit that drops a
+# variant or renames a stage must not narrow the floor with it.
+#
+# A rule fires when the diff has a file that matches one of its `paths` and none of its `excludes`, with a status in
+# `statuses` when given (A, M, D), and that [admission] admits when `admitted_only` is true. With `beside_started =
+# true` the rule fires only for a file that [admission] leaves out, and only when another file of the diff starts the
+# backend jobs, which means [admission] admits it or lists it in `start_only`: such a file starts no backend job, but
+# once another file starts them, the jobs read it. A rule sets at most one of the two, and a `beside_started` rule
+# claims no admitted file. It then checks each plan
+# at its `stages`, for both full-pass values unless `full_pass` names one. `**` spans directories. An operator skip that the facts list counts as running the target;
+# any other `skipped` verdict does not.
+#
+# expect:
+#   every_unit   every unit runs
+#   suite_full   every variant of every suite below runs in full
+#   suite_runs   every suite below runs at least a subset
+#   owner        the unit that owns the file runs
+#   readers      the units the rule lists in `readers` run
+
+[stages]
+# Stages that run every unit and every variant whatever the diff.
+everything = ["master", "forced"]
+# Stages that defer nothing: a miss in their plan lands on master.
+full_plan = ["queue", "unnarrowed"]
+
+[suites.django]
+# Tests under posthog/ and ee/. Every variant is a separate CI leg.
+variants = ["core", "temporal", "poe", "compat"]
+
+[admission]
+# The files the backend test jobs act on: the `backend` filter and the three `*_read_at_runtime` filters in
+# .depot/workflows/ci-backend.yml, less the `start_only` files below.
+# An admitted file that no rule below claims must run everything at the full_plan stages, also when it sits in a
+# unit's directory.
+paths = [
+  "ee/**",
+  "common/__init__.py", "common/hogql_parser/**", "common/hogvm/**", "common/ingestion/**",
+  "common/migration_utils/**", "common/plugin_transpiler/**",
+  "rust/hogql/parser/**", "rust/feature-flags/src/properties/property_models.rs",
+  "packages/personhog-proto/**", "packages/owners-yaml/**",
+  "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
+  "posthog/**",
+  "products/**/backend/**", "products/**/*.py", "products/*/package.json", "products/*/turbo.json",
+  "products/*/manifest.tsx", "products/db_routing.yaml",
+  "products/feature_flags/mcp/tools.yaml", "products/tasks/mcp/tools.yaml",
+  "products/ai_observability/shared/**", "products/canvas/packages/canvas_builder/**",
+  "bin/check_uv_python_compatibility.py", "bin/find_python_dependencies.py",
+  "pyproject.toml", "uv.lock", "requirements.txt", "requirements-dev.txt", "mypy.ini", "pytest.ini",
+  "conftest.py", ".test_quarantine.json",
+  "hoglint.toml", "tools/hoglint/**",
+  "frontend/src/queries/schema.json", "frontend/src/products.json", "frontend/public/email/*",
+  ".depot/workflows/ci-backend.yml", ".github/new-events-schema-targets.txt", ".depot/actions/setup-uv/**",
+  ".github/clickhouse-versions.json",
+  "docker-compose.dev.yml", "docker-compose.profiles.yml", "docker-compose.base.yml", "docker/clickhouse/**",
+  "bin/wait-for-docker", "bin/ci-wait-for-docker",
+]
+excludes = [
+  "ee/frontend/**", "products/desktop/**", "products/warehouse_sources/sources/**", "**/*.md", "**/*.mdx",
+  "posthog/**/owners.yaml", "ee/**/owners.yaml",
+]
+# Files that the `backend` filter lists, so they start the backend jobs, but that no backend test reads: the hogli setup
+# commands the jobs run (only the hogli-commands modules the filter names), the Hoglint ledger and exceptions, the
+# isolation baseline, the owners resolver, and the owners files under posthog/ and ee/, which the `legacy` filter leaves
+# out. Of the .depot actions only setup-uv is admitted, as in the `legacy` filter, and the others run no test.
+start_only = [
+  "tools/hogli/**", "hogli.yaml",
+  "tools/hogli-commands/hogli_commands/db_schema.py", "tools/hogli-commands/hogli_commands/prechecks.py",
+  "tools/hogli-commands/hogli_commands/telemetry_props.py", "tools/hogli-commands/hogli_commands/hint_hook.py",
+  "tools/hogli-commands/hogli_commands/hints.py", "tools/hogli-commands/hogli_commands/product/**",
+  "tools/hogli-commands/hogli_commands/product_structure.yaml",
+  "hoglint.ledger", "hoglint.exceptions.toml", "products/isolation_baseline.txt", "tools/owners/**",
+  ".depot/actions/**", "posthog/**/owners.yaml", "ee/**/owners.yaml",
+]
+start_only_excludes = ["ee/frontend/**", "**/*.md", "**/*.mdx"]
+runtime = ["products/*/skills/**", "products/**/prompts/**/*.md", "posthog/templates/llms_txt.md"]
+runtime_excludes = ["products/*/frontend/**", "products/desktop/**"]
+# Admitted files whose readers only a reach evidence file can name (schema-impact.json, lib-importers.json). The
+# floor cannot name them, so only the comparison with the old planner checks what they run.
+evidence_named = [
+  "frontend/src/queries/schema.json", "posthog/schema.py", "posthog/schema_enums.py", "packages/owners-yaml/**",
+]
+
+[[rule]]
+name = "policy and evidence producers"
+why = "a change to the policy, the planner, Hoglint or a producer must not be judged by what it computes"
+paths = [
+  "postmono.toml", "tools/postmono/**", "hoglint.toml", "tools/hoglint/**", "pyproject.toml", "uv.lock",
+  "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js", ".github/scripts/hoglint_run.py",
+  ".github/scripts/backend-full-run-state.js", ".github/scripts/lib-importers.js",
+]
+# No code in these trees reads Markdown, and the backend filter in .depot/workflows/ci-backend.yml starts no tests
+# for it.
+excludes = ["**/*.md", "**/*.mdx"]
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["every_unit", "suite_full"]
+
+[[rule]]
+name = "loose files under products/"
+why = "every product's tests load them, and no product owns them"
+paths = ["products/__init__.py", "products/conftest.py", "products/db_routing.yaml"]
+stages = ["queue", "unnarrowed"]
+expect = ["every_unit", "suite_full"]
+
+[[rule]]
+name = "core Python"
+why = "any product can import core, so the queue runs everything before a core change lands"
+paths = ["posthog/**/*.py", "ee/**/*.py"]
+excludes = ["posthog/schema.py", "posthog/schema_enums.py", "posthog/dags/**", "posthog/test/repo_invariants/**"]
+# [admission] leaves out ee/frontend/**, as the backend filter does, so Python there starts no backend job and today
+# runs nothing for it. The floor follows its own admission. The `legacy` filter leaves ee/frontend/** out too, so beside
+# a file that starts the backend jobs today still runs nothing for it, and the rule takes no `beside_started`.
+admitted_only = true
+stages = ["queue", "unnarrowed"]
+expect = ["every_unit", "suite_full"]
+
+[[rule]]
+name = "the backend workflow"
+why = "the workflow decides which jobs run, so a change to it runs all of them"
+paths = [".depot/workflows/ci-backend.yml"]
+stages = ["queue", "unnarrowed"]
+expect = ["every_unit", "suite_full"]
+
+[[rule]]
+name = "deleted product module"
+why = "the head tree has no import edge to a deleted module, so nothing can name its importers"
+paths = ["products/*/**/*.py"]
+excludes = ["products/desktop/**", "**/test_*.py", "**/*_test.py"]
+statuses = ["D"]
+# [admission] leaves out the vendor directories under products/warehouse_sources/sources/, as the backend filter does:
+# they have their own job, so a vendor deletion alone starts no backend job and today runs nothing for it. The floor
+# follows its own admission. A deleted admitted module beside one still fires the rule, and the next rule covers a
+# vendor deletion beside a file that starts the backend jobs.
+admitted_only = true
+stages = ["queue", "unnarrowed"]
+expect = ["every_unit", "suite_full"]
+
+[[rule]]
+name = "deleted product module beside a backend change"
+why = "admitted code imports modules outside admission, and the head tree has no import edge to a deleted one"
+# A start_only file starts the backend jobs as an admitted one does, and turbo-discover.js then reads every deleted
+# Python file under products/ (deletedProductPythonFiles), so beside either one today runs everything for a vendor
+# deletion.
+paths = ["products/*/**/*.py"]
+# A module under a tests or test directory is imported by tests alone and is no input of its product, so it reaches no
+# unit by itself. Today runs everything for one only when another file of the diff makes it walk importers, which this
+# rule cannot see.
+excludes = [
+  "products/desktop/**", "**/test_*.py", "**/*_test.py", "products/*/**/tests/**", "products/*/**/test/**",
+]
+statuses = ["D"]
+beside_started = true
+stages = ["queue", "unnarrowed"]
+expect = ["every_unit", "suite_full"]
+
+[[rule]]
+name = "product model or migration"
+why = "core loads every model and migration, so Django runs in full before one lands"
+paths = ["products/*/**/models.py", "products/*/**/models/**/*.py", "products/*/**/migrations/**/*.py"]
+excludes = ["products/desktop/**"]
+# [admission] leaves out the warehouse_sources vendor directories, which no Django app loads, so a models.py there
+# starts no backend job and today runs nothing for it. The floor follows its own admission. Beside a file that starts
+# the backend jobs today runs Django in full for one because warehouse_sources is not isolated, not because core loads
+# it, so the rule takes no `beside_started`.
+admitted_only = true
+stages = ["queue", "unnarrowed"]
+expect = ["owner", "suite_full"]
+
+[[rule]]
+name = "product files"
+why = "a product's own suite runs for any admitted file in its directory at every stage that runs units"
+paths = ["products/*/**"]
+admitted_only = true
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["owner"]
+
+[[rule]]
+name = "product prompt Markdown"
+why = "product code sends these prompts to a model, so they are code to their product"
+paths = ["products/*/**/prompts/**/*.md"]
+excludes = ["products/*/frontend/**", "products/desktop/**"]
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["owner"]
+
+[[rule]]
+name = "llm-normalizer default recipes"
+why = "today's selector runs ai_observability for these through its turbo.json input, so a narrowing must be a decision"
+paths = ["packages/llm-normalizer/src/normalizer/recipe/default_recipes/**"]
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["readers"]
+readers = ["ai_observability"]
+
+[[rule]]
+name = "skills data"
+why = "tasks hashes every skills tree and skills reads every skill's name"
+paths = ["products/*/skills/**"]
+excludes = ["**/*.py"]
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["owner", "readers"]
+readers = ["tasks", "skills"]
+
+[[rule]]
+name = "the replay_vision skill signals seeds"
+why = "signals seeds this skill into each team's scout skills"
+paths = ["products/replay_vision/skills/exploring-replay-vision-observations/**"]
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["readers"]
+readers = ["signals"]
+
+[[rule]]
+name = "llms.txt template"
+why = "posthog/views.py renders it, so Django reads it at runtime"
+paths = ["posthog/templates/llms_txt.md"]
+stages = ["ready", "recovery", "queue", "unnarrowed"]
+expect = ["suite_runs"]

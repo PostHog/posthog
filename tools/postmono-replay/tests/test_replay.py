@@ -1,0 +1,204 @@
+import sys
+import json
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import replay
+from floor import SafetyFloor
+from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
+
+HERE = Path(__file__).parent
+CASES = HERE.parent / "cases"
+CONFIG = HERE.parents[2] / "postmono.toml"
+STUB = """
+import json, sys
+plan = json.loads(open(sys.argv[1]).read())
+out = sys.argv[sys.argv.index("--out") + 1]
+open(out, "w").write(json.dumps(plan))
+"""
+TRACEBACK_EXIT_2 = """
+import sys, traceback
+try:
+    raise KeyError("stage")
+except KeyError:
+    traceback.print_exc()
+    sys.exit(2)
+"""
+
+
+def stub_candidate(tmp_path: Path, targets: dict[str, Any]) -> Candidate:
+    (tmp_path / "stub.py").write_text(STUB)
+    plan = {"targets": targets, "admission": {"started": True, "uncertain": []}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    return Candidate([sys.executable, str(tmp_path / "stub.py"), str(tmp_path / "plan.json")])
+
+
+def one_case(tmp_path: Path, name: str) -> list[Case]:
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    shutil.copy(CASES / f"{name}.json", cases)
+    return [Case(path) for path in sorted(cases.glob("*.json"))]
+
+
+@pytest.mark.parametrize(
+    "targets,dropped,kept",
+    [
+        ({}, ["django:core:*", "llm_analytics:*"], []),
+        (
+            {
+                "django": {
+                    "verdict": "run",
+                    "variants": {"core": {"run": "subset", "files": ["posthog/api/test/test_a.py"]}},
+                },
+                "llm_analytics": {"verdict": "run"},
+            },
+            ["django:core:*", "django:temporal:*"],
+            ["llm_analytics:*"],
+        ),
+    ],
+    ids=["runs-nothing", "runs-a-subset-of-a-full-variant"],
+)
+def test_replay_reports_old_items_the_candidate_drops(
+    tmp_path: Path, targets: dict[str, Any], dropped: list[str], kept: list[str]
+) -> None:
+    report = Replay(CONFIG, stub_candidate(tmp_path, targets)).run(one_case(tmp_path, "model_file"))
+    run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
+    assert report["clean"] is False
+    assert set(dropped) <= set(run["missing"])
+    assert not set(kept) & set(run["missing"])
+
+
+def test_replay_passes_a_superset_and_lists_its_extras(tmp_path: Path) -> None:
+    everything = {
+        "verdict": "run",
+        "variants": {variant: {"run": "full"} for variant in ("core", "temporal", "poe", "compat")},
+    }
+    targets = {unit: {"verdict": "run"} for unit in json.loads((CASES / "llms_txt.json").read_text())["units"]}
+    report = Replay(CONFIG, stub_candidate(tmp_path, {**targets, "django": everything})).run(
+        one_case(tmp_path, "llms_txt")
+    )
+    run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
+    assert report["clean"] is True
+    assert run["missing"] == []
+    assert "surveys:*" in run["extras"]
+
+
+def test_replay_counts_a_run_without_an_old_answer_as_executed_not_clean(tmp_path: Path) -> None:
+    everything = {
+        "verdict": "run",
+        "variants": {variant: {"run": "full"} for variant in ("core", "temporal", "poe", "compat")},
+    }
+    case = json.loads((CASES / "model_file.json").read_text())
+    targets = {unit: {"verdict": "run"} for unit in case["units"]}
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "model_file.json").write_text(json.dumps(case))
+    (cases / "no_old.json").write_text(json.dumps({**case, "id": "no_old", "old": {}}))
+    replay = Replay(CONFIG, stub_candidate(tmp_path, {**targets, "django": everything}))
+    report = replay.run([Case(path) for path in sorted(cases.glob("*.json"))])
+    summary = report["summary"]["simulated"]
+    runs_per_case = 2 * len(replay.stages)
+    assert (summary["cases_clean"], summary["cases_uncompared"]) == (1, 1)
+    assert (summary["compared_runs"], summary["executed_only_runs"]) == (1, 2 * runs_per_case - 1)
+    assert [case["clean"] for case in report["cases"]] == [True, False]
+
+
+def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
+    cases = [Case(path) for path in sorted(CASES.rglob("*.json"))]
+    report = Replay(CONFIG, Candidate(DEFAULT_CANDIDATE)).run(cases)
+    problems = [
+        (case["id"], run["stage"], run["full_pass"], run.get("error") or run.get("missing"))
+        for case in report["cases"]
+        for run in case["runs"]
+        if "error" in run or run.get("missing")
+    ]
+    assert problems == []
+    assert [case["id"] for case in report["cases"] if not case["compared_runs"]] == []
+
+
+@pytest.mark.parametrize(
+    "accepted,clean",
+    [(["llm_analytics:*"], False), (["llm_analytics:*", "django:core:*", "django:temporal:*"], True)],
+    ids=["other-missing-items-still-fail", "every-missing-item-accepted"],
+)
+def test_replay_accepts_only_the_missing_items_a_case_lists(tmp_path: Path, accepted: list[str], clean: bool) -> None:
+    case = json.loads((CASES / "model_file.json").read_text())
+    case["old"]["ready"] = {"units": ["llm_analytics"], "suites": {"django": {"core": "full", "temporal": "full"}}}
+    case["accepted_missing"] = {"ready": dict.fromkeys(accepted, "a deliberate change")}
+    cases = tmp_path / "cases"
+    cases.mkdir()
+    (cases / "model_file.json").write_text(json.dumps(case))
+    (tmp_path / "no_floor.toml").write_text(
+        "[stages]\neverything = []\nfull_plan = []\n[suites]\n[admission]\npaths = []\n"
+    )
+    replay = Replay(CONFIG, stub_candidate(tmp_path, {}), floor=SafetyFloor(tmp_path / "no_floor.toml"))
+    report = replay.run([Case(cases / "model_file.json")])
+    run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
+    assert report["clean"] is clean
+    assert set(run["accepted"]) == set(accepted)
+    assert not set(run["missing"]) & set(accepted)
+
+
+def refusing_planner(tmp_path: Path) -> list[str]:
+    case = json.loads((CASES / "model_file.json").read_text())
+    case["facts"]["skips"] = {"no_such_unit": "an operator typo the planner refuses"}
+    (tmp_path / "model_file.json").write_text(json.dumps(case))
+    return DEFAULT_CANDIDATE
+
+
+def crashing_planner(tmp_path: Path) -> list[str]:
+    shutil.copy(CASES / "model_file.json", tmp_path)
+    (tmp_path / "crash.py").write_text(TRACEBACK_EXIT_2)
+    return [sys.executable, str(tmp_path / "crash.py")]
+
+
+def false_planner(tmp_path: Path) -> list[str]:
+    shutil.copy(CASES / "model_file.json", tmp_path)
+    return ["/usr/bin/false"]
+
+
+@pytest.mark.parametrize(
+    "make_candidate,fallback,fallback_runs,candidate_failures",
+    [
+        (false_planner, True, 0, 1),
+        (crashing_planner, True, 0, 1),
+        (refusing_planner, False, 0, 0),
+        (refusing_planner, True, 1, 0),
+    ],
+    ids=["exit-1-with-fallback", "traceback-exit-2-with-fallback", "refusal-without-fallback", "refusal-with-fallback"],
+)
+def test_a_case_with_no_planned_run_never_passes(
+    tmp_path: Path,
+    make_candidate: Callable[[Path], list[str]],
+    fallback: bool,
+    fallback_runs: int,
+    candidate_failures: int,
+) -> None:
+    candidate = Candidate(make_candidate(tmp_path))
+    replay = Replay(CONFIG, candidate, fallback=fallback)
+    report = replay.run([Case(tmp_path / "model_file.json")])
+    summary = report["summary"]["simulated"]
+    runs = 2 * len(replay.stages)
+    assert report["clean"] is False
+    assert (summary["compared_runs"], summary["compared_clean_runs"]) == (0, 0)
+    assert summary["fallback_runs"] == fallback_runs * runs
+    assert summary["candidate_failures"] == candidate_failures * runs
+
+
+@pytest.mark.parametrize("cases", ["empty", "missing", "simulated-only"])
+def test_the_gate_fails_when_a_gate_tier_has_no_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: str
+) -> None:
+    directory = tmp_path / "cases"
+    if cases != "missing":
+        directory.mkdir()
+    if cases == "simulated-only":
+        shutil.copy(CASES / "model_file.json", directory)
+    monkeypatch.setattr(sys, "argv", ["replay.py", "--config", str(CONFIG), "--cases", str(directory)])
+    with pytest.raises(SystemExit) as exit_:
+        replay.main()
+    assert exit_.value.code == 1
