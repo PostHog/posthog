@@ -18319,6 +18319,17 @@ export namespace Schemas {
       files: AttachmentUploadSlot[];
     }
 
+    /**
+     * How many evaluations in the scope need attention, before the attention filter applies.
+     */
+    export interface AttentionCounts {
+      /** Evaluations with at least one attention reason. */
+      needsAttention: number;
+      errored: number;
+      silent: number;
+      worse: number;
+    }
+
     export interface Author {
       /** Login handle of the pull request author. */
       handle: string;
@@ -51377,7 +51388,7 @@ export namespace Schemas {
     }
 
     /**
-     * Null when the evaluation has no passing rule, or the run was not graded by it.
+     * not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it.
      */
     export type EvaluationRunOutcome = typeof EvaluationRunOutcome[keyof typeof EvaluationRunOutcome] | null;
 
@@ -51385,17 +51396,24 @@ export namespace Schemas {
     export const EvaluationRunOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export interface EvaluationRun {
       timestamp: string;
-      /** Null when the evaluation has no passing rule, or the run was not graded by it. */
+      /** not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it. */
       outcome: EvaluationRunOutcome;
       /** The evaluator's reasoning, cut to about 1,000 characters. */
       reasoning: string | null;
       /** The generation the run graded. Null for trace and session runs. */
       targetEventId: string | null;
       traceId: string | null;
+      /** The score a numeric run gave. Null for other runs. */
+      score: number | null;
+      /** The category keys a categorical run chose. Empty for other runs. */
+      categories: string[];
+      /** The label a sentiment run gave. Null for other runs. */
+      sentiment: string | null;
     }
 
     export interface EvaluationRunEvaluation {
@@ -51763,10 +51781,12 @@ export namespace Schemas {
       interval: EvaluationsOverviewIntervalEnum;
       /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
       buckets: string[];
+      /** The evaluations in the scope, only those that match the attention filter when one is set. */
       evaluations: EvaluationResult[];
-      /** Totals over every evaluation's results in the period, paused ones included. */
+      /** Totals over the listed evaluations' results in the period, paused ones included. */
       totals: OverviewTotals;
       passRateOverview: PassRateOverview;
+      attentionCounts: AttentionCounts;
     }
 
     export interface EventDefinitionBasic {
@@ -93976,7 +93996,109 @@ export namespace Schemas {
       readonly closed_at: string | null;
     }
 
-    export type WizardRunArtifact = WizardRunGitDiffArtifact | WizardRunPullRequestArtifact;
+    /**
+     * Format of the changes produced by the run.
+     *
+     * * `notebook` - Notebook
+     */
+    export type WizardRunNotebookArtifactArtifactType = typeof WizardRunNotebookArtifactArtifactType[keyof typeof WizardRunNotebookArtifactArtifactType];
+
+
+    export const WizardRunNotebookArtifactArtifactType = {
+      Notebook: 'notebook',
+    } as const;
+
+    export interface WizardRunNotebookArtifact {
+      /** Unique ID of the run artifact. */
+      readonly id: string;
+      /** Project that owns the run artifact. */
+      readonly team_id: number;
+      /** Wizard run that produced the artifact. */
+      readonly run_id: string;
+      /** Format of the changes produced by the run.
+       *
+       * * `notebook` - Notebook */
+      readonly artifact_type: WizardRunNotebookArtifactArtifactType;
+      /** Short ID of the notebook the run created. */
+      readonly short_id: string;
+      /** IDs of the dashboards the run created in the project. */
+      readonly dashboard_ids: readonly number[];
+      /** IDs of the insights the run created in the project. */
+      readonly insight_ids: readonly number[];
+      /** Time when the artifact was stored. */
+      readonly created_at: string;
+    }
+
+    /**
+     * Format of the changes produced by the run.
+     *
+     * * `spend_projection` - Spend projection
+     */
+    export type WizardRunSpendProjectionArtifactArtifactType = typeof WizardRunSpendProjectionArtifactArtifactType[keyof typeof WizardRunSpendProjectionArtifactArtifactType];
+
+
+    export const WizardRunSpendProjectionArtifactArtifactType = {
+      SpendProjection: 'spend_projection',
+    } as const;
+
+    export interface WizardSpendRange {
+      /** Lower end of the range. */
+      readonly low: number;
+      /** Upper end of the range. */
+      readonly high: number;
+    }
+
+    export interface WizardSpendProjectionItem {
+      /** Stable ID of the recommendation within the run. */
+      readonly id: string;
+      /** What to change, in one line. */
+      readonly title: string;
+      /** Billed product or add-on the change reduces. */
+      readonly billing_type: string;
+      /** Billable unit of the volume, such as events. */
+      readonly unit: string;
+      /** Measured monthly volume before the change. */
+      readonly volume_before: number;
+      /** Expected monthly volume after the change. */
+      readonly volume_after: WizardSpendRange;
+      /** Monthly saving in USD, priced from the organization's billing tiers. */
+      readonly saving_monthly: WizardSpendRange;
+      /** The measurement the saving is based on. */
+      readonly evidence: string;
+      /** What the customer gives up with the change. */
+      readonly tradeoff: string;
+      /** Kind of work the change takes. One of `code`, `setting` or `billing`. */
+      readonly effort: string;
+      /** Where the change is made. `pr` for the pull request, `notebook` for the notebook. */
+      readonly fixed_in: string;
+    }
+
+    export interface WizardRunSpendProjectionArtifact {
+      /** Unique ID of the run artifact. */
+      readonly id: string;
+      /** Project that owns the run artifact. */
+      readonly team_id: number;
+      /** Wizard run that produced the artifact. */
+      readonly run_id: string;
+      /** Format of the changes produced by the run.
+       *
+       * * `spend_projection` - Spend projection */
+      readonly artifact_type: WizardRunSpendProjectionArtifactArtifactType;
+      /** Currency of every amount. Always USD. */
+      readonly currency: string;
+      /** Projected monthly bill of the organization before the changes. */
+      readonly baseline_monthly: number;
+      /** Projected monthly saving if every recommendation ships. */
+      readonly saving_monthly: WizardSpendRange;
+      /** Recommendations ordered by saving, largest first. */
+      readonly items: readonly WizardSpendProjectionItem[];
+      /** Time when the savings were priced. */
+      readonly priced_at: string;
+      /** Time when the artifact was stored. */
+      readonly created_at: string;
+    }
+
+    export type WizardRunArtifact = WizardRunGitDiffArtifact | WizardRunPullRequestArtifact | WizardRunNotebookArtifact | WizardRunSpendProjectionArtifact;
 
     export interface PaginatedWizardRunArtifactList {
       count: number;
@@ -139558,6 +139680,16 @@ export namespace Schemas {
       readonly next_step: string;
     }
 
+    /**
+     * * `notebook` - Notebook
+     */
+    export type WizardNotebookArtifactTypeEnum = typeof WizardNotebookArtifactTypeEnum[keyof typeof WizardNotebookArtifactTypeEnum];
+
+
+    export const WizardNotebookArtifactTypeEnum = {
+      Notebook: 'notebook',
+    } as const;
+
     export interface WizardRunAppPickRequest {
       /**
          * Path of the app to work in, as one of the selection's options gives it.
@@ -139667,6 +139799,16 @@ export namespace Schemas {
       /** False when this session had already reported its scan, so nothing changed. */
       created: boolean;
     }
+
+    /**
+     * * `spend_projection` - Spend projection
+     */
+    export type WizardSpendProjectionArtifactTypeEnum = typeof WizardSpendProjectionArtifactTypeEnum[keyof typeof WizardSpendProjectionArtifactTypeEnum];
+
+
+    export const WizardSpendProjectionArtifactTypeEnum = {
+      SpendProjection: 'spend_projection',
+    } as const;
 
     export interface WizardToolCatalog {
       /** Bumped when the shape changes in a way an older wizard cannot read. */
@@ -153145,10 +153287,11 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter with a 400.
+     * Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no not applicable runs.
      *
      * * `passed` - Passed
      * * `failed` - Failed
+     * * `not_applicable` - Not applicable
      * @minLength 1
      */
     outcome?: EvaluationsRunsRetrieveOutcome;
@@ -153164,6 +153307,7 @@ export namespace Schemas {
     export const EvaluationsRunsRetrieveOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export type EvaluationsScoreDistributionRetrieveParams = {
@@ -153185,6 +153329,16 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention;
+    /**
      * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
      * @minLength 1
      */
@@ -153203,6 +153357,16 @@ export namespace Schemas {
      */
     refresh?: boolean;
     };
+
+    export type EvaluationsOverviewRetrieveAttention = typeof EvaluationsOverviewRetrieveAttention[keyof typeof EvaluationsOverviewRetrieveAttention];
+
+
+    export const EvaluationsOverviewRetrieveAttention = {
+      Any: 'any',
+      Errored: 'errored',
+      Silent: 'silent',
+      Worse: 'worse',
+    } as const;
 
     export type EventDefinitionsListParams = {
     /**
