@@ -254,8 +254,8 @@ Discovery has a five-second start-to-close timeout, a ten-second schedule-to-clo
 
 ## Batch keys
 
-Discovery returns batch keys, not configuration ids. A key is `(source, team_id, slot)`, where `slot` is
-`next_check_at` floored to the minute. A key costs a fixed amount and does not grow with a team's alert
+Discovery returns batch keys, not configuration ids. A key is `(source, team_id, slot, chunk, chunks)`, where `slot` is
+`next_check_at` floored to the minute and `chunk` and `chunks` default to 0 and 1 unless a metrics key splits. A key costs a fixed amount and does not grow with a team's alert
 count, so the manifest bound is about how many chunks a tick starts rather than how many alerts it found.
 
 The key names the chunk by what it holds, so the evaluation workflow id is
@@ -263,11 +263,15 @@ The key names the chunk by what it holds, so the evaluation workflow id is
 A slow evaluation therefore blocks its own re-dispatch without a claim on the configuration rows.
 
 A metrics key can split into chunks, because one key is one start offset and one query budget however many checks it holds.
-When a team has more due metrics checks in one minute than `ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY`, discovery mints `ceil(count / that setting)` keys for it.
+When a team has more due metrics checks in one minute than `ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY` (default 250, must be positive), discovery mints `ceil(count / that setting)` keys for it.
+Only metrics splits. Other sources' batches evaluate the whole key, so a split would run the same checks once per chunk.
 Each configuration belongs to chunk `crc32(configuration id) % chunks`, and the key carries both numbers, so the batch reads only its own chunk without recounting.
 A chunk above 0 adds `-c{chunk}` to the evaluation id, and chunk 0 keeps the unchunked id.
+The suffix sits behind the `alerts-platform-chunked-evaluation-ids` patch, so a dispatcher that started the child on a worker without chunking replays with the unsuffixed id.
+Discovery mints chunks from the due count, so a chunk can be empty and its batch reads nothing.
 Keys are rebuilt every tick, so a check whose chunk moves when the count changes runs under another key on a later tick.
 The fair-share batch pool decides how many of one team's chunks run at once.
+During a rolling deploy an old metrics worker ignores `chunk` and evaluates the whole minute once per chunk key, which is replay-safe but repeats the queries.
 
 Discovery orders by `next_check_at` ascending. A key the manifest bound leaves out grows more overdue
 and wins a later tick; any stable ordering that is not by due time starves the same keys every tick.
