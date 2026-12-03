@@ -20,9 +20,9 @@ import { AccessControlLevel, DataModelingNode, DataModelingNodeType, DataWarehou
 import { suiteRunResultsLogic } from 'products/data_quality/frontend/suiteRunResultsLogic'
 
 import { NodeDetailOverview } from './NodeDetailOverview'
-import { NodeDetailQuery } from './NodeDetailQuery'
 import { NodeDetailSceneTab, nodeDetailQueryEditorTabId, nodeDetailSceneLogic } from './nodeDetailSceneLogic'
 import { NodeDetailTests } from './NodeDetailTests'
+import { QuillNodeDetailQuery } from './QuillNodeDetailQuery'
 
 const NODE_ID = 'node-1'
 const SAVED_QUERY_ID = 'saved-query-1'
@@ -414,7 +414,7 @@ describe('nodeDetailSceneLogic', () => {
         }
         await mountScene(urls.nodeDetail(NODE_ID, 'query'))
 
-        render(createElement(NodeDetailQuery, { id: NODE_ID }))
+        render(createElement(QuillNodeDetailQuery, { id: NODE_ID }))
 
         // The columns panel is collapsed by default.
         expect(screen.queryByText('column_1')).toBeNull()
@@ -424,11 +424,11 @@ describe('nodeDetailSceneLogic', () => {
         expect(screen.queryByText('column_11')).toBeNull()
         expect(screen.getByText('1-10 of 11 columns')).toBeTruthy()
 
-        fireEvent.click(screen.getByLabelText('Next page'))
+        fireEvent.click(screen.getByText('Next'))
 
         expect(screen.queryByText('column_10')).toBeNull()
         expect(screen.getByText('column_11')).toBeTruthy()
-        expect(screen.getByText('11 of 11 columns')).toBeTruthy()
+        expect(screen.getByText('11-11 of 11 columns')).toBeTruthy()
     })
 
     it.each([

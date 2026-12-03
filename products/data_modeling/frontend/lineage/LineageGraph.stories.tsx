@@ -3,15 +3,12 @@ import { fireEvent, waitFor, within } from '@testing-library/dom'
 import type { XYPosition } from '@xyflow/react'
 import { MakeLogicType, actions, kea, path, reducers, useActions, useValues } from 'kea'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-
 import { mswDecorator } from '~/mocks/browser'
 import { DataModelingEdge, DataModelingNode } from '~/types'
 
 import { LineageGraph } from './LineageGraph'
 import { bridgeHiddenNodes, nodesWithHubs } from './lineageHiddenNodes'
 import { modelsLineageLogic } from './modelsLineageLogic'
-import { ModelsLineageTab } from './ModelsLineageTab'
 import { QuillModelsLineageTab } from './QuillModelsLineageTab'
 
 function mockNode(
@@ -321,13 +318,8 @@ const modelsTabDecorator = mswDecorator({
     },
 })
 
-const CATALOG_PARAMETERS = {
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
-    testOptions: { snapshotBrowsers: [] },
-}
-
 export const DraggableNodes: Story = {
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [modelsTabDecorator],
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
@@ -372,7 +364,7 @@ export const DraggableNodes: Story = {
 // DraggableNodes instead would paint it over that story's picture on every run.
 export const NodeMenu: Story = {
     parameters: { testOptions: { snapshotBrowsers: [] } },
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [modelsTabDecorator],
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
@@ -465,7 +457,7 @@ export const EmptyState: Story = {
 }
 
 export const SearchFocus: Story = {
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [
         mswDecorator({
             get: {
@@ -511,7 +503,7 @@ export const SearchFocus: Story = {
 
 export const TypeFilterKeepsHubs: Story = {
     parameters: { testOptions: { snapshotBrowsers: [] } },
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [
         mswDecorator({
             get: {
@@ -552,26 +544,8 @@ export const TypeFilterKeepsHubs: Story = {
     },
 }
 
-export const CatalogTypeFilterKeepsHubs: Story = {
-    ...TypeFilterKeepsHubs,
-    render: () => <QuillModelsLineageTab />,
-    parameters: CATALOG_PARAMETERS,
-}
-
-export const CatalogDraggableNodes: Story = {
-    ...DraggableNodes,
-    render: () => <QuillModelsLineageTab />,
-    parameters: CATALOG_PARAMETERS,
-}
-
-export const CatalogSearchFocus: Story = {
-    ...SearchFocus,
-    render: () => <QuillModelsLineageTab />,
-    parameters: CATALOG_PARAMETERS,
-}
-
 export const SelectorFocus: Story = {
-    render: () => <ModelsLineageTab />,
+    render: () => <QuillModelsLineageTab />,
     decorators: [
         mswDecorator({
             get: {

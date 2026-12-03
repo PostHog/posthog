@@ -132,16 +132,6 @@ const QUILL_PARAMETERS = {
     testOptions: { snapshotBrowsers: [] },
 }
 
-export const QuillSqlWithResult: Story = {
-    parameters: QUILL_PARAMETERS,
-    render: () => <FilledNewMetricScene form={MONTHLY_ACTIVE_USERS} preview={SINGLE_NUMBER} className="w-[960px]" />,
-}
-
-export const QuillNarrowSceneWithTable: Story = {
-    parameters: QUILL_PARAMETERS,
-    render: () => <FilledNewMetricScene form={LONG_NAMES} preview={BREAKDOWN} className="w-128" />,
-}
-
 export const QuillInsightDefinition: Story = {
     parameters: QUILL_PARAMETERS,
     decorators: [
