@@ -19,7 +19,6 @@ class RefusalPages:
     team_id: int
     hog_flow_id: UUID
     setup_url: Callable[[], str]
-    workflow_status: Callable[[], str | None]
 
 
 def recipient_suppressed(team_id: int) -> RefusalExplanation:
@@ -54,12 +53,14 @@ def workflow_off(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
     )
 
 
-def workflow_without_api_trigger(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
+def workflow_refused(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
     return RefusalExplanation(
-        why="PostHog sends a transactional email through a workflow that starts from an API trigger, and this "
-        "email's workflow has a different trigger.",
-        fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')}, change "
-        "its trigger back to the API trigger, and save it. Then send the email again.",
+        why="PostHog sends a transactional email only through an enabled workflow that starts from an API trigger. "
+        "This email's workflow is turned off, archived or deleted, or its trigger changed.",
+        fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')}. Restore "
+        "it if it's archived, and enable it. If its trigger changed, restore the version with the API trigger from "
+        "the workflow's History tab. If the workflow was deleted, make the email's template transactional again. "
+        "Then send the email again.",
         docs_url=ERRORS_DOCS,
     )
 
@@ -67,18 +68,10 @@ def workflow_without_api_trigger(team_id: int, hog_flow_id: UUID) -> RefusalExpl
 def workflow_deleted() -> RefusalExplanation:
     return RefusalExplanation(
         why="This email's workflow was deleted, so PostHog has no workflow to send it through.",
-        fix="Make the email's template transactional again, then send the email again.",
+        fix="Make the email's template transactional again, such as with its `make_transactional` API action, then "
+        "send the email again.",
         docs_url=TEMPLATES_DOCS,
     )
-
-
-def not_sendable(pages: RefusalPages) -> RefusalExplanation:
-    status = pages.workflow_status()
-    if status is None:
-        return workflow_deleted()
-    if status == "active":
-        return workflow_without_api_trigger(pages.team_id, pages.hog_flow_id)
-    return workflow_off(pages.team_id, pages.hog_flow_id)
 
 
 def no_verified_sender(setup_url: str) -> RefusalExplanation:
@@ -114,6 +107,6 @@ def sandbox_recipient_not_member(team_id: int, setup_url: str) -> RefusalExplana
 PIPELINE_EXPLANATIONS: dict[str, Callable[[RefusalPages], RefusalExplanation]] = {
     "recipient_suppressed": lambda pages: recipient_suppressed(pages.team_id),
     "recipient_unreachable": lambda pages: recipient_unreachable(),
-    "not_sendable": not_sendable,
+    "not_sendable": lambda pages: workflow_refused(pages.team_id, pages.hog_flow_id),
     "sandbox_recipient_not_member": lambda pages: sandbox_recipient_not_member(pages.team_id, pages.setup_url()),
 }

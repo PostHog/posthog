@@ -246,7 +246,10 @@ PIPELINE_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
         "The recipient's address can't receive email: it isn't a valid address, or its domain has no mail servers, "
         "so the email would bounce. Check the address for a typo.",
     ),
-    "not_sendable": (TransactionalEmailPaused, "This email's workflow isn't active. Turn it back on to send."),
+    "not_sendable": (
+        TransactionalEmailPaused,
+        "This email's workflow can't send it: it's turned off, archived or deleted, or its trigger changed.",
+    ),
     "invalid_request": (
         InvalidRequest,
         "The email pipeline couldn't accept a field of this email, so it wasn't sent. Check the addresses and "
@@ -1194,17 +1197,10 @@ def _recipient_result(
 
 
 def _refusal_pages(team_id: int, hog_flow_id: UUID, setup_url: str | None = None) -> RefusalPages:
-    def workflow_status() -> str | None:
-        try:
-            return get_workflow_summary(team_id=team_id, workflow_id=str(hog_flow_id)).status
-        except WorkflowNotFound:
-            return None
-
     return RefusalPages(
         team_id=team_id,
         hog_flow_id=hog_flow_id,
         setup_url=cache(lambda: setup_url or sending_domain_setup(team_id).setup_url),
-        workflow_status=cache(workflow_status),
     )
 
 

@@ -29,11 +29,6 @@ from products.messaging.backend.models.transactional_email_key import Transactio
 from products.messaging.backend.presentation.views import message_templates
 from products.messaging.backend.presentation.views.message_templates import EMAIL_BATCH_FLAG
 from products.messaging.backend.services import transactional_email
-from products.messaging.backend.services.refusal_explanations import (
-    workflow_deleted,
-    workflow_off,
-    workflow_without_api_trigger,
-)
 from products.messaging.backend.services.transactional_email import (
     BATCH_SANDBOX_SENDER_WARNING,
     SANDBOX_SENDER_WARNING,
@@ -467,37 +462,6 @@ class TestTransactionalEmailBatch(APIBaseTest):
         (forward,) = mock_post.call_args_list
         assert forward.args[0].endswith(f"/hog_flows/{hog_flow_id}{BATCH_WIRE[form][0]}")
 
-    @parameterized.expand(
-        [
-            ("deleted", workflow_deleted),
-            ("archived", workflow_off),
-            ("active_with_another_trigger", workflow_without_api_trigger),
-        ]
-    )
-    def test_a_batch_the_pipeline_cannot_send_explains_its_workflows_state(
-        self, mock_post, _flag, _capture, state, explanation
-    ):
-        if state == "deleted":
-            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).delete()
-        elif state == "archived":
-            self._archive(self.hog_flow_id)
-        mock_post.return_value = _response(400, {"error": "not_sendable"})
-
-        response = self._batch("template", self._recipients(2))
-
-        expected = explanation() if state == "deleted" else explanation(self.team.id, self.hog_flow_id)
-        assert (response.status_code, response.json()["code"]) == (400, "transactional_email_paused")
-        assert {name: response.json()[name] for name in ("why", "fix", "docs_url")} == {
-            "why": expected.why,
-            "fix": expected.fix,
-            "docs_url": expected.docs_url,
-        }
-        if state == "deleted":
-            single = self._single()
-            assert {name: single.json()[name] for name in ("code", "why", "fix", "docs_url")} == {
-                name: response.json()[name] for name in ("code", "why", "fix", "docs_url")
-            }
-
     def test_a_template_made_with_the_key_during_a_first_code_batch_answers_as_a_single_code_send_does(
         self, mock_post, _flag, _capture
     ):
@@ -559,35 +523,35 @@ class TestTransactionalEmailBatch(APIBaseTest):
             ("rejected", public_code)
         ]
 
-    def test_a_refused_recipient_answers_what_a_single_send_to_it_answers(self, mock_post, _flag, _capture):
-        Integration.objects.filter(id=self.sender.id).delete()
-        TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
-        codes = ("recipient_suppressed", "recipient_unreachable", "sandbox_recipient_not_member")
-        single_answers = {}
-        for code in codes:
-            mock_post.return_value = _response(422, {"error": code, "invocation_id": self._id("key-0")})
-            single = self._single("code")
-            single_answers[code] = {
-                "status": single.status_code,
-                **{name: single.json()[name] for name in ("code", "detail", "why", "fix", "docs_url")},
-            }
-        mock_post.return_value = _batch_answer(
-            _accepted(self._id("key-0")),
-            *(
-                {"status": 422, "body": {"error": code, "invocation_id": self._id(f"key-{index}")}}
-                for index, code in enumerate(codes, start=1)
-            ),
-        )
+    @parameterized.expand(
+        [
+            ("recipient_suppressed", "template"),
+            ("recipient_unreachable", "template"),
+            ("sandbox_recipient_not_member", "code_from_the_test_sender"),
+        ]
+    )
+    def test_a_refused_recipient_answers_what_a_single_send_to_it_answers(
+        self, mock_post, _flag, _capture, code, sent_as
+    ):
+        form = "template"
+        if sent_as == "code_from_the_test_sender":
+            Integration.objects.filter(id=self.sender.id).delete()
+            TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
+            form = "code"
+        refusal = {"error": code, "invocation_id": self._id("key-0")}
+        mock_post.return_value = _response(422, refusal)
+        single = self._single(form)
+        mock_post.return_value = _batch_answer({"status": 422, "body": refusal})
 
-        response = self._batch("code", self._recipients(len(codes) + 1))
+        response = self._batch(form, self._recipients(1))
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        queued, *refused = response.json()["results"]
-        assert queued == {"message_id": self._id("key-0"), "status": "queued", "replayed": False}
-        assert [result["message_id"] for result in refused] == [self._id(f"key-{n}") for n in range(1, len(codes) + 1)]
-        for result, code in zip(refused, codes):
-            assert {name: result["error"][name] for name in single_answers[code]} == single_answers[code]
-            assert result["error"]["retryable"] is False
+        (refused,) = response.json()["results"]
+        assert refused["message_id"] == self._id("key-0")
+        assert {name: refused["error"][name] for name in ("code", "detail", "why", "fix", "docs_url")} == {
+            name: single.json()[name] for name in ("code", "detail", "why", "fix", "docs_url")
+        }
+        assert (refused["error"]["status"], refused["error"]["retryable"]) == (single.status_code, False)
 
     @parameterized.expand(RECIPIENT_REFUSALS)
     def test_each_recipient_refusal_maps_to_its_public_code_and_keeps_its_message_id(
