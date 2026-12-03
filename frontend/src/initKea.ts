@@ -220,9 +220,18 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
 }
 
 // A keyed logic's path ends with its key, so match the owner path as a prefix.
-function isOwnedByLogic(owners: Record<string, string>, actionKey: string, logicPath: string): boolean {
-    const ownerPath = owners[actionKey]
-    return !!ownerPath && (logicPath === ownerPath || logicPath.startsWith(`${ownerPath}.`))
+function isOwnedByLogic(
+    owners: Record<string, string | readonly string[]>,
+    actionKey: string,
+    logicPath: string
+): boolean {
+    const ownerPaths = owners[actionKey]
+    if (!ownerPaths) {
+        return false
+    }
+    return (typeof ownerPaths === 'string' ? [ownerPaths] : ownerPaths).some(
+        (ownerPath) => logicPath === ownerPath || logicPath.startsWith(`${ownerPath}.`)
+    )
 }
 
 function isErrorSelfHandledByLogic(actionKey: string, logicPath: string): boolean {
@@ -300,7 +309,7 @@ Actions whose owning logic shows the server message of a validation 400, in a to
 400 is a response to user input, such as a malformed CSV, so it is not reported as an exception.
 Every other failure on these actions goes through the generic handling below.
 */
-const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
+const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string | readonly string[]> = {
     updateTable: 'products.dataWarehouse.selfManagedSourceLogic',
     setEnabled: 'scenes.subscriptions.subscriptionSceneLogic', // Toasts the refusal, or offers to take ownership
     // Shows the rejected field under its input, or toasts the rejection
@@ -312,6 +321,11 @@ const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     runValidate: 'products.autoresearch.autoresearchNewLogic', // Shows why the server refused the model definition
+    // Toasts why the source rejected the request, such as a database the user must make reachable
+    loadSchemaIncrementalFields: [
+        'products.dataWarehouse.schemaSceneLogic',
+        'products.dataWarehouse.syncMethodModalLogic',
+    ],
 }
 
 /*

@@ -147,4 +147,41 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "repository": "Name of the repository the analyzed change belongs to.",
         },
     },
+    "ActiveAuthors": {
+        "description": "Authors who committed code in the last three months, across the projects the API token can access, with the projects each author contributed to.",
+        "docs_url": "https://docs.enterprise.codescene.io/latest/integrations/rest-api.html",
+        "columns": {
+            "author": "Name of the author.",
+            "projects": "Projects the author contributed to, each with its id, name, and API path.",
+        },
+    },
+    "LanguageExperience": {
+        "description": "Each author's contribution experience per programming language in a project's latest analysis. Only CodeScene on-prem serves this data.",
+        "docs_url": "https://docs.enterprise.codescene.io/latest/integrations/rest-api.html",
+        "columns": {
+            "project_id": "Identifier of the CodeScene project the analysis ran for.",
+            "author": "Name of the author.",
+            "languages": "Per-language contributions of the author. relative_contribution_percentage is the part of the author's code written in that language. relative_total_contribution_percentage is the part of all code in that language that the author wrote.",
+            "relative_total_contribution_percentage": "Part of all code in the project that the author wrote, from 0 to 1.",
+        },
+    },
+    "CoverageGateOutcomes": {
+        "description": "Pass or fail outcomes of the code coverage quality gates for a project, one row per gate check.",
+        "docs_url": "https://docs.enterprise.codescene.io/latest/integrations/rest-api.html",
+        "columns": {
+            "project_id": "Identifier of the CodeScene project the gate check ran for.",
+            "outcome_key": "Hash of the outcome's content. The API gives no id for an outcome, so this column identifies the row.",
+            "coverage_results": "Result of the check: all_gates_pass, and result_per_gate with the measured coverage, threshold, and pass or fail reason of each gate.",
+            "pr_context": "Whether the gate check ran for a pull request.",
+            "created_at": "Time the gate check ran.",
+        },
+    },
+    "PrSafeguardOutcomes": {
+        "description": "Code Health safeguard outcomes for each analyzed pull request in a project: the findings detected, fixed, ignored, and suppressed, and whether they were resolved.",
+        "docs_url": "https://docs.enterprise.codescene.io/latest/integrations/rest-api.html",
+        "columns": {
+            "project_id": "Identifier of the CodeScene project the pull request belongs to.",
+            "outcome_key": "Hash of the outcome's content. The API gives no id for an outcome, so this column identifies the row.",
+        },
+    },
 }
