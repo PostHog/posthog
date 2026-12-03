@@ -18,6 +18,11 @@ export function fieldValues(frame: DataFrame, type: DataFrame['fields'][number][
     return frame.fields.find((field) => field.type === type)?.values ?? []
 }
 
+/** Whether a result has nothing to draw over time, such as a total, which has no time field. */
+export function hasNoTimes(frames: DataFrame[]): boolean {
+    return frames.every((frame) => !frame.fields.some((field) => field.type === 'time' && field.values.length > 0))
+}
+
 function unitOf(frame: DataFrame): string {
     return frame.fields.find((field) => field.type === 'number')?.unit ?? ''
 }

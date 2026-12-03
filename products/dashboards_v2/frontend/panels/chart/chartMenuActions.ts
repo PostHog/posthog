@@ -4,7 +4,7 @@ import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import type { ChartConfig } from './chartSpec'
-import { VIZ_GROUPS, type VizSpec } from './vizTypes'
+import { VIZ_GROUPS, keptOptions, type VizSpec } from './vizTypes'
 
 type Options = Record<string, unknown>
 
@@ -59,7 +59,7 @@ function optionActions(
 
 /**
  * The chart's own menu entries: a "Chart type" submenu that switches the kind of chart, and the options the current
- * kind declares in its schema. Switching kind keeps the query and drops options the new kind does not have.
+ * kind declares in its schema. Switching kind keeps the query and the options the new kind also takes.
  */
 function clickChoiceAction(
     clickActions: ChartClickAction[],
@@ -121,7 +121,10 @@ export function chartMenuActions(
                 checked: viz.type === panel.config.viz.type,
                 section: viz.group ?? 'Other',
                 preview: previews?.of(viz),
-                onSelect: () => setConfig({ ...panel.config, viz: { type: viz.type } }),
+                onSelect: () => {
+                    const options = keptOptions(viz, panel.config.viz.options)
+                    setConfig({ ...panel.config, viz: options ? { type: viz.type, options } : { type: viz.type } })
+                },
             })),
         },
     ]

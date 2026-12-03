@@ -1,4 +1,4 @@
-import { ChartFrameSkeleton, SkeletonSvg } from '../../ChartFrameSkeleton'
+import { ChartFrameSkeleton, SkeletonSvg } from '../ChartFrameSkeleton'
 
 export function LineLoading(): JSX.Element {
     return (

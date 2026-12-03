@@ -1,15 +1,15 @@
-import './BarListViz.css'
+import './BarListView.css'
 
 import { useMemo } from 'react'
 
-import { BarList } from '@posthog/quill-charts'
+import { BarList, type Series } from '@posthog/quill-charts'
 
 import { clickFromSeries } from '../../chartClick'
-import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
-import type { NoOptions, VizProps } from '../../vizTypes'
+import type { ChartProps } from '../../chartType'
+import { largestFirst } from '../../data/frameShapes'
 
-export function BarListViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.Element {
-    const series = useMemo(() => largestFirst(categoriesFromFrames(frames)), [frames])
+export function BarListView({ data, onItemClick }: ChartProps<Series[], unknown>): JSX.Element {
+    const series = useMemo(() => largestFirst(data), [data])
     return (
         <BarList
             series={series}
@@ -19,7 +19,7 @@ export function BarListViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.El
                 ((row) => (
                     <button
                         type="button"
-                        className="BarListViz__label"
+                        className="BarListView__label"
                         data-attr="dashboard-v2-bar-list-item"
                         onClick={() => onItemClick(clickFromSeries(row))}
                     >

@@ -2,15 +2,16 @@ import type { MenuAction } from '../../menu/menuAction'
 import { type ContentPanel } from '../core/panelSchema'
 import { chartMenuActions } from './chartMenuActions'
 import type { ChartConfig } from './chartSpec'
-import { barSpec } from './viz/bar/barSpec'
-import { lineSpec } from './viz/line/lineSpec'
+import { vizSpecOf } from './chartType'
+import { barChart } from './viz/bar/barChart'
+import { lineChart } from './viz/line/lineChart'
 import { metricSpec } from './viz/metric/metricSpec'
 
 const query = { language: 'hogql', query: 'select 1' } as const
 
 function select(panel: ContentPanel<ChartConfig>, path: string[]): ChartConfig | undefined {
     let saved: ChartConfig | undefined
-    let entries: MenuAction[] = chartMenuActions([metricSpec, lineSpec, barSpec], {
+    let entries: MenuAction[] = chartMenuActions([metricSpec, vizSpecOf(lineChart), vizSpecOf(barChart)], {
         panel,
         setConfig: (config) => (saved = config),
         disabledReason: null,
@@ -33,6 +34,12 @@ describe('chartMenuActions', () => {
             viz: { type: 'bar', options: { stack: true } },
             path: ['chart-type', 'line'],
             expected: { type: 'line' },
+        },
+        {
+            name: 'keeps the options the new kind also takes',
+            viz: { type: 'bar', options: { stack: true, hideLegend: true } },
+            path: ['chart-type', 'line'],
+            expected: { type: 'line', options: { hideLegend: true } },
         },
         {
             name: 'turns on a boolean option',

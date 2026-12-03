@@ -7,7 +7,7 @@ import { type ContentPanel } from '../core/panelSchema'
 import { hasNoValues, shownFramesOf } from './ChartPanel'
 import type { ChartConfig } from './chartSpec'
 import { SAMPLE_FRAMES } from './data/sampleFrames'
-import type { VizDefinition } from './vizTypes'
+import { keptOptions, type VizDefinition } from './vizTypes'
 
 function NoFit(): JSX.Element {
     return <span className="ChartTypePreview__message">Can't show this data</span>
@@ -22,8 +22,7 @@ export function ChartTypePreview({
     panel: ContentPanel<ChartConfig>
 }): JSX.Element {
     const frames = shownFramesOf(panel) ?? SAMPLE_FRAMES
-    const current = viz.type === panel.config.viz.type
-    const parsed = viz.optionsSchema.safeParse(current ? (panel.config.viz.options ?? {}) : {})
+    const parsed = viz.optionsSchema.safeParse(keptOptions(viz, panel.config.viz.options) ?? {})
     if (!parsed.success) {
         return <NoFit />
     }
