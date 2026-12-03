@@ -112,7 +112,7 @@ function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<Sen
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
         send.templateId
             ? '   - the facts above, to, and the template variables you sent as message_data (templateData, template_data, TemplateData). The template sets the rest.'
-            : '   - the facts above and the other fields you sent: to, subject, html or text, tracking',
+            : '   - the facts above and the other fields you sent: to, subject, html or text, sensitive, tracking',
         `   - ${IDEMPOTENCY_KEY_FIELD}`,
         `3. ${RETRY_STEP}`,
         `4. ${HANDLE_ERROR_STEP}`,

@@ -203,8 +203,8 @@ describe('the send-from-code notice after an MCP test send', () => {
     }
 
     it.each([
-        ['direct', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'html or text']],
-        ['exec', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'html or text']],
+        ['direct', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'sensitive, tracking']],
+        ['exec', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'sensitive, tracking']],
         ['direct', 'workflows-send-email-template', templateSend, [`"${templateSend.template_id}"`, 'message_data']],
         ['exec', 'workflows-send-email-template', templateSend, [`"${templateSend.template_id}"`, 'message_data']],
     ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
