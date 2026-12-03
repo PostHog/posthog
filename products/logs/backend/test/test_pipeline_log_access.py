@@ -1,6 +1,7 @@
 import datetime as dt
 from collections.abc import Callable
 from typing import Any
+from uuid import uuid4
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
@@ -402,9 +403,15 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == 400, response.json()
 
-    @parameterized.expand([("restricted", True), ("granted", False)])
+    @parameterized.expand(
+        [
+            (access, refused, action)
+            for access, refused in (("restricted", True), ("granted", False))
+            for action in ("destinations", "destinations/customize", "destinations/reset")
+        ]
+    )
     def test_destination_on_pipeline_log_alert_follows_property_access(
-        self, access: PropertyAccess, refused: bool
+        self, access: PropertyAccess, refused: bool, action: str
     ) -> None:
         with patch("posthoganalytics.feature_enabled", return_value=True):
             alert = self.client.post(
@@ -421,8 +428,13 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
 
             response = self.client.post(
-                f"/api/projects/{self.team.pk}/logs/alerts/{alert['id']}/destinations/",
-                {"type": "webhook", "webhook_url": "https://hooks.example.com/alert"},
+                f"/api/projects/{self.team.pk}/logs/alerts/{alert['id']}/{action}/",
+                {
+                    "type": "webhook",
+                    "webhook_url": "https://hooks.example.com/alert",
+                    "destination_id": str(uuid4()),
+                    "hog_function_ids": [str(uuid4())],
+                },
                 format="json",
             )
 

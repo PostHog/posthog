@@ -41,6 +41,12 @@ from posthog.week_start_day import WeekStartDay
 MAX_PLACEHOLDER_MACRO_EXPANSION_DEPTH = 8
 
 
+def table_filter_type(table_type: ast.TableOrSelectType) -> ast.TableOrSelectType:
+    if isinstance(table_type, ast.ColumnAliasedTableType):
+        return ast.TableAliasType(alias=table_type.alias, table_type=table_type.table_type)
+    return table_type
+
+
 def get_channel_definition_dict():
     """Get the channel definition dictionary name with the correct database.
     Evaluated at call time to work with test databases in Python 3.12."""
@@ -538,10 +544,8 @@ class BasePrinter(Visitor[str]):
         if not predicates or node_type is None:
             return []
 
-        if isinstance(node_type, ast.ColumnAliasedTableType):
-            # Predicates name the table's own columns, not the names a query gives them.
-            node_type = ast.TableAliasType(alias=node_type.alias, table_type=node_type.table_type)
-        scope = ast.SelectQueryType(tables={"t": node_type})
+        # Predicates name the table's own columns, not the names a query gives them.
+        scope = ast.SelectQueryType(tables={"t": table_filter_type(node_type)})
         return [resolve_types(clone_expr(pred), self.context, self.DIALECT_NAME, [scope]) for pred in predicates]
 
     def _ensure_access_control_where_clause(

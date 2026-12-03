@@ -2254,6 +2254,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             try:
                 customized = customize_source_destination(
                     team_id=alert.team_id,
@@ -2294,6 +2295,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             try:
                 reset = reset_source_destination(
                     team_id=alert.team_id,
