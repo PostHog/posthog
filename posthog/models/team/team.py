@@ -242,6 +242,7 @@ class BusinessModel(models.TextChoices):
 class SessionRecordingRetentionPeriod(models.TextChoices):
     THIRTY_DAYS = "30d", "30 Days"
     NINETY_DAYS = "90d", "90 Days"
+    ONE_HUNDRED_EIGHTY_DAYS = "180d", "180 Days"
     ONE_YEAR = "1y", "1 Year"
     FIVE_YEARS = "5y", "5 Years"
 
@@ -398,7 +399,7 @@ class Team(UUIDTClassicModel):
     session_replay_config = field_access_control(models.JSONField(null=True, blank=True), "project", "admin")
     session_recording_retention_period = field_access_control(
         models.CharField(
-            max_length=3,
+            max_length=4,
             choices=SessionRecordingRetentionPeriod,
             default=SessionRecordingRetentionPeriod.THIRTY_DAYS,
         ),

@@ -483,6 +483,13 @@ export function ReplayDataRetentionSettings(): JSX.Element {
                 'data-attr': 'session-recording-retention-button-90d',
             },
             {
+                value: '180d' as SessionRecordingRetentionPeriod,
+                icon: <IconCalendar />,
+                label: '180 days',
+                disabledReason: 'Only available with plans that include 6 months or more of retention',
+                'data-attr': 'session-recording-retention-button-180d',
+            },
+            {
                 value: '1y' as SessionRecordingRetentionPeriod,
                 icon: <IconCalendar />,
                 label: '1 year (365 days)',
@@ -508,12 +515,16 @@ export function ReplayDataRetentionSettings(): JSX.Element {
                 options[1].disabledReason = disabledReason ?? ''
             }
 
-            if (retentionFeature.limit >= 12) {
+            if (retentionFeature.limit >= 6) {
                 options[2].disabledReason = disabledReason ?? ''
             }
 
-            if (retentionFeature.limit >= 60) {
+            if (retentionFeature.limit >= 12) {
                 options[3].disabledReason = disabledReason ?? ''
+            }
+
+            if (retentionFeature.limit >= 60) {
+                options[4].disabledReason = disabledReason ?? ''
             }
         }
 

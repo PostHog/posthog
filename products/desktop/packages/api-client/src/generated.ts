@@ -17815,12 +17815,14 @@ export namespace Schemas {
     /**
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `180d` - 180 Days
      * * `1y` - 1 Year
      * * `5y` - 5 Years
      */
     export type SessionRecordingRetentionPeriodEnum =
         | "30d"
         | "90d"
+        | "180d"
         | "1y"
         | "5y";
     /**
