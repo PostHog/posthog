@@ -14,10 +14,10 @@ class _DenyAllUnpickler(pickle.Unpickler):
 
 
 class PickleToJSONSerializer(PickleSerializer):
-    """Writes the same pickle as the default cache and reads that pickle or JSON, so pods on the old and the new
-    release read each other's values while the write format moves to JSON. Plain data (str, int, float, bool, None,
-    list, dict) loads through opcodes that never resolve a class, so refusing every class stops a value planted in
-    Redis from running code. JSON is UTF-8 text, which never starts with the pickle protocol marker."""
+    """Reads pickle or JSON, so pods that write either format read each other's values during a deploy. Plain data
+    (str, int, float, bool, None, list, dict) unpickles through opcodes that never resolve a class, so refusing every
+    class stops a value planted in Redis from running code. JSON is UTF-8 text, which never starts with the pickle
+    protocol marker."""
 
     def loads(self, value: bytes) -> Any:
         if value.startswith(PICKLE_PROTO_MARKER):

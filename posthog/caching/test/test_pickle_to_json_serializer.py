@@ -28,14 +28,31 @@ PROVISIONING_VALUES: list[tuple[str, Any]] = [
         {
             "issued_at": "2026-12-03T00:00:00+00:00",
             "user_id": 1,
-            "scopes": ["query:read"],
-            "path": None,
-            "consent_required": True,
-            "ratio": 0.5,
+            "org_id": "0190a3c4-0000-7000-8000-000000000001",
+            "team_id": 2,
+            "partner_id": "",
+            "scopes": ["query:read", "project:read"],
+            "region": "US",
+            "code_challenge": "challenge",
+            "code_challenge_method": "S256",
         },
     ),
+    (
+        "pending_consent",
+        {
+            "email": "user@example.com",
+            "scopes": ["query:read"],
+            "partner_id": "3",
+            "partner_name": "Example partner",
+            "region": "EU",
+            "code_challenge": "challenge",
+            "code_challenge_method": "S256",
+            "consent_required": True,
+        },
+    ),
+    ("deep_link", {"user_id": 1, "team_id": None, "purpose": "login", "path": None}),
+    ("dedup_state", "pending_state_token"),
     ("bearer_memo", False),
-    ("consent_state", "pending_state_token"),
 ]
 
 
