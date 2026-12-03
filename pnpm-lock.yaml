@@ -2989,6 +2989,8 @@ importers:
         specifier: 'catalog:'
         version: 7.1.0-beta
 
+  products/board_specs: {}
+
   products/business_intelligence:
     dependencies:
       '@posthog/icons':

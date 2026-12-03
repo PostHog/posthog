@@ -54,6 +54,7 @@ PRODUCTS_APPS = [
     "products.stamphog.backend.apps.StamphogConfig",
     "products.knowledge_writer.backend.apps.KnowledgeWriterConfig",
     "products.highlights.backend.apps.HighlightsConfig",
+    "products.board_specs.backend.apps.BoardSpecsConfig",
     "products.today.backend.apps.TodayConfig",
     "products.ui_customization.backend.apps.UiCustomizationConfig",
     "products.links.backend.apps.LinksConfig",

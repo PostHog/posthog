@@ -13,12 +13,13 @@ from django.db.models import Q
 
 from posthog.paging import Page, PageRequest
 
+from products.board_specs.backend.facade.api import check_size, check_storable, folder_of, tags_of, title_of, upgrade
+from products.board_specs.backend.facade.contracts import BoardSpecInvalid
 from products.dashboards.backend.facade.contracts import (
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
     BoardReadOnly,
-    BoardSpecInvalid,
     BoardSummary,
     BoardUidTaken,
     BoardVersionConflict,
@@ -27,14 +28,6 @@ from products.dashboards.backend.facade.contracts import (
 )
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
-from products.dashboards.backend.v2.board_schema import (
-    check_size,
-    check_storable,
-    folder_of,
-    tags_of,
-    title_of,
-    upgrade,
-)
 
 # Each version holds a whole document of up to `MAX_BOARD_SPEC_BYTES`, so history is capped per board to keep its
 # storage bounded however often the board is saved or restored.

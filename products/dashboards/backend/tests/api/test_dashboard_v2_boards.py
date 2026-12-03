@@ -1,11 +1,7 @@
-import json
-from pathlib import Path
 from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
-
-from django.test import SimpleTestCase
 
 from parameterized import parameterized
 from rest_framework import status
@@ -17,31 +13,11 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.board_specs.backend.facade.api import CURRENT_SCHEMA_VERSION
+from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade import api
-from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
-from products.dashboards.backend.v2.board_schema import CURRENT_SCHEMA_VERSION, upgrade
-
-_FIXTURES = Path(__file__).parent.parent / "fixtures"
-
-
-class TestBoardSchemaUpgrade(SimpleTestCase):
-    @parameterized.expand([(path.name,) for path in sorted(_FIXTURES.glob("dashboard_v2_board_schema_*.json"))])
-    def test_a_stored_board_upgrades_to_the_current_schema_and_keeps_its_content(self, fixture: str) -> None:
-        stored = json.loads((_FIXTURES / fixture).read_text())
-
-        upgraded = upgrade(stored)
-
-        assert upgraded["version"] == CURRENT_SCHEMA_VERSION
-        assert upgraded["aFieldFromANewerClient"] == {"kept": True}
-        assert [tab["id"] for tab in upgraded["tabs"]] == [tab["id"] for tab in stored["tabs"]]
-        tiles = upgraded["tabs"][0]["tiles"]
-        assert [tile["id"] for tile in tiles] == ["t-stat", "t-shared", "s-more"]
-        assert list(upgraded["panels"]) == ["shared-count"] and "widgets" not in upgraded
-        nested = tiles[2]["panel"]["tiles"]
-        assert all("panel" in tile and "widget" not in tile for tile in [*tiles, *nested])
-        assert nested[0]["panel"]["config"] == {"text": "Hello"}
 
 
 def _nested(value: Any, depth: int) -> Any:

@@ -120,6 +120,9 @@ function MyEditableDashboard({ initial }: { initial: Dashboard }): JSX.Element {
 
 To save, write `dashboard` wherever your product keeps it. `dashboard/saved/savedDashboardLogic.ts` is one way to save it as a board, not a requirement.
 
+When your product's backend stores the document, check it first with `products.board_specs.backend.facade.api`: `upgrade`, `check_size` and `check_storable` raise `BoardSpecInvalid` for a document a board would refuse.
+Import these from `board_specs`, never from `dashboards`. `board_specs` is a foundation product, so it imports no feature product and closes no package cycle.
+
 ## Filters and the time range
 
 `useFiltersController(kinds)` gives one controller for the filter bar and the time range picker.

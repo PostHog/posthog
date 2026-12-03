@@ -13,7 +13,7 @@ import itertools
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
+from ..facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 
 # Version 1 is the classic dashboard, which is not stored as a document.
 FIRST_SCHEMA_VERSION = 2
