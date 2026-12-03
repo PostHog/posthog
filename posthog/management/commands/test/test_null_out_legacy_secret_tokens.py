@@ -3,6 +3,7 @@ from io import StringIO
 from posthog.test.base import BaseTest
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection
 
 from parameterized import parameterized
@@ -72,6 +73,15 @@ class TestNullOutLegacySecretTokens(BaseTest):
 
         assert _read_plaintext(self.team.id) == (None, "phs_backup_without_mirror")
         assert f"skipped team {self.team.id} secret_api_token_backup" in out.getvalue()
+
+    def test_rejects_nonpositive_batch_size(self) -> None:
+        self._mirror(self.team, "phs_covered_token")
+        _set_plaintext(self.team.id, "phs_covered_token")
+
+        with self.assertRaisesMessage(CommandError, "--batch-size must be positive"):
+            call_command("null_out_legacy_secret_tokens", "--live", batch_size=0)
+
+        assert _read_plaintext(self.team.id) == ("phs_covered_token", None)
 
     def test_dry_run_writes_nothing(self) -> None:
         self._mirror(self.team, "phs_covered_token")

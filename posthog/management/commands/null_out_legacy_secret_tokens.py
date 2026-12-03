@@ -1,7 +1,7 @@
 from argparse import ArgumentParser
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import connection
 
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey, RevokedTeamSecretToken
@@ -31,6 +31,9 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         live: bool = options["live"]
         batch_size: int = options["batch_size"]
+        # LIMIT 0 returns no rows, which would report a successful run that inspected nothing.
+        if batch_size < 1:
+            raise CommandError("--batch-size must be positive")
 
         teams_seen = 0
         nulled = {"secret_api_token": 0, "secret_api_token_backup": 0}
