@@ -21,6 +21,15 @@ describe('HighlightFeedCard helpers', () => {
                 expected: 'Something failed in this session.',
             },
             {
+                name: 'names the category from a backend that sends only the old field',
+                reason: {
+                    kind: 'embedding_pick',
+                    watch_category: 'revenue',
+                    similar_count: 0,
+                } as HighlightFeedReasonApi,
+                expected: 'A payment problem came up in this session.',
+            },
+            {
                 name: 'counts the similar sessions behind an embedding pick',
                 reason: {
                     kind: 'embedding_pick',

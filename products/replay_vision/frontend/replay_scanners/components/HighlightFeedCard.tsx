@@ -90,7 +90,9 @@ export function highlightReasonCopy(reason: HighlightFeedReasonApi): string {
         case 'embedding_pick': {
             // Sessions, not people, so the count matches the card's similar sessions button.
             const similar = reason.similar_count ?? 0
-            const copy = reason.highlight_category ? HIGHLIGHT_CATEGORY_COPY[reason.highlight_category] : null
+            // A backend pod from before the rename sends only `watch_category`.
+            const category = reason.highlight_category ?? reason.watch_category
+            const copy = category ? HIGHLIGHT_CATEGORY_COPY[category] : null
             if (similar === 0) {
                 return copy?.alone ?? 'This session stands out for this scanner.'
             }
