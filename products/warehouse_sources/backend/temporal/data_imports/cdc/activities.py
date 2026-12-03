@@ -133,6 +133,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.mas
     protected_masked_columns,
     value_masker,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_source_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model import (
     _build_schema_snapshot,
@@ -230,6 +231,10 @@ class ValidateCDCPrerequisitesInput:
     schema: str
     slot_name: str | None
     publication_name: str | None
+
+
+# Capture writes each change's own position once every extraction worker drops it from the consolidated table.
+CDC_CHANGE_POSITION_FLAG = "warehouse-cdc-change-position"
 
 
 class CDCExtractActivity:
@@ -879,6 +884,7 @@ class CDCExtractActivity:
             operation=event.operation,
             table_name=event.table_name,
             position_serialized=event.position_serialized,
+            change_position_serialized=event.change_position_serialized,
             timestamp=event.timestamp,
             columns=filtered,
             column_types=event.column_types,
@@ -929,6 +935,7 @@ class CDCExtractActivity:
             operation="D",
             table_name=event.table_name,
             position_serialized=event.position_serialized,
+            change_position_serialized=event.change_position_serialized,
             timestamp=event.timestamp,
             columns=old_key,
             column_types=event.column_types,
@@ -997,7 +1004,11 @@ class CDCExtractActivity:
         assert self._run_started_at is not None
         assert self.adapter is not None
         event_name_to_schema_name = self._build_event_name_map()
-        self.batcher = ChangeEventBatcher(position_to_seq=self.adapter.position_to_seq)
+        assert self.source is not None
+        self.batcher = ChangeEventBatcher(
+            position_to_seq=self.adapter.position_to_seq,
+            writes_change_positions=is_source_flag_enabled(self.source, CDC_CHANGE_POSITION_FLAG),
+        )
         on_row = self._make_read_heartbeat()
 
         limit = CDC_MAX_CHANGES_PER_READ

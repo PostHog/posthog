@@ -122,6 +122,8 @@ interface DesktopInboxViewedFilterState extends InboxViewedFilterStateBase {
   reportStateFilter: readonly string[];
   /** Default report-state selection, used to detect a non-default filter. */
   defaultReportStateFilter: readonly string[];
+  sortField: string;
+  sortDirection: "asc" | "desc";
 }
 
 interface MobileInboxViewedFilterState extends InboxViewedFilterStateBase {
@@ -244,7 +246,13 @@ export function buildInboxViewedProperties(
       actionabilityCounts.requires_human_input,
     actionability_not_actionable_count: actionabilityCounts.not_actionable,
     actionability_unknown_count: actionabilityCounts.unknown,
-    ...(filters.surface === "desktop" ? { scope: filters.scope } : {}),
+    ...(filters.surface === "desktop"
+      ? {
+          scope: filters.scope,
+          sort_field: filters.sortField,
+          sort_direction: filters.sortDirection,
+        }
+      : {}),
     ...(tabCounts
       ? {
           pulls_tab_count: tabCounts.pulls,

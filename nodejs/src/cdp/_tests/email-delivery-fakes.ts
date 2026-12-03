@@ -5,7 +5,6 @@ import { AddressInfo, Socket, connect, createServer as createTcpServer } from 'n
 import { FakeSes, FakeSesAttachment } from '~/cdp/_tests/fake-ses'
 import { getDefaultCdpConfig } from '~/cdp/config'
 import { EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
-import { CyclotronV2Worker, CyclotronV2WorkerConfig } from '~/cdp/services/cyclotron-v2'
 import { CyclotronV2IdempotentClaim } from '~/cdp/services/cyclotron-v2/types'
 import { CyclotronJobQueuePostgresV2 } from '~/cdp/services/job-queue/job-queue-postgres-v2'
 import { IdempotentInvocation } from '~/cdp/services/job-queue/job-queue.interface'
@@ -198,14 +197,9 @@ export const sesTransportFor = (ses: Pick<FakeSes, 'endpoint'>, overrides: SesCl
 export class EmailQueueOfOneTest extends CyclotronJobQueuePostgresV2 {
     constructor(
         private readonly queueName: string,
-        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1],
-        private readonly workerOverrides: Partial<CyclotronV2WorkerConfig> = {}
+        config: ConstructorParameters<typeof CyclotronJobQueuePostgresV2>[1]
     ) {
         super(10, config)
-    }
-
-    protected override createWorker(workerConfig: CyclotronV2WorkerConfig): CyclotronV2Worker {
-        return super.createWorker({ ...workerConfig, ...this.workerOverrides })
     }
 
     public override startAsConsumer(
@@ -253,6 +247,8 @@ export class PostgresProxy {
     private readonly holding = new Set<HeldQuery>()
     private readonly sockets = new Set<Socket>()
     private readonly server = createTcpServer((client) => this.forward(client))
+    private refusalsLeft = 0
+    refusedConnections = 0
 
     static async start(upstream: URL): Promise<PostgresProxy> {
         const proxy = new PostgresProxy(upstream)
@@ -267,6 +263,17 @@ export class PostgresProxy {
 
     hold(matches: (request: string) => boolean): Promise<HeldQuery> {
         return new Promise((caught) => this.waiting.push({ matches, caught }))
+    }
+
+    failOver(refusals: number): void {
+        this.refusalsLeft = refusals
+        for (const socket of this.sockets) {
+            socket.destroy()
+        }
+    }
+
+    recover(): void {
+        this.refusalsLeft = 0
     }
 
     releaseAll(): void {
@@ -284,6 +291,12 @@ export class PostgresProxy {
     }
 
     private forward(client: Socket): void {
+        if (this.refusalsLeft > 0) {
+            this.refusalsLeft--
+            this.refusedConnections++
+            client.destroy()
+            return
+        }
         const upstream = connect(Number(this.upstream.port || 5432), this.upstream.hostname)
         for (const socket of [client, upstream]) {
             this.sockets.add(socket)

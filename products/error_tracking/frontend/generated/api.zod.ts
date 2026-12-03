@@ -483,6 +483,17 @@ export const ErrorTrackingIssuesUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -499,6 +510,17 @@ export const ErrorTrackingIssuesPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesAssignPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -588,6 +610,17 @@ export const ErrorTrackingIssuesBulkCreateBody = /* @__PURE__ */ zod.object({
         ])
         .optional()
         .describe('Assignment target. Required when action is assign; null unassigns.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 /**
@@ -1231,6 +1264,8 @@ export const ErrorTrackingSentryMigrationProjectsCreateBody = /* @__PURE__ */ zo
         ),
 })
 
+export const errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax = 365
+
 export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = /* @__PURE__ */ zod.object({
     adaptive_ingestion_enabled: zod
         .boolean()
@@ -1271,6 +1306,14 @@ export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = /* @__PURE__
         .optional()
         .describe(
             "Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds."
+        ),
+    auto_resolve_after_days: zod
+        .number()
+        .min(1)
+        .max(errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax)
+        .nullish()
+        .describe(
+            'Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.'
         ),
 })
 
@@ -1349,11 +1392,16 @@ export const ErrorTrackingSpikeDetectionConfigUpdateConfigPartialUpdateBody = /*
 })
 
 export const ErrorTrackingStackFramesBatchGetCreateBody = /* @__PURE__ */ zod.object({
-    raw_ids: zod.array(zod.string()).describe("Raw frame IDs in 'hash\/part' format to resolve in a single request."),
+    raw_ids: zod
+        .array(zod.string())
+        .optional()
+        .describe(
+            "Raw frame IDs in 'hash\/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set."
+        ),
     symbol_set: zod
         .string()
         .nullish()
-        .describe('Optional symbol set reference to scope the lookup to a single symbol set.'),
+        .describe('Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.'),
 })
 
 export const errorTrackingSuppressionRulesCreateBodySamplingRateDefault = 1

@@ -9,6 +9,7 @@ import type {
     SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
+import type { Background } from '@/brand/draw'
 import type { WorkloadProvider } from '@/ci/providers/registry'
 import { parseJson, parseJsonOrUndefined } from '@/core/json'
 import type { Prompts } from '@/core/prompts'
@@ -32,6 +33,10 @@ export interface FakeRuntimeOptions {
     stdoutIsTTY?: boolean
     // Defaults to `stdoutIsTTY`.
     stdinIsTTY?: boolean
+    // Defaults to 24 with `stdoutIsTTY`, and 1 without.
+    colorDepth?: number
+    // What the terminal says its background is. Defaults to not saying.
+    background?: Background
     columns?: number
     cwd?: string
     files?: Record<string, string>
@@ -45,18 +50,19 @@ export interface FakeRuntimeOptions {
     // Answers to prompts, in the order hog asks them. A prompt with no answer left fails the test.
     answers?: string[]
     // Answers every API request. Without it, requests fail with HTTP 500. A string body is sent
-    // as is, for JSON that JSON.stringify can't produce, and bytes are sent as they are.
+    // as is, for JSON that JSON.stringify can't produce, and bytes are sent as they are. A reply with
+    // `delayMs` arrives that much later on the fake clock, unless the request is aborted first.
     respond?: (
         url: string,
         body: unknown,
         authorization: string | null,
         headers: Headers
-    ) => { status: number; body: unknown; headers?: Record<string, string> }
+    ) => { status: number; body: unknown; headers?: Record<string, string>; delayMs?: number }
     telemetryToken?: string
     sendTelemetryInBackground?: (body: string) => Promise<boolean>
     // The MCP tool catalog `hog api` loads, or a function that builds it from the catalog hog downloaded.
     // Without it, loading the catalog fails the test.
-    apiTools?: ApiToolLibrary | ((options: ApiToolLibraryOptions) => ApiToolLibrary)
+    apiTools?: ApiToolLibrary | ((options: ApiToolLibraryOptions) => ApiToolLibrary | Promise<ApiToolLibrary>)
     // Builds the skills library `hog skills read` loads. Without it, loading the skills fails the test.
     skills?: (options: SkillsLibraryOptions) => SkillsLibrary
     // Items already in the keychain, by name.
@@ -93,7 +99,7 @@ function fakePrompts(answers: string[]): Prompts {
         password: (message) => next(message),
         confirm: async (message) => (await next(message)) === 'yes',
         note: () => {},
-        spinner: () => ({ stop: () => {}, error: () => {} }),
+        spinner: async () => ({ stop: () => {}, error: () => {} }),
     }
 }
 
@@ -198,7 +204,9 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
         stdinIsTTY: options.stdinIsTTY ?? options.stdoutIsTTY ?? false,
         stdoutIsTTY: options.stdoutIsTTY ?? false,
         stdoutHasColors: options.stdoutIsTTY ?? false,
+        stdoutColorDepth: options.colorDepth ?? (options.stdoutIsTTY ? 24 : 1),
         stdoutColumns: options.columns,
+        terminalBackground: async () => options.background,
         writeStdout: (text) => {
             stdout += text
         },
@@ -213,6 +221,10 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
             const reply = options.respond?.(url, body, headers.get('authorization'), headers) ?? {
                 status: 500,
                 body: { detail: 'no fake response' },
+            }
+            if (reply.delayMs !== undefined) {
+                await clock.sleep(reply.delayMs, init?.signal ?? undefined)
+                init?.signal?.throwIfAborted()
             }
             const text =
                 reply.status === 304
@@ -247,12 +259,32 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
             options.useDisk
                 ? existsSync(path) && statSync(path).isDirectory()
                 : Object.keys(files).some((file) => file.startsWith(`${path.replace(/\/$/, '')}/`)),
+        fileSize: async (path) => {
+            if (options.useDisk) {
+                const stats = statSync(path, { throwIfNoEntry: false })
+                return stats?.isFile() ? stats.size : undefined
+            }
+            const contents = files[path]
+            return contents === undefined ? undefined : Buffer.byteLength(contents, 'utf8')
+        },
         listFiles: async (folder) => {
             const prefix = `${folder.replace(/\/$/, '')}/`
             return Object.keys(files)
                 .filter((file) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
                 .map((file) => file.slice(prefix.length))
                 .sort()
+        },
+        listEntries: async (folder) => {
+            const prefix = `${folder.replace(/\/$/, '')}/`
+            const below = Object.keys(files)
+                .filter((file) => file.startsWith(prefix))
+                .map((file) => file.slice(prefix.length))
+            return {
+                files: below.filter((name) => !name.includes('/')).sort(),
+                folders: [
+                    ...new Set(below.filter((name) => name.includes('/')).map((name) => name.split('/')[0] ?? '')),
+                ].sort(),
+            }
         },
         glob: async (pattern, cwd) => {
             const prefix = `${cwd.replace(/\/$/, '')}/`

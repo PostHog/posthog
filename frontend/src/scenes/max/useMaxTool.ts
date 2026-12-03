@@ -7,6 +7,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { uuid } from 'lib/utils/dom'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { retryImport } from 'lib/utils/retryImport'
 import { reloadAfterChunkLoadError } from 'lib/utils/stableChunks'
 import { sceneLogic } from 'scenes/sceneLogic'
@@ -114,6 +115,7 @@ export function useMaxTool({
     const { registerTool, deregisterTool } = useActions(aiShellLogic)
     const { effectivePhaiView } = useValues(aiShellLogic)
     const { registerContext, deregisterContext, undismissContext } = useActions(attachedContextLogic)
+
     const { openSidePanel } = useActions(sidePanelLogic)
     const { sidePanelOpen, selectedTab } = useValues(sidePanelLogic)
     const { featureFlags } = useValues(featureFlagLogic)
@@ -245,7 +247,13 @@ export function useMaxTool({
                   if (toolDefinition && suggestions && suggestions.length > 0) {
                       showToolSuggestions(toolDefinition.name, suggestions)
                   }
-                  openSidePanel(SidePanelTab.Max, initialMaxPrompt)
+                  if (initialMaxPrompt?.startsWith('!')) {
+                      await openAiPrompt(initialMaxPrompt.slice(1), {
+                          isCancelled: () => unmountedRef.current || !latestRef.current.active,
+                      })
+                  } else {
+                      openSidePanel(SidePanelTab.Max, initialMaxPrompt)
+                  }
                   onMaxOpen?.()
               },
     }

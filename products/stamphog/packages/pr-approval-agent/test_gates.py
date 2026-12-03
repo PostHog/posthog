@@ -9,6 +9,7 @@ import gates
 from gates import (
     DEPENDENCY_ECOSYSTEMS,
     build_ownership,
+    classify_files,
     dependency_manifests_without_lockfile,
     detect_deny_categories,
     detect_ownership,
@@ -549,13 +550,11 @@ def test_dwh_source_mixed_still_denies() -> None:
         pytest.param("posthog/test/__snapshots__/helper.py", True, id="snapshots-inside-test-dir-exempt"),
         pytest.param("frontend/src/generated/core/api.schemas.ts", True, id="generated-dir"),
         pytest.param("products/tasks/frontend/generated/api.ts", True, id="product-generated-dir"),
-        pytest.param("services/mcp/src/api/generated.ts", True, id="mcp-client-generated-ts"),
-        # Pinned to the one path CI regenerates and diffs. A file merely named generated.ts
-        # elsewhere has no drift check behind it, so it stays reviewable.
-        pytest.param("products/growth/frontend/generated.ts", False, id="generated-ts-off-the-checked-path"),
+        # A repository marks its own generated files in .gitattributes, so a bare generated.ts counts here.
+        pytest.param("services/mcp/src/api/generated.ts", False, id="bare-generated-ts-counted"),
         pytest.param("frontend/src/scenes/generatedReport.ts", False, id="generated-prefix-counted"),
         pytest.param("services/mcp/src/api/generated_helpers.ts", False, id="generated-underscore-counted"),
-        pytest.param("frontend/src/queries/schema/schema-general.ts", True, id="queries-schema"),
+        pytest.param("frontend/src/queries/schema/schema-general.ts", False, id="hand-written-schema-counted"),
         pytest.param("frontend/src/types.gen.ts", True, id="dot-gen-suffix"),
         pytest.param(
             "products/desktop/packages/workspace-server/src/db/migrations/meta/0009_snapshot.json",
@@ -569,8 +568,16 @@ def test_dwh_source_mixed_still_denies() -> None:
         ),
         pytest.param("frontend/src/meta/0001_snapshot.ts", False, id="snapshot-named-code-counted"),
         pytest.param("config/meta/0001_snapshot.json", False, id="snapshot-outside-migrations-counted"),
-        pytest.param("pnpm-lock.yaml", False, id="lockfile-yaml-counted"),
+        pytest.param("pnpm-lock.yaml", True, id="lockfile-pnpm"),
+        pytest.param("frontend/package-lock.json", True, id="lockfile-npm"),
+        pytest.param("rust/go.sum", True, id="lockfile-go-sum"),
         pytest.param("uv.lock", True, id="lockfile-lock-ext"),
+        pytest.param("posthog/migrations/1100_add_column.py", True, id="django-migration"),
+        pytest.param("products/tasks/backend/migrations/0001_initial.py", True, id="product-django-migration"),
+        pytest.param("posthog/migrations/helpers.py", False, id="migrations-dir-helper-counted"),
+        pytest.param("posthog/migrations/1100_add_column.sql", False, id="migration-numbered-sql-counted"),
+        pytest.param("frontend/src/scenes/insights/Insight.stories.tsx", True, id="storybook-story"),
+        pytest.param("frontend/src/scenes/insights/stories.tsx", False, id="stories-named-module-counted"),
         pytest.param("posthog/api/insight.py", False, id="python-code"),
         pytest.param("frontend/src/scenes/insights/Insight.tsx", False, id="frontend-code"),
         pytest.param("posthog/settings/web.py", False, id="settings-code"),
@@ -613,12 +620,20 @@ def test_substantive_size_counts_only_non_exempt_files() -> None:
         {"filename": "frontend/src/generated/core/api.ts", "additions": 900, "deletions": 900},
         {"filename": "posthog/api/insight.py", "additions": 30, "deletions": 10},
         {"filename": "posthog/api/test/test_insight.py", "additions": 50, "deletions": 0},
+        {"filename": "posthog/schema.py", "additions": 700, "deletions": 300},
     ]
 
-    lines, file_count = substantive_size(files)
+    size = substantive_size(files, frozenset({"posthog/schema.py"}))
 
-    assert lines == 40
-    assert file_count == 1
+    assert (size.lines, size.files) == (40, 1)
+
+
+def test_storybook_story_is_size_exempt_but_not_a_test() -> None:
+    # The "test" class opens the T0 auto-approve path, and a story is shipped frontend code.
+    story = "frontend/src/scenes/insights/Insight.stories.tsx"
+
+    assert is_size_exempt(story)
+    assert classify_files([story])["categories"] == {"frontend": 1}
 
 
 # ── Dependency manifests without a lockfile ──────────────────────

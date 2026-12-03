@@ -299,10 +299,12 @@ export interface PageHealthSummary extends PageHealthCard {
     detail: string | null
 }
 
+const STATUSES_WITHOUT_VALUE: PageHealthStatus[] = ['loading', 'no_data', 'not_set_up']
+
 const formatDuration = (seconds: number): string => (seconds < 1 ? 'Under 1s' : humanFriendlyDuration(seconds))
 
 function summarizePageHealth(card: PageHealthCard, { page, site }: PageHealthInput): PageHealthSummary {
-    if (!page || !site || card.status === 'loading') {
+    if (!page || !site || STATUSES_WITHOUT_VALUE.includes(card.status)) {
         return { ...card, value: null, detail: null }
     }
     const visitors = page.visitors?.current ?? 0
@@ -310,7 +312,7 @@ function summarizePageHealth(card: PageHealthCard, { page, site }: PageHealthInp
     if (card.key === 'search') {
         return {
             ...card,
-            value: visitors > 0 ? formatPct(share(page.googleSearch?.current ?? 0, visitors)) : null,
+            value: formatPct(share(page.googleSearch?.current ?? 0, visitors)),
             detail: `from Google, site average ${formatPct(share(site.googleSearch?.current ?? 0, siteVisitors))}`,
         }
     }
@@ -326,10 +328,9 @@ function summarizePageHealth(card: PageHealthCard, { page, site }: PageHealthInp
     return {
         ...card,
         value: p90 !== null ? formatDuration(p90) : null,
-        detail:
-            [p90 !== null ? 'for 90% of visits' : null, bounce !== null ? `${formatPct(bounce)} bounce` : null]
-                .filter(Boolean)
-                .join(' · ') || null,
+        detail: [p90 !== null ? 'for 90% of visits' : null, bounce !== null ? `${formatPct(bounce)} bounce` : null]
+            .filter(Boolean)
+            .join(' · '),
     }
 }
 

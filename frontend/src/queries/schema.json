@@ -29595,6 +29595,11 @@
             "additionalProperties": false,
             "description": "What one health check concluded on the exposure answer. Same shape as the experiment's `health.checks`.",
             "properties": {
+                "as_of": {
+                    "description": "The end of the data that the check read, in UTC: the end of the exposures that the answer counts, or the time of the check for a check that reads only settings. Precomputed exposures of the current day end at the time of their last build. A cached answer keeps the time of its calculation. Null on an answer cached before the field existed.",
+                    "format": "date-time",
+                    "type": ["string", "null"]
+                },
                 "description": {
                     "description": "What the check looks for and why it matters. Missing on an answer cached before the field existed.",
                     "type": "string"
@@ -29767,7 +29772,8 @@
                 "edit_exposure_criteria",
                 "adjust_distribution",
                 "use_first_seen_variant",
-                "move_start_date"
+                "move_start_date",
+                "show_setup_code"
             ],
             "type": "string"
         },
@@ -35404,6 +35410,7 @@
                 "google-pubsub",
                 "google-cloud-service-account",
                 "google-cloud-storage",
+                "google-admob",
                 "google-ads",
                 "google-analytics",
                 "google-calendar",
@@ -35445,6 +35452,7 @@
                 "s3-compatible",
                 "snowflake",
                 "motherduck",
+                "notion",
                 "youtube-analytics",
                 "twitter-ads"
             ],
@@ -63579,6 +63587,12 @@
                     "$ref": "#/definitions/AnnotationScope",
                     "description": "Render only annotations with this scope. Unset renders every scope."
                 },
+                "annotationsStyle": {
+                    "default": "markers",
+                    "description": "How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered.",
+                    "enum": ["markers", "lines", "hover"],
+                    "type": "string"
+                },
                 "breakdown_histogram_bin_count": {
                     "type": "number"
                 },
@@ -64232,12 +64246,20 @@
                 "role_at_organization": {
                     "type": ["string", "null"]
                 },
+                "type": {
+                    "$ref": "#/definitions/UserTypeEnumApi"
+                },
                 "uuid": {
                     "type": "string"
                 }
             },
             "required": ["distinct_id", "email", "first_name", "id", "uuid"],
             "type": "object"
+        },
+        "UserTypeEnumApi": {
+            "description": "* `human` - Human\n* `service_account` - Service account",
+            "enum": ["human", "service_account"],
+            "type": "string"
         },
         "UserUIConfiguration": {
             "additionalProperties": {},
@@ -65089,6 +65111,10 @@
             "properties": {
                 "useDimensionalTables": {
                     "description": "Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise.",
+                    "type": "boolean"
+                },
+                "useDimensionalTopKPaths": {
+                    "description": "Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides.",
                     "type": "boolean"
                 }
             },

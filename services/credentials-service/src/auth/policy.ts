@@ -22,6 +22,7 @@ export const INTEGRATION_OPS = [
     'delete_by_external_id',
     'delete_owner',
     'mirror',
+    'reconcile',
     'mirror_purge',
 ] as const
 
@@ -32,6 +33,7 @@ export type IntegrationOp = (typeof INTEGRATION_OPS)[number]
  * no other op and carries no `owner`. `delete_owner` is not one of them: it deletes the rows of
  * the token's owner.
  * `reverse_sync` is one: the reverse sync reads the changes of every team with one cursor.
+ * `reconcile` is one: it pages the mirrored rows of one kind across every team.
  * `mirror_purge` is one: the rollback of the mirror deletes the mirrored rows of a kind in every team.
  */
 export const CROSS_TEAM_OPS = [
@@ -40,6 +42,7 @@ export const CROSS_TEAM_OPS = [
     'read_by_external_id',
     'write_by_external_id',
     'delete_by_external_id',
+    'reconcile',
     'mirror_purge',
 ] as const satisfies readonly IntegrationOp[]
 
@@ -56,7 +59,7 @@ export const SINGLE_REF_OPS = ['delete', 'refresh', 'revoke', 'mint'] as const s
  * Operations that act on every row of a kind, so a token that holds one must carry `kinds`.
  * The route then checks the kind of the request against that claim.
  */
-export const KIND_CLAIM_OPS = ['mirror_purge'] as const satisfies readonly IntegrationOp[]
+export const KIND_CLAIM_OPS = ['mirror_purge', 'reconcile'] as const satisfies readonly IntegrationOp[]
 
 /**
  * Any kind, source rows included. Only for a deployment whose code can touch any kind: web,
@@ -102,6 +105,7 @@ const WAREHOUSE_KINDS = [
     'bing-ads',
     'databricks',
     'github',
+    'google-admob',
     'google-ads',
     'google-analytics',
     'google-cloud-service-account',
@@ -148,7 +152,7 @@ const GITHUB_APP_OPS = ['read', 'resolve', 'refresh', 'mint'] as const satisfies
 const GITHUB_READ_OPS = ['read', 'resolve', 'mint'] as const satisfies readonly IntegrationOp[]
 
 // The changes feed has its own deployment, and only the Celery mirror tasks may write or purge by legacy id.
-const WEB_EXCLUDED_OPS: readonly IntegrationOp[] = ['reverse_sync', 'mirror', 'mirror_purge']
+const WEB_EXCLUDED_OPS: readonly IntegrationOp[] = ['reverse_sync', 'mirror', 'mirror_purge', 'reconcile']
 
 const RESOLVE_ANY_KIND: DeploymentPolicy = { ops: ['resolve'], kinds: ALL_KINDS }
 
@@ -167,7 +171,7 @@ const TABLE: Record<string, DeploymentPolicy> = {
     // Celery, admin Django and the general-purpose Temporal worker run sweeps and jobs over
     // every OAuth kind (posthog/tasks/integrations.py) and many others. Only the Celery tasks
     // that copy Django rows to the service mirror, and that purge the copies of a kind on rollback.
-    'posthog-worker-django': { ops: [...WORKER_OPS, 'mirror', 'mirror_purge'], kinds: ALL_KINDS },
+    'posthog-worker-django': { ops: [...WORKER_OPS, 'mirror', 'mirror_purge', 'reconcile'], kinds: ALL_KINDS },
     'posthog-admin-django': { ops: WORKER_OPS, kinds: ALL_KINDS },
     'temporal-worker-general-purpose': { ops: WORKER_OPS, kinds: ALL_KINDS },
     // HogQL `system.integrations` lists every kind of the team.

@@ -5,7 +5,7 @@ from typing import Any, Optional, cast
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Model
+from django.db.models import Model, QuerySet
 from django.db.models.functions import Trim
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -82,7 +82,7 @@ from posthog.api.team.viewsets import (
 from posthog.api.utils import validate_authorized_url_wildcards
 from posthog.auth import SessionAuthentication
 from posthog.caching.organization_serializer_cache import _bump_org_serializer_cache_version
-from posthog.cloud_utils import get_cached_instance_license, is_cloud
+from posthog.cloud_utils import get_cached_instance_license, is_cloud, is_hobby
 from posthog.constants import AvailableFeature
 from posthog.decorators import disallow_if_impersonated
 from posthog.event_usage import report_user_action
@@ -125,11 +125,13 @@ from posthog.permissions import (
     UserCanCreateProjectPermission,
     get_authenticator_scoped_organization_ids,
     get_organization_from_view,
+    get_personal_api_key_blocked_organization_ids,
     request_subject,
 )
 from posthog.project_creation_limits import (
     ORGANIZATION_PROJECT_LIMIT_MESSAGE,
     PLAN_PROJECT_LIMIT_MESSAGE,
+    SELF_HOSTED_PROJECT_LIMIT_MESSAGE,
     ProjectLimit,
     organization_project_limit_reached,
 )
@@ -1745,6 +1747,8 @@ class ProjectViewSet(
     # :KLUDGE: Exposed for compatibility reasons for permission classes.
     @cached_property
     def team(self) -> Team:
+        if self.lookup_field not in self.kwargs:
+            raise KeyError(self.lookup_field)
         return self.get_object().passthrough_team
 
     def perform_destroy(self, project: Project):
@@ -2397,13 +2401,45 @@ class RootProjectViewSet(ProjectViewSet):
     # in the URL - hence this is hidden from the API docs, but used in the app
     hide_api_docs = True
 
+    def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
+        queryset = super().safely_get_queryset(queryset)
+        if self.action == "list":
+            if blocked_org_ids := get_personal_api_key_blocked_organization_ids(self.request):
+                queryset = queryset.exclude(organization_id__in=blocked_org_ids)
+        return queryset
+
+    @cached_property
+    def _detail_project(self) -> Project:
+        queryset = self.filter_queryset(self.get_queryset())
+        return super().safely_get_object(queryset)
+
+    def safely_get_object(self, queryset: QuerySet) -> Project:
+        if self.lookup_field in self.kwargs:
+            return self._detail_project
+        return super().safely_get_object(queryset)
+
+    # Root routes carry no organization_id, so TeamAndOrgViewSetMixin would fall back to user.current_organization.
+    @cached_property
+    def organization(self) -> Organization:
+        if self.lookup_field in self.kwargs:
+            return self._detail_project.organization
+        if self.action == "create":
+            return super().organization
+        raise AttributeError("Not valid for non-detail routes.")
+
+    @cached_property
+    def organization_id(self) -> str:
+        if self.lookup_field in self.kwargs:
+            return str(self._detail_project.organization_id)
+        return super().organization_id
+
 
 class PremiumMultiProjectPermission(BasePermission):
     """Require user to have all necessary premium features on their plan for create access to the endpoint."""
 
     message = PLAN_PROJECT_LIMIT_MESSAGE
 
-    def has_permission(self, request: request.Request, view) -> bool:
+    def has_permission(self, request: request.Request, view: Any) -> bool:
         if view.action not in CREATE_ACTIONS:
             return True
 
@@ -2426,5 +2462,7 @@ class PremiumMultiProjectPermission(BasePermission):
             if view.action != "create":
                 return True
             self.message = ORGANIZATION_PROJECT_LIMIT_MESSAGE
+        elif is_hobby() and not organization.get_available_feature(AvailableFeature.ORGANIZATIONS_PROJECTS):
+            self.message = SELF_HOSTED_PROJECT_LIMIT_MESSAGE
 
         return False

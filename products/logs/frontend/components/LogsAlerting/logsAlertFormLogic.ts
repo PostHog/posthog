@@ -55,6 +55,8 @@ const EMPTY_FILTER_GROUP: UniversalFiltersGroup = {
 /** Thrown by the form submit to stop a save until the person confirms the regroup. */
 export class RegroupConfirmationRequired extends Error {}
 
+const SEND_RESOLVED_UNAVAILABLE = "This alert can't turn off resolve notifications yet."
+
 const DEFAULT_SEVERITY_LEVELS: LogMessage['severity_text'][] = ['trace', 'debug', 'info', 'warn', 'error', 'fatal']
 
 export interface LogsAlertFormType {
@@ -68,6 +70,7 @@ export interface LogsAlertFormType {
     evaluationPeriods: number
     datapointsToAlarm: number
     cooldownMinutes: number
+    sendResolved: boolean
     scheduleRestriction: ScheduleRestriction | null
     groupBy: LogsAlertGroupBy
     maxInstances: number
@@ -112,6 +115,7 @@ export function buildFormDefaults(alert: LogsAlertConfigurationApi | null): Logs
         evaluationPeriods: alert?.evaluation_periods ?? 1,
         datapointsToAlarm: alert?.datapoints_to_alarm ?? 1,
         cooldownMinutes: alert?.cooldown_minutes ?? 0,
+        sendResolved: alert?.send_resolved ?? true,
         scheduleRestriction: alert?.schedule_restriction ?? null,
         groupBy,
         // An ungrouped alert stores the platform's ceiling, which is too many groups to notify on.
@@ -150,6 +154,7 @@ export interface logsAlertFormLogicValues {
     lockedGroupBy: LogsAlertGroupBy | null
     needsRegroupConfirmation: boolean
     regroupConfirmation: string
+    sendResolvedDisabledReason: string | undefined
     showAlertFormErrors: boolean
     simulationDateFrom: string
     simulationDisabledReason: string | undefined
@@ -280,6 +285,7 @@ export interface logsAlertFormLogicMeta {
         regroupConfirmation: (arg: any) => string
         needsRegroupConfirmation: (arg: any, canGroup: boolean, alertForm: LogsAlertFormType) => boolean
         simulationDisabledReason: (canGroup: boolean, alertForm: LogsAlertFormType) => string | undefined
+        sendResolvedDisabledReason: (arg: any) => string | undefined
     }
 }
 
@@ -492,6 +498,7 @@ export const logsAlertFormLogic = kea<logsAlertFormLogicType>([
                     evaluation_periods: form.evaluationPeriods,
                     datapoints_to_alarm: form.datapointsToAlarm,
                     cooldown_minutes: form.cooldownMinutes,
+                    send_resolved: form.sendResolved,
                     schedule_restriction: form.scheduleRestriction,
                 }
 
@@ -553,6 +560,12 @@ export const logsAlertFormLogic = kea<logsAlertFormLogicType>([
             (s) => [s.canGroup, s.alertForm],
             (canGroup: boolean, alertForm: LogsAlertFormType): string | undefined =>
                 canGroup && alertForm.groupBy !== 'none' ? SIMULATION_NEEDS_UNGROUPED : undefined,
+        ],
+        // The logs stack always sends a resolve, so only an alert the platform owns can turn it off.
+        sendResolvedDisabledReason: [
+            () => [(_, props) => props.alert],
+            (alert: LogsAlertConfigurationApi | null): string | undefined =>
+                alert && !alert.platform_owned ? SEND_RESOLVED_UNAVAILABLE : undefined,
         ],
     }),
     reducers({

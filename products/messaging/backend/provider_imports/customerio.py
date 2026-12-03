@@ -35,6 +35,7 @@ from products.messaging.backend.provider_imports.contacts import (
     new_people_step,
     save_contact_lists,
 )
+from products.messaging.backend.provider_imports.customerio_transactional import TRANSACTIONAL_STEP, fetch_transactional
 from products.messaging.backend.provider_imports.emails import exact_email
 from products.messaging.backend.services import customerio_config
 from products.messaging.backend.services.customerio_client import CustomerIOAPIError, CustomerIOClient
@@ -64,7 +65,6 @@ logger = logging.getLogger(__name__)
 SUPPRESSION_TYPE_ORDER = tuple(CUSTOMERIO_SUPPRESSION_TYPES)
 # The key check runs on the request path and tries both regions, so it gets a shorter timeout than the import steps.
 CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
-CONTACTS_FLAG = "workflows-customerio-contacts-import"
 CONTACT_OPT_OUT_STEPS = ("categories", "suppressions", "opt_outs")
 MAX_SEGMENTS = 500
 # Each membership is stored again for its segment's cohort.
@@ -87,7 +87,7 @@ class CustomerIOImportProvider(ImportProvider):
     label = ImportProviderKey.CUSTOMERIO.label
     api_key_label = "Customer.io App API Key"
     api_key_help = "You can generate an App API key in Customer.io under Settings → Account Settings → API Credentials."
-    not_imported = "Transactional messages, newsletters, forms, collections and delivery history stay in Customer.io."
+    not_imported = "Newsletters, forms, collections and delivery history stay in Customer.io."
     next_steps = (
         "Upload the opt-out preferences CSV, so people who left a single topic stay out of it.",
         "Import your automations from the Workflows page. They arrive as drafts.",
@@ -139,10 +139,9 @@ class CustomerIOImportProvider(ImportProvider):
             requires_fresh=True,
             needs=CONTACT_OPT_OUT_STEPS,
             counts_as_events=True,
-            feature_flag=CONTACTS_FLAG,
-            hidden_note="People and most segments stay in Customer.io.",
         ),
-        new_people_step("Customer.io", CONTACTS_FLAG),
+        new_people_step("Customer.io"),
+        TRANSACTIONAL_STEP,
     )
 
     def check_step_access(self, team_id: int, credentials: ImportCredentials, steps: list[str]) -> None:
@@ -192,6 +191,10 @@ class CustomerIOImportProvider(ImportProvider):
                     yield from _fetch_contacts(self._connect(context), context, checkpoint)
                 case "new_people":
                     yield ImportPage(processed=0, save=new_people_page)
+                case "transactional":
+                    service = self._connect(context)
+                    assert service.client is not None
+                    yield from fetch_transactional(service.client, context, checkpoint)
                 case _:
                     raise UnknownImportStep(f"Customer.io has no import step named {step}.")
         except ExportTooLarge as e:

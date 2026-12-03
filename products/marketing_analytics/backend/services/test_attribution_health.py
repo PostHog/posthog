@@ -21,7 +21,11 @@ from products.marketing_analytics.backend.services.attribution_health import (
     _UtmRow,
     get_attribution_health,
 )
-from products.marketing_analytics.backend.services.native_integrations import NATIVE_TO_KEY, build_combined_alias_map
+from products.marketing_analytics.backend.services.native_integrations import (
+    NATIVE_TO_KEY,
+    NativeIntegration,
+    build_combined_alias_map,
+)
 
 _ALIAS_MAP = build_combined_alias_map({})
 _ALL_TARGETS = set(NATIVE_TO_KEY.values())
@@ -123,22 +127,44 @@ class TestGetAttributionHealth(SimpleTestCase):
         assert openai.events_matched_paid_last_7d == 2
         assert google.events_matched_paid_last_7d == 0
 
+    @parameterized.expand(
+        [
+            ("ai_assistant_citation", "chatgpt.com", 0, {}, None),
+            ("ai_assistant_subdomain", "gemini.google.com", 0, {}, None),
+            ("ai_assistant_short_link", "l.meta.ai", 0, {}, None),
+            ("app_share_referral", "com.linkedin.android", 0, {}, None),
+            ("chat_app_link", "teams.public.onecdn.static.microsoft", 0, {}, None),
+            ("ad_platform_dashboard", "ui.ads.microsoft.com", 0, {}, None),
+            ("paid_medium", "facebook_paid", 40, {}, "meta_ads"),
+            ("platform_click_id", "com.linkedin.android", 0, {"linkedin_ads": 3}, "linkedin_ads"),
+            ("other_platform_click_id", "ui.ads.microsoft.com", 0, {"google_ads": 3}, None),
+        ]
+    )
     @pytest.mark.asyncio
-    async def test_token_variant_classified_as_likely_yours(self):
+    async def test_suggestion_requires_paid_evidence(
+        self,
+        _name: str,
+        raw: str,
+        paid_events: int,
+        platform_paid_events: dict[NativeIntegration, int],
+        expected: NativeIntegration | None,
+    ) -> None:
         self.mock_fetch.return_value = [
-            _UtmRow(raw_utm_source="facebook_paid", event_count=50, last_seen_at=None),
+            _UtmRow(
+                raw_utm_source=raw,
+                event_count=50,
+                last_seen_at=None,
+                paid_event_count=paid_events,
+                platform_paid_event_counts=platform_paid_events,
+            ),
         ]
 
         response = await get_attribution_health(self.team)
 
-        meta = next(e for e in response.integrations if e.integration_key == "meta_ads")
-        assert meta.events_matched_last_7d == 0
-        assert meta.events_unmatched_likely_yours_last_7d == 50
-        assert response.total_events_unmatched == 50
-        assert response.sample_globally_unmatched
-        first_sample = response.sample_globally_unmatched[0]
-        assert first_sample.raw_value == "facebook_paid"
-        assert first_sample.suggested_integration == "meta_ads"
+        assert response.sample_globally_unmatched[0].suggested_integration == expected
+        assert response.all_utm_source_samples[0].suggested_integration == expected
+        likely_yours = {e.integration_key: e.events_unmatched_likely_yours_last_7d for e in response.integrations}
+        assert sum(likely_yours.values()) == (50 if expected else 0)
 
     @pytest.mark.asyncio
     async def test_completely_unrelated_value_unmatched_no_likely(self):
@@ -173,7 +199,7 @@ class TestGetAttributionHealth(SimpleTestCase):
         self.mock_flag.return_value = enabled
         self.mock_fetch.return_value = [
             _UtmRow(raw_utm_source="twitter", event_count=20, last_seen_at=None),
-            _UtmRow(raw_utm_source="twitter_paid", event_count=10, last_seen_at=None),
+            _UtmRow(raw_utm_source="twitter_paid", event_count=10, last_seen_at=None, paid_event_count=10),
             _UtmRow(raw_utm_source="google", event_count=50, last_seen_at=None),
         ]
 

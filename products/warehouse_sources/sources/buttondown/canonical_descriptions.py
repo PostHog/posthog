@@ -46,6 +46,16 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "text": "The text content of the comment.",
         },
     },
+    "coupons": {
+        "description": "A discount coupon for paid subscriptions, backed by a coupon on the connected Stripe account.",
+        "docs_url": "https://docs.buttondown.com/api-coupons-list",
+        "columns": {
+            "amount_off": "The fixed amount discount applied by the coupon, in the smallest currency unit (e.g. cents), if any.",
+            "coupon_id": "The Stripe coupon ID (e.g. `coupon_...`).",
+            "name": "The display name of the coupon.",
+            "percent_off": "The percentage discount applied by the coupon, if any.",
+        },
+    },
     "emails": {
         "description": "An email in the newsletter, covering drafts, scheduled sends, and sent issues, with its body and aggregate analytics.",
         "docs_url": "https://docs.buttondown.com/api-emails-list",
@@ -151,6 +161,17 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "referral_code": "The referred subscriber's own unique referral code.",
             "referrer_subscriber_id": "The ID of the subscriber who made the referral.",
             "type": "The referred subscriber's lifecycle state (e.g. `regular`, `premium`, `unsubscribed`).",
+        },
+    },
+    "segments": {
+        "description": "A saved, reusable audience: a named set of subscriber filters that can be applied as the audience of an email.",
+        "docs_url": "https://docs.buttondown.com/api-segments-list",
+        "columns": {
+            "creation_date": "The date and time at which the object was first created.",
+            "description": "An optional free-form description of the segment, shown alongside its name when picking an email's audience.",
+            "filters": "The tag- and metadata-based filter rules defining which subscribers belong to this segment.",
+            "id": "A unique TypeID associated with the object.",
+            "name": "A human-readable name for the segment.",
         },
     },
     "stripe_subscriptions": {

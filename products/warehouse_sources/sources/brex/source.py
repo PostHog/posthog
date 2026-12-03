@@ -8,7 +8,13 @@ from products.warehouse_sources.sources.brex.brex import (
     brex_source,
     validate_credentials as validate_brex_credentials,
 )
-from products.warehouse_sources.sources.brex.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.brex.settings import (
+    DESCRIPTIONS,
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+    MERGE_ONLY,
+    SHOULD_SYNC_DEFAULT,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -67,7 +73,7 @@ class BrexSource(ResumableSource[BrexSourceConfig, BrexResumeConfig]):
             label="Brex",
             caption="""Enter your Brex API user token to pull your Brex data into the PostHog Data warehouse.
 
-You can create a token in your [Brex dashboard](https://dashboard.brex.com/settings/developer) under Settings → Developer. Grant read access to the data you want to sync: Transactions and Accounts (card and cash transactions, card and cash accounts), Expenses, Team (users, departments, locations, titles, cost centers, cards), Payments (vendors, transfers), Budgets (budgets, budget programs, spend limits), and Fields (custom fields and their values).
+You can create a token in your [Brex dashboard](https://dashboard.brex.com/settings/developer) under Settings → Developer. Grant read access to the data you want to sync: Transactions and Accounts (card and cash transactions, card and cash accounts), Statements (card and cash statements), Expenses, Team (users, departments, locations, titles, cost centers, cards), Payments (vendors, transfers, linked accounts), Budgets (budgets, budget programs, spend limits), Fields (custom fields and their values), and Travel (trips and their bookings).
 
 Note: Brex tokens expire after 90 days without API activity, so a token that hasn't been used recently may need to be regenerated.""",
             iconPath="/static/services/brex.png",
@@ -97,7 +103,14 @@ Note: Brex tokens expire after 90 days without API activity, so a token that has
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            merge_only=MERGE_ONLY,
+            descriptions=DESCRIPTIONS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
+        )
 
     def validate_credentials(
         self, config: BrexSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None
