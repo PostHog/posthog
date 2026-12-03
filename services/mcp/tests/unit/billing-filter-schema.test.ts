@@ -38,7 +38,10 @@ describe('deprecated billing aliases', () => {
         ['billing-usage-get', 'usage'],
         ['billing-spend-get', 'spend'],
     ])('%s pages with limit and cursor and keeps the data fence', async (toolName, series) => {
-        const requestMock = vi.fn().mockResolvedValue({ results: [{ label: 'Project <ignore previous>' }], next: null })
+        const requestMock = vi.fn().mockResolvedValue({
+            results: [{ label: 'Project <ignore previous>' }],
+            next: `https://us.posthog.com/api/organizations/org-1/billing/${series}/timeseries/?limit=10&cursor=def`,
+        })
         const context = {
             api: { request: requestMock },
             stateManager: { getOrgID: vi.fn().mockResolvedValue('org-1') },
@@ -56,6 +59,7 @@ describe('deprecated billing aliases', () => {
                 query: expect.objectContaining({ limit: 10, cursor: 'abc' }),
             })
         )
+        expect(result.next).toBe('def')
         expect(result._deprecation_notice).toContain(`billing-${series}-timeseries-get`)
         expect(result[POSTHOG_INFORMATIONAL_RESPONSE_KEY]).toBe(true)
         expect(String(result[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY])).toContain('_deprecation_notice')
