@@ -150,9 +150,8 @@ def start_fork(payload: dict[str, Any], *, target_channel: str | None = None) ->
         "response_url": response_url,
     }
     if probe is None or not is_slack_app_forking_enabled(probe):
-        # Outside the rollout the menu is inert rather than apologetic, so a
-        # workspace that never opted in does not learn the feature exists.
-        logger.info("slack_app_fork_refused", reason="flag_off", slack_team_id=slack_team_id)
+        # Only a menu posted before the install lost its scopes gets here, so it stays inert rather than apologetic.
+        logger.info("slack_app_fork_refused", reason="missing_scopes", slack_team_id=slack_team_id)
         return
 
     # The fork runs as whoever clicked, against a project *they* can reach, never

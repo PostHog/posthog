@@ -14,15 +14,15 @@ from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.contracts import (
-    MAX_BOARD_SPEC_BYTES,
     BoardDetail,
     BoardListAccess,
     BoardNotFound,
     BoardReadOnly,
-    BoardSpecInvalid,
     BoardSummary,
+    BoardUidTaken,
     BoardVersionConflict,
     BoardVersionNotFound,
 )
@@ -141,7 +141,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # rule names a board by its row UUID, which never equals a classic dashboard's integer id.
     scope_object = "dashboard"
     scope_object_read_actions = ["list", "retrieve", "versions"]
-    scope_object_write_actions = ["create", "update", "destroy", "restore"]
+    scope_object_write_actions = ["create", "update", "destroy", "restore", "undelete"]
     pagination_class = FacadeLimitOffsetPagination
     serializer_class = BoardDetailSerializer
     lookup_field = "uid"
@@ -159,6 +159,8 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     def read_object(self) -> BoardDetail | None:
         try:
+            if self.action == "undelete":
+                return api.get_deleted_board(self.team_id, self.kwargs["uid"])
             return api.get_board(self.team_id, self.kwargs["uid"])
         except BoardNotFound:
             return None
@@ -285,7 +287,7 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @extend_schema(responses={204: None, 403: _READ_ONLY, 404: _NOT_FOUND})
     def destroy(self, request: Request, uid: str, **kwargs: Any) -> Response:
-        """Delete a board. Its uid can then be reused."""
+        """Delete a board. Its uid can then be reused. `undelete` brings it back."""
         self.get_object()
         try:
             api.delete_board(self.team_id, uid, cast(User, request.user).id)
@@ -294,3 +296,23 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         except BoardReadOnly:
             raise exceptions.PermissionDenied("This board is read-only.")
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(
+        request=None,
+        responses={
+            200: BoardDetailSerializer,
+            404: OpenApiResponse(description="No deleted board in this project has this uid."),
+            409: OpenApiResponse(description="A live board already has this uid. Nothing was changed."),
+        },
+    )
+    @action(methods=["POST"], detail=True)
+    def undelete(self, request: Request, uid: str, **kwargs: Any) -> Response:
+        """Bring back the most recently deleted board with this uid, with its document and history."""
+        checked = self.get_object()
+        try:
+            board = api.undelete_board(self.team_id, uid, checked.id, cast(User, request.user).id)
+        except BoardNotFound:
+            raise exceptions.NotFound()
+        except BoardUidTaken:
+            raise Conflict("A live board already has this uid.", code="uid_taken")
+        return Response(BoardDetailSerializer(board).data)

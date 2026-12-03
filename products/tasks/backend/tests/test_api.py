@@ -7946,8 +7946,8 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         [
             ("origin_omitted", {}, "user"),
             ("user_created", {"origin_product": "user_created"}, "user"),
-            ("error_tracking", {"origin_product": "error_tracking"}, "error_tracking"),
-            ("loop", {"origin_product": "loop"}, "loop"),
+            ("mcp_analytics", {"origin_product": "mcp_analytics"}, "mcp_analytics"),
+            ("hogdesk", {"origin_product": "hogdesk"}, "hogdesk"),
             ("posthog_ai", {"origin_product": "posthog_ai"}, "posthog_ai"),
         ]
     )
@@ -7961,8 +7961,7 @@ class TestTaskPublicCreateAPI(BaseTaskAPITest):
         self.assertEqual((task.profile, task.options, task.source_kind), (profile_key, None, None))
 
     def test_an_origin_only_create_without_a_public_profile_is_refused_like_a_reserved_origin(self) -> None:
-        with patch("products.tasks.backend.presentation.serializers.public_profile_for_origin", return_value=None):
-            response = self._create(origin_product="error_tracking")
+        response = self._create(origin_product="error_tracking")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["attr"], "origin_product")
@@ -9027,6 +9026,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "stream_presence_gated": False,
                     "stream_thin_tail": False,
                     "snapshot_external_id": "im-attacker",
+                    "snapshot_pending_delete_external_id": "im-another-teams-image",
                     "snapshot_kind": "directory",
                     "snapshot_mount_path": "/tmp/workspace",
                     "same_run_resume": False,
@@ -9107,6 +9107,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["stream_presence_gated"] is True
         assert run.state["stream_thin_tail"] is True
         assert run.state["snapshot_external_id"] == "im-real"
+        assert "snapshot_pending_delete_external_id" not in run.state
         assert run.state["snapshot_kind"] == "directory"
         assert run.state["snapshot_mount_path"] == "/tmp"
         assert run.state["same_run_resume"] is True
@@ -10386,11 +10387,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             task=task, team=self.team, status=run_status, environment=TaskRun.Environment.LOCAL
         )
 
-        with patch(
-            "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-            return_value={"user": "enforce"},
-        ):
-            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
+        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
 
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         run.refresh_from_db()
@@ -12622,6 +12619,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     '{"notification":{"method":"_posthog/legacy_event","params":{"source":"ancestor"}}}',
                     '{"notification":{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message"}}}}',
                 ],
+                "logs/",
             ),
             (
                 "unchained_returns_only_own_log",
@@ -12629,6 +12627,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {},
                 '{"hello":"world"}\n',
                 ['{"hello":"world"}'],
+                "logs/",
             ),
             (
                 "skips_missing_ancestor_logs",
@@ -12636,6 +12635,15 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 {"a": None},
                 '{"only":"b"}\n',
                 ['{"only":"b"}'],
+                "logs/",
+            ),
+            (
+                "run_scope_returns_only_own_log",
+                True,
+                {"a": '{"source":"ancestor"}\n'},
+                '{"source":"own"}\n',
+                ['{"source":"own"}'],
+                "log_entries?scope=run",
             ),
         ]
     )
@@ -12647,6 +12655,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         ancestor_logs: dict[str, str | None],
         own_log: str,
         expected_lines: list[str],
+        path: str,
         mock_read,
     ):
         task = self.create_task()
@@ -12663,7 +12672,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
 
         mock_read.side_effect = fake_read
 
-        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/logs/")
+        response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{target.id}/{path}")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.content.decode("utf-8").splitlines(), expected_lines)
 
@@ -13218,10 +13227,6 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         with (
             override_settings(
                 SANDBOX_AI_GATEWAY_URL="https://ai-gateway.example.com", SANDBOX_AI_GATEWAY_MINT_KEY="phs_test_mint"
-            ),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={task.profile or "none": "enforce"},
             ),
             patch(
                 "products.tasks.backend.temporal.process_task.activities.cleanup_sandbox.get_sandbox_class_for_sandbox_id",
@@ -16222,7 +16227,6 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_that_starts_a_turn_is_refused_on_a_done_task(
         self,
@@ -16231,9 +16235,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         method: str,
         params: dict,
         mock_post: MagicMock,
-        mock_payload: MagicMock,
     ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
         task = self.create_task(runtime=runtime)
         run = self._create_run_with_sandbox(task)
         Task.objects.filter(pk=task.pk).update(
@@ -16250,11 +16252,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         mock_post.assert_not_called()
 
     @parameterized.expand([("run", "run/", {}), ("bootstrap", "runs/", {"environment": "cloud"})])
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
-    def test_run_and_bootstrap_return_conflict_on_a_done_task(
-        self, _name: str, path: str, body: dict, mock_payload: MagicMock
-    ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
+    def test_run_and_bootstrap_return_conflict_on_a_done_task(self, _name: str, path: str, body: dict) -> None:
         task = self.create_task()
         Task.objects.filter(pk=task.pk).update(
             profile="user", status=Task.Status.DONE, status_reason=Task.StatusReason.CLOSED
@@ -17076,6 +17074,39 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
 
         task.refresh_from_db()
         self.assertEqual((task.state or {}).get("mobile_push_user_ids", []), [self.user.id] if acknowledged else [])
+
+    @parameterized.expand(
+        [
+            ("task_scope_only", ["task:write"], status.HTTP_403_FORBIDDEN),
+            ("with_project_write", ["task:write", "project:write"], status.HTTP_200_OK),
+        ]
+    )
+    @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
+    @patch("products.tasks.backend.presentation.views.api.http_requests.post")
+    def test_command_persistent_approval_requires_project_write(self, _name, scopes, expected_status, mock_post):
+        reset_sandbox_jwt_key_cache()
+        self._mock_agent_response(mock_post, {"jsonrpc": "2.0", "id": "req-4", "result": {"resolved": True}})
+        task = self.create_task()
+        run = self._create_run_with_sandbox(task)
+        api_key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="Approver", secure_value=hash_key_value(api_key_value), scopes=scopes
+        )
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {api_key_value}")
+
+        response = client.post(
+            self._command_url(task, run),
+            {
+                "jsonrpc": "2.0",
+                "method": "permission_response",
+                "params": {"requestId": "perm-1", "optionId": "allow", "confirmPersistentApproval": True},
+                "id": "req-4",
+            },
+            format="json",
+        )
+
+        assert (response.status_code, mock_post.called) == (expected_status, expected_status == status.HTTP_200_OK)
 
     @override_settings(SANDBOX_JWT_PRIVATE_KEY=TEST_RSA_PRIVATE_KEY)
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
@@ -20568,6 +20599,7 @@ class TestTaskRunSlackTaskApiAccess(BaseTaskAPITest):
 
 class TestModelCatalogueAPI(BaseTaskAPITest):
     @parameterized.expand([("paid", True), ("free", False)])
+    @override_settings(DEBUG=False)
     def test_returns_catalog_models_marked_by_plan(self, plan: str, opus_allowed: bool):
         self.organization.available_product_features = (
             [{"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}] if plan == "paid" else []

@@ -148,6 +148,7 @@ const conversationsTicketsList = (): ToolBase<
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/conversations/tickets/`,
             query: {
+                ai_handoff: params.ai_handoff,
                 ai_triage_result: params.ai_triage_result,
                 assignee: params.assignee,
                 channel_detail: params.channel_detail,
@@ -454,6 +455,9 @@ const conversationsTicketsUpdate = (): ToolBase<
         }
         if (params.tags !== undefined) {
             body['tags'] = params.tags
+        }
+        if (params.tags_mode !== undefined) {
+            body['tags_mode'] = params.tags_mode
         }
         const result = await context.api.request<Schemas.Ticket>({
             method: 'PATCH',

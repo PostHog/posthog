@@ -5,6 +5,7 @@ import { type ReactNode, useEffect } from 'react'
 import { IconCheckCircle, IconHourglass, IconWarning } from '@posthog/icons'
 
 import { SSO_PROVIDER_NAMES } from 'lib/constants'
+import { OAUTH_SETUP_STEP_CONNECT_FROM } from 'lib/integrations/connectFrom'
 import {
     GITHUB_INSTALL_PENDING_MESSAGE,
     describeGithubSetupError,
@@ -82,14 +83,36 @@ function headline(kind: Exclude<AccountConnectedKind, 'invalid'>, label: string,
     return isError ? `${label} linking failed` : `${label} linked to account`
 }
 
-function chatReturnMessage(errorCode: string, errorMessage: string | null): string {
+type ManualReturnCopy = { connected: string; pending: string; failed: string }
+
+// pinned: `mcp` is the `connect_from` value in the GitHub connect URL the PostHog MCP hands out.
+const MANUAL_RETURN_COPY = new Map<string, ManualReturnCopy>([
+    [
+        'mcp',
+        {
+            connected: 'Go back to your chat and tell the assistant to continue.',
+            pending: "After it's approved, go back to your chat and tell the assistant to continue.",
+            failed: 'Go back to your chat and ask the assistant for a new link.',
+        },
+    ],
+    [
+        OAUTH_SETUP_STEP_CONNECT_FROM,
+        {
+            connected: 'Close this tab and pick a repository in the PostHog tab you came from.',
+            pending: "After it's approved, select Connect GitHub again in the PostHog tab you came from.",
+            failed: 'Close this tab and try again from the PostHog tab you came from.',
+        },
+    ],
+])
+
+function manualReturnMessage(copy: ManualReturnCopy, errorCode: string, errorMessage: string | null): string {
     if (errorCode === 'github_install_pending') {
-        return `${GITHUB_INSTALL_PENDING_MESSAGE} After it's approved, go back to your chat and tell the assistant to continue.`
+        return `${GITHUB_INSTALL_PENDING_MESSAGE} ${copy.pending}`
     }
     if (errorCode) {
-        return `${describeGithubSetupError(errorCode, errorMessage)} Go back to your chat and ask the assistant for a new link.`
+        return `${describeGithubSetupError(errorCode, errorMessage)} ${copy.failed}`
     }
-    return 'Go back to your chat and tell the assistant to continue.'
+    return copy.connected
 }
 
 const VALID_KINDS: ReadonlyArray<Exclude<AccountConnectedKind, 'invalid'>> = [
@@ -112,8 +135,9 @@ export const scene: SceneExport<AccountConnectedProps> = {
  * Unified return page for PostHog Desktop / web: social SSO link (`github-login`), personal GitHub
  * integration (`github-integration`), or team Slack integration (`slack-integration`). Navigates
  * to the matching `posthog-code://…` deep link so the desktop app refreshes its integrations —
- * except when started from Slack (`connect_from=slack`) or from an AI chat through the PostHog MCP
- * (`connect_from=mcp`), where it shows a terminal state and the user returns there manually.
+ * except when started from Slack (`connect_from=slack`), from an AI chat through the PostHog MCP
+ * (`connect_from=mcp`), or from the setup step after OAuth consent (`connect_from=oauth_setup_step`),
+ * where it shows a terminal state and the user returns there manually.
  */
 function isValidKind(kind: AccountConnectedKind | undefined): kind is Exclude<AccountConnectedKind, 'invalid'> {
     return typeof kind === 'string' && (VALID_KINDS as readonly string[]).includes(kind)
@@ -128,10 +152,11 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
     // The Slack flow has no deep link back — the user just returns to Slack themselves, so we only
     // show the success state. PostHog Desktop refreshes its integrations via a desktop deep link.
     const startedFromSlack = searchParams.connect_from === 'slack'
-    // pinned: `mcp` is the `connect_from` value in the GitHub connect URL the PostHog MCP hands out.
-    const startedFromChat = searchParams.connect_from === 'mcp'
-    const opensDesktopApp = !startedFromSlack && !startedFromChat
+    const manualReturnCopy =
+        typeof searchParams.connect_from === 'string' ? MANUAL_RETURN_COPY.get(searchParams.connect_from) : undefined
+    const opensDesktopApp = !startedFromSlack && !manualReturnCopy
     const isPending = errorCode === 'github_install_pending'
+    const showsPendingState = !!manualReturnCopy && isPending
     // Allowlist-style check — `paramsToProps` is expected to map unknown kinds to `'invalid'`,
     // but guarding directly against the valid set means a route mismatch (e.g. project-prefix
     // edge case) can't crash `posthogCodeDeepUrl` with an undefined deep-link host.
@@ -158,7 +183,7 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
     return (
         <AccountConnectedCard
             icon={
-                startedFromChat && isPending ? (
+                showsPendingState ? (
                     // The auth scene maps `text-warning` to the primary text color, so read `--warning` directly
                     <IconHourglass className="text-[var(--warning)] text-5xl" />
                 ) : isError ? (
@@ -167,19 +192,20 @@ export function AccountConnected({ kind }: AccountConnectedProps): JSX.Element {
                     <IconCheckCircle className="text-success text-5xl" />
                 )
             }
-            title={startedFromChat && isPending ? `${label} install needs approval` : headline(kind, label, isError)}
+            title={showsPendingState ? `${label} install needs approval` : headline(kind, label, isError)}
             sub={showLoginLine ? `You can now log into PostHog using ${label}.` : undefined}
             notes={
-                startedFromChat && isPending
+                showsPendingState
                     ? AUTH_NOTES.accountConnected.pending
                     : isError
                       ? AUTH_NOTES.accountConnected.failed
                       : AUTH_NOTES.accountConnected.connected
             }
         >
-            {startedFromChat ? (
+            {manualReturnCopy ? (
                 <AuthBanner variant={isPending ? 'warning' : isError ? 'danger' : 'note'}>
-                    {chatReturnMessage(
+                    {manualReturnMessage(
+                        manualReturnCopy,
                         errorCode,
                         typeof searchParams.error_message === 'string' ? searchParams.error_message : null
                     )}

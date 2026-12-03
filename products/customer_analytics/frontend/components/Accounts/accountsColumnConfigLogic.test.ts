@@ -25,6 +25,7 @@ function definition(
     return {
         id,
         name,
+        key: null,
         display_type: 'text',
         is_big_number: false,
         is_canonical: false,
