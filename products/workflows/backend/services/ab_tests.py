@@ -182,26 +182,29 @@ def ab_test_judging_days(actions: list[dict[str, Any]], edges: list[dict[str, An
         next_ids.setdefault(edge.get("from"), []).append(edge.get("to"))
     longest: dict[Any, float] = {}
 
-    def wait_from(start: Any, seen: frozenset) -> float:
-        # A loop rather than recursion, so an arm of any length can't hit the recursion limit.
-        stack = [(start, seen)]
+    on_stack = {step.get("id")}
+
+    def wait_from(start: Any) -> float:
+        # A loop rather than recursion, so an arm of any length can't hit the recursion limit. Each step is
+        # walked once, and a step still on the stack counts as no wait, which breaks a loop.
+        stack = [start]
         while stack:
-            action_id, path = stack[-1]
-            if action_id in longest or action_id in path or action_id not in by_id:
+            action_id = stack[-1]
+            if action_id in longest or action_id not in by_id:
                 stack.pop()
                 continue
-            after = next_ids.get(action_id, [])
-            pending = [to for to in after if to not in longest and to not in path and to in by_id]
-            if pending:
-                stack.extend((to, path | {action_id}) for to in pending)
+            if action_id not in on_stack:
+                on_stack.add(action_id)
+                stack.extend(to for to in next_ids.get(action_id, []) if to not in longest and to not in on_stack)
                 continue
             stack.pop()
-            waits = [longest.get(to, 0) for to in after]
+            on_stack.discard(action_id)
+            waits = [longest.get(to, 0) for to in next_ids.get(action_id, [])]
             longest[action_id] = _step_wait_seconds(by_id[action_id]) + max(waits, default=0)
         return longest.get(start, 0)
 
     arms = [
-        wait_from(edge.get("to"), frozenset({step.get("id")}))
+        wait_from(edge.get("to"))
         for edge in edges
         if edge.get("from") == step.get("id") and edge.get("type") == "branch"
     ]

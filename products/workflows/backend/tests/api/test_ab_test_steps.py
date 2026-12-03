@@ -1,4 +1,5 @@
 import sys
+import tracemalloc
 from copy import deepcopy
 from typing import Any
 
@@ -624,17 +625,25 @@ class TestABTestExperimentShape(SimpleTestCase):
 
         assert ab_test_judging_days([step], [], step) == 2
 
-    def test_judging_days_walk_an_arm_longer_than_the_recursion_limit(self):
+    def test_judging_days_walk_a_long_arm_in_linear_memory(self):
         step = {"id": STEP_ID, "config": {"metric": "clicks"}}
         delays = [
             {"id": f"wait_{i}", "type": "delay", "config": {"delay_duration": "1m"}}
-            for i in range(sys.getrecursionlimit() + 100)
+            for i in range(max(3000, sys.getrecursionlimit() + 100))
         ]
         edges = [{"from": STEP_ID, "to": "wait_0", "type": "branch", "index": 0}] + [
             {"from": f"wait_{i}", "to": f"wait_{i + 1}", "type": "continue"} for i in range(len(delays) - 1)
         ]
 
-        assert ab_test_judging_days([step, *delays], edges, step) == 2
+        tracemalloc.start()
+        try:
+            days = ab_test_judging_days([step, *delays], edges, step)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert days == 4
+        assert peak < 5 * 1024 * 1024
 
     def test_metrics_hash_ignores_what_experiments_regenerates(self):
         action = {"kind": "ActionsNode", "id": 7, "name": "Signed up"}
