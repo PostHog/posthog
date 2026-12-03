@@ -5845,6 +5845,8 @@ describe('CDP API', () => {
                               ]
                             : []
                     )
+                    const refusedKeyedId = runIdOf(refused)
+                    expect(emailStatusRows().filter((row) => row.message_id === refusedKeyedId)).toEqual([])
                     expect(
                         emailStatusRows().filter((row) => row.recipient === accepted.to && row.status === 'failed')
                     ).toEqual([])
