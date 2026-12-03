@@ -13,27 +13,21 @@ pub(crate) const RECEIPT_INTERVAL: Duration = Duration::from_secs(3600);
 
 type ReceiptKey = (TeamId, Uuid);
 
-#[derive(Clone)]
-pub(crate) struct EntryWithDeadline<T> {
-    pub value: T,
-    pub expires_at: Instant,
-}
+struct EntryDeadline;
 
-pub(crate) struct EntryDeadline;
-
-impl<K, T> Expiry<K, EntryWithDeadline<T>> for EntryDeadline {
+impl Expiry<ReceiptKey, Instant> for EntryDeadline {
     fn expire_after_create(
         &self,
-        _: &K,
-        entry: &EntryWithDeadline<T>,
+        _: &ReceiptKey,
+        deadline: &Instant,
         inserted_at: Instant,
     ) -> Option<Duration> {
-        Some(entry.expires_at.saturating_duration_since(inserted_at))
+        Some(deadline.saturating_duration_since(inserted_at))
     }
 }
 
 pub(crate) struct IssueReceiptCache {
-    entries: Cache<ReceiptKey, EntryWithDeadline<()>>,
+    entries: Cache<ReceiptKey, Instant>,
     ttl: Duration,
 }
 
@@ -67,16 +61,7 @@ impl IssueReceiptCache {
         if expires_at <= Instant::now() {
             return false;
         }
-        self.entries
-            .get_with(key, async {
-                EntryWithDeadline {
-                    value: (),
-                    expires_at,
-                }
-            })
-            .await
-            .expires_at
-            > Instant::now()
+        self.entries.get_with(key, async { expires_at }).await > Instant::now()
     }
 
     pub(super) async fn record_if_due<T>(
@@ -91,10 +76,7 @@ impl IssueReceiptCache {
             .try_get_with(key, async {
                 let (result, expires_at) = commit.await?;
                 committed = Some(result);
-                Ok(EntryWithDeadline {
-                    value: (),
-                    expires_at,
-                })
+                Ok(expires_at)
             })
             .await?;
         Ok(committed)
