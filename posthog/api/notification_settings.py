@@ -67,7 +67,7 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
 
 def _validate_team_ids(key: str, incoming: dict) -> None:
     for team_id in incoming:
-        if not isinstance(team_id, str) or not team_id.isdigit():
+        if not isinstance(team_id, str) or not team_id.isdigit() or str(int(team_id)) != team_id:
             raise serializers.ValidationError(f"{key} keys must be project ids, got {team_id!r}", code="invalid_input")
 
 

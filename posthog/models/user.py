@@ -141,7 +141,6 @@ NOTIFICATION_DEFAULTS: Notifications = {
     "organization_member_join_email_disabled": {},  # No per-org opt-out until user configures
     "realtime_notifications_disabled": {},  # No opt-outs by default
     "pipeline_notifications_disabled": {},  # No per-pipeline opt-out until user configures
-    "messaging_failures_disabled": {},
 }
 
 # We don't need the following attributes in most cases, so we defer them by default

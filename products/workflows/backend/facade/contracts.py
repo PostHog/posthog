@@ -1617,7 +1617,6 @@ class MessagingFailure:
     failed: int | None
     total: int | None
     window_hours: int
-    top_error: str | None
     fix_url: str
     creator_user_id: int | None
 

@@ -29,10 +29,20 @@ class MessagingNoticeEpisode(TeamScopedRootMixin, UUIDModel):
 class MessagingNotice(TeamScopedRootMixin, UUIDModel):
     """One notice the module sent, failure or sender notice, so its effect can be measured per resource."""
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["team", "campaign_key"],
+                condition=~models.Q(campaign_key=""),
+                name="unique_messaging_notice_campaign_key",
+            ),
+        ]
+
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     episode = models.ForeignKey(MessagingNoticeEpisode, on_delete=models.CASCADE, null=True, related_name="+")
     kind = models.CharField(max_length=64)
     resource_id = models.CharField(max_length=200)
+    campaign_key = models.CharField(max_length=128, default="", blank=True)
     sent_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -73,6 +83,5 @@ class MessagingFailureDigestEntry(TeamScopedRootMixin, UUIDModel):
     failed = models.PositiveIntegerField(null=True, blank=True)
     total = models.PositiveIntegerField(null=True, blank=True)
     window_hours = models.PositiveIntegerField()
-    top_error = models.TextField(null=True, blank=True)
     fix_url = models.TextField()
     created_at = models.DateTimeField(auto_now_add=True)

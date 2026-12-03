@@ -6,7 +6,9 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.core import mail
+from django.db import connection
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import posthoganalytics
@@ -14,9 +16,9 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
-from posthog.models import OrganizationMembership, User
+from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
 
-from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.testing import add_role_member, create_access_control, create_role
 from products.notifications.backend.facade.testing import stored_notifications_for_team
 from products.workflows.backend.facade.api import (
     report_messaging_failure,
@@ -34,6 +36,7 @@ from products.workflows.backend.models import HogFlow, MessagingFailureDigestEnt
 from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
 
 NOW = "2026-12-03T10:00:00Z"
+SERVICE = "products.workflows.backend.services.messaging_failure_notices"
 
 
 @frozen
@@ -73,14 +76,24 @@ class TestMessagingFailureNotices(BaseTest):
             team_id=self.team.id,
             kind=changes.get("kind", MessagingFailureKind.WORKFLOW_FAILING),
             resource_id=str(self.workflow.id),
-            resource_name="Welcome",
+            resource_name=changes.get("resource_name", "Welcome"),
             signature=changes.get("signature", "step_a"),
             failed=12,
             total=20,
             window_hours=24,
-            top_error="Template variable missing",
             fix_url=f"https://app.example.com/project/{self.team.id}/workflows/{self.workflow.id}/logs",
             creator_user_id=changes.get("creator_user_id", self.creator.id),
+        )
+
+    def sender_notice(self) -> SenderNotice:
+        return SenderNotice(
+            team_id=self.team.id,
+            kind=SenderNoticeKind.EMAIL_SENDING_SUSPENDED,
+            campaign_key=f"email_sending_suspended_{self.team.id}_{NOW}",
+            template_name="email_sending_suspended",
+            subject="Email sending has been suspended",
+            template_context=SuspendedContext(reason="Spam complaints", reputation_path="/workflows/reputation"),
+            bell=SenderNoticeBell(title="Email sending suspended", body="", source_url="/workflows/reputation"),
         )
 
     def recipients(self) -> set[int]:
@@ -103,7 +116,7 @@ class TestMessagingFailureNotices(BaseTest):
         [bell] = stored_notifications_for_team(self.team.id)
         assert bell.notification_type == "messaging_workflow_failing"
         assert bell.title == "Workflow 'Welcome' is failing"
-        assert bell.body == "12 of 20 runs failed in the last 24 hours. Error: Template variable missing"
+        assert bell.body == "12 of 20 runs failed in the last 24 hours."
         assert bell.source_url == f"/project/{self.team.id}/workflows/{self.workflow.id}/logs"
         assert set(bell.resolved_user_ids) == self.recipients()
         assert self.queued_for() == sorted(self.recipients())
@@ -111,6 +124,44 @@ class TestMessagingFailureNotices(BaseTest):
         assert list(MessagingNotice.objects.for_team(self.team.id).values_list("kind", "resource_id")) == [
             ("workflow_failing", str(self.workflow.id))
         ]
+
+    def test_a_long_workflow_name_still_fits_the_bell(self) -> None:
+        outcome = report_messaging_failure(self.failure(resource_name="W" * 400))
+
+        [bell] = stored_notifications_for_team(self.team.id)
+        assert outcome.notified
+        assert bell.title.startswith("Workflow 'WWW") and len(bell.title) <= 255
+
+    def test_a_failed_delivery_leaves_the_notice_due(self) -> None:
+        with (
+            patch(f"{SERVICE}.create_notification", side_effect=RuntimeError("database unavailable")),
+            self.assertRaises(RuntimeError),
+        ):
+            report_messaging_failure(self.failure())
+
+        assert report_messaging_failure(self.failure()).notified
+
+    def test_a_child_environment_dedupes_like_its_project(self) -> None:
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        flow = HogFlow.objects.create(team=environment, name="Welcome", actions=[], created_by=self.creator)
+        failure = replace(self.failure(), team_id=environment.id, resource_id=str(flow.id))
+        report_messaging_failure(failure)
+
+        outcome = report_messaging_failure(failure)
+
+        assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.DEDUPED)
+
+    @parameterized.expand([("pending_deletion",), ("deactivated",)])
+    def test_a_closed_organization_gets_nothing(self, state: str) -> None:
+        if state == "pending_deletion":
+            self.organization.is_pending_deletion = True
+        else:
+            self.organization.is_active = False
+        self.organization.save()
+
+        outcome = report_messaging_failure(self.failure())
+
+        assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.NO_RECIPIENTS)
 
     def test_a_repeat_with_the_same_signature_notifies_nobody(self) -> None:
         report_messaging_failure(self.failure())
@@ -211,6 +262,77 @@ class TestMessagingFailureNotices(BaseTest):
         assert self.creator.id not in self.queued_for()
         assert self.admin.id in outcome.email_recipient_ids
 
+    @parameterized.expand(
+        [
+            ("creator_denied_workflows", "creator", "denied_workflows"),
+            ("creator_outside_the_verified_domains", "creator", "outside_the_verified_domains"),
+            ("admin_outside_the_verified_domains", "admin", "outside_the_verified_domains"),
+        ]
+    )
+    def test_a_recipient_the_workflow_page_would_refuse_gets_nothing(self, _name: str, who: str, reason: str) -> None:
+        refused, kept = (self.creator, self.admin) if who == "creator" else (self.admin, self.creator)
+        if reason == "denied_workflows":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            create_access_control(
+                team_id=self.team.id,
+                resource="hog_flow",
+                access_level="none",
+                organization_member_id=OrganizationMembership.objects.get(user=refused).id,
+            )
+        else:
+            OrganizationDomain.objects.create(
+                organization=self.organization, domain="example.com", verified_at=timezone.now()
+            )
+            self.organization.enforce_verified_domains = True
+            self.organization.save()
+            User.objects.filter(id=refused.id).update(email=f"{who}@elsewhere.org")
+
+        outcome = report_messaging_failure(self.failure())
+
+        assert refused.id not in outcome.bell_recipient_ids
+        assert refused.id not in self.queued_for()
+        assert kept.id in outcome.email_recipient_ids
+
+    @parameterized.expand([("member_rule",), ("role_rule",), ("default_rule",)])
+    @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
+    def test_a_member_a_project_rule_makes_admin_gets_sender_notices(self, rule: str) -> None:
+        self.organization.available_product_features = [
+            {"key": feature, "name": feature}
+            for feature in (AvailableFeature.ACCESS_CONTROL, AvailableFeature.ROLE_BASED_ACCESS)
+        ]
+        self.organization.save()
+        grant = {"team_id": self.team.id, "resource": "project", "resource_id": str(self.team.id)}
+        if rule == "member_rule":
+            membership = OrganizationMembership.objects.get(user=self.bystander)
+            create_access_control(**grant, access_level="admin", organization_member_id=membership.id)
+        elif rule == "role_rule":
+            role_id = create_role(organization_id=self.organization.id, name="Messaging owners")
+            add_role_member(role_id=role_id, user_id=self.bystander.id)
+            create_access_control(**grant, access_level="admin", role_id=role_id)
+        else:
+            create_access_control(**grant, access_level="admin")
+
+        outcome = send_sender_notice(self.sender_notice())
+
+        assert self.bystander.id in outcome.bell_recipient_ids
+
+    def test_finding_recipients_costs_the_same_however_many_members_join(self) -> None:
+        def report_on_a_new_workflow() -> int:
+            flow = HogFlow.objects.create(team=self.team, name="Nurture", actions=[], created_by=self.creator)
+            with CaptureQueriesContext(connection) as queries:
+                report_messaging_failure(replace(self.failure(), resource_id=str(flow.id)))
+            return len(queries)
+
+        report_on_a_new_workflow()
+        before = report_on_a_new_workflow()
+        for number in range(3):
+            self.member(f"member{number}@example.com", OrganizationMembership.Level.MEMBER)
+
+        assert report_on_a_new_workflow() == before
+
     def test_two_failures_on_one_day_share_one_digest_per_person(self) -> None:
         other = HogFlow.objects.create(team=self.team, name="Nurture", actions=[], created_by=self.creator)
         report_messaging_failure(self.failure())
@@ -229,19 +351,18 @@ class TestMessagingFailureNotices(BaseTest):
         }
         self.admin.save()
 
-        outcome = send_sender_notice(
-            SenderNotice(
-                team_id=self.team.id,
-                kind=SenderNoticeKind.EMAIL_SENDING_SUSPENDED,
-                campaign_key=f"email_sending_suspended_{self.team.id}_{NOW}",
-                template_name="email_sending_suspended",
-                subject="Email sending has been suspended",
-                template_context=SuspendedContext(reason="Spam complaints", reputation_path="/workflows/reputation"),
-                bell=SenderNoticeBell(title="Email sending suspended", body="", source_url="/workflows/reputation"),
-            )
-        )
+        outcome = send_sender_notice(self.sender_notice())
 
         emailed = {address for message in mail.outbox for address in message.to}
         assert self.admin.id in outcome.bell_recipient_ids
+        assert self.bystander.id not in outcome.bell_recipient_ids
         assert any("admin@example.com" in address for address in emailed)
         assert not any("bystander@example.com" in address for address in emailed)
+
+    @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
+    def test_a_repeated_sender_notice_is_recorded_once(self) -> None:
+        send_sender_notice(self.sender_notice())
+
+        send_sender_notice(self.sender_notice())
+
+        assert MessagingNotice.objects.for_team(self.team.id).count() == 1

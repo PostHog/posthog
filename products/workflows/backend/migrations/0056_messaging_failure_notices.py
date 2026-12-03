@@ -84,6 +84,7 @@ class Migration(migrations.Migration):
                 ),
                 ("kind", models.CharField(max_length=64)),
                 ("resource_id", models.CharField(max_length=200)),
+                ("campaign_key", models.CharField(blank=True, default="", max_length=128)),
                 ("sent_at", models.DateTimeField(auto_now_add=True)),
                 (
                     "team",
@@ -126,7 +127,6 @@ class Migration(migrations.Migration):
                 ("failed", models.PositiveIntegerField(blank=True, null=True)),
                 ("total", models.PositiveIntegerField(blank=True, null=True)),
                 ("window_hours", models.PositiveIntegerField()),
-                ("top_error", models.TextField(blank=True, null=True)),
                 ("fix_url", models.TextField()),
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 (
@@ -169,6 +169,14 @@ class Migration(migrations.Migration):
             constraint=models.UniqueConstraint(
                 fields=("user", "digest_date"),
                 name="unique_messaging_failure_digest_per_day",
+            ),
+        ),
+        migrations.AddConstraint(
+            model_name="messagingnotice",
+            constraint=models.UniqueConstraint(
+                condition=models.Q(("campaign_key", ""), _negated=True),
+                fields=("team", "campaign_key"),
+                name="unique_messaging_notice_campaign_key",
             ),
         ),
         migrations.AddConstraint(

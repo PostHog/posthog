@@ -2849,7 +2849,6 @@ class TestUserAPI(APIBaseTest):
                 "organization_member_join_email_disabled": {},
                 "realtime_notifications_disabled": {},
                 "pipeline_notifications_disabled": {},
-                "messaging_failures_disabled": {},
             },
         )
 
@@ -2894,7 +2893,6 @@ class TestUserAPI(APIBaseTest):
                 "organization_member_join_email_disabled": {},
                 "realtime_notifications_disabled": {},
                 "pipeline_notifications_disabled": {},
-                "messaging_failures_disabled": {},
             },
         )
 
@@ -2911,9 +2909,10 @@ class TestUserAPI(APIBaseTest):
         response_data = response.json()
         self.assertEqual(response_data["notification_settings"][key], {"123": True, "456": True})
 
-    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self):
+    @parameterized.expand([("hog_flow:1",), ("00123",)])
+    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self, key):
         response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"messaging_failures_disabled": {"hog_flow:1": True}}}
+            "/api/users/@me/", {"notification_settings": {"messaging_failures_disabled": {key: True}}}
         )
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
@@ -3190,7 +3189,6 @@ class TestUserAPI(APIBaseTest):
                 "organization_member_join_email_disabled": {},  # Default value
                 "realtime_notifications_disabled": {},  # Default value
                 "pipeline_notifications_disabled": {},  # Default value
-                "messaging_failures_disabled": {},  # Default value
             },
         )
 
