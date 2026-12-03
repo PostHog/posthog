@@ -583,6 +583,8 @@ export type HogFlowInvocationContext = {
     // Opt-outs this run's "Opt out of messages" steps made. Message steps check them before the recipient cache,
     // because a worker that resumes the run can hold the recipient's preferences from before the opt-out.
     messageOptOuts?: MessageOptOutRecord[]
+    // Whether an ab_test step of this run recorded an assignment. A run its own assignment event started records only one.
+    abTestAssignmentCaptured?: boolean
     // Stamped on every execution of a protected workflow and persisted with the state, so a recovery path that holds only the
     // workflow id still keeps a sensitive run's message data out of its snapshot.
     sensitive?: boolean

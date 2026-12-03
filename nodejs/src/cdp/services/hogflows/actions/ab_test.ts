@@ -55,10 +55,11 @@ export class ABTestHandler implements ActionHandler {
 
         const event = invocation.state.event
         // A trigger that matches the assignment event would otherwise enroll the person again, forever.
+        // A run started by this workflow's own assignment records one more at most, so chained steps cannot fan out.
         const ownAssignment =
             event.event === ASSIGNED_EVENT &&
             event.properties?.$workflow_id === invocation.hogFlow.id &&
-            event.properties?.$workflow_action_id === action.id
+            (event.properties?.$workflow_action_id === action.id || invocation.state.abTestAssignmentCaptured === true)
         const givenCount = event.properties?.$hog_function_execution_count
         // Anyone can capture this property, so a negative seed would otherwise outlast the cap.
         const captureChain =
@@ -83,6 +84,7 @@ export class ABTestHandler implements ActionHandler {
                     $hog_function_execution_count: captureChain + 1,
                 },
             })
+            invocation.state.abTestAssignmentCaptured = true
         }
         const index = assignment.variant === 'test' ? TEST_INDEX : CONTROL_INDEX
         return {

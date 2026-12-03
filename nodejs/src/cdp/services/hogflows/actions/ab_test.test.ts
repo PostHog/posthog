@@ -118,11 +118,13 @@ describe('ABTestHandler', () => {
     })
 
     it.each([
-        ['records', 'ab_test_a', 1],
-        ['records no', 'ab_test_b', 0],
+        ['$workflows_ab_test_assigned', 'ab_test_a', [0, 1]],
+        ['$workflows_ab_test_assigned', 'ab_test_b', [1, 0]],
+        ['$workflows_ab_test_assigned', 'ab_test_c', [1, 0]],
+        ['$pageview', 'ab_test_c', [1, 1]],
     ])(
-        '%s assignment at step ab_test_b for a run that the assignment event of %s triggered',
-        async (_verb, triggerStep, recorded) => {
+        '%s from step %s starts a run that records %j assignments at steps a and b',
+        async (triggerEvent, triggerStep, recorded) => {
             const hogFlow = new FixtureHogFlowBuilder()
                 .withWorkflow({
                     actions: {
@@ -138,15 +140,19 @@ describe('ABTestHandler', () => {
                     ],
                 })
                 .build()
-            action = hogFlow.actions.find((a) => a.id === 'ab_test_b') as typeof action
             invocation = createExampleHogFlowInvocation(hogFlow, {}, { distinct_id: 'person-distinct-id' })
-            invocation.state.currentAction = { id: action.id, startedAtTimestamp: Date.now() }
-            invocation.state.event.event = '$workflows_ab_test_assigned'
+            invocation.state.event.event = triggerEvent
             invocation.state.event.properties = { $workflow_id: hogFlow.id, $workflow_action_id: triggerStep }
+            const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant: 'test' }))
 
-            const { events } = await run(new FakeAssignments(() => ({ flagKey: 'workflow-ab-b', variant: 'test' })))
+            const counts: number[] = []
+            for (const step of ['ab_test_a', 'ab_test_b']) {
+                action = hogFlow.actions.find((a) => a.id === step) as typeof action
+                invocation.state.currentAction = { id: step, startedAtTimestamp: Date.now() }
+                counts.push((await run(assignments)).events.length)
+            }
 
-            expect(events).toHaveLength(recorded)
+            expect(counts).toEqual(recorded)
         }
     )
 
