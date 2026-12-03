@@ -80,6 +80,7 @@ export interface projectSecretAPIKeysLogicValues {
     keys: ProjectSecretAPIKeyApi[]
     keysLoaded: boolean
     keysLoading: boolean
+    pendingPreset: string | null
     searchTerm: string
     showEditingKeyErrors: boolean
 }
@@ -134,8 +135,14 @@ export interface projectSecretAPIKeysLogicActions {
             value: true
         }
     }
-    openPresetFromUrl: () => {
+    openPendingPreset: () => {
         value: true
+    }
+    takePresetFromUrl: () => {
+        value: true
+    }
+    setPendingPreset: (preset: string | null) => {
+        preset: string | null
     }
     resetEditingKey: (values?: EditingProjectKeyFormValues) => {
         values?: EditingProjectKeyFormValues
@@ -269,7 +276,9 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
         setSearchTerm: (searchTerm: string) => ({ searchTerm }),
         showGatewayScopeDialog: true,
         confirmGatewayScope: true,
-        openPresetFromUrl: true,
+        takePresetFromUrl: true,
+        setPendingPreset: (preset: string | null) => ({ preset }),
+        openPendingPreset: true,
     }),
 
     reducers({
@@ -290,6 +299,12 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             false,
             {
                 loadKeysSuccess: () => true,
+            },
+        ],
+        pendingPreset: [
+            null as string | null,
+            {
+                setPendingPreset: (_, { preset }) => preset,
             },
         ],
         gatewayScopeConfirmed: [
@@ -463,19 +478,28 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
     })),
 
     listeners(({ actions, values }) => ({
-        loadKeysSuccess: () => actions.openPresetFromUrl(),
-        openPresetFromUrl: () => {
-            const { preset: presetValue, ...searchParams } = router.values.searchParams
+        loadKeysSuccess: () => actions.openPendingPreset(),
+        takePresetFromUrl: () => {
+            const { preset, ...searchParams } = router.values.searchParams
+            if (preset === undefined) {
+                return
+            }
+            // Off the URL at once, so a settings menu click that carries the query cannot bring it back later.
+            router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
+            actions.setPendingPreset(String(preset))
+            actions.openPendingPreset()
+        },
+        openPendingPreset: () => {
+            if (values.pendingPreset === null || !values.keysLoaded) {
+                return
+            }
+            const preset = values.availablePresets.find(({ value }) => value === values.pendingPreset)
+            actions.setPendingPreset(null)
             const onKeysPage =
                 pathFromWindowToRoutes(decodeURI(router.values.location.pathname)) ===
                 urls.settings('project-secret-api-keys')
-            if (presetValue === undefined || !onKeysPage || !values.keysLoaded) {
-                return
-            }
-            router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
-
-            const preset = values.availablePresets.find(({ value }) => value === presetValue)
             if (
+                !onKeysPage ||
                 !preset ||
                 !canOpenPresetIn(values.currentTeam) ||
                 values.createKeyDisabledReason ||
@@ -621,6 +645,6 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
     }),
 
     urlToAction(({ actions }) => ({
-        [urls.settings('project-secret-api-keys')]: () => actions.openPresetFromUrl(),
+        [urls.settings('project-secret-api-keys')]: () => actions.takePresetFromUrl(),
     })),
 ])

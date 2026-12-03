@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { router } from 'kea-router'
 
 import { LemonDialog } from '@posthog/lemon-ui'
@@ -11,6 +11,7 @@ import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION } from 'lib/scopes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -46,8 +47,8 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         ai_credential: null,
     }))
 
-// An HTTP fake of the key endpoint. Like the API, it refuses scopes outside `<object>:read|write`, such as `*`,
-// and keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
+// An HTTP fake of the key endpoint. Like the API, it refuses scopes outside the project secret key allowlist and
+// keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
 const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> = Promise.resolve()): void => {
     useMocks({
         get: {
@@ -59,7 +60,8 @@ const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> 
         post: {
             '/api/projects/:team_id/project_secret_api_keys': async ({ request }) => {
                 const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
-                if (!scopes.every((scope) => /^[a-z_]+:(read|write)$/.test(scope))) {
+                const allowed: readonly string[] = PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
+                if (!scopes.every((scope) => allowed.includes(scope))) {
                     return [400, { attr: 'scopes', detail: 'Invalid scope.' }]
                 }
                 const key = { ...createKeys(1)[0], id: 'created', label, scopes }
@@ -310,16 +312,17 @@ describe('<ProjectSecretAPIKeys />', () => {
             router.actions.push(path, { preset })
             logic.mount()
             if (visitBeforeKeysLoad) {
-                router.actions.push(visitBeforeKeysLoad, { preset })
+                // Settings menu clicks carry the current query along.
+                router.actions.push(visitBeforeKeysLoad, router.values.searchParams)
+                releaseKeys()
+                await waitFor(() => expect(logic.values.keysLoaded).toBe(true))
+                router.actions.push(path, router.values.searchParams)
             }
             releaseKeys()
-            // Rendered after the keys answer, as when the person comes back to the key page.
             render(<ProjectSecretAPIKeys />)
             await screen.findByText(keyCount ? 'Key 0' : 'No project secret API keys')
 
-            if (!visitBeforeKeysLoad) {
-                expect(router.values.searchParams).not.toHaveProperty('preset')
-            }
+            expect(router.values.searchParams).not.toHaveProperty('preset')
             if (expectsDialog) {
                 expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
                 expect(screen.getByDisplayValue('Send transactional email')).toBeInTheDocument()
