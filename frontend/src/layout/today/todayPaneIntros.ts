@@ -25,7 +25,7 @@ export const TODAY_PANE_INTROS: Record<TodayIntroPane, TodayPaneIntroCopy> = {
         description: 'Persons, cohorts and accounts, plus tickets to reach them.',
     },
     release: {
-        title: 'Change what users get, and check it worked',
+        title: 'Roll out changes and test them',
         description: 'Feature flags, experiments and early access features.',
     },
     monitor: {
