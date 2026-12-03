@@ -3,7 +3,7 @@ import { router } from 'kea-router'
 import { ReactNode } from 'react'
 
 import { IconSearch, IconTrends } from '@posthog/icons'
-import { LemonBanner, LemonButton, LemonTabs, LemonTextArea, Link } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonSelect, LemonTabs, LemonTextArea, Link } from '@posthog/lemon-ui'
 
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { TZLabel } from 'lib/components/TZLabel'
@@ -48,7 +48,9 @@ import { PrChecksSection } from './PrChecksSection'
 import { PrCommentsSection } from './PrCommentsSection'
 import { PullRequestDiffPending, PullRequestDiffStat, PullRequestDiffStatSkeleton } from './PullRequestDiffPanel'
 import { PullRequestFilesChanged } from './PullRequestFilesChanged'
-import { QuillReportDetailHeader } from './QuillReportDetailHeader'
+import { QuillReportDetail } from './QuillReportDetail'
+import { QuillReportFilesChangedLine } from './QuillReportFilesChangedLine'
+import { QuillReportFullReportLine } from './QuillReportFullReportLine'
 import { ReportActivitySection } from './ReportActivitySection'
 import { ReportChart } from './ReportChart'
 import { ReportChartsContext } from './reportChartsContext'
@@ -484,59 +486,69 @@ export function InboxDetailFrame({
         ) : null
     const planBlock = report.plan ? <ReportPlanBlock reportId={report.id} plan={report.plan} /> : null
 
+    const dataOnlyBanner = report.research_context?.mode === 'data_only' && (
+        <LemonBanner type="info">
+            This report uses only your PostHog data. Without code access, agents can find problems but can't trace them
+            to the underlying code, so findings may be less specific.{' '}
+            <Link to={urls.settings('environment-integrations', 'integration-github')}>GitHub access</Link> helps agents
+            investigate root causes and pinpoint what to change.
+        </LemonBanner>
+    )
+
+    const reportBody = (
+        <ReportChartsContext.Provider value={chartsById}>
+            <div>
+                {report.summary ? (
+                    <ReportSummaryBody
+                        summary={report.summary}
+                        chartPlacements={chartPlacements}
+                        pullRequestNote={pullRequestNote}
+                        impactMetrics={impactMetrics}
+                        expectedImpact={expectedImpact}
+                        planBlock={planBlock}
+                    />
+                ) : (
+                    <div className="flex flex-col gap-6">
+                        <p className={`text-sm text-tertiary m-0${summaryPending ? ' italic' : ''}`}>
+                            No summary yet. An agent is still investigating.
+                        </p>
+                        {pullRequestNote}
+                        {impactMetrics}
+                        {expectedImpact}
+                        {planBlock}
+                    </div>
+                )}
+                {trailingCharts.length > 0 && (
+                    <div className="flex flex-col gap-4 mt-5">
+                        {trailingCharts.map((chart) => (
+                            <ReportChart key={chart.chart_id} chartId={chart.chart_id} />
+                        ))}
+                    </div>
+                )}
+            </div>
+        </ReportChartsContext.Provider>
+    )
+
+    const prMonitoringGuidance = (
+        <PrMonitoringGuidance
+            report={activeReport}
+            pullRequest={pullRequest}
+            reportChecks={reportChecks}
+            reportChecksError={Boolean(reportChecksError)}
+        />
+    )
+
     const summaryColumn = (
         <div className="flex flex-1 flex-col gap-6">
-            {report.research_context?.mode === 'data_only' && (
-                <LemonBanner type="info">
-                    This report uses only your PostHog data. Without code access, agents can find problems but can't
-                    trace them to the underlying code, so findings may be less specific.{' '}
-                    <Link to={urls.settings('environment-integrations', 'integration-github')}>GitHub access</Link>{' '}
-                    helps agents investigate root causes and pinpoint what to change.
-                </LemonBanner>
-            )}
+            {dataOnlyBanner}
             <div className="flex flex-col gap-2">
                 {titleHeading}
                 {tagFilterAvailable && <ReportTagChips report={report} />}
                 {claimPill}
             </div>
 
-            <ReportChartsContext.Provider value={chartsById}>
-                <div>
-                    {report.summary ? (
-                        <ReportSummaryBody
-                            summary={report.summary}
-                            chartPlacements={chartPlacements}
-                            pullRequestNote={pullRequestNote}
-                            impactMetrics={impactMetrics}
-                            expectedImpact={expectedImpact}
-                            planBlock={planBlock}
-                        />
-                    ) : (
-                        <div className="flex flex-col gap-6">
-                            <p className={`text-sm text-tertiary m-0${summaryPending ? ' italic' : ''}`}>
-                                No summary yet. An agent is still investigating.
-                            </p>
-                            {pullRequestNote}
-                            {impactMetrics}
-                            {expectedImpact}
-                            {planBlock}
-                        </div>
-                    )}
-                    {trailingCharts.length > 0 && (
-                        <div className="flex flex-col gap-4 mt-5">
-                            {trailingCharts.map((chart) => (
-                                <ReportChart key={chart.chart_id} chartId={chart.chart_id} />
-                            ))}
-                        </div>
-                    )}
-                </div>
-            </ReportChartsContext.Provider>
-            <PrMonitoringGuidance
-                report={activeReport}
-                pullRequest={pullRequest}
-                reportChecks={reportChecks}
-                reportChecksError={Boolean(reportChecksError)}
-            />
+            {reportBody}
+            {prMonitoringGuidance}
             {/* The notes and the rating close out the report body, pinned to the bottom of the column. */}
             <div className="mt-auto">
                 {notesEnabled && <ReportNotesSection report={report} />}
@@ -581,6 +593,122 @@ export function InboxDetailFrame({
 
     const isMonitoring = activeReport.status === SignalReportStatus.MONITORING
 
+    const observationSection = primaryMetric && (
+        <DetailSection
+            icon={<IconTrends />}
+            title="Observation"
+            collapsible
+            onToggleCollapsed={captureSectionToggle('observation')}
+        >
+            <ReportPrimaryMetric reportId={report.id} metric={primaryMetric} />
+        </DetailSection>
+    )
+
+    const statusAndEvidence = (
+        <>
+            <ReportStatusSection
+                report={activeReport}
+                onPriorityChange={(priority) => {
+                    captureInboxReportAction({
+                        report,
+                        actionType: 'change_priority',
+                        surface: 'detail_pane',
+                        extra: { new_priority: priority },
+                    })
+                    updatePriority(priority)
+                }}
+                prioritySaving={prioritySaving}
+                onRepositoryChange={updateRepository}
+                repositorySaving={repositorySaving}
+                onActionabilityChange={updateActionability}
+                actionabilitySaving={actionabilitySaving}
+                decisionAttributions={decisionAttributions}
+                selectedPullRequestUrl={selectedPullRequest.url}
+                onSelectPullRequest={(url) => {
+                    captureInboxReportAction({
+                        report,
+                        actionType: 'select_pull_request',
+                        surface: 'detail_pane',
+                        extra: { pull_request_count: reportPullRequests(activeReport).length },
+                    })
+                    selectPullRequest(url)
+                }}
+                onToggleAgentDecisions={captureSectionToggle('agent_decisions')}
+            />
+            {isMonitoring && <ReportChecksSection report={report} />}
+            {/* The observation leads, then the evidence its claims rest on. */}
+            {observationSection}
+            {hasEvidence && (
+                <DetailSection
+                    icon={<IconSearch />}
+                    title="Evidence"
+                    collapsible
+                    onToggleCollapsed={captureSectionToggle('evidence')}
+                >
+                    {reportSignalsLoading && reportSignals === null ? (
+                        <EvidenceSkeleton count={evidenceCount} />
+                    ) : (
+                        <div className="flex flex-col gap-3">
+                            {(evidenceExpanded ? signals : signals.slice(0, 2)).map((signal: SignalNode) => (
+                                <SignalCard key={signal.signal_id} signal={signal} />
+                            ))}
+                            {signals.length > 2 && (
+                                <LemonButton
+                                    type="tertiary"
+                                    size="small"
+                                    onClick={evidenceExpanded ? collapseEvidence : expandEvidence}
+                                >
+                                    {evidenceExpanded ? 'Show less' : 'Show more'}
+                                </LemonButton>
+                            )}
+                            {report.source_suggestion && (
+                                <ReportSourceSuggestion report={report} suggestion={report.source_suggestion} />
+                            )}
+                        </div>
+                    )}
+                </DetailSection>
+            )}
+        </>
+    )
+    const pullRequests = reportPullRequests(activeReport)
+    const pullRequestPicker =
+        pullRequests.length > 1 ? (
+            <LemonSelect
+                value={selectedPullRequest.url}
+                onChange={(url) => {
+                    captureInboxReportAction({
+                        report,
+                        actionType: 'select_pull_request',
+                        surface: 'detail_pane',
+                        extra: { pull_request_count: pullRequests.length },
+                    })
+                    selectPullRequest(url)
+                }}
+                options={pullRequests.map((pr) => ({
+                    value: pr.url,
+                    label: `${parsePrUrlParts(pr.url)?.repoSlug}#${parsePrUrlParts(pr.url)?.number} (${pr.state})`,
+                }))}
+                data-attr="inbox-report-select-pull-request"
+            />
+        ) : null
+    const reviewersAndSpend = (
+        <>
+            <SuggestedReviewersSection report={report} />
+            <FlaggedFeature flag={FEATURE_FLAGS.SELF_DRIVING_USAGE_DISPLAY}>
+                <ReportSpendSection reportId={report.id} onToggleCollapsed={captureSectionToggle('usage')} />
+            </FlaggedFeature>
+        </>
+    )
+    const detailSections = (
+        <>
+            {reviewersAndSpend}
+            <ReportTasksSection report={report} />
+            {!isMonitoring && <ReportChecksSection report={report} />}
+            <ReportActivitySection report={report} />
+            {asideFooter}
+        </>
+    )
+
     // Bound rather than passed as props so a chart can reach the logic by id alone. `ReportChart`
     // building the logic itself would have to pass `report` back in, and kea treats that as a props
     // change on the mounted instance.
@@ -589,93 +717,8 @@ export function InboxDetailFrame({
             <div className={DETAIL_CONTAINER_CLASS}>
                 {!evidenceRailCollapsed && (
                     <aside className={DETAIL_ASIDE_CLASS}>
-                        <ReportStatusSection
-                            report={activeReport}
-                            onPriorityChange={(priority) => {
-                                captureInboxReportAction({
-                                    report,
-                                    actionType: 'change_priority',
-                                    surface: 'detail_pane',
-                                    extra: { new_priority: priority },
-                                })
-                                updatePriority(priority)
-                            }}
-                            prioritySaving={prioritySaving}
-                            onRepositoryChange={updateRepository}
-                            repositorySaving={repositorySaving}
-                            onActionabilityChange={updateActionability}
-                            actionabilitySaving={actionabilitySaving}
-                            decisionAttributions={decisionAttributions}
-                            selectedPullRequestUrl={selectedPullRequest.url}
-                            onSelectPullRequest={(url) => {
-                                captureInboxReportAction({
-                                    report,
-                                    actionType: 'select_pull_request',
-                                    surface: 'detail_pane',
-                                    extra: { pull_request_count: reportPullRequests(activeReport).length },
-                                })
-                                selectPullRequest(url)
-                            }}
-                            onToggleAgentDecisions={captureSectionToggle('agent_decisions')}
-                        />
-                        {isMonitoring && <ReportChecksSection report={report} />}
-                        {/* The observation leads, then the evidence its claims rest on. */}
-                        {primaryMetric && (
-                            <DetailSection
-                                icon={<IconTrends />}
-                                title="Observation"
-                                collapsible
-                                onToggleCollapsed={captureSectionToggle('observation')}
-                            >
-                                <ReportPrimaryMetric reportId={report.id} metric={primaryMetric} />
-                            </DetailSection>
-                        )}
-                        {hasEvidence && (
-                            <DetailSection
-                                icon={<IconSearch />}
-                                title="Evidence"
-                                collapsible
-                                onToggleCollapsed={captureSectionToggle('evidence')}
-                            >
-                                {reportSignalsLoading && reportSignals === null ? (
-                                    <EvidenceSkeleton count={evidenceCount} />
-                                ) : (
-                                    <div className="flex flex-col gap-3">
-                                        {(evidenceExpanded ? signals : signals.slice(0, 2)).map(
-                                            (signal: SignalNode) => (
-                                                <SignalCard key={signal.signal_id} signal={signal} />
-                                            )
-                                        )}
-                                        {signals.length > 2 && (
-                                            <LemonButton
-                                                type="tertiary"
-                                                size="small"
-                                                onClick={evidenceExpanded ? collapseEvidence : expandEvidence}
-                                            >
-                                                {evidenceExpanded ? 'Show less' : 'Show more'}
-                                            </LemonButton>
-                                        )}
-                                        {report.source_suggestion && (
-                                            <ReportSourceSuggestion
-                                                report={report}
-                                                suggestion={report.source_suggestion}
-                                            />
-                                        )}
-                                    </div>
-                                )}
-                            </DetailSection>
-                        )}
-                        <SuggestedReviewersSection report={report} />
-                        <FlaggedFeature flag={FEATURE_FLAGS.SELF_DRIVING_USAGE_DISPLAY}>
-                            <ReportSpendSection
-                                reportId={report.id}
-                                onToggleCollapsed={captureSectionToggle('usage')}
-                            />
-                        </FlaggedFeature>
-                        <ReportTasksSection report={report} />
-                        {!isMonitoring && <ReportChecksSection report={report} />}
-                        <ReportActivitySection report={report} />
-                        {asideFooter}
+                        {statusAndEvidence}
+                        {detailSections}
                     </aside>
                 )}
 
@@ -744,12 +787,62 @@ export function InboxDetailFrame({
         onToggleEvidenceRail: onToggleRail,
         backOverride: back,
     }
-    return todayRailNav ? (
-        <>
-            <QuillReportDetailHeader {...toolbar} name={displayTitle} />
-            <div className={`${DETAIL_PAGE_CLASS} pt-4`}>{overviewBody}</div>
-        </>
-    ) : (
+    if (todayRailNav) {
+        const bound = (content: ReactNode): JSX.Element => (
+            <BindLogic logic={inboxReportDetailLogic} props={logicProps}>
+                {content}
+            </BindLogic>
+        )
+        return (
+            <QuillReportDetail
+                report={report}
+                title={displayTitle}
+                backUrl={backOverride ?? urls.inbox('reports')}
+                backLabel={back?.name ?? 'Inbox'}
+                actions={reportActions}
+                notesEnabled={notesEnabled}
+                banner={dataOnlyBanner}
+                specDetails={bound(
+                    <>
+                        {observationSection}
+                        <QuillReportFullReportLine
+                            report={report}
+                            generatedAt={generatedAt}
+                            onToggleCollapsed={captureSectionToggle('full_report')}
+                        >
+                            {reportBody}
+                        </QuillReportFullReportLine>
+                    </>
+                )}
+                executeNote={
+                    report.tracker_issue_url || report.tracker_issue_error ? (
+                        <TrackerIssueNote report={report} />
+                    ) : undefined
+                }
+                executeDetails={bound(
+                    <>
+                        {prMonitoringGuidance}
+                        {pullRequestPicker}
+                        {reviewersAndSpend}
+                        <ReportTasksSection report={report} />
+                        {showFilesTab && (
+                            <QuillReportFilesChangedLine
+                                diffStat={diffStat}
+                                onToggleCollapsed={captureSectionToggle('files_changed')}
+                            >
+                                {diffSection}
+                            </QuillReportFilesChangedLine>
+                        )}
+                        {asideFooter}
+                    </>
+                )}
+                measureDetails={bound(<ReportChecksSection report={report} />)}
+                activityDetails={bound(<ReportActivitySection report={report} />)}
+            />
+        )
+    }
+
+    return (
         <div className={DETAIL_PAGE_CLASS}>
             <ReportDetailToolbar {...toolbar} />
             {overviewBody}
