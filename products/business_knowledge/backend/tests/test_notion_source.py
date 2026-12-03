@@ -134,13 +134,14 @@ class TestNotionClient(SimpleTestCase):
         assert responses.calls[0].request.headers["Authorization"] == f"Bearer {_TOKEN}"
 
     @responses.activate
-    def test_request_shed_by_the_connection_budget_backs_off_then_succeeds(self) -> None:
+    def test_sheds_past_the_http_retry_count_wait_for_the_budget_then_succeed(self) -> None:
         url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
         responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
+        sheds = notion.NOTION_MAX_ATTEMPTS + 1
 
-        with patch("posthog.egress.notion.transport.consume_notion_sync", side_effect=[False, True]):
+        with patch("posthog.egress.notion.transport.consume_notion_sync", side_effect=[False] * sheds + [True]):
             assert self.notion_client.page_markdown("page-1") == "Hello"
-        assert 2.0 in self.sleeps
+        assert self.sleeps.count(notion.NOTION_BUDGET_WAIT_SECONDS) == sheds
         assert len(responses.calls) == 1
 
     @parameterized.expand(

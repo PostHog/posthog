@@ -24,6 +24,11 @@ NOTION_MIN_REQUEST_INTERVAL_SECONDS = 1.0 / 3.0
 NOTION_REQUEST_TIMEOUT_SECONDS = 30
 NOTION_MAX_ATTEMPTS = 5
 NOTION_MAX_BACKOFF_SECONDS = 60.0
+# A shed means PostHog's own budget for the token is spent, not that Notion failed, so the client
+# waits for capacity instead of spending an HTTP retry. The waits cover two budget windows, or stop
+# at the deadline when it is nearer.
+NOTION_BUDGET_WAIT_SECONDS = 5.0
+NOTION_MAX_BUDGET_WAITS = 24
 # Notion can ask for a wait of several minutes. A retry inside that window fails again,
 # so the client waits the full time up to this bound, or stops when its deadline is nearer.
 NOTION_MAX_RETRY_AFTER_SECONDS = 600.0
@@ -323,6 +328,37 @@ class NotionClient:
             raise NotionDeadlineError(NOTION_OUT_OF_TIME_MESSAGE)
         self._last_request_at = self._clock()
 
+    def _send_when_admitted(
+        self,
+        method: str,
+        path: str,
+        *,
+        priority: Priority,
+        scoped: bool,
+        params: dict[str, Any] | None,
+        json_body: dict[str, Any] | None,
+        timeout: float,
+    ) -> requests.Response:
+        for _ in range(NOTION_MAX_BUDGET_WAITS):
+            try:
+                return notion_request(
+                    method,
+                    path,
+                    token=self._token,
+                    notion_version=NOTION_API_VERSION,
+                    source="business_knowledge",
+                    priority=priority,
+                    scoped=scoped,
+                    params=params,
+                    json_body=json_body,
+                    timeout=timeout,
+                    session=self._session,
+                    stream=True,
+                )
+            except NotionEgressBudgetExhausted:
+                self._wait(NOTION_BUDGET_WAIT_SECONDS)
+        raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
+
     def _request(
         self,
         method: str,
@@ -339,28 +375,12 @@ class NotionClient:
         for attempt in range(1, max_attempts + 1):
             self._pace()
             try:
-                response = notion_request(
-                    method,
-                    path,
-                    token=self._token,
-                    notion_version=NOTION_API_VERSION,
-                    source="business_knowledge",
-                    priority=priority,
-                    scoped=scoped,
-                    params=params,
-                    json_body=json_body,
-                    timeout=timeout,
-                    session=self._session,
-                    stream=True,
+                response = self._send_when_admitted(
+                    method, path, priority=priority, scoped=scoped, params=params, json_body=json_body, timeout=timeout
                 )
             except requests.exceptions.InvalidHeader:
                 # The token cannot go in a header, so no retry can succeed.
                 raise NotionAuthError(INVALID_TOKEN_MESSAGE) from None
-            except NotionEgressBudgetExhausted:
-                if attempt == max_attempts:
-                    raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
-                self._wait(min(2.0**attempt, NOTION_MAX_BACKOFF_SECONDS))
-                continue
             except requests.RequestException:
                 if attempt == max_attempts:
                     raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None

@@ -39,7 +39,7 @@ The caller is the business knowledge Notion source (`products/business_knowledge
 - `NORMAL`: the token check through `GET /v1/users/me`, which runs inside an API request while the customer connects the token.
 
 The caller paces itself, retries 429 and 5xx responses, and stops at the sync's deadline.
-It treats `NotionEgressBudgetExhausted` like a 429 without `Retry-After`: it backs off and retries, and the last attempt fails as Notion being unavailable.
+On `NotionEgressBudgetExhausted` it waits a few seconds and tries again, for up to two budget windows or until the deadline. Those waits spend none of its HTTP retries, because a shed means the budget is spent, not that Notion failed.
 
 `.semgrep/rules/devex/notion-api-calls-go-through-egress.yaml` fails a raw call to `api.notion.com` outside this package, and any other string that names the host.
 The data warehouse Notion source is excluded, because warehouse sources keep their own clients.
