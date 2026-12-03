@@ -152,7 +152,11 @@ def _context(
     "context,expected_observation,expected_agentsh_domains",
     [
         (_context(), "unrestricted", None),
-        (_context(allowed_domains=["example.com"]), "agentsh_ready", ["example.com"]),
+        (
+            _context(allowed_domains=["example.com"], agentsh_domain_allowlist=["example.com"]),
+            "agentsh_ready",
+            ["example.com"],
+        ),
         (
             _context(
                 allowed_domains=["example.com"],
@@ -190,6 +194,19 @@ def test_network_enforcement_observation_matches_completed_checks(
 ) -> None:
     assert _network_enforcement_observation(context) == expected_observation
     assert _agentsh_domains_for(context) == expected_agentsh_domains
+
+
+@pytest.mark.parametrize("shared_infrastructure", [True, False])
+def test_uncompiled_context_adds_the_runs_chosen_infrastructure(mocker, shared_infrastructure: bool) -> None:
+    mocker.patch(
+        "products.tasks.backend.temporal.process_task.activities.start_agent_server.enforced_egress_domains",
+        side_effect=lambda *, shared_infrastructure: ["*.posthog.com"] if shared_infrastructure else ["run.example"],
+    )
+    context = _context(allowed_domains=["example.com"])
+    context.shared_infrastructure_egress = shared_infrastructure
+
+    expected = ["example.com", "*.posthog.com" if shared_infrastructure else "run.example"]
+    assert _agentsh_domains_for(context) == expected
 
 
 @pytest.mark.parametrize("activity_fn", [start_agent_server, launch_agent_server, await_agent_server_ready])
