@@ -465,10 +465,15 @@ describe('HogFlowManager', () => {
                 [hogFlows[0].id, JSON.stringify([edited])],
                 'testKey'
             )
-            manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id])
+            await hub.pubSub.publish(
+                'reload-hog-flows',
+                JSON.stringify({ teamId: teamId1, hogFlowIds: [hogFlows[0].id] })
+            )
 
-            expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toContain(
-                hogFlows[0].id
+            await waitForExpect(async () =>
+                expect((await manager.getHogFlowIdsWithWaitOrConversionForTeams([teamId1]))[teamId1]).toContain(
+                    hogFlows[0].id
+                )
             )
         })
 

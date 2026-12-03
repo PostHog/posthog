@@ -2018,6 +2018,8 @@ function exitsOnConversion(hogflow: HogFlow): boolean {
 // The hogflow cache keeps one object per flow version, so the answer is kept per object.
 const actionableFlows = new WeakMap<HogFlow, boolean>()
 
+// HogFlowManagerService.fetchTeamWaitOrConversionHogFlowIds selects flows by the same rule in SQL. With
+// CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED on, a flow this accepts but that query leaves out is never loaded.
 function hasWaitUntilOrConversion(hogflow: HogFlow): boolean {
     let actionable = actionableFlows.get(hogflow)
     if (actionable === undefined) {
