@@ -117,7 +117,7 @@ mark-changed = ["cohort-seeder"]
 globs = ["../products/error_tracking/backend/tests/fixtures/issue_change_data.json"]
 mark-changed = ["cymbal"]
 
-# The log scrubbing cases that Node and Python share: common-log-redaction tests against them.
+# The shared log scrubbing cases: common-log-redaction tests against them.
 # Must come BEFORE the catch-all rule below.
 [[path-rule]]
 globs = ["../common/log-scrubbing/**"]

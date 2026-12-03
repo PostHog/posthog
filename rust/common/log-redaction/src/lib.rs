@@ -45,6 +45,7 @@ const EXPLICIT_NAMES: &[&str] = &[
 // These names are common words in log text, such as `code=200` or a cache `key`, so they count as
 // credentials only as URL parameters, where they carry OAuth codes, API keys and signatures.
 const AMBIGUOUS_NAMES: &[&str] = &["code", "key", "sig", "auth", "appid"];
+const AUTH_SCHEMES: &[&str] = &["bearer", "basic", "token", "digest"];
 
 const QUOTE: &str = r#"\s*(?:\\?["']\s*)?"#;
 const VALUE_END: &[char] = &['&', '#', '"', '\'', '<', '>', '\\', ',', ';'];
@@ -79,7 +80,8 @@ static ASSIGNMENT_AT: LazyLock<Regex> = LazyLock::new(|| {
 
 fn assignment_pattern() -> String {
     format!(
-        r"(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:bearer|basic|token|digest)\s+)?"
+        r"(?P<name>(?:[A-Za-z0-9_.-]|{NAME_ESCAPE}){{1,49}})(?P<separator>{QUOTE}(?:[=:]|%3[Dd]){QUOTE})(?P<scheme>(?i:{schemes})\s+)?",
+        schemes = AUTH_SCHEMES.join("|")
     )
 }
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
@@ -186,9 +188,10 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let ambiguous = AMBIGUOUS_NAMES.contains(&full.as_str())
         && (matches!(lead, "?" | "&" | "#" | ";") || lead.starts_with('%'))
         && (separator.as_str() == "=" || separator.as_str().eq_ignore_ascii_case("%3d"));
-    let decoded = match ambiguous || is_decoded_credential_name(&full) {
-        true => full,
-        false => credential_suffix(name.as_str()).ok_or(name.end())?,
+    let decoded = if ambiguous || is_decoded_credential_name(&full) {
+        full
+    } else {
+        credential_suffix(name.as_str()).ok_or(name.end())?
     };
     let (value_start, kept_end) = match found.name("scheme") {
         // An `authorization` value keeps its scheme word, such as `Bearer`, so the log still shows
@@ -242,16 +245,17 @@ fn second_word_end(text: &str, start: usize) -> usize {
     let word_start = start + rest.len() - rest.trim_start_matches([' ', '\t']).len();
     let end = value_end(text, word_start);
     let word = &text[word_start..end];
-    let is_scheme = ["bearer", "basic", "token", "digest"]
+    let is_scheme = AUTH_SCHEMES
         .iter()
         .any(|scheme| word.eq_ignore_ascii_case(scheme));
     let assigns_credential = is_scheme
         || ASSIGNMENT_AT
             .captures(&text[word_start..])
             .is_some_and(|found| is_credential_name(&found["name"]));
-    match word_start > start && end > word_start && !assigns_credential {
-        true => end,
-        false => start,
+    if word_start > start && end > word_start && !assigns_credential {
+        end
+    } else {
+        start
     }
 }
 

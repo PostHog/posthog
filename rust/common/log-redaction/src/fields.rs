@@ -40,9 +40,10 @@ impl ScrubbingVisitor<'_, '_> {
         if self.result.is_err() || name.starts_with("log.") {
             return;
         }
-        let mut value = match is_credential_name(name) {
-            true => REDACTED.to_owned(),
-            false => scrub_log_text(value),
+        let mut value = if is_credential_name(name) {
+            REDACTED.to_owned()
+        } else {
+            scrub_log_text(value)
         };
         if (!quoted || name == "message") && self.writer.sanitizes_ansi_escapes() {
             value = escape_controls(&value);

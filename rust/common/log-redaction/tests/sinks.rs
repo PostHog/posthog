@@ -114,6 +114,7 @@ fn scrubs_credentials_inside_escaped_json_fields() {
         fields[0]["request_body"],
         r#"{"authorization":"Bearer [REDACTED]"}"#
     );
+    assert_eq!(fields.len(), 3, "{fields:?}");
     for field in &fields[1..] {
         assert_eq!(field["response_body"], r#"{"url":"https://example.com/a"}"#);
     }
@@ -146,8 +147,9 @@ fn scrubs_event_and_span_fields_in_coloured_text() {
         let shown = format_args!("{}", "\x1b[2Jcleared");
         tracing::info!(shown, "{}", "\x1b]0;title\x07");
         tracing::info!(message = "\x1b[1Arewritten");
+        tracing::info!(shown = format_args!("{}", "\u{9b}2J\x7f"), "c1");
         let cause = io::Error::other("connect to https://user:fake-pw@example.com refused");
-        let failed = FetchFailed(cause);
+        let failed = FetchFailed(io::Error::other(FetchFailed(cause)));
         let error: &(dyn std::error::Error + 'static) = &failed;
         tracing::warn!(error, "upstream");
     });
@@ -169,9 +171,12 @@ fn scrubs_event_and_span_fields_in_coloured_text() {
     assert!(output.contains(r"\x1b]0;title\x07"), "{output}");
     assert!(output.contains(r"shown=\x1b[2Jcleared"), "{output}");
     assert!(output.contains(r"\x1b[1Arewritten"), "{output}");
+    assert!(output.contains(r"shown=\u{9b}2J\x7f"), "{output}");
+    assert!(!output.contains('\u{9b}'), "{output}");
     assert!(
-        output
-            .contains("error=fetch failed error.sources=[connect to https://example.com refused]"),
+        output.contains(
+            "error=fetch failed error.sources=[fetch failed, connect to https://example.com refused]"
+        ),
         "{output}"
     );
 }

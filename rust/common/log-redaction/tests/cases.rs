@@ -58,6 +58,11 @@ fn ends_each_value_where_the_scan_stops() {
             "请求Bearer fake0token0value0x1 done",
             "请求Bearer [REDACTED] done",
         ),
+        (
+            "GET /cb?state=s;code=fake done",
+            "GET /cb?state=s;code=[REDACTED] done",
+        ),
+        ("GET /cb?state=s&code: 503", "GET /cb?state=s&code: 503"),
     ];
     for (input, expected) in cases {
         assert_eq!(scrub_log_text(input), expected, "{input}");
