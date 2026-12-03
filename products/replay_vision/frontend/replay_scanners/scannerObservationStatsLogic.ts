@@ -27,7 +27,6 @@ import {
     type ObservationTableFilters,
     isTypedFilterChange,
     observationFilterParams,
-    withRetiredFilterParams,
     parseObservationListUrl,
 } from './observationListParams'
 import type { ObservationStatusStats } from './scannerStats'
@@ -252,7 +251,7 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
                 }
                 try {
                     const response = await visionScannersObservationsStatsRetrieve(String(teamId), props.id, {
-                        ...withRetiredFilterParams(observationFilterParams(values.statsFilters)),
+                        ...observationFilterParams(values.statsFilters),
                         recent_days: daysFromDateRange(STATS_RECENT_DAYS_FROM, null),
                     })
                     // Drop out-of-order responses; the superseding load reschedules the poll itself.

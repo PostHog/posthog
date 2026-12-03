@@ -431,7 +431,7 @@ const VisionObservationsGetSchema = () => {
     const VisionObservationsRetrieveParams = orvalSchemas.VisionObservationsRetrieveParams()
     const VisionObservationsRetrieveQueryParams = orvalSchemas.VisionObservationsRetrieveQueryParams()
     return VisionObservationsRetrieveParams.omit({ project_id: true }).extend(
-        VisionObservationsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionObservationsRetrieveQueryParams.shape
     )
 }
 
@@ -1359,7 +1359,7 @@ const VisionScannersObservationsGetSchema = () => {
     const VisionScannersObservationsRetrieveParams = orvalSchemas.VisionScannersObservationsRetrieveParams()
     const VisionScannersObservationsRetrieveQueryParams = orvalSchemas.VisionScannersObservationsRetrieveQueryParams()
     return VisionScannersObservationsRetrieveParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionScannersObservationsRetrieveQueryParams.shape
     )
 }
 
@@ -1407,7 +1407,7 @@ const VisionScannersObservationsListSchema = () => {
     const VisionScannersObservationsListParams = orvalSchemas.VisionScannersObservationsListParams()
     const VisionScannersObservationsListQueryParams = orvalSchemas.VisionScannersObservationsListQueryParams()
     return VisionScannersObservationsListParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsListQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionScannersObservationsListQueryParams.shape
     )
 }
 
@@ -1473,7 +1473,7 @@ const VisionScannersObservationsStatsSchema = () => {
     const VisionScannersObservationsStatsRetrieveQueryParams =
         orvalSchemas.VisionScannersObservationsStatsRetrieveQueryParams()
     return VisionScannersObservationsStatsRetrieveParams.omit({ project_id: true }).extend(
-        VisionScannersObservationsStatsRetrieveQueryParams.omit({ watch_category: true, watch_group: true }).shape
+        VisionScannersObservationsStatsRetrieveQueryParams.shape
     )
 }
 
