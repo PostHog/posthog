@@ -569,11 +569,10 @@ class ClickHousePrinter(BasePrinter):
         if max(printed_length, self._live_printed_length) > MAX_PRINTED_SQL_LENGTH:
             raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
 
-    def visit(self, node: AST | None):
+    def visit(self, node: AST | None) -> str:
         if node is None:
             return ""
-        if isinstance(node, ast.SelectQuery | ast.SelectSetQuery):
-            self._enum_arrays.register_query_node(node)
+        self._enum_arrays.register_query_node(node)
         with self._printed_frame():
             response = super().visit(node)
         # A join prints to a JoinExprResponse, and the select query that holds it is checked.
@@ -1211,7 +1210,7 @@ class ClickHousePrinter(BasePrinter):
                 f"'Array(Int64)'. '{type_arg.value}' is not a data type."
             )
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> str:
         if is_decision_call(node.name):
             raise QueryError(f"{node.name} must run through the HogQL query executor. It cannot be embedded in SQL.")
         # Direct property reads keep their stored strings here even when metadata reports a different type.

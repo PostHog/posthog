@@ -1,7 +1,6 @@
 import time
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event
-from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -12,10 +11,20 @@ from posthog.hogql.database.database import Database
 from posthog.hogql.errors import QueryError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast
-from posthog.hogql.printer.enum_arrays import EnumArrayTracker
+from posthog.hogql.printer.enum_arrays import EnumArrayTracker, _ProvenanceResult, _ScopeEnv, _TraversalState
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.uuidt import uuid7
+
+
+class _CountingEnumArrayTracker(EnumArrayTracker):
+    def __init__(self, context: HogQLContext) -> None:
+        super().__init__(context=context)
+        self.check_expr_calls = 0
+
+    def _check_expr(self, expr: ast.Expr, state: _TraversalState, env: _ScopeEnv) -> _ProvenanceResult:
+        self.check_expr_calls += 1
+        return super()._check_expr(expr, state, env)
 
 
 class TestEvents(ClickhouseTestMixin, APIBaseTest):
@@ -420,14 +429,15 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
             compilation_budget.reset(token)
 
     def test_cycle_truncated_branch_does_not_poison_memo_cache(self) -> None:
+        database = Database.create_for(team=self.team)
         context = HogQLContext(
             team_id=self.team.pk,
-            database=Database.create_for(team=self.team),
+            database=database,
             enable_select_queries=True,
         )
         # Graph: q_a.x -> (q_b.x, elements_chain_elements), q_b.x -> (q_a.x, ['non_enum']).
         # Visiting q_a.x reaches q_b.x, hits active cycle at q_a.x, and must NOT cache q_b.x = False.
-        events_type = ast.TableType(table=context.database.get_table("events"))
+        events_type = ast.TableType(table=database.get_table("events"))
         q_a_type = ast.SelectQueryType()
         q_b_type = ast.SelectQueryType()
         q_a_type.columns["x"] = ast.FieldType(name="x", table_type=q_b_type)
@@ -719,15 +729,14 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
             )
             prev_type = layer_type
 
-        tracker = EnumArrayTracker(context=context)
+        tracker = _CountingEnumArrayTracker(context=context)
         for node in nodes:
             tracker.register_query_node(node)
 
-        with patch.object(tracker, "_check_expr", wraps=tracker._check_expr) as check_expr_mock:
-            assert not tracker.is_enum_array_expr(
-                ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=prev_type))
-            )
-            assert check_expr_mock.call_count < 200
+        assert not tracker.is_enum_array_expr(
+            ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=prev_type))
+        )
+        assert tracker.check_expr_calls < 200
 
     def test_array_join_shadows_outer_enum_cte_without_wrapping(self) -> None:
         _create_event(
@@ -923,15 +932,14 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
                 )
             nodes.append(ast.SelectQuery(type=node_types[idx], select=[ast.Alias(alias="x", expr=expr)]))
 
-        tracker = EnumArrayTracker(context=context)
+        tracker = _CountingEnumArrayTracker(context=context)
         for node in nodes:
             tracker.register_query_node(node)
 
-        with patch.object(tracker, "_check_expr", wraps=tracker._check_expr) as check_expr_mock:
-            assert not tracker.is_enum_array_expr(
-                ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=node_types[0]))
-            )
-            assert check_expr_mock.call_count < 150
+        assert not tracker.is_enum_array_expr(
+            ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=node_types[0]))
+        )
+        assert tracker.check_expr_calls < 150
 
     def test_subquery_column_aliases_preserve_enum_provenance(self) -> None:
         _create_event(

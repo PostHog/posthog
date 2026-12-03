@@ -7,7 +7,6 @@ printer wrap those arrays with ``arrayMap(enum_item -> toString(enum_item), ...)
 
 from collections.abc import Callable, Iterable
 from dataclasses import field
-from typing import Any
 
 from posthog.hogql import ast
 from posthog.hogql.base import AST
@@ -79,24 +78,27 @@ class _SelectExprMatch:
     expr: ast.Expr
 
 
+type _CacheKey = tuple[str, int] | tuple[str, int, str]
+
+
 @frozen
 class _CacheEntry:
-    ref: Any
+    ref: object
     is_enum_array: bool
 
 
 @frozen
 class _SCCFrame:
-    key: Any
-    ref: Any
+    key: _CacheKey
+    ref: object
 
 
 class _TraversalState:
     def __init__(self) -> None:
         self.next_index: int = 0
-        self.active_index: dict[Any, int] = {}
+        self.active_index: dict[_CacheKey, int] = {}
         self.scc_stack: list[_SCCFrame] = []
-        self.scc_low: dict[Any, int] = {}
+        self.scc_low: dict[_CacheKey, int] = {}
 
     def pop_scc(self, mark: int) -> list[_SCCFrame]:
         frames = self.scc_stack[mark:]
@@ -244,21 +246,22 @@ class EnumArrayTracker:
         self._query_envs: dict[int, _ScopeEnv] = {}
         self._cte_outer_envs: dict[int, _ScopeEnv] = {}
         self._alias_exprs_by_type: dict[int, _AliasEntry] = {}
-        self._cache: dict[Any, _CacheEntry] = {}
+        self._cache: dict[_CacheKey, _CacheEntry] = {}
         self._registered_query_nodes: set[int] = set()
         for stack_node in stack:
-            if isinstance(stack_node, ast.SelectQuery | ast.SelectSetQuery):
-                self.register_query_node(stack_node)
+            self.register_query_node(stack_node)
 
     def record_alias(self, alias_type: ast.Type, expr: ast.Expr, env: _ScopeEnv) -> None:
         self._alias_exprs_by_type[id(alias_type)] = _AliasEntry(expr=expr, env=env)
 
     def register_query_node(
         self,
-        node: ast.SelectQuery | ast.SelectSetQuery,
+        node: AST,
         outer_ctes: dict[str, ast.CTE] | None = None,
     ) -> None:
         """Index aliases, CTEs, and nested queries reachable from ``node`` with static lexical CTE scopes."""
+        if not isinstance(node, ast.SelectQuery | ast.SelectSetQuery):
+            return
         node_id = id(node)
         if node_id in self._registered_query_nodes:
             return
@@ -345,8 +348,8 @@ class EnumArrayTracker:
 
     def _memoized_check(
         self,
-        key: Any,
-        strong_ref: Any,
+        key: _CacheKey,
+        strong_ref: object,
         state: _TraversalState,
         compute: Callable[[], _ProvenanceResult],
     ) -> _ProvenanceResult:
