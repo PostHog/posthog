@@ -7,6 +7,7 @@ from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, Spec
 
 from posthog.api import (
     ai_gateway_reload,
+    ai_gateway_reservations,
     api_not_found,
     authentication,
     github,
@@ -294,6 +295,22 @@ urlpatterns = [
         csrf_exempt(hog_flow.InternalHogFlowViewSet.as_view({"post": "internal_account_audience"})),
     ),
     path("api/internal/ai_gateway/reloads", csrf_exempt(ai_gateway_reload.AIGatewayReloadView.as_view())),
+    path(
+        "api/internal/ai_gateway/reservations",
+        csrf_exempt(ai_gateway_reservations.AIGatewayReserveView.as_view()),
+    ),
+    path(
+        "api/internal/ai_gateway/reservations/<str:reservation_id>/consume",
+        csrf_exempt(ai_gateway_reservations.AIGatewayConsumeView.as_view()),
+    ),
+    path(
+        "api/internal/ai_gateway/reservations/<str:reservation_id>/settle",
+        csrf_exempt(ai_gateway_reservations.AIGatewaySettleView.as_view()),
+    ),
+    path(
+        "api/internal/ai_gateway/reservations/<str:reservation_id>/continue",
+        csrf_exempt(ai_gateway_reservations.AIGatewayContinueView.as_view()),
+    ),
     path(
         "api/internal/hog_flows/process_due_schedules",
         csrf_exempt(hog_flow.InternalHogFlowViewSet.as_view({"post": "internal_process_due_schedules"})),
