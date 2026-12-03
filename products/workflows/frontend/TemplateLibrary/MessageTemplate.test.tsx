@@ -145,11 +145,7 @@ describe('MessageTemplate', () => {
         } as AppContext
         initKeaTests(true, TAGGING_OFF_TEAM)
         featureFlagLogic.mount()
-        const flags = {
-            [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: true,
-            [FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]: true,
-            ...extraFlags,
-        }
+        const flags = extraFlags
         featureFlagLogic.actions.setFeatureFlags(
             Object.entries(flags)
                 .filter(([, on]) => on)
@@ -537,56 +533,44 @@ describe('MessageTemplate', () => {
             '',
             'row',
         ],
-        [
-            'a library template without transactional emails',
-            urls.workflowsLibraryTemplate(TEMPLATE_ID),
-            ORDER_RECEIPT,
-            'menu',
-            'menu',
-            { [FEATURE_FLAGS.WORKFLOWS_TRANSACTIONAL_EMAIL_API]: false },
-        ],
-    ])(
-        'places the tags of %s while it loads and after',
-        async (_, url, template, whileLoading, loadedPlace, flags: Record<string, boolean> = {}) => {
-            let answer: () => void = () => {}
-            const loaded = new Promise<void>((resolve) => (answer = resolve))
-            useMocks({
-                get: {
-                    '/api/environments/:team_id/messaging_templates/:id/': async () => {
-                        await loaded
-                        return [200, template]
-                    },
+    ])('places the tags of %s while it loads and after', async (_, url, template, whileLoading, loadedPlace) => {
+        let answer: () => void = () => {}
+        const loaded = new Promise<void>((resolve) => (answer = resolve))
+        useMocks({
+            get: {
+                '/api/environments/:team_id/messaging_templates/:id/': async () => {
+                    await loaded
+                    return [200, template]
                 },
-            })
-            const tagsPlace = (): string =>
-                [
-                    document.querySelector('[data-attr="message-template-tags-button"]') && 'row',
-                    document.querySelector('[data-attr="message-template-menubar-metadata"]') && 'menu',
-                ]
-                    .filter(Boolean)
-                    .join()
-            const rendered = renderAs(AccessControlLevel.Editor, template.name, {
-                [FEATURE_FLAGS.SCENE_MENU_BAR]: true,
-                ...flags,
-            })
-            act(() => router.actions.push(url))
-            await waitFor(() => expect(tagsPlace()).toBe(whileLoading))
-            // Tags edited before the saved ones arrive would replace them.
-            if (whileLoading === 'row') {
-                expect(screen.queryByText('Click to add tags')).not.toBeInTheDocument()
-            } else if (whileLoading === 'menu') {
-                fireEvent.click(screen.getByText('Metadata'))
-                await waitFor(() =>
-                    expect(document.querySelector('[data-attr="message-template-tags-input"]')).toBeInTheDocument()
-                )
-                expect(document.querySelector('[data-attr="message-template-tags-input"]')).toBeDisabled()
-            }
-
-            answer()
-            await rendered
-            await waitFor(() => expect(tagsPlace()).toBe(loadedPlace))
+            },
+        })
+        const tagsPlace = (): string =>
+            [
+                document.querySelector('[data-attr="message-template-tags-button"]') && 'row',
+                document.querySelector('[data-attr="message-template-menubar-metadata"]') && 'menu',
+            ]
+                .filter(Boolean)
+                .join()
+        const rendered = renderAs(AccessControlLevel.Editor, template.name, {
+            [FEATURE_FLAGS.SCENE_MENU_BAR]: true,
+        })
+        act(() => router.actions.push(url))
+        await waitFor(() => expect(tagsPlace()).toBe(whileLoading))
+        // Tags edited before the saved ones arrive would replace them.
+        if (whileLoading === 'row') {
+            expect(screen.queryByText('Click to add tags')).not.toBeInTheDocument()
+        } else if (whileLoading === 'menu') {
+            fireEvent.click(screen.getByText('Metadata'))
+            await waitFor(() =>
+                expect(document.querySelector('[data-attr="message-template-tags-input"]')).toBeInTheDocument()
+            )
+            expect(document.querySelector('[data-attr="message-template-tags-input"]')).toBeDisabled()
         }
-    )
+
+        answer()
+        await rendered
+        await waitFor(() => expect(tagsPlace()).toBe(loadedPlace))
+    })
 
     it('takes a tag that did not save out of the row being edited', async () => {
         useMocks({

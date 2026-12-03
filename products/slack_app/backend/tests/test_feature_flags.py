@@ -12,6 +12,7 @@ from products.slack_app.backend.tests.conftest import SLACK_TEAM_ID
 SCOPED_GATES = [
     (feature_flags.is_slack_app_oauth_enabled, feature_flags.OAUTH_REQUIRED_SCOPES),
     (feature_flags.is_slack_app_assistant_enabled, feature_flags.ASSISTANT_REQUIRED_SCOPES),
+    (feature_flags.is_slack_app_forking_enabled, feature_flags.ASSISTANT_REQUIRED_SCOPES),
 ]
 
 IDS = [gate.__name__ for gate, *_ in SCOPED_GATES]
@@ -39,10 +40,8 @@ def test_gate_stays_closed_when_a_required_scope_is_missing(workspace_integratio
 USER_KEYED_GATES = [
     feature_flags.is_slack_app_agent_design_enabled,
     feature_flags.is_slack_app_onboarding_enabled,
-    feature_flags.is_slack_app_link_search_scopes_enabled,
-    feature_flags.is_slack_app_connect_tool_from_chat_enabled,
     feature_flags.is_slack_app_daily_focus_enabled,
-    feature_flags.is_slack_app_slack_mcp_enabled,
+    feature_flags.is_slack_app_daily_focus_debug_rerun_enabled,
 ]
 
 
@@ -89,20 +88,6 @@ def test_byos_gate_follows_the_plan_rollout(
     # must match the tasks rollout for that plan exactly.
     with patch("posthoganalytics.feature_enabled", return_value=plan_rollout_on):
         assert feature_flags.is_slack_app_byos_enabled(workspace_integration, distinct_id, adapter=adapter) is expected
-
-
-@pytest.mark.parametrize(
-    ("flag_result", "expected"),
-    [(True, True), (False, False), (None, True), (RuntimeError("flags unavailable"), True)],
-    ids=["on", "off", "not evaluated", "error"],
-)
-def test_chatgpt_apps_gate_counts_a_failed_evaluation_as_on(
-    workspace_integration: Integration, flag_result: object, expected: bool
-) -> None:
-    # Off keeps the plan's apps in Slack runs, so a flag outage must not turn the owner's setting off.
-    kwargs = {"side_effect": flag_result} if isinstance(flag_result, Exception) else {"return_value": flag_result}
-    with patch("posthoganalytics.feature_enabled", **kwargs):
-        assert feature_flags.is_slack_app_chatgpt_apps_setting_enabled(workspace_integration, "user-1") is expected
 
 
 @pytest.mark.parametrize(

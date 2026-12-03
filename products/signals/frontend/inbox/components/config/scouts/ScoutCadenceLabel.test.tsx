@@ -15,6 +15,7 @@ const config: SignalScoutConfigApi = {
     description: 'General scout',
     scout_origin: 'canonical',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: true,
     status: 'active',

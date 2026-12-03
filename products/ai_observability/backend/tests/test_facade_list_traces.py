@@ -19,7 +19,7 @@ from products.ai_observability.backend.logic.traces import trace_queries
 from products.ai_observability.backend.logic.traces.events_fallback import FallbackWindow
 from products.ai_observability.backend.logic.traces.preview_queries import PREVIEW_SOURCE_MAX_BYTES
 from products.ai_observability.backend.logic.traces.trace_queries import PageTraceRows
-from products.ai_observability.backend.logic.traces.trace_selection import TraceSelection, TraceWindow
+from products.ai_observability.backend.logic.traces.trace_selection import QuickFilter, TraceSelection, TraceWindow
 from products.ai_observability.backend.logic.traces.turn_queries import TURN_SIDE_MAX_BYTES
 from products.ai_observability.backend.models.review_queues import ReviewQueue, ReviewQueueItem
 from products.ai_observability.backend.models.trace_reviews import TraceReview
@@ -81,6 +81,13 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
         assert item.default_node_id == trace.default_node_id
         assert (item.first_error, item.has_error) == ("Rate limit reached", True)
 
+    def test_a_row_says_whether_the_trace_is_slow(self) -> None:
+        self.events.add("slow-trace", properties={"$ai_latency": 10})
+        self.events.add("quick-trace", minutes=1, properties={"$ai_latency": 9.99})
+        self.events.seed()
+
+        assert {item.id: item.is_slow for item in self._list().items} == {"slow-trace": True, "quick-trace": False}
+
     def test_rows_keep_the_selections_order(self) -> None:
         self.events.seed_traces("oldest", "middle", "newest")
 
@@ -97,7 +104,7 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
         assert first.next_cursor is not None
         second = self._list(cursor=first.next_cursor, limit=2)
 
-        assert first.counts == contracts.TraceListCounts(total=3, errors=1, feedback=1)
+        assert first.counts == contracts.TraceListCounts(total=3, errors=1, feedback=1, slow=0, needs_review=1)
         assert second.counts is None
 
     def test_a_trace_with_only_feedback_is_not_listed(self) -> None:
@@ -108,11 +115,14 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
         listed = self._list()
 
         assert [item.id for item in listed.items] == ["answered"]
-        assert listed.counts == contracts.TraceListCounts(total=1, errors=0, feedback=0)
+        assert listed.counts == contracts.TraceListCounts(total=1, errors=0, feedback=0, slow=0, needs_review=0)
 
     def test_an_empty_selection_lists_nothing(self) -> None:
         assert self._list() == contracts.TraceList(
-            items=[], counts=contracts.TraceListCounts(total=0, errors=0, feedback=0), next_cursor=None
+            items=[],
+            counts=contracts.TraceListCounts(total=0, errors=0, feedback=0, slow=0, needs_review=0),
+            next_cursor=None,
+            slow_after_ms=10_000,
         )
 
     def test_next_cursor_walks_every_trace_once(self) -> None:
@@ -212,6 +222,43 @@ class TestListTraces(ClickhouseTestMixin, BaseTest):
             queue=contracts.TraceReviewQueueAssignment(id=str(queue.id), name="Support QA", item_id=str(item.id)),
         )
         assert reviews["untouched"] is None
+
+    def test_needs_review_leaves_out_traces_with_a_saved_review(self) -> None:
+        for minutes, trace_id in enumerate(("reviewed", "queued", "review-deleted")):
+            self.events.add(trace_id, minutes=minutes, properties={"$ai_is_error": True})
+        self.events.seed()
+        TraceReview.objects.create(team=self.team, trace_id="reviewed", reviewed_by=self.user, created_by=self.user)
+        TraceReview.objects.create(
+            team=self.team, trace_id="review-deleted", reviewed_by=self.user, created_by=self.user, deleted=True
+        )
+        queue = ReviewQueue.objects.create(team=self.team, name="Support QA", created_by=self.user)
+        ReviewQueueItem.objects.create(team=self.team, queue=queue, trace_id="queued", created_by=self.user)
+
+        listed = self._list(selection=TraceSelection(window=SELECTION.window, quick_filter="needs_review"))
+
+        assert [item.id for item in listed.items] == ["review-deleted", "queued"]
+        assert listed.counts is not None and (listed.counts.errors, listed.counts.needs_review) == (3, 2)
+
+    @parameterized.expand(
+        [
+            ("the first page, for its counts", None, False, True),
+            ("a later page of the needs review view", "needs_review", True, True),
+            ("a later page of another view", "errors", True, False),
+        ]
+    )
+    def test_reviews_are_read_only_where_needs_review_uses_them(
+        self, _name: str, quick_filter: QuickFilter | None, later_page: bool, reads_reviews: bool
+    ) -> None:
+        for minutes, trace_id in enumerate(("first", "second")):
+            self.events.add(trace_id, minutes=minutes, properties={"$ai_is_error": True})
+        self.events.seed()
+        selection = TraceSelection(window=SELECTION.window, quick_filter=quick_filter)
+        cursor = self._list(selection=selection, limit=1).next_cursor if later_page else None
+
+        with patch.object(api, "load_reviewed_trace_ids", wraps=api.load_reviewed_trace_ids) as load_reviews:
+            self._list(selection=selection, cursor=cursor, limit=1)
+
+        assert load_reviews.called is reads_reviews
 
     def test_a_bad_cursor_raises_from_the_load(self) -> None:
         with pytest.raises(api.InvalidTraceCursorError):

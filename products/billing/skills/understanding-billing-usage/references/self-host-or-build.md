@@ -1,7 +1,7 @@
 # Self-hosting or building your own
 
-Read this when the user asks what an event costs them, what the price covers,
-or what it would take to self-host PostHog or build their own analytics pipeline (often on ClickHouse) to lower their bill.
+Read this when the user asks what an event, recording, or feature flag request costs them, what the price covers,
+or what it would take to self-host PostHog or build their own analytics pipeline (often on ClickHouse), session replay, or feature flags to lower their bill.
 
 The goal is a like-for-like comparison the user can trust, not a sales pitch.
 Building is sometimes the right call, and the docs say so.
@@ -12,6 +12,14 @@ Self-hosting runs the same PostHog code on their own infrastructure.
 Building replaces PostHog with a pipeline they design, run, and staff.
 A third variant is sending events to a warehouse and BI tool the team already runs; see "If they already run a warehouse and BI tool" below.
 
+Cover self-hosting only when the user asks about it.
+If they ask only about building, compare building with staying on cloud, and do not offer self-hosting as another option.
+
+Find out first which product the user wants to replace.
+The workflow is the same for each product, but the live page, the bill lines, and the defaults differ.
+For session replay and feature flags, also follow "Session replay and feature flags" below.
+For any other product, follow "Products without a page" below.
+
 Compare against a production setup, not a demo.
 A weekend build that ships events straight into ClickHouse is cheap to run, but it is not what the user would rely on for decisions.
 
@@ -19,9 +27,18 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
 
 1. **Get their real numbers.**
    Call `posthog:billing-spend-get` and `posthog:billing-usage-get` for the last three months with `breakdowns: ["type"]`.
+   If a billing tool says the user does not have billing access, do not call the billing tools again in this conversation.
+   Ask the user once for the monthly volume and spend of the product they want to replace.
+   Someone with billing access, such as an organization owner, can see both on the Billing page in organization settings.
+   Then continue with their numbers, and say the numbers are theirs, not measured.
    Note which products drive spend and how much of the event volume is identified.
-   A pipeline that only replaces product analytics events leaves replay, flags, and the other products on the bill.
-   If they are inside the free tier, their events cost nothing; say so first.
+   The bill lines differ by product: events, identified events, and group analytics for analytics; recordings and mobile recordings for session replay; feature flag requests for feature flags.
+   A build that replaces one product leaves the others on the bill.
+   If they are inside the free tier for that product, it costs them nothing; say so first.
+   If the user only asks what an event, recording, or flag request costs them, answer that first.
+   Give the average from their bill (spend ÷ volume for that line) and the rate of their current tier from the pricing page, and say which is which.
+   The average includes the free allowance and every tier they passed, and it mixes lines if their figure covers more than one, such as web and mobile recordings; the tier rate is what the next one costs.
+   Then offer the comparison.
 2. **Look for waste before comparing.**
    If one project, event, or usage type drives most of the spend, follow the reduction path in `SKILL.md`.
    Cutting autocapture noise, extra `identify()` calls, or stale flag traffic can close the gap on its own.
@@ -29,11 +46,14 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
    Do not quote prices, retention, limits, or support terms from memory.
    - [What you actually get when you pay for an event](https://posthog.com/docs/billing/what-you-pay-for-per-event.md):
      what the price covers, the build-it-yourself table, costs that arrive later, the ledger, and when building is the right call.
+   - [What you actually get when you pay for a session recording](https://posthog.com/docs/billing/what-you-pay-for-per-recording.md)
+     and [What you actually get when you pay for a feature flag](https://posthog.com/docs/billing/what-you-pay-for-per-feature-flag.md):
+     the same sections for those products, and how to lower the bill for each.
    - [Self-host PostHog](https://posthog.com/docs/self-host.md) and its support disclaimer, for the self-hosting option.
    - [Pricing](https://posthog.com/pricing) and the product's cutting-costs page for current rates and reductions.
    - [ClickHouse Cloud pricing](https://clickhouse.com/pricing) when they would build on ClickHouse Cloud.
 4. **Fill in the ledger with the user.**
-   Use their volume and spend from step 1 and the inputs the per-event page lists.
+   Use their volume and spend from step 1 and the inputs the product's page lists.
    Ask for what only they know: engineer cost, on-call, the retention they need, and infrastructure they already run.
    Always ask for their engineer cost and where the engineers are based; see "Engineer cost".
    Where they don't know, use the defaults below and label them as defaults.
@@ -41,7 +61,7 @@ A weekend build that ships events straight into ClickHouse is cheap to run, but 
 5. **Work out the break-even headcount.**
    Follow "Break-even headcount" below and lead the comparison with it.
    It uses their bill, so it holds even if they disagree with the staffing defaults.
-6. **Give a verdict for each option**: stay on cloud with reductions, self-host PostHog, or build their own.
+6. **Give a verdict for staying on cloud with reductions, and for each option the user asked about**: self-host PostHog or build their own.
    Name which "when building is the right call" criteria they meet, if any, and which costs the ledger could not price.
 
 ## Break-even headcount
@@ -89,6 +109,8 @@ How to read the result:
   - Above the staffing default for their volume: the alternative can win on cost.
   - In between: the answer depends on their team.
     Ask who would own it and how much of their week it would take.
+- When an input is a range, lead with the middle, as "Engineer cost" says, and work out both ends too.
+  If the two ends give different verdicts, show both, and say the answer depends on where they land in the range.
 
 When the alternative can win on cost, say so, then check "Other things to weigh" before the verdict.
 
@@ -98,6 +120,9 @@ Show the working, so the user can change any input and see the result move.
 
 Use these only when the user can't give their own numbers.
 They are rough planning figures for a production setup, not quotes.
+
+The "Staffing", "One-off build cost", "Who the engineers are", and "Infrastructure" sections are for an events pipeline only.
+Engineer cost and the ownership floor apply to every product.
 
 ### Staffing
 
@@ -178,6 +203,9 @@ These are rough planning judgements for a senior infrastructure engineer, not sa
 
 - Use the middle of the range, and show the result at both ends if that changes the verdict.
 - If the location is not in the table, use the closest match and say so.
+- If they don't say where the engineers are based, show the result at the US default and at the middle of the lowest-cost row, and label both as defaults.
+  If the alternative can't win at the lowest-cost row, it can't win at any row.
+  Replace them when the user answers.
 - If they would hire, use the cost where they would hire, not where the current team is.
 - Label the figure as a default and ask them to replace it with their own.
 
@@ -200,6 +228,61 @@ Check current rates on the provider's pricing page before quoting.
   When the comparison includes person profiles, say that infrastructure costs more than the default.
   List the extra as a cost the comparison could not put a number on, unless the user gives their own estimate.
   Do not quote a multiplier.
+
+## Session replay and feature flags
+
+The workflow, the break-even headcount, the ownership floor, and the engineer cost defaults apply to these products too.
+There are no staffing, one-off build cost, or infrastructure defaults for them yet.
+Do not use the events figures for them.
+
+For both products:
+
+- Fill in the ledger from that product's page, with the user.
+- Ask the user for infrastructure, headcount, and one-off build cost, and label each one as their estimate.
+- If the user gave a staffing estimate, compare it with the break-even headcount directly, as "Break-even headcount" describes, without the ownership floor.
+- Otherwise, if the break-even headcount is below the ownership floor, the alternative cannot win on cost in practice.
+  If it is above the floor, say that the answer depends on their team.
+  Ask who would own it and how much of their week it would take.
+- If the user has no infrastructure or one-off build figure, leave it out of the formula.
+  Say that the result is then the most headcount the alternative can afford, so the real figure is lower.
+- If the user asks about self-hosting PostHog to replace only this product, say that it still means running the whole PostHog stack.
+  Ask whether the rest of their bill would move too.
+
+### Session replay
+
+- The bill lines are recordings and mobile recordings, with separate rates and free tiers.
+- Recording is the easy part. The page says storage is often the smallest line in the ledger.
+  The cost is the rest of the system the page describes: a recorder that doesn't slow the product down, masking on the device, ingest that doesn't lose data, retention, a player, and search.
+- A build loses the links from a recording to the events, errors, and people in PostHog.
+  Ask whether the team uses them.
+- Before comparing, check the page's "How to lower your PostHog bill" section: sampling, a minimum duration, triggers, and retention.
+- If the user says recordings can't leave their infrastructure, check first whether masking meets their policy, as the page says.
+
+### Feature flags
+
+- The bill line is feature flag requests.
+  A request is one call to the `/flags` endpoint, however many flags it returns.
+  `$feature_flag_called` events are not flag requests.
+- Experiments bill as flag requests.
+  Ask whether the team runs experiments; a flag build has to replace them too.
+- Targeting reads person and group properties and cohorts.
+  A build needs its own copy of that user data, kept current.
+- Flag checks sit in the path of every page load.
+  A build has to answer fast where the users are and keep the product working when the flag service fails.
+- Before comparing, check the reductions on the page and on the feature flags cutting-costs page: local evaluation on servers, a shared cache across instances, bootstrapping, and fewer client-side requests.
+  Local evaluation billing depends on the SDK version, the poll interval, and checks that fall back to a `/flags` request.
+  Read it on the page; do not quote it from memory.
+- If the user says flag checks can't leave their infrastructure, check first whether local evaluation meets their policy, as the page says.
+
+## Products without a page
+
+Only events, session replay, and feature flags have a "What you actually get when you pay for…" page.
+For any other product, such as error tracking, logs, LLM analytics, or PostHog's data warehouse, tell the user there is no page like these for that product yet.
+
+- Read the pricing page, and the product's cutting-costs page if it has one, and look for waste first.
+- Work out the break-even headcount with the user's own estimates, the ownership floor, and the engineer cost defaults.
+- Follow the "For both products" rules under "Session replay and feature flags": ask the user for infrastructure, headcount, and one-off build cost, and read the result the same way.
+- If the user means sending events to a warehouse they already run, follow "If they already run a warehouse and BI tool" instead.
 
 ## Other things to weigh
 
@@ -238,8 +321,10 @@ Treat it as its own option, because the staffing table does not fit it.
 - Use the public pages, the user's own billing data, and the defaults in this file.
   Label each default as a default and replace it with the user's number when they give one.
 - Do not estimate PostHog's infrastructure costs, margins, or internal numbers.
+- Do not make up staffing, one-off build cost, or infrastructure figures for any product other than events.
+  Ask the user, and label what they give you.
 - Separate measured numbers (their billing data) from estimates (their ledger inputs and the defaults).
 - Lead with the break-even headcount, which rests on their bill, before any staffing default.
-- Say where the numbers favor building, self-hosting, or the warehouse option, including when the result is close.
+- Say where the numbers favor building, self-hosting, or the warehouse option that the user asked about, including when the result is close.
 - If billing tools are unavailable, still read the pages and build the ledger from the volumes the user gives you,
   and say the numbers are theirs, not measured.

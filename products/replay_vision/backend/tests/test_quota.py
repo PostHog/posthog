@@ -15,6 +15,7 @@ from posthog.models import Organization, Team
 
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.facade.contracts import UnreportedSpend
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -937,10 +938,10 @@ class TestProjectedMonthlyObservations(_VisionQuotaTestCase):
 
         # The 15-credit receipt and reservation after midnight count; the receipt before it is in the report.
         assert spend == {
-            self.organization.id: quota.UnreportedSpend(
+            self.organization.id: UnreportedSpend(
                 scanner_credits=round(1500 * (14 + 21 / 24) / 30) + 15 + 15, backfill_credits=400
             ),
-            switched_off_org.id: quota.UnreportedSpend(scanner_credits=30, backfill_credits=0),
+            switched_off_org.id: UnreportedSpend(scanner_credits=30, backfill_credits=0),
         }
 
 
