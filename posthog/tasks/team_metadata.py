@@ -7,7 +7,7 @@ Provides async tasks for updating and syncing team metadata caches.
 import time
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS
+from django.db import DEFAULT_DB_ALIAS, InterfaceError, OperationalError
 
 import structlog
 from celery import shared_task
@@ -57,7 +57,15 @@ def update_team_metadata_cache_task(team_id: int) -> None:
     ).inc()
 
 
-@shared_task(ignore_result=True, queue=CeleryQueue.DEFAULT.value)
+# The task retries because a fan-out lost to a dropped Postgres connection leaves the
+# renamed organization or project stale in every team's cache until the entry expires.
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    autoretry_for=(OperationalError, InterfaceError),
+    retry_backoff=5,
+    max_retries=5,
+)
 @skip_team_scope_audit
 def update_related_teams_metadata_cache_task(organization_id: int | None = None, project_id: int | None = None) -> None:
     """
