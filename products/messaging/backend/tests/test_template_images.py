@@ -243,12 +243,13 @@ class TestTemplateImageImport(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("started_before_image_access", None, True, ""),
             ("no_access_at_start", runs.NO_IMAGE_ACCESS, True, "uploaded_media:write"),
             ("access_lost_since", runs.COPY_IMAGES, False, "uploaded_media:write"),
         ]
     )
     def test_nothing_is_requested_without_permission(
-        self, _name: str, image_access: runs.ImageAccess, can_edit: bool, note: str
+        self, _name: str, image_access: runs.ImageAccess | None, can_edit: bool, note: str
     ) -> None:
         self.campaign["content"]["html"] = f'<img src="{HERO}">'
         with patch(f"{IMAGES}.can_edit_media", return_value=can_edit):
