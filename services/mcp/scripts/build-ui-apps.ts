@@ -42,8 +42,9 @@ function buildAppAsync(appName: string): Promise<void> {
     }
 
     return new Promise((resolve, reject) => {
+        // Every app builds from the same config and root, which Vite's per-project process lock rejects.
         // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
-        const child = exec('vite build --config vite.ui-apps.config.ts', {
+        const child = exec('vite build --config vite.ui-apps.config.ts --bypass-lock', {
             cwd: MCP_ROOT_DIR,
             env: {
                 ...process.env,
