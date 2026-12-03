@@ -1,7 +1,7 @@
 mod common;
 
 use common::{collect_chunks, items, sleep_ms};
-use ingestion_framework::{new_chunk_pipeline, ok, step, ProcessingStep};
+use ingestion_framework_node_port::{new_chunk_pipeline, ok, step, ProcessingStep};
 
 fn variable_delay_numbers() -> ProcessingStep<i64, i64> {
     step("variableDelayStep", |n: i64| async move {
