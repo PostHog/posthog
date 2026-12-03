@@ -65,10 +65,15 @@ const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
-// A header holds several cookies, so the pairs after the first value go too. A cookie value may be quoted.
-const COOKIE_QUOTED_VALUE = /"[^"\s;\\]*"/y
-const COOKIE_PAIRS = /(?:;[ \t]*[^\s;=,"'<>\\]+=(?:"[^"\s;\\]*"|[^\s&#"'<>\\,;]*))*/y
+// A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
+// any character RFC 6265 allows except `'`, which ends a quoted log string. It may be quoted, or JSON-escaped quoted.
+const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\")?[^\s;,"'\\]*`
+const COOKIE_REST = new RegExp(
+    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?[^\s;,"'\\]*(?:;[ \t]*[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    'y'
+)
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
+const URL_SEPARATOR = /=|%3D/i
 // A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
 const REPLAY_SESSION_ID = /^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/
 
@@ -152,15 +157,14 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
 }
 
 const cookieEnd = (text: string, from: number): number => {
-    let end = from
-    COOKIE_QUOTED_VALUE.lastIndex = end
-    if (text[end - 1] === '=' && COOKIE_QUOTED_VALUE.test(text)) {
-        end = COOKIE_QUOTED_VALUE.lastIndex
-    }
-    COOKIE_PAIRS.lastIndex = end
-    COOKIE_PAIRS.test(text)
-    return COOKIE_PAIRS.lastIndex
+    COOKIE_REST.lastIndex = from
+    COOKIE_REST.test(text)
+    return COOKIE_REST.lastIndex
 }
+
+// In a URL, a `;` after the value starts the next parameter, not another cookie. A header name takes `:` instead.
+const isUrlParameter = (text: string, start: number, runEnd: number, end: number): boolean =>
+    URL_PARAMETER_START.test(text.slice(Math.max(0, start - 3), start)) && URL_SEPARATOR.test(text.slice(runEnd, end))
 
 const redactAssignments = (text: string): string => {
     let output = ''
@@ -192,8 +196,7 @@ const redactAssignments = (text: string): string => {
         const valueEnd =
             isAuthorization && !scheme
                 ? secondWordEnd(text, end, VALUE.lastIndex)
-                : // In a URL, a `;` after the value starts the next parameter, not another cookie.
-                  COOKIE_NAME.test(name) && !URL_PARAMETER_START.test(text.slice(Math.max(0, start - 3), start))
+                : COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)
                   ? cookieEnd(text, VALUE.lastIndex)
                   : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
