@@ -79,6 +79,11 @@
                     "prompt_token": 9e-7,
                     "completion_token": 9e-7
                 },
+                "openrouter": {
+                    "prompt_token": 2.7e-7,
+                    "completion_token": 1.1e-6,
+                    "cache_read_token": 7e-8
+                },
                 "togetherai": {
                     "prompt_token": 1.25e-6,
                     "completion_token": 1.25e-6

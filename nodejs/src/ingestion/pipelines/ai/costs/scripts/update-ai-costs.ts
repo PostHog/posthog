@@ -21,6 +21,14 @@ const COSTS_FILENAME = 'llm-costs.json'
 /** First line of the generated canonical-providers.ts; the merge gate test reads it. */
 export const CANONICAL_PROVIDERS_MARKER = '// Auto-generated from the AI gateway cost export - Do not edit manually'
 
+/** Present only when the gateway runs its OpenRouter overlay, which prices the models the catalog lacks. */
+export const OVERLAY_KEY = 'openrouter'
+
+const OVERLAY_MISSING = `no row carries the \`${OVERLAY_KEY}\` key: the gateway export lacks its OpenRouter overlay (AI_GATEWAY_CATALOG_OPENROUTER), so ${COSTS_FILENAME} would drop every model only OpenRouter prices`
+
+const carriesOverlay = (rows: ExportedModelRow[]): boolean =>
+    rows.some((row) => Object.prototype.hasOwnProperty.call(row.cost, OVERLAY_KEY))
+
 /** Why the generated files did not come from the export; empty when both did. */
 export const generatedSourceProblems = (rows: ExportedModelRow[], canonicalProviders: string): string[] => {
     const problems: string[] = []
@@ -30,6 +38,9 @@ export const generatedSourceProblems = (rows: ExportedModelRow[], canonicalProvi
         problems.push(
             `${COSTS_FILENAME} is OpenRouter-generated; regenerate from the gateway export before merging (${unsourced.length} row(s) without provenance: ${unsourced.sort().slice(0, 10).join(', ')})`
         )
+    }
+    if (rows.length > 0 && !carriesOverlay(rows)) {
+        problems.push(OVERLAY_MISSING)
     }
     if (!canonicalProviders.startsWith(CANONICAL_PROVIDERS_MARKER)) {
         problems.push(
@@ -113,6 +124,9 @@ export const generateCosts = async ({
     const rows = sortRows(await fetchCostExport(url, fetchImpl))
     if (rows.length === 0) {
         throw new Error(`data has 0 rows; ${COSTS_FILENAME} is never written empty`)
+    }
+    if (!carriesOverlay(rows)) {
+        throw new Error(OVERLAY_MISSING)
     }
     if (allowRowDrop) {
         console.warn(`${ALLOW_ROW_DROP_ENV} is set; skipping the row count check`)

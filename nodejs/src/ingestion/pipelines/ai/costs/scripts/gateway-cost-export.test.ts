@@ -74,6 +74,7 @@ describe('parseCostExport()', () => {
             'default',
             'deepseek',
             'fireworks-ai',
+            'openrouter',
             'togetherai',
         ])
     })

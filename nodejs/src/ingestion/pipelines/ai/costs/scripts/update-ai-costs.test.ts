@@ -12,6 +12,7 @@ import {
     CANONICAL_PROVIDERS_MARKER,
     COST_SUMMARY_ENV,
     MAX_ROW_DROP_FRACTION,
+    OVERLAY_KEY,
     checkRowCount,
     generateCosts,
     generatedSourceProblems,
@@ -127,14 +128,14 @@ describe('generateCosts()', () => {
             previousRows: [],
             fetchImpl: respond(200, {
                 data: [
-                    { model: 'b/b', cost: { anthropic: rate, default: rate } },
+                    { model: 'b/b', cost: { anthropic: rate, default: rate, openrouter: rate } },
                     { model: 'a/a', cost: { azure: rate, default: rate } },
                 ],
             }),
         })
         expect(generated.rows.map((row) => [row.model, Object.keys(row.cost)])).toStrictEqual([
             ['a/a', ['default', 'azure']],
-            ['b/b', ['default', 'anthropic']],
+            ['b/b', ['default', 'anthropic', 'openrouter']],
         ])
     })
 
@@ -157,6 +158,18 @@ describe('generateCosts()', () => {
         await expect(
             generateCosts({ url: URL, previousRows: [], allowRowDrop: true, fetchImpl: respond(200, { data: [] }) })
         ).rejects.toThrow('data has 0 rows; llm-costs.json is never written empty')
+    })
+
+    it('rejects an export without the OpenRouter overlay even when allowRowDrop is set', async () => {
+        const withoutOverlay = {
+            data: exportFixture.data.map((row) => ({
+                ...row,
+                cost: Object.fromEntries(Object.entries(row.cost).filter(([key]) => key !== OVERLAY_KEY)),
+            })),
+        }
+        await expect(
+            generateCosts({ url: URL, previousRows: [], allowRowDrop: true, fetchImpl: respond(200, withoutOverlay) })
+        ).rejects.toThrow('the gateway export lacks its OpenRouter overlay')
     })
 
     it('accepts a large drop when allowRowDrop is set', async () => {
@@ -378,16 +391,31 @@ describe('merge precondition', () => {
             {
                 model: 'a/b',
                 provenance: 'curated' as const,
-                cost: { default: fixtureRows[0].cost.default, 'new-host-priority': fixtureRows[0].cost.default },
+                cost: {
+                    default: fixtureRows[0].cost.default,
+                    'new-host-priority': fixtureRows[0].cost.default,
+                    [OVERLAY_KEY]: fixtureRows[0].cost.default,
+                },
             },
         ]
         expect(generatedSourceProblems(rows, `${CANONICAL_PROVIDERS_MARKER}\n`)).toStrictEqual([])
     })
 
+    it('names an export without the OpenRouter overlay', () => {
+        const rows = [{ model: 'a/b', provenance: 'feed' as const, cost: { default: fixtureRows[0].cost.default } }]
+        expect(generatedSourceProblems(rows, `${CANONICAL_PROVIDERS_MARKER}\n`)).toStrictEqual([
+            expect.stringContaining('the gateway export lacks its OpenRouter overlay'),
+        ])
+    })
+
     it('names each file that is not from the export', () => {
         const rows = [
             { model: 'c/d', cost: { default: fixtureRows[0].cost.default } },
-            { model: 'a/b', provenance: 'feed' as const, cost: { default: fixtureRows[0].cost.default } },
+            {
+                model: 'a/b',
+                provenance: 'feed' as const,
+                cost: { default: fixtureRows[0].cost.default, [OVERLAY_KEY]: fixtureRows[0].cost.default },
+            },
             { model: 'a/c', cost: { default: fixtureRows[0].cost.default } },
         ]
         const problems = generatedSourceProblems(rows, '// Auto-generated from OpenRouter API - Do not edit manually\n')
