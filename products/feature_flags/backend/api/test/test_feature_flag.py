@@ -9451,6 +9451,22 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
         self.assertEqual(response.json()["code"], "restricted_property")
 
+    @parameterized.expand([("string", "False"), ("float", 0.0)])
+    def test_restore_sent_in_another_false_form_checks_the_restored_key(self, _name, sent_deleted):
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 0}])
+        FeatureFlag.objects.filter(pk=flag.pk).update(deleted=True, key=f"demo:deleted:{flag.id}")
+        restrict_properties(
+            self, [(f"$feature_enrollment/demo:deleted:{flag.id}", PropertyDefinition.Type.PERSON, None)]
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"deleted": sent_deleted, "filters": {"feature_enrollment": True}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+
     def test_enrollment_check_reads_the_key_locked_for_the_save(self):
         restrict_properties(self, [("$feature_enrollment/new", PropertyDefinition.Type.PERSON, None)])
         flag = self._create_flag([{"properties": [], "rollout_percentage": 0}])
@@ -9566,6 +9582,7 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
         walk.assert_not_called()
 
     def test_flag_with_null_properties_does_not_break_the_dependent_lookup(self):
+        restrict_properties(self, [SALARY])
         FeatureFlag.objects.create(
             team=self.team,
             created_by=self.user,

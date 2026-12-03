@@ -2559,13 +2559,7 @@ class FeatureFlagSerializer(
         stored_key = instance.key if instance is not None else None
         candidate_key = self._saved_flag_key()
         if instance is not None:
-            sent_deleted = self.initial_data.get("deleted") if isinstance(self.initial_data, Mapping) else None
-            # A field validator can't read the validated value, so this reads the raw value as BooleanField does.
-            restoring = (
-                instance.deleted
-                and isinstance(sent_deleted, bool | int | str)
-                and sent_deleted in serializers.BooleanField.FALSE_VALUES
-            )
+            restoring = instance.deleted and self._sent_deleted() is False
             candidate_key = _key_after_save(instance, candidate_key, restoring)
         self._targeting_checked_key = candidate_key
         self._reject_unreadable_targeting(filters, stored_filters, stored_key=stored_key, candidate_key=candidate_key)
@@ -3049,6 +3043,15 @@ class FeatureFlagSerializer(
         if not props or (restricted := self._restricted_property_names) is None:
             return set()
         return {prop.key for prop in props if prop.is_restricted(restricted)}
+
+    def _sent_deleted(self) -> bool | None:
+        """The request's deleted value parsed as the deleted field parses it. A field validator can't read the validated value."""
+        if not isinstance(self.initial_data, Mapping) or "deleted" not in self.initial_data:
+            return None
+        try:
+            return self.fields["deleted"].to_internal_value(self.initial_data["deleted"])
+        except serializers.ValidationError:
+            return None
 
     def _can_read_every_targeting_property(self) -> bool:
         try:
