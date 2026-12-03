@@ -5,6 +5,7 @@ from typing import Final
 from posthog.dataclasses import frozen
 
 SLOW_WAIT_MS: Final = 10_000
+SLOW_TRACE_S: Final = SLOW_WAIT_MS / 1000
 SILENCE_MS: Final = 60_000
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
