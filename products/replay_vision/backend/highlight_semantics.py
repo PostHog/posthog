@@ -20,6 +20,7 @@ import numpy as np
 
 from posthog.dataclasses import frozen
 
+from products.replay_vision.backend.core.scanners.stored_config import parse_scanner_config
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
 from products.replay_vision.backend.highlight_rank import current_ranks
 from products.replay_vision.backend.highlight_themes import ThemeAssignment, ThemeBatch, belongs_in_theme
@@ -195,8 +196,8 @@ def _valence_unknown_for_row(
     question of the opposite sense and stays out of themes."""
     if scanner_type != ScannerType.MONITOR or valence not in (PromptValence.GOOD, PromptValence.BAD):
         return False
-    scanned_prompt = ((snapshot or {}).get("scanner_config") or {}).get("prompt")
-    return scanned_prompt != (scanner_config or {}).get("prompt")
+    scanned_prompt = parse_scanner_config(scanner_type, (snapshot or {}).get("scanner_config")).prompt
+    return scanned_prompt != parse_scanner_config(scanner_type, scanner_config).prompt
 
 
 def _experiment_scoped(snapshot: dict[str, Any] | None) -> bool:
