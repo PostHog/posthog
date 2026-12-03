@@ -79,11 +79,13 @@ enum Source {
 }
 
 fn read_source(path: &Path) -> Source {
-    let content =
-        match read_source_file(path, MAX_JVM_SOURCE_FILE_BYTES as u64).and_then(node::utf8) {
-            Ok(content) => content,
-            Err(reason) => return Source::Skipped(reason),
-        };
+    let content = match read_source_file(path, MAX_JVM_SOURCE_FILE_BYTES as u64) {
+        // A file in a legacy encoding, such as Latin-1, still shows its code, with replacement
+        // characters only where a byte is not valid UTF-8.
+        Ok(bytes) => String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+        Err(reason) => return Source::Skipped(reason),
+    };
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -458,31 +460,38 @@ mod tests {
     }
 
     #[test]
-    fn a_large_or_unreadable_file_is_skipped_with_its_reason() {
+    fn a_large_file_is_skipped_and_a_file_that_is_not_utf8_is_kept() {
         let root = &scratch();
         let large = write_file(
             root,
             "Large.java",
             &"a".repeat(MAX_JVM_SOURCE_FILE_BYTES + 1),
         );
-        let binary = root.join("Binary.java");
-        fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+        let latin1 = root.join("Cafe.java");
+        fs::write(&latin1, b"class Caf\xe9 {}\n").unwrap();
         let kept = write_file(root, "Kept.java", "class Kept {}\n");
 
-        let bundled = bundle(&[large, binary.to_string_lossy().into_owned(), kept], None).unwrap();
+        let output = scratch();
+        let bundled = bundle(
+            &[large, latin1.to_string_lossy().into_owned(), kept],
+            Some(&output),
+        )
+        .unwrap();
 
-        assert_eq!(bundled.file_count, 1);
+        assert_eq!(bundled.file_count, 2);
+        let written = fs::read(bundled.bundle.unwrap().container.path.unwrap()).unwrap();
+        let sources = posthog_symbol_data::read_symbol_data::<JvmBundle>(&written)
+            .unwrap()
+            .sources;
+        assert_eq!(sources["Cafe.java"], "class Caf\u{fffd} {}\n");
         let reasons: Vec<&str> = bundled
             .skipped
             .iter()
             .map(|skip| skip.reason.as_str())
             .collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
         assert!(
             reasons[0].contains("exceeds the source file size limit"),
-            "{reasons:?}"
-        );
-        assert!(
-            reasons[1].contains("not valid for encoding utf-8"),
             "{reasons:?}"
         );
     }

@@ -265,6 +265,11 @@ async function uploadFrom(
             }
         }
     }
+    if (jvmPlanned.length > 0 && options.metaOut === undefined) {
+        warnings.push(
+            "hog wrote no posthog-meta.properties, because --meta-out isn't set. The PostHog SDK reads the source bundle ID and the release ID from that file, so pass --meta-out with a folder on the classpath, or write the file yourself."
+        )
+    }
     planned.push(...jvmPlanned)
 
     const mappings = selection.artifacts.filter((artifact) => artifact.kind === 'proguard')

@@ -61,6 +61,7 @@ function exception(result: HogRun): unknown {
 const UploadOutput = z.looseObject({
     symbolSets: z.array(z.looseObject({ contentHash: z.string() })).default([]),
     skipped: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
+    warnings: z.array(z.string()).default([]),
     release: z.unknown(),
 })
 
@@ -1100,6 +1101,7 @@ describe('hog error-tracking upload', () => {
         })
 
         expect(result.exitCode).toBe(EXIT_SUCCESS)
+        expect(result.json(UploadOutput).warnings).toEqual([])
         const check = result.requests.find((request) => request.url.endsWith('/bulk_check_upload'))
         expect(check?.body).toMatchObject({
             symbol_sets: [{ chunk_id: bundle.id, release_id: null, content_hash: bundle.contentHash }],
@@ -1134,6 +1136,7 @@ describe('hog error-tracking upload', () => {
 
         expect(result.exitCode).toBe(EXIT_SUCCESS)
         expect(second.id).not.toBe(first.id)
+        expect(result.json(UploadOutput).warnings).toEqual([expect.stringContaining('--meta-out')])
         expect(result.json(UploadOutput).symbolSets).toEqual([
             expect.objectContaining({
                 path: second.path,
