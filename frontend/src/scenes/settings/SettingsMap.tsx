@@ -1026,7 +1026,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'error-tracking-auto-resolve',
                 title: 'Auto-resolve inactive issues',
                 description:
-                    'The daily check resolves active issues that have had no exceptions for the number of days you set. Quiet time before you turn on auto-resolve counts. If another exception occurs, the issue reopens.',
+                    'PostHog checks daily for active issues that have been quiet long enough to resolve. Issues without a tracked exception stay open. Exceptions tracked before you turn this on count. A new exception reopens a resolved issue.',
                 component: <AutoResolveSettings />,
                 flag: 'ERROR_TRACKING_AUTO_RESOLVE',
                 keywords: ['resolve', 'inactive', 'stale', 'cleanup'],
