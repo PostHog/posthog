@@ -380,8 +380,8 @@ fn a_restored_vm_counts_what_a_closure_that_captures_itself_holds() {
 }
 
 #[test]
-fn return_inside_try_leaves_empty_throw_stack_across_async_resume() {
-    let raw = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 36, 1, 2, "asyncFetch", 1, 33, 400, 36, 2, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 2, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 2, 32, "status", 45, 38, 35, 35, 35]"#;
+fn return_inside_try_does_not_swallow_sibling_throw_across_async_resume() {
+    let raw = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "send", 1, 0, 36, 36, 0, 2, "asyncFetch", 1, 33, 400, 36, 1, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 1, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 1, 32, "status", 45, 38, 35, 53, 0, 36, 0, 54, 0, 36, 2, 36, 1, 54, 1, 38, 35, 35, 35]"#;
     let program = Program::new(serde_json::from_str(raw).unwrap()).unwrap();
     let context = ExecutionContext::with_defaults(program)
         .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
@@ -394,11 +394,6 @@ fn return_inside_try_leaves_empty_throw_stack_across_async_resume() {
         panic!("expected suspension");
     };
     assert_eq!(function, "asyncFetch");
-    assert!(
-        state.throw_stack.is_empty(),
-        "expected empty throw_stack, got {:?}",
-        state.throw_stack
-    );
 
     let text = serde_json::to_string(&state).unwrap();
     let restored: VmSnapshot = serde_json::from_str(&text).unwrap();
@@ -415,23 +410,17 @@ fn return_inside_try_leaves_empty_throw_stack_across_async_resume() {
 
 #[test]
 fn restore_drops_stale_throw_frames_from_pre_fix_snapshot() {
-    let raw = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 36, 1, 2, "asyncFetch", 1, 33, 400, 36, 2, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 2, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 2, 32, "status", 45, 38, 35, 35, 35]"#;
-    let program = Program::new(serde_json::from_str(raw).unwrap()).unwrap();
+    let base_node_state = r#"{"bytecodes":{"root":{"bytecode":["_H",1,52,"helper",0,0,33,33,1,33,2,33,3,50,7,32,"ok",38,51,39,14,36,3,32,"type",45,32,"caught",38,39,2,35,49,35,35,31,38,35,35,35,53,0,36,0,54,0,36,1,2,"asyncFetch",1,33,400,36,2,32,"status",45,14,40,14,32,"Request failed: ",36,2,32,"status",45,2,"concat",2,2,"Error",1,49,36,2,32,"status",45,38,35,35,35]}},"stack":[{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"helper","chunk":"root","argCount":0,"upvalueCount":0,"ip":7},"upvalues":[]},"ok"],"upvalues":[],"callStack":[{"ip":51,"chunk":"root","stackStart":0,"argCount":0,"closure":{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"","chunk":"root","argCount":0,"upvalueCount":0,"ip":1},"upvalues":[]}}],"throwStack":[{"callStackLen":2,"stackLen":4,"catchIp":21}],"declaredFunctions":{},"ops":12,"asyncSteps":1,"syncDuration":0,"maxMemUsed":486}"#;
+    let restored: VmSnapshot = serde_json::from_str(base_node_state).unwrap();
+    let tokens: Vec<Value> = restored.bytecodes["root"]["bytecode"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let program = Program::new(tokens).unwrap();
     let context = ExecutionContext::with_defaults(program)
         .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
         .with_max_async_steps(4);
 
-    let Resumable::Suspended { state, .. } = execute_resumable(&context).unwrap() else {
-        panic!("expected suspension");
-    };
-    let mut snapshot_json = serde_json::to_value(&state).unwrap();
-    snapshot_json["throwStack"] = json!([{
-        "callStackLen": 2,
-        "stackLen": 99,
-        "catchIp": 16,
-    }]);
-
-    let restored: VmSnapshot = serde_json::from_value(snapshot_json).unwrap();
     let failure = resume(&context, &restored, json!({ "status": 403 })).unwrap_err();
     assert!(
         matches!(

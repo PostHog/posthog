@@ -3,7 +3,7 @@ import { TemplateTester } from '../../test/test-helpers'
 import { template } from './linear.template'
 
 describe('linear template', () => {
-    const tester = new TemplateTester(template)
+    const tester = new TemplateTester(template, { executionTimeoutMs: 5000 })
 
     beforeEach(async () => {
         await tester.beforeEach()

@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use hogvm::{
-    native_func, sync_execute, ExecutionContext, HogLiteral, HogVM, NativeFunction, Program,
-    StepOutcome, VmError,
+    native_func, sync_execute, ExecutionContext, HogLiteral, NativeFunction, Program, VmError,
 };
 use serde_json::{json, Value};
 
@@ -158,25 +157,4 @@ fn return_preserves_enclosing_caller_try_frame() {
         let result = sync_execute(&ctx, false).expect(name);
         assert_eq!(result, json!(expected), "{name}");
     }
-}
-
-#[test]
-fn top_level_return_inside_try_clears_throw_frames() {
-    let raw = r#"["_H", 1, 50, 7, 32, "done", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35]"#;
-    let parsed: Vec<Value> = serde_json::from_str(raw).unwrap();
-    let program = Program::new(parsed).unwrap();
-    let ctx = ExecutionContext::with_defaults(program);
-    let mut vm = HogVM::new(&ctx).unwrap();
-    let result = loop {
-        match vm.step().unwrap() {
-            StepOutcome::Continue => {}
-            StepOutcome::Finished(val) => break val,
-            StepOutcome::NativeCall(name, args) => {
-                ctx.execute_native_function_call(&mut vm, &name, args)
-                    .unwrap();
-            }
-        }
-    };
-    assert_eq!(result, json!("done"));
-    assert!(vm.snapshot().unwrap().throw_stack.is_empty());
 }

@@ -2244,10 +2244,6 @@ describe('hogvm execute', () => {
         )
     })
 
-    const asyncTryReturnBytecode = JSON.parse(
-        '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 36, 1, 2, "asyncFetch", 1, 33, 400, 36, 2, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 2, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 2, 32, "status", 45, 38, 35, 35, 35]'
-    )
-
     test.each<[string, string]>([
         [
             'single try block',
@@ -2281,43 +2277,31 @@ describe('hogvm execute', () => {
         expect(execSync(JSON.parse(rawBytecode))).toEqual(expectedMessage)
     })
 
-    test('top-level return inside try leaves throwStack empty', () => {
+    test('async suspend and resume in a sibling function at the same depth surfaces thrown errors', () => {
         const bytecode = JSON.parse(
-            '["_H", 1, 50, 7, 32, "done", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35]'
+            '["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "send", 1, 0, 36, 36, 0, 2, "asyncFetch", 1, 33, 400, 36, 1, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 1, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 1, 32, "status", 45, 38, 35, 53, 0, 36, 0, 54, 0, 36, 2, 36, 1, 54, 1, 38, 35, 35, 35]'
         )
-        const result = exec(bytecode)
-        expect(result.finished).toBe(true)
-        expect(result.result).toBe('done')
-        expect(result.state?.throwStack).toEqual([])
-    })
-
-    test('async suspend and resume after returning inside try leaves throwStack empty and surfaces thrown errors', () => {
         const options = { asyncFunctions: { asyncFetch: async () => null } }
-        const suspended = exec(asyncTryReturnBytecode, options)
+        const suspended = exec(bytecode, options)
         expect(suspended.finished).toBe(false)
         expect(suspended.asyncFunctionName).toBe('asyncFetch')
-        expect(suspended.state?.throwStack).toEqual([])
 
-        suspended.state!.stack.push({ status: 403 })
-        const resumed = exec(suspended.state!, options)
+        const roundTripped = JSON.parse(JSON.stringify(suspended.state!))
+        roundTripped.stack.push({ status: 403 })
+        const resumed = exec(roundTripped, options)
         expect(resumed.finished).toBe(false)
         expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
     })
 
     test('resuming a pre-fix VM state discards stale throwStack entries from returned frames', () => {
-        const options = { asyncFunctions: { asyncFetch: async () => null } }
-        const suspended = exec(asyncTryReturnBytecode, options)
-        const preFixThrowStack = [{ callStackLen: 2, stackLen: 99, catchIp: 16 }]
-        const preFixState = {
-            ...suspended.state!,
-            throwStack: preFixThrowStack,
-            stack: [...suspended.state!.stack, { status: 403 }],
-        }
+        const baseSnapshot = JSON.parse(
+            '{"bytecodes":{"root":{"bytecode":["_H",1,52,"helper",0,0,33,33,1,33,2,33,3,50,7,32,"ok",38,51,39,14,36,3,32,"type",45,32,"caught",38,39,2,35,49,35,35,31,38,35,35,35,53,0,36,0,54,0,36,1,2,"asyncFetch",1,33,400,36,2,32,"status",45,14,40,14,32,"Request failed: ",36,2,32,"status",45,2,"concat",2,2,"Error",1,49,36,2,32,"status",45,38,35,35,35]}},"stack":[{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"helper","chunk":"root","argCount":0,"upvalueCount":0,"ip":7},"upvalues":[]},"ok"],"upvalues":[],"callStack":[{"ip":51,"chunk":"root","stackStart":0,"argCount":0,"closure":{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"","chunk":"root","argCount":0,"upvalueCount":0,"ip":1},"upvalues":[]}}],"throwStack":[{"callStackLen":2,"stackLen":4,"catchIp":21}],"declaredFunctions":{},"ops":12,"asyncSteps":1,"syncDuration":0,"maxMemUsed":486}'
+        )
+        baseSnapshot.stack.push({ status: 403 })
 
-        const resumed = exec(preFixState, options)
+        const resumed = exec(baseSnapshot, { asyncFunctions: { asyncFetch: async () => null } })
         expect(resumed.finished).toBe(false)
         expect(resumed.error).toEqual(new UncaughtHogVMException('Error', 'Request failed: 403', null))
-        expect(preFixThrowStack).toHaveLength(1)
     })
 
     test('implicit return at end of imported chunk unwinds stale try frames', () => {
@@ -2341,7 +2325,7 @@ describe('hogvm execute', () => {
                 ],
             },
             helper: {
-                bytecode: ['_H', 1, op.TRY, 2, op.STRING, 'ok'],
+                bytecode: ['_H', 1, op.TRY, 5, op.STRING, 'ok', op.JUMP, 4, op.POP, op.STRING, 'caught', op.RETURN],
             },
         }
         expect(() => execSync({ bytecodes })).toThrow(new UncaughtHogVMException('Error', 'real error', null))

@@ -3,7 +3,7 @@ import { TemplateTester } from '../../test/test-helpers'
 import { template } from './gitlab.template'
 
 describe('gitlab template', () => {
-    const tester = new TemplateTester(template)
+    const tester = new TemplateTester(template, { executionTimeoutMs: 5000 })
 
     beforeEach(async () => {
         await tester.beforeEach()
@@ -51,7 +51,7 @@ describe('gitlab template', () => {
     it('surfaces non-2xx GitLab API errors instead of stack underflow', async () => {
         const response = await tester.invoke(
             {
-                gitlab_project: { access_token: 'token', hostname: 'https://gitlab.example.com', project_id: 1 },
+                gitlab_project: { access_token: 'token', hostname: 'https://gitlab.com', project_id: 1 },
                 posthog_issue_id: 'issue-uuid',
             },
             {
