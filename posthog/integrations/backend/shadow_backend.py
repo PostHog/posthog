@@ -78,6 +78,8 @@ logger = structlog.get_logger(__name__)
 
 MAX_TEAM_ROWS = 50
 MAX_CROSS_TEAM_ROWS = 200
+# A read that names its teams costs one service request for each team, so one job names at most this many.
+MAX_CROSS_TEAM_REQUESTS = 20
 OFF_EVERYWHERE_REFRESH_SECONDS = 10.0
 SHADOW_TIMEOUT_SECONDS = 2.0
 SHADOW_ATTEMPTS = 1
@@ -269,14 +271,11 @@ class ShadowReadBackend:
         # A not-found answer is not shadowed: it names no team, so the flags cannot gate it.
         record = self.primary.get_by_external_id(scope, external_id=external_id, id=id)
 
-        def admit() -> bool:
-            return self._cross_team_limiter.admit(("get_by_external_id", scope, external_id, id))
-
         self._offer_cross_team(
             "get_by_external_id",
             "read_by_external_id",
             scope,
-            admit,
+            lambda: ("get_by_external_id", scope, external_id, id),
             record,
             lambda b: b.get_by_external_id(scope, external_id=external_id, id=id),
         )
@@ -290,15 +289,18 @@ class ShadowReadBackend:
         if cross_team_filter.after_id is not None or cross_team_filter.limit is not None:
             return records
 
-        def admit() -> bool:
-            where = json.dumps(dataclasses.asdict(cross_team_filter), sort_keys=True, default=str)
-            return self._cross_team_limiter.admit(("list_across_teams", scope, where))
+        def limiter_key() -> Hashable:
+            return (
+                "list_across_teams",
+                scope,
+                json.dumps(dataclasses.asdict(cross_team_filter), sort_keys=True, default=str),
+            )
 
         self._offer_cross_team(
             "list_across_teams",
             "list_across_teams",
             scope,
-            admit,
+            limiter_key,
             records,
             lambda b: b.list_across_teams(scope, cross_team_filter),
             named_team_ids=_named_teams(cross_team_filter),
@@ -393,19 +395,20 @@ class ShadowReadBackend:
         *,
         newest_first: bool,
     ) -> None:
-        def admit() -> bool:
+        def limiter_key() -> Hashable:
             where = json.dumps(dict(row_filter.where), sort_keys=True, default=str)
-            key: Hashable = (operation, scope, row_filter.team_ids, row_filter.external_id, where, newest_first)
-            return self._cross_team_limiter.admit(key)
+            return (operation, scope, row_filter.team_ids, row_filter.external_id, where, newest_first)
 
+        team_ids = row_filter.team_ids
         self._offer_cross_team(
             operation,
             _service_op_of_query(row_filter),
             scope,
-            admit,
+            limiter_key,
             result,
             repeat,
-            named_team_ids=row_filter.team_ids,
+            named_team_ids=team_ids,
+            too_many_requests=team_ids is not None and len(team_ids) > MAX_CROSS_TEAM_REQUESTS,
         )
 
     def _offer_cross_team(
@@ -413,11 +416,12 @@ class ShadowReadBackend:
         operation: str,
         service_op: str,
         scope: RowScope,
-        admit: Callable[[], bool],
+        limiter_key: Callable[[], Hashable],
         result: object,
         repeat: Callable[[StorageBackend], object],
         *,
         named_team_ids: tuple[int, ...] | None = None,
+        too_many_requests: bool = False,
     ) -> None:
         """`_offer` for a read of the rows of many teams. The flags gate each (team, kind) pair of the result.
 
@@ -429,15 +433,18 @@ class ShadowReadBackend:
         candidate = _guarded("pairs", lambda: _cross_team_pairs(scope, result, named_team_ids))
         if not isinstance(candidate, _CrossTeamPairs) or not candidate.pairs:
             return
-        found: _CrossTeamPairs = candidate
+        found: _CrossTeamPairs = dataclasses.replace(candidate, too_large=True) if too_many_requests else candidate
         cached = _guarded("cached_flag", lambda: _cached_settings(found.pairs), default=_FAILED)
         if cached is _FAILED or _failed_or_false(
             "cached_flag", lambda: _possibly_enrolled(cached, found.pairs, found.every_pair_required)
         ):
             return
-        if _failed_or_false("row_limiter", admit):
+        key = _guarded("row_limiter", limiter_key, default=_FAILED)
+        if key is _FAILED or _failed_or_false("row_limiter", lambda: self._cross_team_limiter.admit(key)):
             return
         if _failed_or_false("token_bucket", self._bucket.take):
+            # The read was not sampled, so it keeps no interval and the next read of the same filter can try again.
+            _guarded("row_limiter", lambda: self._cross_team_limiter.forget(key))
             return
         expected: ExpectedResult = ()
         if not found.too_large:

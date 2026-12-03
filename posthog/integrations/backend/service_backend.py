@@ -507,16 +507,21 @@ class ServiceBackend:
         """The rows of every team with this external id that are in the scope. Web only."""
         if scope.kinds is None:
             raise IntegrationServiceError("validation", "A read by external id needs an accessor with a kind")
-        for kind in sorted({kind.kind for kind in scope.kinds}):
-            params: dict[str, Any] = {"source_rows": scope.source_rows.value, "limit": self._page_size()}
-            while True:
-                token = self._token("read_by_external_id", team_id=None, kinds=[kind])
-                page = self._json("GET", self._external_id_path(kind, external_id), token, params=params)
-                # The route has no auth type filter.
-                yield from (row for row in page["results"] if _in_scope(scope, row))
-                if not page.get("next"):
-                    break
-                params["after"] = page["next"]
+        kinds = sorted({kind.kind for kind in scope.kinds})
+
+        def every_row() -> Iterator[Mapping[str, Any]]:
+            for kind in kinds:
+                params: dict[str, Any] = {"source_rows": scope.source_rows.value, "limit": self._page_size()}
+                while True:
+                    token = self._token("read_by_external_id", team_id=None, kinds=[kind])
+                    page = self._json("GET", self._external_id_path(kind, external_id), token, params=params)
+                    yield from page["results"]
+                    if not page.get("next"):
+                        break
+                    params["after"] = page["next"]
+
+        # The route has no auth type filter, so the row limit counts every row that the service sent.
+        yield from (row for row in self._within_row_limit(every_row()) if _in_scope(scope, row))
 
     def _select(
         self,
@@ -591,11 +596,7 @@ class ServiceBackend:
         rows = (
             []
             if legacy_id is None
-            else [
-                row
-                for row in self._within_row_limit(self._by_external_id_pages(scope, external_id))
-                if row.get("legacy_id") == legacy_id
-            ]
+            else [row for row in self._by_external_id_pages(scope, external_id) if row.get("legacy_id") == legacy_id]
         )
         records = self._with_secrets(rows)
         if not records:

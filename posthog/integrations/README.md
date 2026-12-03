@@ -455,15 +455,17 @@ These reads differ from the team reads:
 
 Limits of the reads across teams, per process:
 
-| Limit        | Value                                                                        |
-| ------------ | ---------------------------------------------------------------------------- |
-| Row limiter  | Once per 60 minutes per operation, scope and filter, in a limiter of its own |
-| Token bucket | The same bucket as the team reads                                            |
-| Result size  | 200 rows, 200 (team, kind) pairs, and a `count` of 200                       |
-| Service rows | 200 rows. The shadow stops reading pages at the next row                     |
+| Limit        | Value                                                                              |
+| ------------ | ---------------------------------------------------------------------------------- |
+| Row limiter  | Once per 60 minutes per operation, scope and filter, in a limiter of its own       |
+| Token bucket | The same bucket as the team reads                                                  |
+| Result size  | 200 rows, 200 (team, kind) pairs, and a `count` of 200                             |
+| Service rows | 200 rows. The shadow stops reading pages at the next row                           |
+| Named teams  | 20 teams for a read with `team_ids`, because the service gets one request per team |
 
 A larger read counts `skipped_large` after both flag gates on the worker, and makes no service request.
-When the service returns more than 200 rows for a read, the job counts `skipped_large` and compares nothing.
+When the service returns more than 200 rows for a read, the job counts `skipped_large` and compares nothing. The limit counts every row that the service sends, also rows that the auth type filter of the client drops.
+A read that the token bucket refuses keeps no limiter interval, so the next read of the same filter can try again.
 
 Outcomes of `integrations_shadow_read_total`:
 

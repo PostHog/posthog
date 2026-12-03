@@ -71,6 +71,11 @@ class RowLimiter:
                 self._next_admission_at.popitem(last=False)
             return True
 
+    def forget(self, key: Hashable) -> None:
+        """Drop the admission of `key`, so that its next read is admitted. For a read that a later limit refused."""
+        with self._lock:
+            self._next_admission_at.pop(key, None)
+
 
 class TokenBucket:
     """Admits at most `burst` reads at once and `rate_per_minute` reads per minute after that.

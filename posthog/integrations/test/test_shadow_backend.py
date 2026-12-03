@@ -35,6 +35,7 @@ from posthog.integrations.contracts import (
     IntegrationNotFound,
     IntegrationPatch,
 )
+from posthog.integrations.enums import AuthType
 from posthog.integrations.references import IntegrationReference
 from posthog.integrations.shadow.outcomes import ShadowOutcome
 from posthog.integrations.shadow.worker import ShadowWorker
@@ -695,15 +696,16 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
 
     @parameterized.expand(
         [
-            ("count_above_the_row_limit", "count", (0,), 2),
-            ("exists_with_more_pairs_than_the_limit", "exists", (0, 1), 1),
-            ("list_with_more_rows_than_the_limit", "list", (0,), 2),
+            ("count_above_the_row_limit", "count", (0,), 2, "MAX_CROSS_TEAM_ROWS"),
+            ("exists_with_more_pairs_than_the_limit", "exists", (0, 1), 1, "MAX_CROSS_TEAM_ROWS"),
+            ("list_with_more_rows_than_the_limit", "list", (0,), 2, "MAX_CROSS_TEAM_ROWS"),
+            ("exists_naming_more_teams_than_the_request_limit", "exists", (0, 1), 1, "MAX_CROSS_TEAM_REQUESTS"),
         ]
     )
     def test_a_read_over_the_limit_counts_skipped_large_without_a_service_call(
-        self, _name: str, read: str, team_indexes: tuple[int, ...], rows: int
+        self, _name: str, read: str, team_indexes: tuple[int, ...], rows: int, limit: str
     ) -> None:
-        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 1))
+        self.enterContext(patch.object(shadow_backend, limit, 1))
         teams = [self.team, self.other_team]
         for index in range(rows):
             self._row(f"T{index}")
@@ -713,6 +715,20 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         self.worker.drain()
 
         assert (_sample("slack", "skipped_large") - before, self.shadow.calls) == (1, [])
+
+    def test_a_read_refused_by_the_token_bucket_keeps_no_limiter_interval(self) -> None:
+        def count(index: int) -> None:
+            self.backend.count(SLACK, RowFilter(team_ids=(self.team.id,), where={"index": index}))
+
+        # The bucket starts with 3 tokens, so the fourth read is refused.
+        for index in range(4):
+            count(index)
+        # 6 tokens a minute refill one token in 10 seconds.
+        self.clock.now += 10
+        count(3)
+        self.worker.drain()
+
+        assert self.shadow.calls == ["count"] * 4
 
     def test_the_job_loads_the_teams_of_both_flags_with_one_query_each(self) -> None:
         third_team = Team.objects.create(organization=self.organization, name="third")
@@ -897,6 +913,21 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
         assert [(log["operation"], log["service_op"], log["kinds"]) for log in failed] == [
             (read.removesuffix("_with_a_config_filter"), refused_op, ["slack"])
         ]
+
+    def test_the_service_row_limit_counts_rows_that_the_auth_type_filter_drops(self) -> None:
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 1))
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        self._mirror(self.fake, self._row("T1", team=other_team, config={"auth_type": "token"}))
+        oauth_only = RowScope(kinds=(KindScope(kind="slack", auth_types=frozenset({AuthType.OAUTH})),))
+        backend = self._backend()
+        before = _sample("slack", "skipped_large")
+
+        assert backend.get_by_external_id(oauth_only, external_id="T1", id=row.id).id == row.id
+        self.worker.drain()
+
+        assert _sample("slack", "skipped_large") - before == 1
 
     def test_a_service_read_past_the_row_limit_counts_skipped_large(self) -> None:
         self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 2))
