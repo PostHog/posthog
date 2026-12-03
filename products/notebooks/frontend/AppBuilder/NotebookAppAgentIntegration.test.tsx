@@ -22,6 +22,7 @@ import { emptyAppLayout } from './notebookAppLayout'
 import { getOrCreateAppDraft, notebookAppLogic } from './notebookAppLogic'
 import { notebookAppWidgetLogic } from './notebookAppWidgetLogic'
 import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
+import { NotebookChartAppearanceEditor } from './NotebookChartAppearanceEditor'
 
 const shortId = 'app-test'
 
@@ -57,6 +58,52 @@ describe('app builder AI updates', () => {
         cleanup()
         logic.unmount()
         jest.restoreAllMocks()
+    })
+
+    it('applies appearance only after confirmation and clears it when replacing the canvas', async () => {
+        await waitFor(() => expect(logic.values.layout.title).toBe('Original app'))
+        await act(async () => {
+            await notebookLogic({ shortId }).asyncActions.loadNotebook()
+        })
+        act(() =>
+            logic.actions.changeLayout({
+                ...logic.values.layout,
+                blocks: [{ id: 'canvas', kind: 'widget', tab_id: 'overview', node_id: 'first', canvas_exports: [] }],
+            })
+        )
+        const before = logic.values.layout
+        const setting = {
+            id: 'total',
+            title: 'Total',
+            color: 'blue' as const,
+            number_format: 'percent' as const,
+            show_legend: true,
+        }
+        act(() => logic.actions.editChartAppearance(setting))
+        act(() => logic.actions.editChartAppearance({ ...setting, id: 'another-chart' }))
+        expect(logic.values.editingChartAppearance).toEqual(setting)
+        expect(logic.values.layout).toEqual(before)
+        render(
+            <NotebookChartAppearanceEditor
+                setting={logic.values.editingChartAppearance!}
+                onSave={logic.actions.updateChartAppearance}
+                onClose={() => logic.actions.editChartAppearance(null)}
+            />
+        )
+        fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Activated people' } })
+        expect(logic.values.layout).toEqual(before)
+        fireEvent.click(screen.getByText('Apply'))
+        expect(logic.values.layout.chart_settings).toEqual([{ ...setting, title: 'Activated people' }])
+        expect(logic.values.editingChartAppearance).toBeNull()
+        act(() =>
+            logic.actions.changeLayout({
+                ...logic.values.layout,
+                blocks: [{ ...logic.values.layout.blocks[0], node_id: 'replacement' }],
+            })
+        )
+        expect(logic.values.layout.chart_settings).toEqual([])
+        act(() => logic.actions.undo())
+        expect(logic.values.layout.chart_settings).toEqual([{ ...setting, title: 'Activated people' }])
     })
 
     it('opens the winning draft if an agent creates it while the builder is opening', async () => {
@@ -353,3 +400,4 @@ describe('app builder AI updates', () => {
         expect(logic.values.savedNotebook?.app_revision).toBe(target === shortId && !dirty ? 2 : 1)
     })
 })
+import '@testing-library/jest-dom'

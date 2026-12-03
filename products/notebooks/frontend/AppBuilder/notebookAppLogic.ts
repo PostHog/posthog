@@ -58,6 +58,7 @@ import {
     pinAppCell,
     pinAppCells,
 } from './notebookAppLayout'
+import { resetAppearanceForNewCanvas } from './notebookChartAppearance'
 
 export interface NotebookAppLogicProps {
     shortId: string
@@ -75,6 +76,7 @@ export interface notebookAppLogicValues {
     agentUpdatePending: boolean
     cells: NotebookBlockNode[]
     dirty: boolean
+    editingChartAppearance: NotebookChartAppearanceApi | null
     error: string | null
     history: {
         current: NotebookAppLayoutApi
@@ -166,6 +168,9 @@ export interface notebookAppLogicActions {
     }
     duplicateBlock: (id: string) => {
         id: string
+    }
+    editChartAppearance: (setting: NotebookChartAppearanceApi | null) => {
+        setting: NotebookChartAppearanceApi | null
     }
     loadApp: () => any
     loadAppFailure: (
@@ -363,6 +368,7 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
         setAgentUpdatePending: (pending: boolean) => ({ pending }),
         changeLayout: (layout: NotebookAppLayoutApi) => ({ layout }),
         updateChartAppearance: (setting: NotebookChartAppearanceApi) => ({ setting }),
+        editChartAppearance: (setting: NotebookChartAppearanceApi | null) => ({ setting }),
         selectBlock: (id: string | null) => ({ id }),
         selectTab: (id: string) => ({ id }),
         setPreview: (preview: boolean) => ({ preview }),
@@ -482,6 +488,17 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
         ],
     })),
     reducers({
+        editingChartAppearance: [
+            null as NotebookChartAppearanceApi | null,
+            {
+                editChartAppearance: (current, { setting }) => (setting === null ? null : (current ?? setting)),
+                changeLayout: () => null,
+                loadAppSuccess: () => null,
+                setPreview: () => null,
+                undo: () => null,
+                redo: () => null,
+            },
+        ],
         agentUpdatePending: [
             false,
             {
@@ -494,7 +511,7 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             {
                 changeLayout: (state, { layout }) => ({
                     past: [...state.past, state.current].slice(-50),
-                    current: layout,
+                    current: resetAppearanceForNewCanvas(state.current, layout),
                     future: [],
                 }),
                 loadAppSuccess: (_, { savedNotebook }) => ({

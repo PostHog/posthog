@@ -1,7 +1,13 @@
 export function installNotebookCharts(port, stateSet) {
     const listeners = new Set()
     let settings = [],
-        editable = false
+        editable = false,
+        revision = 0
+    const snapshot = () => revision
+    const subscribe = (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+    }
     const palette = Object.freeze({
         blue: 'light-dark(#2563eb, #60a5fa)',
         purple: 'light-dark(#9333ea, #c084fc)',
@@ -21,6 +27,7 @@ export function installNotebookCharts(port, stateSet) {
         }
         settings = data.chartAppearance.settings ?? []
         editable = data.chartAppearance.editable === true
+        revision++
         listeners.forEach((listener) => listener())
     })
     function format(value, kind) {
@@ -35,31 +42,10 @@ export function installNotebookCharts(port, stateSet) {
     }
     function components(React, charts) {
         const h = React.createElement
-        const fieldStyle = {
-            border: `1px solid ${theme.border}`,
-            borderRadius: '.25rem',
-            padding: '.25rem .4rem',
-            minWidth: 0,
-            maxWidth: '100%',
-            background: theme.background,
-            color: theme.color,
-        }
-        function Appearance({
-            id,
-            title,
-            children,
-            color = 'blue',
-            numberFormat = 'number',
-            showLegend = true,
-            isChart = false,
-        }) {
-            const [, rerender] = React.useReducer((value) => value + 1, 0)
+        function Appearance({ id, title, children, color = 'blue', numberFormat = 'number', showLegend = true }) {
+            React.useSyncExternalStore(subscribe, snapshot, snapshot)
             const [error, setError] = React.useState('')
             const [saving, setSaving] = React.useState(false)
-            React.useEffect(() => {
-                listeners.add(rerender)
-                return () => listeners.delete(rerender)
-            }, [])
             const current = {
                 id,
                 title: title ?? '',
@@ -68,38 +54,23 @@ export function installNotebookCharts(port, stateSet) {
                 show_legend: showLegend,
                 ...settings.find((item) => item.id === id),
             }
-            async function change(patch) {
+            async function edit() {
                 setSaving(true)
                 setError('')
                 try {
-                    await stateSet('__posthog_notebook_chart__:' + id, { ...current, ...patch }, { scope: 'user' })
+                    await stateSet('__posthog_notebook_chart__:' + id, current, { scope: 'user' })
                 } catch {
-                    setError("Couldn't change this chart. Try again.")
+                    setError("Couldn't open the appearance editor. Try again.")
                 } finally {
                     setSaving(false)
                 }
             }
-            const select = (label, key, options) =>
-                h(
-                    'label',
-                    { style: { display: 'flex', flexDirection: 'column', gap: '.25rem' } },
-                    label,
-                    h(
-                        'select',
-                        {
-                            'aria-label': label,
-                            style: fieldStyle,
-                            value: current[key],
-                            onChange: (event) => change({ [key]: event.target.value }),
-                        },
-                        options.map(([value, name]) => h('option', { key: value, value }, name))
-                    )
-                )
             return h(
                 'section',
                 {
                     'aria-label': current.title || title,
                     style: {
+                        position: 'relative',
                         color: theme.color,
                         background: theme.background,
                         border: `1px solid ${theme.border}`,
@@ -108,7 +79,18 @@ export function installNotebookCharts(port, stateSet) {
                         minWidth: 0,
                     },
                 },
-                h('h3', { style: { margin: '0 0 .75rem', fontSize: '1rem', overflowWrap: 'anywhere' } }, current.title),
+                h(
+                    'h3',
+                    {
+                        style: {
+                            margin: '0 0 .75rem',
+                            paddingRight: editable ? '2rem' : 0,
+                            fontSize: '1rem',
+                            overflowWrap: 'anywhere',
+                        },
+                    },
+                    current.title
+                ),
                 children({
                     ...current,
                     accent: palette[current.color] ?? palette.blue,
@@ -116,63 +98,49 @@ export function installNotebookCharts(port, stateSet) {
                 }),
                 editable &&
                     h(
-                        'details',
-                        { style: { marginTop: '.75rem' } },
-                        h('summary', { style: { cursor: 'pointer' } }, 'Edit appearance'),
-                        h(
-                            'fieldset',
-                            {
-                                disabled: saving,
-                                style: {
-                                    display: 'flex',
-                                    flexWrap: 'wrap',
-                                    gap: '.75rem',
-                                    border: 0,
-                                    minWidth: 0,
-                                    padding: '.75rem 0',
-                                },
+                        'button',
+                        {
+                            type: 'button',
+                            'aria-label': 'Edit appearance',
+                            title: 'Edit appearance',
+                            disabled: saving,
+                            onClick: edit,
+                            style: {
+                                position: 'absolute',
+                                top: '.75rem',
+                                right: '.75rem',
+                                width: '1.75rem',
+                                height: '1.75rem',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                border: 0,
+                                borderRadius: '.25rem',
+                                padding: 0,
+                                color: theme.color,
+                                background: 'transparent',
+                                cursor: 'pointer',
                             },
-                            h(
-                                'label',
-                                { style: { display: 'flex', flexDirection: 'column', gap: '.25rem' } },
-                                'Title',
-                                h('input', {
-                                    key: current.title,
-                                    style: { ...fieldStyle, width: '13rem' },
-                                    defaultValue: current.title,
-                                    maxLength: 256,
-                                    onBlur: (event) => {
-                                        if (event.target.value !== current.title) {
-                                            change({ title: event.target.value })
-                                        }
-                                    },
-                                })
-                            ),
-                            select(
-                                'Color',
-                                'color',
-                                Object.keys(palette).map((value) => [value, value[0].toUpperCase() + value.slice(1)])
-                            ),
-                            select('Number format', 'number_format', [
-                                ['number', 'Number'],
-                                ['integer', 'Whole number'],
-                                ['compact', 'Compact'],
-                                ['percent', 'Percent (0–1)'],
-                            ]),
-                            isChart &&
-                                h(
-                                    'label',
-                                    null,
-                                    h('input', {
-                                        type: 'checkbox',
-                                        checked: current.show_legend,
-                                        onChange: (event) => change({ show_legend: event.target.checked }),
-                                    }),
-                                    ' Show legend'
-                                )
-                        ),
-                        error && h('p', { role: 'alert' }, error)
-                    )
+                        },
+                        h(
+                            'svg',
+                            {
+                                width: 16,
+                                height: 16,
+                                viewBox: '0 0 24 24',
+                                fill: 'none',
+                                stroke: 'currentColor',
+                                strokeWidth: 1.5,
+                                'aria-hidden': true,
+                            },
+                            h('path', {
+                                d: 'm16 3 5 5M3 21l5-1L21 7a2.1 2.1 0 0 0-5-5L3 15v6Z',
+                                strokeLinecap: 'round',
+                                strokeLinejoin: 'round',
+                            })
+                        )
+                    ),
+                error && h('p', { role: 'alert' }, error)
             )
         }
         function Metric({ id, title, value, ...appearance }) {

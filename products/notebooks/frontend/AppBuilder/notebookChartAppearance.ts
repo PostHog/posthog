@@ -1,6 +1,6 @@
 import { createContext } from 'react'
 
-import type { NotebookChartAppearanceApi } from '../generated/api.schemas'
+import type { NotebookAppLayoutApi, NotebookChartAppearanceApi } from '../generated/api.schemas'
 
 export const NotebookChartAppearanceContext = createContext<{
     settings: NotebookChartAppearanceApi[]
@@ -16,6 +16,7 @@ export function parseChartAppearance(value: unknown, id: string): NotebookChartA
         setting.id !== id ||
         typeof setting.title !== 'string' ||
         setting.title.length > 256 ||
+        setting.title.includes('\0') ||
         !['blue', 'purple', 'green', 'orange', 'red'].includes(setting.color) ||
         !['number', 'integer', 'compact', 'percent'].includes(setting.number_format) ||
         typeof setting.show_legend !== 'boolean'
@@ -29,4 +30,13 @@ export function parseChartAppearance(value: unknown, id: string): NotebookChartA
         number_format: setting.number_format,
         show_legend: setting.show_legend,
     }
+}
+
+export function resetAppearanceForNewCanvas(
+    current: NotebookAppLayoutApi,
+    next: NotebookAppLayoutApi
+): NotebookAppLayoutApi {
+    const canvasId = (layout: NotebookAppLayoutApi): string | undefined =>
+        layout.blocks.find((block) => block.canvas_exports !== undefined)?.node_id
+    return canvasId(current) === canvasId(next) ? next : { ...next, chart_settings: [] }
 }

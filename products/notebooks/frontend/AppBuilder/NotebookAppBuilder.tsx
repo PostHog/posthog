@@ -44,6 +44,7 @@ import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
 import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
 import { NotebookCanvasSettings } from './NotebookCanvasSettings'
 import { NotebookChartAppearanceContext } from './notebookChartAppearance'
+import { NotebookChartAppearanceEditor } from './NotebookChartAppearanceEditor'
 import PublishedNotebookApp from './PublishedNotebookApp'
 
 function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { visible: boolean }): JSX.Element | null {
@@ -91,10 +92,12 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
         history,
         notebook,
         agentUpdatePending,
+        editingChartAppearance,
     } = useValues(logic)
     const {
         changeLayout,
         updateChartAppearance,
+        editChartAppearance,
         selectBlock,
         selectTab,
         setPreview,
@@ -206,6 +209,14 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
             <NotebookAppEditorAgentContext shortId={shortId} canvasNodeId={canvas?.node_id} />
+            {editing && !savedNotebookLoading && editingChartAppearance && (
+                <NotebookChartAppearanceEditor
+                    key={editingChartAppearance.id}
+                    setting={editingChartAppearance}
+                    onSave={updateChartAppearance}
+                    onClose={() => editChartAppearance(null)}
+                />
+            )}
             {editing && (templateModalOpen || choosingInitialTemplate) && (
                 <NotebookAppTemplateModal
                     shortId={shortId}
@@ -455,8 +466,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                 <NotebookChartAppearanceContext.Provider
                     value={{
                         settings: layout.chart_settings ?? [],
-                        change:
-                            canEditNotebook && !preview && !savedNotebookLoading ? updateChartAppearance : undefined,
+                        change: canEditNotebook && !preview && !savedNotebookLoading ? editChartAppearance : undefined,
                     }}
                 >
                     <PublishedNotebookApp

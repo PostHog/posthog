@@ -46,6 +46,7 @@ describe('widgetArtifactBridge', () => {
         for (const patch of [
             { id: 'different' },
             { title: 'x'.repeat(257) },
+            { title: 'Invalid\0title' },
             { color: 'url(https://example.com)' },
             { number_format: 'code' },
             { show_legend: 'true' },

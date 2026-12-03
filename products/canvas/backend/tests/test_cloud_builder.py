@@ -476,7 +476,14 @@ class TestCanvasCloudBuilder(SimpleTestCase):
             ]
         )
 
-        process = subprocess.run([node_executable()], input=harness, capture_output=True, text=True, timeout=60)
+        process = subprocess.run(
+            [node_executable()],
+            input=harness,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=Path(__file__).resolve().parents[4],
+        )
 
         self.assertEqual(process.returncode, 0, process.stderr or process.stdout)
 
