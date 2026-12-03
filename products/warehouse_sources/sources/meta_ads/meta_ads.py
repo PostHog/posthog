@@ -793,7 +793,8 @@ def _is_refused_batch_subresponse(error: typing.Any) -> bool:
 
     Meta reports a per-node error inside its own HTTP status, not embedded in a 200 like the
     deprecated multi-id lookup did. Any error other than the refusal raises, so a transient or
-    permission failure is not stored as empty fields.
+    permission failure is not stored as empty fields. The one exception is Meta's unknown error
+    after its retries ran out (see ``META_UNKNOWN_ERROR_SUBCODE``).
     """
     subcode = error.get("error_subcode") if isinstance(error, dict) else None
     return isinstance(subcode, int) and subcode in META_REFUSED_CREATIVE_ERROR_SUBCODES
@@ -806,6 +807,22 @@ def _is_refused_batch_subresponse(error: typing.Any) -> bool:
 # lookup itself being invalid. `_get_with_transient_retry` never sees this: it only inspects the
 # outer HTTP response, and that response is a plain 200.
 META_BATCH_SUBREQUEST_ABORTED_ERROR_CODE = 960
+
+
+# Code 1 / subcode 99, "An unknown error occurred": Meta can return this for one node of a batch on
+# every attempt, while it serves the other nodes. Code 1 is transient, so the batch is retried first.
+# A node that still fails after those retries is skipped like a refused node, so one unreadable node
+# does not fail the whole sync.
+META_UNKNOWN_ERROR_CODE = 1
+META_UNKNOWN_ERROR_SUBCODE = 99
+
+
+def _is_persistent_unknown_batch_subresponse_error(error: typing.Any) -> bool:
+    return (
+        isinstance(error, dict)
+        and error.get("code") == META_UNKNOWN_ERROR_CODE
+        and error.get("error_subcode") == META_UNKNOWN_ERROR_SUBCODE
+    )
 
 
 def _is_transient_batch_subresponse_error(sub_response: typing.Any, error: typing.Any) -> bool:
@@ -837,7 +854,9 @@ def _fetch_fields_for_nodes(
     ``META_BATCH_MAX_SUBREQUESTS`` ids are read per request rather than one request per id.
 
     Returns the successful nodes plus the ids Meta refused the combined ``fields`` request for, so
-    the caller can retry those narrower (see ``_fetch_refusable_fields``).
+    the caller can retry those narrower (see ``_fetch_refusable_fields``). A node that still returns
+    Meta's unknown error after the transient retries counts as refused too
+    (see ``META_UNKNOWN_ERROR_SUBCODE``).
     """
     fields_param = ",".join(fields)
     nodes: dict[str, dict] = {}
@@ -905,6 +924,15 @@ def _fetch_fields_for_nodes(
             if sub_response.get("code") == 200 and isinstance(body, dict):
                 nodes[node_id] = body
             elif _is_refused_batch_subresponse(error):
+                refused_ids.append(node_id)
+            elif _is_persistent_unknown_batch_subresponse_error(error):
+                # Reached only after the transient retries above ran out for this node.
+                logger.warning(
+                    "meta_ads_node_lookup_unknown_error",
+                    node_id=node_id,
+                    fields=fields,
+                    fbtrace_id=error.get("fbtrace_id"),
+                )
                 refused_ids.append(node_id)
             else:
                 raise Exception(f"Meta API request failed: node lookup error - {json.dumps(error or body)}")

@@ -611,6 +611,128 @@ class TestSimplePaginationRefusedFields:
 
         assert mock_get.return_value.post.call_count == META_TRANSIENT_ERROR_MAX_ATTEMPTS
 
+    UNKNOWN_ERROR_BODY: dict[str, Any] = {
+        "error": {
+            "message": "An unknown error occurred",
+            "type": "OAuthException",
+            "code": 1,
+            "error_subcode": 99,
+            "is_transient": False,
+            "fbtrace_id": "abc123",
+        }
+    }
+
+    def test_persistent_unknown_error_skips_node_after_bounded_attempts(self, monkeypatch) -> None:
+        monkeypatch.setattr(meta_ads_module, "_backoff_sleep", lambda attempt: None)
+        manager = _build_manager()
+        get_responses = [
+            _mock_response(400, self.REFUSED_BODY),
+            _mock_response(200, {"data": [{"id": "1", "name": "a"}, {"id": "2", "name": "b"}], "paging": {}}),
+        ]
+        batch_responses = [
+            self._batch_response([(200, {"id": "1", "creative": {"id": "c1"}}), (500, self.UNKNOWN_ERROR_BODY)])
+            for _ in range(META_TRANSIENT_ERROR_MAX_ATTEMPTS)
+        ]
+
+        with mock.patch("products.warehouse_sources.sources.meta_ads.meta_ads.make_tracked_session") as mock_get:
+            mock_get.return_value.get.side_effect = get_responses
+            mock_get.return_value.post.side_effect = batch_responses
+            batches = list(
+                _iter_simple_pagination(
+                    self.INITIAL_URL, self.PARAMS, None, manager, ("creative",), self.NODE_LOOKUP_URL
+                )
+            )
+
+        assert batches == [
+            [{"id": "1", "name": "a", "creative": {"id": "c1"}}, {"id": "2", "name": "b", "creative": None}]
+        ]
+        assert mock_get.return_value.post.call_count == META_TRANSIENT_ERROR_MAX_ATTEMPTS
+
+    def test_unknown_error_that_clears_on_retry_keeps_node_fields(self, monkeypatch) -> None:
+        monkeypatch.setattr(meta_ads_module, "_backoff_sleep", lambda attempt: None)
+        manager = _build_manager()
+        get_responses = [
+            _mock_response(400, self.REFUSED_BODY),
+            _mock_response(200, {"data": [{"id": "1", "name": "a"}], "paging": {}}),
+        ]
+        batch_responses = [
+            self._batch_response([(500, self.UNKNOWN_ERROR_BODY)]),
+            self._batch_response([(200, {"id": "1", "creative": {"id": "c1"}})]),
+        ]
+
+        with mock.patch("products.warehouse_sources.sources.meta_ads.meta_ads.make_tracked_session") as mock_get:
+            mock_get.return_value.get.side_effect = get_responses
+            mock_get.return_value.post.side_effect = batch_responses
+            batches = list(
+                _iter_simple_pagination(
+                    self.INITIAL_URL, self.PARAMS, None, manager, ("creative",), self.NODE_LOOKUP_URL
+                )
+            )
+
+        assert batches == [[{"id": "1", "name": "a", "creative": {"id": "c1"}}]]
+        assert mock_get.return_value.post.call_count == 2
+
+    def test_persistent_unknown_error_on_combined_lookup_recovers_fields_individually(self, monkeypatch) -> None:
+        monkeypatch.setattr(meta_ads_module, "_backoff_sleep", lambda attempt: None)
+        manager = _build_manager()
+        refused_body = {"error": {**self.REFUSED_BODY["error"], "error_subcode": 1885649}}
+        params = {**self.PARAMS, "fields": "id,name,targeting,daily_budget"}
+        get_responses = [
+            _mock_response(400, refused_body),
+            _mock_response(200, {"data": [{"id": "1", "name": "a"}], "paging": {}}),
+        ]
+        # The combined lookup fails with the unknown error on every attempt. Each field is then read
+        # on its own: targeting comes back, and daily_budget keeps failing and stays blank.
+        batch_responses = [
+            *(self._batch_response([(500, self.UNKNOWN_ERROR_BODY)]) for _ in range(META_TRANSIENT_ERROR_MAX_ATTEMPTS)),
+            self._batch_response([(200, {"id": "1", "targeting": {"age_min": 18}})]),
+            *(self._batch_response([(500, self.UNKNOWN_ERROR_BODY)]) for _ in range(META_TRANSIENT_ERROR_MAX_ATTEMPTS)),
+        ]
+
+        with mock.patch("products.warehouse_sources.sources.meta_ads.meta_ads.make_tracked_session") as mock_get:
+            mock_get.return_value.get.side_effect = get_responses
+            mock_get.return_value.post.side_effect = batch_responses
+            batches = list(
+                _iter_simple_pagination(
+                    self.INITIAL_URL, params, None, manager, ("targeting", "daily_budget"), self.NODE_LOOKUP_URL
+                )
+            )
+
+        assert batches == [[{"id": "1", "name": "a", "targeting": {"age_min": 18}, "daily_budget": None}]]
+        assert mock_get.return_value.post.call_count == 2 * META_TRANSIENT_ERROR_MAX_ATTEMPTS + 1
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"message": "An unknown error occurred", "code": 1},
+            {"message": "An unknown error occurred", "code": 1, "error_subcode": 1234},
+            {"message": "Service temporarily unavailable", "code": 2, "error_subcode": 99},
+        ],
+        ids=["code_1_without_subcode", "code_1_other_subcode", "code_2_subcode_99"],
+    )
+    def test_persistent_transient_error_other_than_unknown_error_raises(self, monkeypatch, error: dict) -> None:
+        monkeypatch.setattr(meta_ads_module, "_backoff_sleep", lambda attempt: None)
+        manager = _build_manager()
+        get_responses = [
+            _mock_response(400, self.REFUSED_BODY),
+            _mock_response(200, {"data": [{"id": "1", "name": "a"}], "paging": {}}),
+        ]
+        batch_responses = [
+            self._batch_response([(500, {"error": error})]) for _ in range(META_TRANSIENT_ERROR_MAX_ATTEMPTS)
+        ]
+
+        with mock.patch("products.warehouse_sources.sources.meta_ads.meta_ads.make_tracked_session") as mock_get:
+            mock_get.return_value.get.side_effect = get_responses
+            mock_get.return_value.post.side_effect = batch_responses
+            with pytest.raises(Exception, match="node lookup error"):
+                list(
+                    _iter_simple_pagination(
+                        self.INITIAL_URL, self.PARAMS, None, manager, ("creative",), self.NODE_LOOKUP_URL
+                    )
+                )
+
+        assert mock_get.return_value.post.call_count == META_TRANSIENT_ERROR_MAX_ATTEMPTS
+
     def test_batch_null_subresponse_retries_then_succeeds(self, monkeypatch) -> None:
         monkeypatch.setattr(meta_ads_module, "_backoff_sleep", lambda attempt: None)
         manager = _build_manager()
