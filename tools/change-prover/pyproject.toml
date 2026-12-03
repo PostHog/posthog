@@ -6,7 +6,7 @@ version = "0.0.0"
 description = "Proves a bot's npm update or Python SDK bump for the Dependency proof check, and scans added packages with GuardDog"
 requires-python = "==3.12.*"
 # The prove job runs pnpm on pull request input, so it installs nothing but this.
-dependencies = ["pyyaml==6.0.3"]
+dependencies = ["pyyaml==6.0.4"]
 
 [dependency-groups]
 scan = ["guarddog==3.2.0"]
