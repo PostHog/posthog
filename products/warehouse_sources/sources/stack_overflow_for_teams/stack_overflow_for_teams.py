@@ -162,13 +162,21 @@ def _explode_experts(row: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _explode_watchers(row: dict[str, Any]) -> list[dict[str, Any]]:
+    tag_id = row.get("tagId")
+    return [{**user, "tagId": tag_id} for user in row.get("users") or []]
+
+
 _PARENT_FILTERS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
     "QuestionComments": _skip_when_zero("commentCount"),
     "TagSubjectMatterExperts": _skip_tags_without_experts,
+    "ArticleComments": _skip_when_zero("commentCount"),
+    "TagWatchers": _skip_when_zero("watcherCount"),
 }
 
 _ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
     "TagSubjectMatterExperts": _explode_experts,
+    "TagWatchers": _explode_watchers,
 }
 
 _SINGLE_PAGE_ENDPOINT: Endpoint = {"paginator": "single_page", "data_selector": None}
