@@ -80,7 +80,6 @@ describe('importPostHog', () => {
             experiment: 'unsupported',
             Retention: 'partial',
         })
-        expect(JSON.stringify(byTitle.Click.panel)).not.toContain('](')
     })
 
     const grouped = (display: string): any =>
@@ -107,18 +106,22 @@ describe('importPostHog', () => {
     })
 
     it.each([
-        ['https://example.com/a b', true],
-        ['/project/1/insights', true],
-        ['//example.com', false],
-        ['/\\example.com', false],
-        ['data:text/html,x', false],
-        ['java\tscript:alert(1)', false],
-    ])('keeps button %s as a link: %s', (url, isLink) => {
+        ['https://example.com/a b>\\', '[Go \\<x\\> \\[y\\]](<https://example.com/ab%3E%5C>)'],
+        ['/project/1/insights', '[Go \\<x\\> \\[y\\]](</project/1/insights>)'],
+        ['//example.com', null],
+        ['/\\example.com', null],
+        ['data:text/html,x', null],
+        ['java\tscript:alert(1)', null],
+    ])('converts button %s to %s', (url, markdown) => {
         const { dashboard: board } = importPostHog({
             tiles: [{ button_tile: { url, text: 'Go <x> [y]' }, layouts: {} }],
         })
-        const text = JSON.stringify(board.tabs)
-        expect(text.includes('](<')).toBe(isLink)
+        const panel = (board.tabs[0] as any).tiles[0].panel
+        if (markdown) {
+            expect(panel.config.text).toBe(markdown)
+        } else {
+            expect(JSON.stringify(panel)).not.toContain('](')
+        }
     })
 
     it('leaves out deleted tiles', () => {

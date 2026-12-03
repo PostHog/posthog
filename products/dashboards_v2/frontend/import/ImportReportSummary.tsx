@@ -1,5 +1,5 @@
 import type { ImportReport, ImportRequirements } from './core/importReport'
-import { tileCounts } from './core/importReport'
+import { plural, tileCounts } from './core/importReport'
 
 const SOURCE_NAMES: Record<ImportReport['source'], string> = {
     grafana: 'Grafana',
@@ -14,8 +14,6 @@ const REQUIREMENT_NAMES: Record<keyof ImportRequirements, string> = {
     metrics: 'Metrics',
     logStreams: 'Log streams',
 }
-
-const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
 
 export function ImportReportSummary({ report }: { report: ImportReport }): JSX.Element {
     const counts = tileCounts(report)

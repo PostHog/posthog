@@ -1,6 +1,5 @@
 import { useValues } from 'kea'
 
-import { ApiConfig } from 'lib/api'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
@@ -9,8 +8,6 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { AccessControlLevel, AccessControlResourceType, type DashboardType } from '~/types'
-
-import { dashboardV2BoardsCreate } from './generated/api'
 
 export function useCanConvertToV2(dashboard: Pick<DashboardType, 'user_access_level'> | null): boolean {
     const { user } = useValues(userLogic)
@@ -31,20 +28,15 @@ export function useCanConvertToV2(dashboard: Pick<DashboardType, 'user_access_le
     )
 }
 
-// The same limit the v2 scene gives board creation, so a hung request doesn't leave a blank tab open.
-const BOARD_CREATION_TIMEOUT_MS = 30_000
-
-const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
-
 export async function convertDashboardToV2(dashboard: DashboardType): Promise<void> {
     // Opened during the click, because a browser blocks a tab opened after the request returns.
     const tab = window.open('', '_blank')
     try {
         // Loaded on click, so the v1 dashboard scene doesn't carry the board code.
-        const [{ importPostHog }, { checkedImport }, { saveDashboard }, { tileCounts }] = await Promise.all([
+        const [{ importPostHog }, { checkedImport }, { createBoard }, { plural, tileCounts }] = await Promise.all([
             import('products/dashboards_v2/frontend/import/posthog/posthogImport'),
             import('products/dashboards_v2/frontend/import/service/importDashboard'),
-            import('products/dashboards_v2/frontend/dashboard/document/sharedPanels'),
+            import('products/dashboards_v2/frontend/dashboard/saved/createBoard'),
             import('products/dashboards_v2/frontend/import/core/importReport'),
         ])
         const result = checkedImport(importPostHog(dashboard))
@@ -53,13 +45,7 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
             lemonToast.error(result.error)
             return
         }
-        const { user_access_level: _, ...spec } = saveDashboard(result.dashboard)
-        // Boards live on the root project, so a child environment's team id would 404.
-        const board = await dashboardV2BoardsCreate(
-            String(ApiConfig.getCurrentProjectId()),
-            { spec },
-            { signal: AbortSignal.timeout(BOARD_CREATION_TIMEOUT_MS) }
-        )
+        const uid = await createBoard(result.dashboard)
         const counts = tileCounts(result.report)
         const left = [
             counts.partial > 0 ? `${plural(counts.partial, 'tile is', 'tiles are')} partly converted` : '',
@@ -72,7 +58,7 @@ export async function convertDashboardToV2(dashboard: DashboardType): Promise<vo
         )
         if (tab) {
             tab.opener = null
-            tab.location.href = addProjectIdIfMissing(urls.dashboardV2(board.uid))
+            tab.location.href = addProjectIdIfMissing(urls.dashboardV2(uid))
         }
     } catch {
         tab?.close()

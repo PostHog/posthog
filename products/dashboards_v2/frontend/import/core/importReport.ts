@@ -107,6 +107,8 @@ export function reportBuilder(source: ImportSource): ReportBuilder {
     }
 }
 
+export const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
+
 export function tileCounts(report: ImportReport): Record<TileStatus, number> {
     const counts: Record<TileStatus, number> = { mapped: 0, partial: 0, unsupported: 0 }
     for (const tile of report.tiles) {

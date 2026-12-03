@@ -213,6 +213,90 @@ function variableFilters(
     return { filters, imported }
 }
 
+interface ConvertedTile {
+    panel: Tile['panel']
+    title: string
+    from: string
+    status: TileStatus
+    reasons: string[]
+}
+
+function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): ConvertedTile {
+    const reasons: string[] = []
+    let status: TileStatus = 'mapped'
+    let panel: Tile['panel']
+    let title = ''
+    let from = 'unknown'
+
+    if (tile.insight) {
+        const insight = tile.insight
+        const query = insight.query
+        title = String(insight.name || insight.derived_name || 'Untitled insight')
+        from = String(insightSource(query)?.kind ?? 'insight')
+        const display = displayOf(query)
+        if (!query || typeof query !== 'object' || !query.kind) {
+            status = 'unsupported'
+            reasons.push('This insight has no query to copy.')
+            panel = notePanel(title, '**Not supported yet:** this insight has no query.', [])
+        } else if (typeof display === 'string' && own(UNSUPPORTED_DISPLAYS, display)) {
+            report.query(false)
+            status = 'unsupported'
+            reasons.push(`Boards don't have ${UNSUPPORTED_DISPLAYS[display]} yet.`)
+            panel = notePanel(title, `**Not supported yet:** ${UNSUPPORTED_DISPLAYS[display]}`, [])
+        } else {
+            report.query(true)
+            const { viz, lossy } = chartViz(query)
+            if (lossy) {
+                reasons.push(lossy)
+            }
+            if (hasValue(tile.filters_overrides)) {
+                reasons.push("The tile's own filter overrides were left out.")
+            }
+            const description = insight.description ? String(insight.description) : undefined
+            panel = chartPanel(title, description, [{ refId: 'A', query: { language: 'query', query } }], viz)
+            if (tile.transparent_background) {
+                panel = { ...panel, appearance: { backgroundColor: 'transparent' } }
+            }
+            status = reasons.length > 0 ? 'partial' : 'mapped'
+        }
+    } else if (tile.text) {
+        from = 'text'
+        const body = String(tile.text.body ?? '')
+        panel = markdownPanel(body)
+        title = panel.title ?? ''
+        if (body.includes('![')) {
+            status = 'partial'
+            reasons.push("Images in text cards may not show on boards. Check the tile's text.")
+        }
+    } else if (tile.button_tile) {
+        from = 'button'
+        const url = String(tile.button_tile.url ?? '').replace(/\s/g, '')
+        const label = String(tile.button_tile.text || url).replace(/\s+/g, ' ')
+        title = label
+        if (SAFE_URL.test(url)) {
+            const text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E').replace(/\\/g, '%5C')}>)`
+            panel = {
+                type: 'markdown',
+                config: { text },
+                appearance: TEXT_APPEARANCE,
+            }
+        } else {
+            status = 'unsupported'
+            reasons.push("Its link isn't a web address or a PostHog path, so it isn't kept as a link.")
+            panel = notePanel(label, `**Not supported yet:** a button linking to \`${inline(url)}\``, [])
+        }
+    } else {
+        const widgetType = String(tile.widget?.widget_type ?? 'unknown')
+        from = `widget:${widgetType}`
+        title = String(tile.widget?.name || widgetType)
+        status = 'unsupported'
+        reasons.push("Boards don't have this widget yet.")
+        panel = notePanel(title, `**Not supported yet:** the \`${inline(widgetType)}\` widget`, [])
+    }
+
+    return { panel, title, from, status, reasons }
+}
+
 /**
  * A PostHog dashboard, as the dashboards API returns it, as a board. Each insight becomes a chart running the insight's
  * query inline, so later edits to the insight don't reach the board. Text cards and buttons become markdown.
@@ -248,80 +332,7 @@ export function importPostHog(input: unknown): ImportResult {
             place = { x: 0, y: bottom, ...DEFAULT_SIZE }
             bottom += DEFAULT_SIZE.h
         }
-        const reasons: string[] = []
-        let status: TileStatus = 'mapped'
-        let panel: Tile['panel']
-        let title = ''
-        let from = 'unknown'
-
-        if (tile.insight) {
-            const insight = tile.insight
-            const query = insight.query
-            title = String(insight.name || insight.derived_name || 'Untitled insight')
-            from = String(insightSource(query)?.kind ?? 'insight')
-            const display = displayOf(query)
-            if (!query || typeof query !== 'object' || !query.kind) {
-                status = 'unsupported'
-                reasons.push('This insight has no query to copy.')
-                panel = notePanel(title, '**Not supported yet:** this insight has no query.', [])
-            } else if (typeof display === 'string' && own(UNSUPPORTED_DISPLAYS, display)) {
-                report.query(false)
-                status = 'unsupported'
-                reasons.push(`Boards don't have ${UNSUPPORTED_DISPLAYS[display]} yet.`)
-                panel = notePanel(title, `**Not supported yet:** ${UNSUPPORTED_DISPLAYS[display]}`, [
-                    { language: 'json', text: JSON.stringify(query, null, 2) },
-                ])
-            } else {
-                report.query(true)
-                const { viz, lossy } = chartViz(query)
-                if (lossy) {
-                    reasons.push(lossy)
-                }
-                if (hasValue(tile.filters_overrides)) {
-                    reasons.push("The tile's own filter overrides were left out.")
-                }
-                const description = insight.description ? String(insight.description) : undefined
-                panel = chartPanel(title, description, [{ refId: 'A', query: { language: 'query', query } }], viz)
-                if (tile.transparent_background) {
-                    panel = { ...panel, appearance: { backgroundColor: 'transparent' } }
-                }
-                status = reasons.length > 0 ? 'partial' : 'mapped'
-            }
-        } else if (tile.text) {
-            from = 'text'
-            const body = String(tile.text.body ?? '')
-            panel = markdownPanel(body)
-            title = panel.title ?? ''
-            if (body.includes('![')) {
-                status = 'partial'
-                reasons.push("Images in text cards may not show on boards. Check the tile's text.")
-            }
-        } else if (tile.button_tile) {
-            from = 'button'
-            const url = String(tile.button_tile.url ?? '').replace(/\s/g, '')
-            const label = String(tile.button_tile.text || url).replace(/\s+/g, ' ')
-            title = label
-            if (SAFE_URL.test(url)) {
-                const text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E')}>)`
-                panel = {
-                    type: 'markdown',
-                    config: { text },
-                    appearance: TEXT_APPEARANCE,
-                }
-            } else {
-                status = 'unsupported'
-                reasons.push("Its link isn't a web address or a PostHog path, so it isn't kept as a link.")
-                panel = notePanel(label, `**Not supported yet:** a button linking to \`${inline(url)}\``, [])
-            }
-        } else {
-            const widgetType = String(tile.widget?.widget_type ?? 'unknown')
-            from = `widget:${widgetType}`
-            title = String(tile.widget?.name || widgetType)
-            status = 'unsupported'
-            reasons.push("Boards don't have this widget yet.")
-            panel = notePanel(title, `**Not supported yet:** the \`${inline(widgetType)}\` widget`, [])
-        }
-
+        const { panel, title, from, status, reasons } = convertTile(tile, report)
         const id = nextId(title || from)
         report.tile({ tileId: id, title, from, status, reasons })
         const key = typeof tile.group_key === 'string' && tile.group_key ? tile.group_key : null
