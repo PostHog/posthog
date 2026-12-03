@@ -13,9 +13,9 @@ and how many alerts they would have raised for nothing.
    read the whole span of each window once, because the counts since the edit of a bucket only hold events up to the
    end of that bucket. So one fetch serves every set of parameters and every way of matching the conditions.
 
-A rollback that closes several windows, such as the one after a rollout in steps, is one case: a window that became
-suspicious before it found the case. Every other suspicious window raised an alert that the backtest counts as
-unnecessary, for a person to review: an error fixed forward is a real regression.
+A rollback that closes several windows, such as the one after a rollout in steps, is one case. The backtest found a
+bad case when any of its windows became suspicious before the rollback. Every other suspicious window raised an alert
+that the backtest counts as unnecessary, for a person to review: an error fixed forward is a real regression.
 
 Two inputs are later than a tick would read them, so the matches by properties are a little optimistic: a relative
 date in a condition counts back from the end of the range that one query reads, and a cohort holds its members of
@@ -23,6 +23,7 @@ today.
 """
 
 import math
+import itertools
 import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -262,7 +263,9 @@ def _successor(
     change = classify_exposure_change(before=before, after=version.config)
     if change.direction != ExposureDirection.RAISES:
         return None
-    return _window(history, index, before, change, parameters)
+    # The rollback of the raise reverts what is left too, and the deadline of `rollback_within` counts from the raise.
+    # A deadline from the partial revert would make one rollout both an unnecessary alert and a missed bad case.
+    return replace(_window(history, index, before, change, parameters), rollback=latest.rollback)
 
 
 def _rollback(later: Sequence[FlagVersion], before: FlagExposureConfig, until: datetime) -> Rollback | None:
@@ -407,6 +410,26 @@ def fetch_data(
             skipped=frozenset(skipped),
         )
 
+    def read_last_values(edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        last_values = last_values_by_bucket(team, edits, day, end, HOUR)
+        for edit in edits:
+            values = last_values.get(edit.id)
+            data[edit.id] = replace(data[edit.id], last_values=tuple(values) if values is not None else None)
+
+    def read_chunk(chunk: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        try:
+            read(chunk, day, end)
+        except (ClickHouseQueryTimeOut, TransientQueryError):
+            if len(chunk) == 1:
+                skipped.add(chunk[0].id)
+                return
+            # The filters or the flag calls of one edit can make the queries of its whole chunk too slow.
+            for edit in chunk:
+                try:
+                    read([edit], day, end)
+                except (ClickHouseQueryTimeOut, TransientQueryError):
+                    skipped.add(edit.id)
+
     def read(edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
         exposure = exposure_by_bucket(team, edits, day, end, HOUR, sample_one_in=sample_one_in)
         errors = errors_by_bucket(team, edits, day, end, HOUR)
@@ -419,32 +442,27 @@ def fetch_data(
                 last_values=tuple(values) if values is not None else None,
             )
 
-    by_day: dict[datetime, list[WatchedEdit]] = {}
+    unread: dict[datetime, list[WatchedEdit]] = {}
+    # The query of the counts by last value can run out of time on one run and fit on the next. A rerun reads only
+    # those counts again, because the exposure and the errors of the edit are already in the data.
+    without_last_values: dict[datetime, list[WatchedEdit]] = {}
     for window in windows:
         if window.edit.id in skipped:
             continue
         cached = data.get(window.edit.id)
-        # The query of the counts by last value can run out of time on one run and fit on the next.
-        if cached is None or (cached.last_values is None and not sampled):
-            by_day.setdefault(_day(window.edit.edited_at), []).append(window.edit)
+        if cached is None:
+            unread.setdefault(_day(window.edit.edited_at), []).append(window.edit)
+        elif cached.last_values is None and not sampled:
+            without_last_values.setdefault(_day(window.edit.edited_at), []).append(window.edit)
     with query_limits(BACKTEST_LIMITS):
-        for day, edits in sorted(by_day.items()):
+        for day in sorted(unread.keys() | without_last_values.keys()):
             end = min(day + DAY + span, until)
             if end <= day:
                 continue
-            for chunk in _chunks(edits, EDITS_PER_QUERY):
-                try:
-                    read(chunk, day, end)
-                except (ClickHouseQueryTimeOut, TransientQueryError):
-                    if len(chunk) == 1:
-                        skipped.add(chunk[0].id)
-                        continue
-                    # The filters or the flag calls of one edit can make the queries of its whole chunk too slow.
-                    for edit in chunk:
-                        try:
-                            read([edit], day, end)
-                        except (ClickHouseQueryTimeOut, TransientQueryError):
-                            skipped.add(edit.id)
+            for chunk in itertools.batched(unread.get(day, []), EDITS_PER_QUERY, strict=False):
+                read_chunk(chunk, day, end)
+            for chunk in itertools.batched(without_last_values.get(day, []), EDITS_PER_QUERY, strict=False):
+                read_last_values(chunk, day, end)
             if checkpoint is not None:
                 checkpoint(snapshot())
 
@@ -707,13 +725,14 @@ class _Case:
         labels = {result.label for result in self.results}
         return next((label for label in (Label.BAD, Label.DOUBTFUL, Label.NOT_BAD) if label in labels), None)
 
-    def first_alert(self, match: str) -> datetime | None:
+    def first_alert(self, match: str) -> tuple[datetime, WindowResult] | None:
+        """The earliest alert of the case, and the window that raised it."""
         alerts = [
-            replay.suspicious_at
+            (replay.suspicious_at, result)
             for result in self.results
             if (replay := result.replays.get(match) or result.replays[_match_name(None)]).suspicious_at is not None
         ]
-        return min(alerts, default=None)
+        return min(alerts, key=lambda alert: alert[0], default=None)
 
 
 def summarize(
@@ -733,14 +752,16 @@ def summarize(
     by_match: dict[str, dict[str, Any]] = {}
     for name in (_match_name(match) for match in CONDITION_MATCHES):
         lead_times: list[float] = []
-        unnecessary: list[_Case] = []
+        # The windows that raised an unnecessary alert, for a person to review.
+        unnecessary: list[str] = []
         doubtful: list[_Case] = []
         unlabeled: list[_Case] = []
         for case in cases:
-            alerted_at = case.first_alert(name)
-            rollback = case.rollback
-            if alerted_at is None:
+            alert = case.first_alert(name)
+            if alert is None:
                 continue
+            alerted_at, alerted = alert
+            rollback = case.rollback
             if case.label == Label.BAD:
                 if rollback is not None and alerted_at < rollback.at:
                     lead_times.append((rollback.at - alerted_at) / HOUR)
@@ -749,7 +770,7 @@ def summarize(
             elif rollback is not None and case.label is None:
                 unlabeled.append(case)
             else:
-                unnecessary.append(case)
+                unnecessary.append(alerted.window.edit.id)
         by_match[name] = {
             "bad_cases_found": len(lead_times),
             "bad_cases_missed": len(bad) - len(lead_times),
@@ -758,9 +779,9 @@ def summarize(
             "unnecessary_alerts_per_week": len(unnecessary) / weeks,
             "alerts_on_doubtful_cases": len(doubtful),
             "alerts_on_unlabeled_rollbacks": len(unlabeled),
-            "lead_time_hours_median": _median(lead_times),
+            "lead_time_hours_median": statistics.median(lead_times) if lead_times else None,
             "lead_time_hours": sorted(lead_times),
-            "alerts_to_review": [case.results[0].window.edit.id for case in unnecessary],
+            "alerts_to_review": unnecessary,
         }
     return {
         "range": {"start": start.isoformat(), "end": end.isoformat()},
@@ -780,22 +801,9 @@ def _match_name(match: ConditionMatch | None) -> str:
     return match.value if match is not None else "none"
 
 
-def _median(values: Sequence[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
-
-
 def _hour(moment: datetime) -> datetime:
     return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
 
 def _day(moment: datetime) -> datetime:
     return _hour(moment).replace(hour=0)
-
-
-def _chunks(items: Sequence[WatchedEdit], size: int) -> Iterable[list[WatchedEdit]]:
-    for index in range(0, len(items), size):
-        yield list(items[index : index + size])

@@ -18,15 +18,10 @@ from products.feature_flags.backend.exposure_change import ExposureDirection, Fl
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rollback_reason import RollbackReason
 
-# The activity log fields of a flag save that `FlagExposureConfig` holds, by the name of its field.
-_CONFIG_FIELDS = {
-    "active": "active",
-    "filters": "filters",
-    "key": "key",
-    "deleted": "deleted",
-    "bucketing_identifier": "bucketing_identifier",
-    "ensure_experience_continuity": "ensure_experience_continuity",
-}
+# The activity log fields of a flag save that `FlagExposureConfig` holds. Each has the name of its field there.
+_CONFIG_FIELDS = frozenset(
+    {"active", "filters", "key", "deleted", "bucketing_identifier", "ensure_experience_continuity"}
+)
 _BOOLEAN_FIELDS = frozenset({"active", "deleted"})
 # Edits of a flag less than this apart are one edit. A script that saves a flag thousands of times in a row, or a
 # person who fixes an edit right after saving it, then opens one window instead of one window per save.
@@ -133,8 +128,8 @@ def _logged(detail: Mapping[str, Any], side: str) -> dict[str, Any]:
     values: dict[str, Any] = {}
     changes: Sequence[Mapping[str, Any]] = detail.get("changes") or []
     for change in changes:
-        name = _CONFIG_FIELDS.get(change.get("field") or "")
-        if name is not None:
+        name = change.get("field")
+        if name in _CONFIG_FIELDS:
             values[name] = bool(change.get(side)) if name in _BOOLEAN_FIELDS else change.get(side)
     return values
 

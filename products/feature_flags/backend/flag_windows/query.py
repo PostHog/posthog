@@ -488,9 +488,9 @@ def _reason_joins(
             select=[
                 ast.Alias(alias="actor", expr=calls.actor_column(group_type_index)),
                 *[
-                    alias
+                    column
                     for index, edit in watched
-                    for alias in _reason_aliases(
+                    for column in _reason_aliases(
                         index, _called_with_watched_reason(edit, calls, reasons_by_edit[edit.id])
                     )
                 ],

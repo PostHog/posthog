@@ -1,11 +1,17 @@
+import io
+import json
+import tempfile
+import itertools
 import dataclasses
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.test import SimpleTestCase
 
 from parameterized import param, parameterized
@@ -14,6 +20,7 @@ from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.test.persons import create_person
 
+from products.early_access_features.backend.models import EarlyAccessFeature
 from products.feature_flags.backend.exposure_change import FlagExposureConfig, classify_exposure_change
 from products.feature_flags.backend.flag_windows.backtest import (
     DEFAULT_PARAMETERS,
@@ -150,12 +157,20 @@ class TestFindCandidates(SimpleTestCase):
         assert (candidates.windows[0].rollback is not None) == rollback
         assert candidates.misses == ()
 
-    def test_a_partial_revert_opens_a_window_on_what_is_left_and_shares_the_rollback(self) -> None:
+    @parameterized.expand(
+        [
+            param("disabled_within_the_limit_of_the_raise", disabled_after=timedelta(hours=5), rollback="entry-3"),
+            param("disabled_after_the_limit_of_the_raise", disabled_after=timedelta(hours=73), rollback=None),
+        ]
+    )
+    def test_a_partial_revert_opens_a_window_on_what_is_left_and_shares_the_rollback(
+        self, _: str, disabled_after: timedelta, rollback: str | None
+    ) -> None:
         history = _history(
             (None, _flag(0), None),
             (timedelta(0), _flag(50), None),
             (timedelta(hours=2), _flag(20), None),
-            (timedelta(hours=5), _flag(20, active=False), None),
+            (disabled_after, _flag(20, active=False), None),
         )
 
         candidates = find_candidates([history], EDITED_AT, EDITED_AT + timedelta(days=1), DEFAULT_PARAMETERS)
@@ -163,7 +178,7 @@ class TestFindCandidates(SimpleTestCase):
         assert [
             (window.edit.id, window.window.config_before, window.rollback and window.rollback.activity_log_id)
             for window in candidates.windows
-        ] == [("entry-1", _flag(0), "entry-3"), ("entry-2", _flag(0), "entry-3")]
+        ] == [("entry-1", _flag(0), rollback), ("entry-2", _flag(0), rollback)]
         assert candidates.misses == ()
 
     @parameterized.expand(
@@ -215,19 +230,33 @@ class TestFindCandidates(SimpleTestCase):
 
         assert [miss.activity_log_id for miss in candidates.misses] == misses
 
-    def test_a_rollback_after_an_edit_that_kept_exposure_is_a_trigger_miss(self) -> None:
+    @parameterized.expand(
+        [
+            param("within_the_limit", lowered_after=timedelta(hours=2), reason=None, missed=True),
+            param("after_the_limit", lowered_after=timedelta(hours=73), reason=None, missed=False),
+            param(
+                "after_the_limit_answered_errors",
+                lowered_after=timedelta(hours=73),
+                reason=RollbackReason.ERRORS,
+                missed=True,
+            ),
+        ]
+    )
+    def test_a_rollback_after_an_edit_that_kept_exposure_is_a_trigger_miss(
+        self, _: str, lowered_after: timedelta, reason: RollbackReason | None, missed: bool
+    ) -> None:
         history = _history(
             (None, _flag(25), None),
             (timedelta(0), _flag(25, payloads={"true": "{}"}), None),
-            (timedelta(hours=2), _flag(25, active=False), RollbackReason.ERRORS),
+            (lowered_after, _flag(25, active=False), reason),
         )
 
-        candidates = find_candidates([history], EDITED_AT, EDITED_AT + timedelta(days=1), DEFAULT_PARAMETERS)
+        candidates = find_candidates([history], EDITED_AT, EDITED_AT + timedelta(days=4), DEFAULT_PARAMETERS)
 
         assert candidates.windows == ()
-        assert [(miss.activity_log_id, miss.reason) for miss in candidates.misses] == [
-            ("entry-2", RollbackReason.ERRORS)
-        ]
+        assert [(miss.activity_log_id, miss.reason) for miss in candidates.misses] == (
+            [("entry-2", reason)] if missed else []
+        )
 
 
 class TestReplay(SimpleTestCase):
@@ -293,6 +322,29 @@ class TestSummary(SimpleTestCase):
             for key in ("bad_cases_found", "bad_cases_missed", "unnecessary_alerts")
         } == {"bad_cases_found": 1, "bad_cases_missed": 0, "unnecessary_alerts": 0}
 
+    def test_an_unnecessary_alert_points_at_the_window_that_raised_it(self) -> None:
+        history = _history(
+            (None, _flag(0), None),
+            (timedelta(0), _flag(10), None),
+            (timedelta(hours=3), _flag(50), None),
+            (ROLLBACK_AT - EDITED_AT, _flag(50, active=False), RollbackReason.PLANNED),
+        )
+        candidates = find_candidates([history], EDITED_AT, EDITED_AT + timedelta(days=1), DEFAULT_PARAMETERS)
+        data = _data(errors_from_hour=1)
+        # Only the second step reads counts that alert.
+        data = dataclasses.replace(
+            data,
+            windows={
+                "entry-1": dataclasses.replace(data.windows["entry-1"], exposure=()),
+                "entry-2": data.windows["entry-1"],
+            },
+        )
+
+        results = run_backtest(candidates, {1: history}, data, DEFAULT_PARAMETERS)
+        summary = summarize(results, candidates, EDITED_AT, EDITED_AT + timedelta(weeks=1))["by_condition_match"]
+
+        assert (summary["none"]["unnecessary_alerts"], summary["none"]["alerts_to_review"]) == (1, ["entry-2"])
+
 
 class TestLabelWindow(SimpleTestCase):
     @parameterized.expand(
@@ -318,22 +370,30 @@ class TestLabelWindow(SimpleTestCase):
             param("same_drop_in_earlier_weeks", errors=(100, 50), earlier=(100, 50), expected=Label.NOT_BAD),
             param("drop_back_to_earlier_weeks", errors=(100, 50), earlier=(50, 50), expected=Label.BAD),
             param("smaller_rise_than_earlier_weeks", errors=(50, 60), earlier=(100, 200), expected=Label.NOT_BAD),
+            # A large team clears `drop_z` with a dip too small to come from the rollback.
+            param(
+                "large_team_dip_below_the_relative_drop",
+                errors=(100_000, 95_000),
+                earlier=(50_000, 50_000),
+                expected=Label.NOT_BAD,
+                active=1_000_000,
+            ),
         ]
     )
     def test_a_team_rate_drop_counts_against_the_same_hours_of_earlier_weeks(
-        self, _: str, errors: tuple[int, int], earlier: tuple[int, int], expected: Label
+        self, _: str, errors: tuple[int, int], earlier: tuple[int, int], expected: Label, active: int = PEOPLE
     ) -> None:
         rollback_hour = EDITED_AT + int((ROLLBACK_AT - EDITED_AT) / HOUR) * HOUR
         starts = [EDITED_AT + hour * HOUR for hour in range(14)]
         actor = ActorHours(
             group_type_index=None,
-            hours={start: HourErrors(active=PEOPLE, with_errors=errors[start >= rollback_hour]) for start in starts},
+            hours={start: HourErrors(active=active, with_errors=errors[start >= rollback_hour]) for start in starts},
             baseline={
                 start: BaselineHour(
                     start=start,
                     weeks=(
-                        HourErrors(active=PEOPLE, with_errors=earlier[start >= rollback_hour]),
-                        HourErrors(active=PEOPLE, with_errors=earlier[start >= rollback_hour] + 5),
+                        HourErrors(active=active, with_errors=earlier[start >= rollback_hour]),
+                        HourErrors(active=active, with_errors=earlier[start >= rollback_hour] + 5),
                     ),
                 )
                 for start in starts
@@ -453,6 +513,10 @@ class TestWatchedEdit(SimpleTestCase):
         )
 
 
+def _reason_context(reason: RollbackReason, direction: str) -> dict[str, Any]:
+    return {"rollback_reason": reason, "rollback_reason_note": None, "exposure_direction": direction}
+
+
 class TestFlagHistories(BaseTest):
     def _log(self, flag: FeatureFlag, activity: str, at: datetime, detail: dict[str, Any]) -> None:
         entry = ActivityLog.objects.create(
@@ -474,10 +538,19 @@ class TestFlagHistories(BaseTest):
             flag,
             "updated",
             EDITED_AT + HOUR,
-            {"changes": [{"field": "filters", "before": filters_at[10], "after": filters_at[25]}]},
+            {
+                "changes": [{"field": "filters", "before": filters_at[10], "after": filters_at[25]}],
+                # A reason sent with an edit that raised exposure answers no rollback.
+                "context": _reason_context(RollbackReason.ERRORS, "raises"),
+            },
         )
         # A bulk delete renames the flag and logs no change.
-        self._log(flag, "deleted", EDITED_AT + 2 * HOUR, {"changes": [], "name": "new-checkout"})
+        self._log(
+            flag,
+            "deleted",
+            EDITED_AT + 2 * HOUR,
+            {"changes": [], "name": "new-checkout", "context": _reason_context(RollbackReason.PLANNED, "lowers")},
+        )
 
         [history] = flag_histories(self.team.pk, EDITED_AT - HOUR)
 
@@ -492,6 +565,57 @@ class TestFlagHistories(BaseTest):
             (EDITED_AT + HOUR, ("new-checkout", False, filters_at[25])),
             (EDITED_AT + 2 * HOUR, ("new-checkout:deleted:1", True, filters_at[25])),
         ]
+        assert [version.rollback_reason for version in history.versions] == [None, None, None, RollbackReason.PLANNED]
+
+
+class TestCountOnly(BaseTest):
+    def _flag_with_history(self, key: str, rollouts: Sequence[int]) -> FeatureFlag:
+        filters = [{"groups": [{"properties": [], "rollout_percentage": rollout}]} for rollout in rollouts]
+        flag = FeatureFlag.objects.create(team=self.team, key=key, filters=filters[-1], active=False)
+        # Creating the row logs an entry of its own, now.
+        ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
+        changes: list[list[dict[str, Any]]] = [
+            [{"field": "filters", "before": before, "after": after}] for before, after in itertools.pairwise(filters)
+        ]
+        changes.append([{"field": "active", "before": True, "after": False}])
+        for hour, change in enumerate(changes):
+            entry = ActivityLog.objects.create(
+                team_id=self.team.pk,
+                scope="FeatureFlag",
+                item_id=str(flag.pk),
+                activity="updated",
+                detail={"changes": change},
+            )
+            ActivityLog.objects.filter(pk=entry.pk).update(created_at=EDITED_AT + 3 * hour * HOUR)
+        return flag
+
+    def test_counts_one_rollback_for_a_rollout_in_steps_and_leaves_out_flags_of_other_products(self) -> None:
+        self._flag_with_history("new-checkout", [10, 25, 50])
+        owned = self._flag_with_history("beta-feature", [10, 25])
+        EarlyAccessFeature.objects.create(team=self.team, name="f", stage="beta", feature_flag=owned)
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            call_command(
+                "backtest_flag_windows",
+                "--team-id",
+                str(self.team.pk),
+                "--start",
+                (EDITED_AT - HOUR).isoformat(),
+                "--end",
+                (EDITED_AT + timedelta(days=1)).isoformat(),
+                "--output",
+                str(output),
+                "--count-only",
+                stdout=io.StringIO(),
+            )
+            report = json.loads(output.read_text())
+
+        assert {key: report[key] for key in ("windows", "rollbacks", "excluded_flags")} == {
+            "windows": 2,
+            "rollbacks": 1,
+            "excluded_flags": 1,
+        }
 
 
 class TestFetchData(ClickhouseTestMixin, BaseTest):
@@ -541,10 +665,13 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
             actors=(ActorHours(group_type_index=0, hours={}, baseline={}, days=data.actor(None).days),),
         )
 
-        again = fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=now, earlier=earlier)
+        with patch(f"{fetch_data.__module__}.exposure_by_bucket") as exposure:
+            again = fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=now, earlier=earlier)
 
         assert again.windows["entry-1"].last_values is not None
+        assert again.windows["entry-1"].exposure == data.windows["entry-1"].exposure
         assert again.actor(None).hours[EDITED_AT + HOUR].with_errors == 1
+        exposure.assert_not_called()
 
     def test_data_read_with_another_sample_is_refused(self) -> None:
         earlier = BacktestData(team_id=self.team.pk, windows={}, actors=(), until=EDITED_AT, sample_one_in=16)

@@ -6,6 +6,8 @@ reads ClickHouse once per day of edits and stores what it read in `--data` after
 """
 
 import json
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +23,7 @@ from posthog.models import Team
 from products.feature_flags.backend.flag_windows.backtest import (
     DEFAULT_PARAMETERS,
     BacktestData,
+    BacktestParameters,
     Candidates,
     WindowResult,
     dump_data,
@@ -73,9 +76,11 @@ class Command(BaseCommand):
             candidates = replace(
                 candidates, windows=tuple(window for window in candidates.windows if window.edit.flag_key in keys)
             )
+        # The rollback after a rollout in steps closes the window of each step, and counts once.
+        rollbacks = {(window.flag_id, window.rollback) for window in candidates.windows if window.rollback is not None}
         self.stdout.write(
             f"{len(candidates.windows)} windows, "
-            f"{sum(1 for window in candidates.windows if window.rollback is not None)} rollbacks, "
+            f"{len(rollbacks)} rollbacks, "
             f"{len(candidates.misses)} rollbacks without a window, {len(excluded)} flags owned by other products, "
             f"{sum(history.mismatches for history in histories.values())} activity log entries that differ from the "
             "rebuilt config"
@@ -84,8 +89,8 @@ class Command(BaseCommand):
         if options["count_only"]:
             report: dict[str, Any] = {
                 "windows": len(candidates.windows),
-                "rollbacks": sum(1 for window in candidates.windows if window.rollback is not None),
-                "rollback_reasons": _count(window.rollback.reason for window in candidates.windows if window.rollback),
+                "rollbacks": len(rollbacks),
+                "rollback_reasons": _count(rollback.reason for _, rollback in rollbacks),
                 "trigger_misses": len(candidates.misses),
                 "trigger_miss_reasons": _count(miss.reason for miss in candidates.misses),
                 "unreadable_edits": candidates.unreadable,
@@ -95,7 +100,7 @@ class Command(BaseCommand):
         else:
             if options["sample"] < 1:
                 raise CommandError("--sample must be at least 1")
-            data = self._data(team, candidates, options["data"], options["sample"])
+            data = self._data(team, candidates, parameters, options["data"], options["sample"])
             results = run_backtest(candidates, histories, data, parameters)
             report = {
                 "sample_one_in": data.sample_one_in,
@@ -106,7 +111,14 @@ class Command(BaseCommand):
         options["output"].write_text(json.dumps(report, indent=2, default=str))
         self.stdout.write(f"Report written to {options['output']}")
 
-    def _data(self, team: Team, candidates: Candidates, path: Path | None, sample_one_in: int) -> BacktestData:
+    def _data(
+        self,
+        team: Team,
+        candidates: Candidates,
+        parameters: BacktestParameters,
+        path: Path | None,
+        sample_one_in: int,
+    ) -> BacktestData:
         earlier = None
         if path is not None and path.exists():
             try:
@@ -128,7 +140,7 @@ class Command(BaseCommand):
         return fetch_data(
             team,
             candidates.windows,
-            DEFAULT_PARAMETERS,
+            parameters,
             timezone.now(),
             earlier=earlier,
             checkpoint=checkpoint,
@@ -140,12 +152,8 @@ def _utc(moment: datetime) -> datetime:
     return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
-def _count(values: Any) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for value in values:
-        name = str(value) if value is not None else "none"
-        counts[name] = counts.get(name, 0) + 1
-    return counts
+def _count(values: Iterable[Any]) -> dict[str, int]:
+    return dict(Counter(str(value) if value is not None else "none" for value in values))
 
 
 def _row(result: WindowResult) -> dict[str, Any]:
