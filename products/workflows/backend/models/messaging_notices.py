@@ -1,3 +1,4 @@
+from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
@@ -24,6 +25,8 @@ class MessagingNoticeEpisode(TeamScopedRootMixin, UUIDModel):
     opened_at = models.DateTimeField(auto_now_add=True)
     last_notified_at = models.DateTimeField(null=True, blank=True)
     closed_at = models.DateTimeField(null=True, blank=True)
+    # Who the current notice reached, so a person who becomes eligible later gets it without a repeat for the rest.
+    notified_user_ids = ArrayField(models.IntegerField(), default=list)
 
 
 class MessagingNotice(TeamScopedRootMixin, UUIDModel):

@@ -3,10 +3,12 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 from rest_framework import serializers
+from rest_framework.request import Request
 
 from posthog.models import User
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import Notifications
+from posthog.permissions import check_team_within_credential_scope
 
 from products.notifications.backend.facade.api import NotificationType
 
@@ -67,6 +69,8 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
 
 # ASCII digits only: `str.isdigit` also accepts characters such as "²" that `int` rejects.
 _PROJECT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+MAX_MESSAGING_FAILURE_PROJECTS = 1000
+_WORKFLOW_FAILING_BELL = NotificationType.MESSAGING_WORKFLOW_FAILING.value
 
 
 def _validate_team_ids(incoming: dict, merged: dict) -> None:
@@ -75,6 +79,11 @@ def _validate_team_ids(incoming: dict, merged: dict) -> None:
             raise serializers.ValidationError(
                 f"messaging_failures_disabled keys must be project ids, got {team_id!r}", code="invalid_input"
             )
+    if len(merged) > MAX_MESSAGING_FAILURE_PROJECTS:
+        raise serializers.ValidationError(
+            f"messaging_failures_disabled cannot have more than {MAX_MESSAGING_FAILURE_PROJECTS} entries",
+            code="invalid_input",
+        )
 
 
 _DICT_KEY_VALIDATORS = {
@@ -83,8 +92,28 @@ _DICT_KEY_VALIDATORS = {
 }
 
 
-def validate_notification_settings(instance: User, notification_settings: Notifications) -> Notifications:
-    current_settings: dict[str, Any] = dict(instance.notification_settings)
+def _reject_projects_outside_the_credential(
+    request: Request | None, incoming: Notifications, current: Mapping[str, Any]
+) -> None:
+    # `/api/users/@me/` skips the token's project check, so a token scoped to one project could mute another.
+    if request is None:
+        return
+    stored_bells: dict = (current.get("realtime_notifications_disabled") or {}).get(_WORKFLOW_FAILING_BELL) or {}
+    incoming_bells: dict = (incoming.get("realtime_notifications_disabled") or {}).get(_WORKFLOW_FAILING_BELL) or {}
+    for stored, changes in (
+        (current.get("messaging_failures_disabled") or {}, incoming.get("messaging_failures_disabled") or {}),
+        (stored_bells, incoming_bells),
+    ):
+        for team_id, muted in changes.items():
+            if stored.get(team_id) != muted and _PROJECT_ID_PATTERN.fullmatch(str(team_id)):
+                check_team_within_credential_scope(request, int(team_id))
+
+
+def validate_notification_settings(
+    instance: User, notification_settings: Notifications, request: Request | None = None
+) -> Notifications:
+    stored_settings: dict[str, Any] = dict(instance.notification_settings)
+    current_settings: dict[str, Any] = dict(stored_settings)
 
     _reject_locked_notification_settings(instance, notification_settings, current_settings)
 
@@ -171,6 +200,8 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
                     code="invalid_input",
                 )
             current_settings[key] = value
+
+    _reject_projects_outside_the_credential(request, notification_settings, stored_settings)
 
     # Older mobile clients expose one switch for both chat and loop notifications.
     if "mobile_push_tasks_enabled" in notification_settings:
