@@ -89,7 +89,9 @@ async def create_experiment_scheduled_recalculation_schedules(client: Client) ->
     usually lands before a real run supersedes it. The workflow takes no input: discovery reads
     the hour and selects the teams configured for it, so one schedule serves all 24 hours.
 
-    SKIP overlap: a run that outlives its hour must not stack on the next one.
+    ALLOW_ALL overlap: a firing lasts as long as the scheduled worker queue has a backlog, and a
+    skipped firing would drop its hour's teams. Overlapping firings are safe, because the worker's
+    slot count caps the scheduled runs in flight across all firings.
     """
     schedule = Schedule(
         action=ScheduleActionStartWorkflow(
@@ -98,7 +100,7 @@ async def create_experiment_scheduled_recalculation_schedules(client: Client) ->
             task_queue=settings.GENERAL_PURPOSE_TASK_QUEUE,
         ),
         spec=ScheduleSpec(cron_expressions=["30 * * * *"]),
-        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.ALLOW_ALL),
     )
 
     if await a_schedule_exists(client, SCHEDULED_RECALCULATION_SCHEDULE_ID):

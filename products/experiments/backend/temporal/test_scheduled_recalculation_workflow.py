@@ -1,6 +1,5 @@
 import uuid
 import asyncio
-from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -8,18 +7,23 @@ import time_machine
 from posthog.test.base import NonAtomicBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.utils import timezone
 
+import temporalio.workflow
 from asgiref.sync import async_to_sync
 from temporalio import activity
-from temporalio.client import WorkflowFailureError
+from temporalio.client import WorkflowFailureError, WorkflowHistory
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, UnsandboxedWorkflowRunner, Worker
 
 from products.experiments.backend.models.experiment import Experiment
 from products.experiments.backend.recalculation.runs import STALE_RECALC_THRESHOLD
-from products.experiments.backend.temporal.models import ScheduledRecalculationStartResult
+from products.experiments.backend.temporal.models import (
+    ScheduledRecalculationRunInputs,
+    ScheduledRecalculationStartResult,
+)
 from products.experiments.backend.temporal.scheduled_recalculation_activities import (
     discover_scheduled_recalculation_candidates,
 )
@@ -29,6 +33,11 @@ from products.experiments.backend.temporal.scheduled_recalculation_logic import 
     ScheduledRecalculationDiscovery,
 )
 from products.experiments.backend.temporal.scheduled_recalculation_workflow import (
+    ROUTE_TO_WORKER_QUEUE_PATCH,
+    RUN_ACTIVITY_HEARTBEAT_TIMEOUT,
+    RUN_ACTIVITY_MAX_ATTEMPTS,
+    RUN_ACTIVITY_RETRY_DELAY_RANGE,
+    RUN_ACTIVITY_TIMEOUT,
     RUN_START_WINDOW,
     RUN_WAIT_TIMEOUT,
     SCHEDULE_INTERVAL,
@@ -39,6 +48,8 @@ from products.experiments.backend.temporal.scheduled_recalculation_workflow impo
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 WORKFLOW_MODULE = "products.experiments.backend.temporal.scheduled_recalculation_workflow"
+
+real_patched = temporalio.workflow.patched
 
 
 def _candidates(*experiment_ids: int) -> list[ScheduledRecalculationCandidate]:
@@ -57,15 +68,15 @@ def _started(experiment_id: int) -> ScheduledRecalculationStartResult:
     )
 
 
-async def _run(discover, exposures, start, hour: int = 2, wait=_no_wait, replay_legacy=False) -> dict:
+async def _run(discover, exposures, start, hour: int = 2, wait=_no_wait, replay_legacy=False, replay=False) -> dict:
     @activity.defn(name="discover_scheduled_recalculation_candidates")
     async def discover_activity() -> ScheduledRecalculationDiscovery:
         return ScheduledRecalculationDiscovery(hour=hour, candidates=discover(hour))
 
-    return await _execute(discover_activity, exposures, start, wait, replay_legacy=replay_legacy)
+    return await _execute(discover_activity, exposures, start, wait, replay_legacy=replay_legacy, replay=replay)
 
 
-async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_legacy=False) -> dict:
+async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_legacy=False, replay=False) -> dict:
     @activity.defn(name="check_experiment_exposures")
     async def exposures_activity(experiment_id: int, hour: int) -> bool:
         return exposures(experiment_id)
@@ -89,10 +100,12 @@ async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_le
             activities=[discover_activity, exposures_activity, start_activity, wait_activity],
             workflow_runner=UnsandboxedWorkflowRunner(),
         ):
-            with (
-                patch(f"{WORKFLOW_MODULE}.temporalio.workflow.patched", return_value=False)
-                if replay_legacy
-                else nullcontext(),
+            # The path before the worker queue; replay mode also drops the older wait patch.
+            with patch(
+                f"{WORKFLOW_MODULE}.temporalio.workflow.patched",
+                side_effect=lambda patch_id: (
+                    not replay_legacy and patch_id != ROUTE_TO_WORKER_QUEUE_PATCH and real_patched(patch_id)
+                ),
             ):
                 handle = await env.client.start_workflow(
                     ScheduledExperimentRecalculationWorkflow.run,
@@ -104,6 +117,7 @@ async def _execute(discover_activity, exposures, start, wait=_no_wait, replay_le
                 history = await handle.fetch_history()
     if replay_legacy:
         assert not any(event.HasField("marker_recorded_event_attributes") for event in history.events)
+    if replay or replay_legacy:
         await Replayer(
             workflows=[ScheduledExperimentRecalculationWorkflow], workflow_runner=UnsandboxedWorkflowRunner()
         ).replay_workflow(history)
@@ -127,7 +141,9 @@ async def test_every_candidate_starts(replay_legacy):
             experiment_id=experiment_id, started=True, recalculation_id=str(uuid.uuid4())
         )
 
-    result = await _run(lambda hour: _candidates(1, 2, 3), lambda eid: True, start, replay_legacy=replay_legacy)
+    result = await _run(
+        lambda hour: _candidates(1, 2, 3), lambda eid: True, start, replay_legacy=replay_legacy, replay=True
+    )
     assert result["candidates"] == 3
     assert result["started"] == 3
     assert result["skipped"] == 0
@@ -263,6 +279,116 @@ async def test_discovery_failure_fails_the_workflow():
 
     with pytest.raises(WorkflowFailureError):
         await _run(discover, lambda eid: True, lambda eid: None)
+
+
+async def _run_on_worker_queue(candidates, exposures, run, slots: int = 3) -> tuple[dict, WorkflowHistory]:
+    @activity.defn(name="discover_scheduled_recalculation_candidates")
+    async def discover_activity() -> ScheduledRecalculationDiscovery:
+        return ScheduledRecalculationDiscovery(hour=2, candidates=candidates)
+
+    @activity.defn(name="check_experiment_exposures")
+    async def exposures_activity(experiment_id: int, hour: int) -> bool:
+        return exposures(experiment_id)
+
+    @activity.defn(name="run_scheduled_recalculation")
+    async def run_activity(inputs: ScheduledRecalculationRunInputs) -> ScheduledRecalculationStartResult:
+        return await run(inputs.experiment_id)
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        task_queue = f"test-{uuid.uuid4()}"
+        async with (
+            Worker(
+                env.client,
+                task_queue=task_queue,
+                workflows=[ScheduledExperimentRecalculationWorkflow],
+                activities=[discover_activity, exposures_activity],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ),
+            Worker(
+                env.client,
+                task_queue=settings.EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE,
+                activities=[run_activity],
+                max_concurrent_activities=slots,
+            ),
+        ):
+            handle = await env.client.start_workflow(
+                ScheduledExperimentRecalculationWorkflow.run,
+                id=str(uuid.uuid4()),
+                task_queue=task_queue,
+            )
+            result = await handle.result()
+            history = await handle.fetch_history()
+    await Replayer(
+        workflows=[ScheduledExperimentRecalculationWorkflow], workflow_runner=UnsandboxedWorkflowRunner()
+    ).replay_workflow(history)
+    return result, history
+
+
+@pytest.mark.asyncio
+async def test_worker_queue_runs_every_candidate_within_its_slots():
+    ran: list[int] = []
+    running = 0
+    peak = 0
+    slots_full = asyncio.Event()
+
+    async def run(experiment_id: int) -> ScheduledRecalculationStartResult:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        if running == 3:
+            slots_full.set()
+        await asyncio.wait_for(slots_full.wait(), timeout=10)
+        running -= 1
+        ran.append(experiment_id)
+        return _started(experiment_id)
+
+    result, history = await _run_on_worker_queue(_candidates(*range(1, 13)), lambda eid: True, run, slots=3)
+
+    assert sorted(ran) == list(range(1, 13))
+    assert peak == 3
+    assert result == {"hour": 2, "candidates": 12, "started": 12, "skipped": 0, "deferred": 0}
+    markers = [event for event in history.events if event.HasField("marker_recorded_event_attributes")]
+    assert len(markers) == 1
+    assert ROUTE_TO_WORKER_QUEUE_PATCH.encode() in markers[0].SerializeToString()
+
+
+@pytest.mark.asyncio
+async def test_worker_queue_skips_candidates_without_exposures_and_survives_a_failed_run():
+    ran: list[int] = []
+
+    async def run(experiment_id: int) -> ScheduledRecalculationStartResult:
+        ran.append(experiment_id)
+        if experiment_id == 3:
+            raise ApplicationError("start failed", non_retryable=True)
+        return _started(experiment_id)
+
+    result, _ = await _run_on_worker_queue(_candidates(1, 2, 3, 4), lambda eid: eid != 2, run)
+
+    assert sorted(ran) == [1, 3, 4]
+    assert result == {"hour": 2, "candidates": 4, "started": 2, "skipped": 2, "deferred": 0}
+
+
+@pytest.mark.asyncio
+async def test_worker_queue_activity_keeps_its_slot_options():
+    async def run(experiment_id: int) -> ScheduledRecalculationStartResult:
+        return _started(experiment_id)
+
+    _, history = await _run_on_worker_queue(_candidates(1, 2), lambda eid: True, run)
+
+    scheduled = [
+        event.activity_task_scheduled_event_attributes
+        for event in history.events
+        if event.HasField("activity_task_scheduled_event_attributes")
+        and event.activity_task_scheduled_event_attributes.activity_type.name == "run_scheduled_recalculation"
+    ]
+    shortest, longest = RUN_ACTIVITY_RETRY_DELAY_RANGE
+    assert len(scheduled) == 2
+    for options in scheduled:
+        assert options.task_queue.name == settings.EXPERIMENTS_SCHEDULED_RECALCULATION_TASK_QUEUE
+        assert options.heartbeat_timeout.ToTimedelta() == RUN_ACTIVITY_HEARTBEAT_TIMEOUT
+        assert options.start_to_close_timeout.ToTimedelta() == RUN_ACTIVITY_TIMEOUT
+        assert options.retry_policy.maximum_attempts == RUN_ACTIVITY_MAX_ATTEMPTS
+        assert shortest <= options.retry_policy.initial_interval.ToTimedelta() <= longest
 
 
 # Non-atomic, because the real discovery activity reads from a worker thread that cannot see
