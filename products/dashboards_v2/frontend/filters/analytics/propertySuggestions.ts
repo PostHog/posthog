@@ -22,9 +22,12 @@ const SAMPLE = {
     person: { column: 'person.properties', window: '1 HOUR', rows: 5_000 },
 } as const
 
-/** Keys to keep from the sample. More than a person scrolls through, few enough to type in one request. */
+/** Keys to keep from the sample. More than a person scrolls through. */
 const SAMPLED_KEYS = 300
-const TYPED_KEYS = 100
+/** Keys per definitions lookup, few enough to fit in one request's URL. */
+const LOOKUP_KEYS = 100
+/** The share column is optional, so a slow sample must not hold back the definitions that already loaded. */
+const SAMPLE_DEADLINE_MS = 5_000
 const DEFINED = 100
 const SEARCHED = 50
 
@@ -49,7 +52,20 @@ function typeOf(propertyType: string | null | undefined): TaxonomyValueType | un
     return propertyType && VALUE_TYPES.has(propertyType) ? (propertyType as TaxonomyValueType) : undefined
 }
 
-async function sampleKeys(source: Source, signal: AbortSignal): Promise<{ key: string; share: number }[]> {
+async function sampleKeys(source: Source, outer: AbortSignal): Promise<{ key: string; share: number }[]> {
+    const controller = new AbortController()
+    const abort = (): void => controller.abort(outer.reason)
+    outer.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(() => controller.abort(), SAMPLE_DEADLINE_MS)
+    try {
+        return await runSample(source, controller.signal)
+    } finally {
+        clearTimeout(timer)
+        outer.removeEventListener('abort', abort)
+    }
+}
+
+async function runSample(source: Source, signal: AbortSignal): Promise<{ key: string; share: number }[]> {
     const { column, window, rows } = SAMPLE[source]
     const sample = `SELECT ${column} AS p FROM events WHERE timestamp >= now() - INTERVAL ${window} LIMIT ${rows}`
     const node: HogQLQuery = {
@@ -67,27 +83,47 @@ LIMIT ${SAMPLED_KEYS}`,
     )
 }
 
+type Definition = TaxonomyItem & { hidden: boolean }
+
 async function definitions(
     source: Source,
-    params: { search?: string; properties?: string[]; limit: number; ordering?: string },
+    params: { search?: string; properties?: string[]; limit: number; ordering?: string; withHidden?: boolean },
     signal: AbortSignal
-): Promise<TaxonomyItem[]> {
-    const { properties, ...rest } = params
+): Promise<Definition[]> {
+    const { properties, withHidden, ...rest } = params
     const response = await propertyDefinitionsList(
         String(ApiConfig.getCurrentProjectId()),
         {
             ...rest,
             type: DEFINITION_TYPES[source],
-            exclude_hidden: true,
+            exclude_hidden: !withHidden,
             properties: properties?.join(','),
         },
         { signal }
     )
-    return response.results.map(({ name, property_type }) => ({
+    return response.results.map(({ name, property_type, hidden }) => ({
         key: name,
         label: labelOf(name, source),
         type: typeOf(property_type),
+        hidden: !!hidden,
     }))
+}
+
+/** The definitions of these keys, hidden ones included so the caller can leave them out. */
+async function lookUp(source: Source, keys: string[], signal: AbortSignal): Promise<Definition[]> {
+    const chunks = Array.from({ length: Math.ceil(keys.length / LOOKUP_KEYS) }, (_, index) =>
+        keys.slice(index * LOOKUP_KEYS, (index + 1) * LOOKUP_KEYS)
+    )
+    const found = await Promise.all(
+        chunks.map((chunk) =>
+            definitions(source, { properties: chunk, limit: chunk.length, withHidden: true }, signal).catch(() => [])
+        )
+    )
+    return found.flat()
+}
+
+function asItem({ hidden: _hidden, ...item }: Definition): TaxonomyItem {
+    return item
 }
 
 async function suggest(source: Source, signal: AbortSignal): Promise<TaxonomyItem[]> {
@@ -102,19 +138,19 @@ async function suggest(source: Source, signal: AbortSignal): Promise<TaxonomyIte
         definitions(source, { limit: DEFINED, ordering: '-query_usage' }, signal),
     ])
     const typed = new Map(defined.map((item) => [item.key, item.type]))
-    const untyped = sampled.slice(0, TYPED_KEYS).filter(({ key }) => !typed.has(key))
-    if (untyped.length > 0) {
-        const more = await definitions(
-            source,
-            { properties: untyped.map(({ key }) => key), limit: untyped.length },
-            signal
-        ).catch(() => [])
-        more.forEach((item) => typed.set(item.key, item.type))
+    // `defined` leaves hidden properties out, but a hidden key still turns up in the sample.
+    const hidden = new Set<string>()
+    const unknown = sampled.filter(({ key }) => !typed.has(key)).map(({ key }) => key)
+    if (unknown.length > 0) {
+        const more = await lookUp(source, unknown, signal)
+        more.forEach((item) => (item.hidden ? hidden.add(item.key) : typed.set(item.key, item.type)))
     }
     const seen = new Set(sampled.map(({ key }) => key))
     return [
-        ...sampled.map(({ key, share }) => ({ key, label: labelOf(key, source), type: typed.get(key), share })),
-        ...defined.filter((item) => !seen.has(item.key)),
+        ...sampled
+            .filter(({ key }) => !hidden.has(key))
+            .map(({ key, share }) => ({ key, label: labelOf(key, source), type: typed.get(key), share })),
+        ...defined.filter((item) => !seen.has(item.key)).map(asItem),
     ]
 }
 
@@ -126,7 +162,9 @@ function propertyKind(source: Source): TaxonomyKind {
         icon: source,
         shareOf: 'recent events',
         load: (search, signal) =>
-            search ? definitions(source, { search, limit: SEARCHED }, signal) : suggest(source, signal),
+            search
+                ? definitions(source, { search, limit: SEARCHED }, signal).then((found) => found.map(asItem))
+                : suggest(source, signal),
     }
 }
 
@@ -135,7 +173,7 @@ const COHORTS = 100
 async function cohorts(search: string, signal: AbortSignal): Promise<TaxonomyItem[]> {
     const response = await cohortsList(
         String(ApiConfig.getCurrentProjectId()),
-        { search: search || undefined, limit: search ? SEARCHED : COHORTS },
+        { search: search || undefined, limit: search ? SEARCHED : COHORTS, basic: true },
         { signal }
     )
     return response.results.map(({ id, name, count }) => ({

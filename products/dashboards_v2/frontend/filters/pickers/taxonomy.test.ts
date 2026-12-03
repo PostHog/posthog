@@ -31,6 +31,14 @@ describe('rankKind', () => {
         expect(ranked.other.map((i) => i.key)).toEqual(['browser_language'])
     })
 
+    it.each([
+        { name: 'keeps a loose server match for the current text', searchedFor: 'payng', kept: ['Paying customers'] },
+        { name: 'drops a stale answer that no longer matches', searchedFor: 'pay', kept: [] },
+    ])('$name', ({ searchedFor, kept }) => {
+        const ranked = rankKind([], [item('12', { label: 'Paying customers' })], 'payng', [], searchedFor)
+        expect(ranked.other.map((i) => i.label)).toEqual(kept)
+    })
+
     it('lists matching flags with everything else while searching', () => {
         const ranked = rankKind(suggested, [], 'checkout', [])
         expect(ranked.seen.map((i) => i.key)).toEqual(['$feature/new-checkout'])

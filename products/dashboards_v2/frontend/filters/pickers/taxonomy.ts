@@ -47,19 +47,25 @@ export type RankedKind = {
     total: number
 }
 
-/** A searched item keeps the share its suggestion had, so a match never loses its number. */
+/**
+ * A searched item keeps the share its suggestion had, so a match never loses its number.
+ * `searchedFor` is the text `searched` answers. When it is the current text, every server answer stays, because a
+ * server such as the cohorts endpoint also returns loose matches that the local substring check would drop.
+ */
 export function rankKind(
     suggested: TaxonomyItem[],
     searched: TaxonomyItem[],
     search: string,
-    recentKeys: string[]
+    recentKeys: string[],
+    searchedFor: string = search.trim()
 ): RankedKind {
     const byKey = new Map<string, TaxonomyItem>()
     for (const item of [...suggested, ...searched]) {
         const known = byKey.get(item.key)
         byKey.set(item.key, known ? { ...item, ...known, type: known.type ?? item.type } : item)
     }
-    const matching = [...byKey.values()].filter((item) => matchesSearch(item, search))
+    const answered = new Set(searchedFor === search.trim() ? searched.map((item) => item.key) : [])
+    const matching = [...byKey.values()].filter((item) => answered.has(item.key) || matchesSearch(item, search))
     const searching = search.trim() !== ''
     const flags = searching ? [] : matching.filter((item) => isFeatureFlagKey(item.key))
     const listed = searching ? matching : matching.filter((item) => !isFeatureFlagKey(item.key))

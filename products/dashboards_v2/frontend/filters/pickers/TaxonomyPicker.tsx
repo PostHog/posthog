@@ -137,7 +137,7 @@ export function TaxonomyPicker({
         const out: Record<string, RankedKind> = {}
         for (const kind of kinds) {
             const state = states[kind.id]
-            out[kind.id] = rankKind(state.suggested, state.searched, search, recent[kind.id] ?? [])
+            out[kind.id] = rankKind(state.suggested, state.searched, search, recent[kind.id] ?? [], state.searchedFor)
         }
         return out
     }, [kinds, states, search, recent])
@@ -250,22 +250,38 @@ export function TaxonomyPicker({
                 </div>
             )
         }
-        if (ranked[kind.id].total === 0 && !state.searching) {
+        if (ranked[kind.id].total === 0 && !state.searching && !state.searchFailed) {
             return (
                 <div className="TaxonomyPicker__status">
                     {searching ? `Nothing matches “${search.trim()}”` : `No ${kind.label.toLowerCase()} yet`}
                 </div>
             )
         }
-        return null
+        return searchingRow(kind)
     }
 
-    const searchingRow = (kind: TaxonomyKind): JSX.Element | null =>
-        states[kind.id].searching ? (
-            <div className="TaxonomyPicker__status">
-                <Spinner className="TaxonomyPicker__spinner" /> Searching every {kind.shortLabel.toLowerCase()} name…
-            </div>
-        ) : null
+    const searchingRow = (kind: TaxonomyKind): JSX.Element | null => {
+        const state = states[kind.id]
+        if (state.searching) {
+            return (
+                <div className="TaxonomyPicker__status">
+                    <Spinner className="TaxonomyPicker__spinner" /> Searching every {kind.shortLabel.toLowerCase()}{' '}
+                    name…
+                </div>
+            )
+        }
+        if (state.searchFailed) {
+            return (
+                <div className="TaxonomyPicker__status">
+                    Couldn't search all {kind.label.toLowerCase()}.
+                    <Button size="sm" variant="outline" onClick={retry} data-attr="dashboard-v2-taxonomy-search-retry">
+                        Try again
+                    </Button>
+                </div>
+            )
+        }
+        return null
+    }
 
     const activeKind = tab === ALL ? undefined : kinds.find((kind) => kind.id === tab)
     const shown = current && variant === 'split' ? current : undefined
@@ -399,6 +415,7 @@ export function TaxonomyPicker({
                             pick={shown}
                             kind={kinds.find((kind) => kind.id === shown.kind)}
                             loadValues={loadValues}
+                            namespace={namespace}
                         />
                     ) : (
                         <div className="TaxonomyPicker__status">Point at a property to see its values</div>
@@ -415,12 +432,15 @@ function Details({
     pick,
     kind,
     loadValues,
+    namespace,
 }: {
     pick: TaxonomyPick
     kind?: TaxonomyKind
     loadValues?: TaxonomyValuesLoader
+    /** The project the values come from. Two projects can have a property with the same name. */
+    namespace: string
 }): JSX.Element {
-    const id = `${pick.kind}\u0000${pick.item.key}`
+    const id = `${namespace}\u0000${pick.kind}\u0000${pick.item.key}`
     const [values, setValues] = useState<{ id: string; values: TaxonomyValue[] | null }>()
 
     useEffect(() => {

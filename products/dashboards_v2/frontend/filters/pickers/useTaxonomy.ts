@@ -6,33 +6,70 @@ const SEARCH_DELAY_MS = 200
 /** How long a kind's list is fresh. An older one still shows at once, and a new one replaces it when it arrives. */
 const FRESH_MS = 5 * 60_000
 
+/** Lists kept between openings. Every search prefix adds one, so the oldest go once there are more. */
+const CACHE_LIMIT = 200
+
 type Cached = { items: TaxonomyItem[]; at: number }
+type Shared = { promise: Promise<TaxonomyItem[]>; controller: AbortController; waiting: number }
 
 /** Kept between openings so a second look is instant. Failures are never cached. */
 const cache = new Map<string, Cached>()
-const inFlight = new Map<string, Promise<TaxonomyItem[]>>()
+const inFlight = new Map<string, Shared>()
+
+function remember(key: string, items: TaxonomyItem[]): void {
+    // A Map iterates in insertion order, so deleting first makes this key the newest.
+    cache.delete(key)
+    cache.set(key, { items, at: Date.now() })
+    for (const oldest of cache.keys()) {
+        if (cache.size <= CACHE_LIMIT) {
+            break
+        }
+        cache.delete(oldest)
+    }
+}
 
 function cacheKeyOf(namespace: string, kind: string, search: string): string {
     return `${namespace}\u0000${kind}\u0000${search}`
 }
 
+/**
+ * The shared request has its own signal, so one picker closing does not cancel another's answer.
+ * It is cancelled when every picker waiting for it has stopped waiting, such as after the text changes.
+ */
 function loadShared(key: string, kind: TaxonomyKind, search: string, signal: AbortSignal): Promise<TaxonomyItem[]> {
-    let pending = inFlight.get(key)
-    if (!pending) {
-        // The shared request has its own signal: one picker closing must not cancel another's answer.
+    let shared = inFlight.get(key)
+    if (!shared) {
         const controller = new AbortController()
-        pending = kind
+        const promise = kind
             .load(search, controller.signal)
             .then((items) => {
-                cache.set(key, { items, at: Date.now() })
+                remember(key, items)
                 return items
             })
-            .finally(() => inFlight.delete(key))
-        inFlight.set(key, pending)
+            .finally(() => {
+                if (inFlight.get(key)?.controller === controller) {
+                    inFlight.delete(key)
+                }
+            })
+        shared = { promise, controller, waiting: 0 }
+        inFlight.set(key, shared)
     }
+    const current = shared
+    current.waiting++
     return new Promise((resolve, reject) => {
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-        pending!.then(resolve, reject)
+        signal.addEventListener(
+            'abort',
+            () => {
+                reject(signal.reason)
+                current.waiting--
+                if (current.waiting === 0 && inFlight.get(key) === current) {
+                    inFlight.delete(key)
+                    current.controller.abort()
+                }
+            },
+            { once: true }
+        )
+        current.promise.then(resolve, reject)
     })
 }
 
@@ -42,7 +79,11 @@ export type KindState = {
     loading: boolean
     /** A server search for the current text is running. Local matches already show. */
     searching: boolean
+    /** The text `searched` answers. The server can match loosely, so its answers for the current text all show. */
+    searchedFor: string
     failed: boolean
+    /** The server search for the current text failed. Local matches still show. */
+    searchFailed: boolean
 }
 
 type Lists = { key: string; items: TaxonomyItem[]; failed: boolean }[]
@@ -92,10 +133,15 @@ function useKindLists(
         // oxlint-disable-next-line react-hooks/exhaustive-deps -- keysId stands for keys and kinds, which are new arrays each render
     }, [keysId, enabled, attempt])
 
-    return keys.map((key) => {
-        const list = lists.find((entry) => entry.key === key)
-        return { items: list?.items ?? [], loading: enabled && !list, failed: !!list?.failed }
-    })
+    return useMemo(
+        () =>
+            keys.map((key) => {
+                const list = lists.find((entry) => entry.key === key)
+                return { items: list?.items ?? [], loading: enabled && !list, failed: !!list?.failed }
+            }),
+        // oxlint-disable-next-line react-hooks/exhaustive-deps -- keysId stands for keys
+        [lists, keysId, enabled]
+    )
 }
 
 function useDebounced<T>(value: T, delayMs: number): T {
@@ -116,16 +162,23 @@ export function useTaxonomy(
     const typed = useDebounced(search.trim(), SEARCH_DELAY_MS)
     const suggested = useKindLists(namespace, kinds, '', true, attempt)
     const searched = useKindLists(namespace, kinds, typed, typed !== '', attempt)
-    const states: Record<string, KindState> = {}
-    kinds.forEach((kind, index) => {
-        states[kind.id] = {
-            suggested: suggested[index].items,
-            searched: typed ? searched[index].items : [],
-            loading: suggested[index].loading,
-            searching: search.trim() !== '' && (typed !== search.trim() || searched[index].loading),
-            failed: suggested[index].failed,
-        }
-    })
+    const current = search.trim()
+    // A new object on every render would make the picker rank every kind again whenever the highlight moves.
+    const states = useMemo(() => {
+        const out: Record<string, KindState> = {}
+        kinds.forEach((kind, index) => {
+            out[kind.id] = {
+                suggested: suggested[index].items,
+                searched: typed ? searched[index].items : [],
+                loading: suggested[index].loading,
+                searching: current !== '' && (typed !== current || searched[index].loading),
+                searchedFor: typed,
+                failed: suggested[index].failed,
+                searchFailed: current !== '' && typed === current && searched[index].failed,
+            }
+        })
+        return out
+    }, [kinds, suggested, searched, typed, current])
     const retry = useMemo(() => () => setAttempt((count) => count + 1), [])
     return { states, retry }
 }

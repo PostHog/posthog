@@ -1517,6 +1517,8 @@ class TestResolveQuery(SimpleTestCase):
                 None,
             ),
             ("key_is_not_an_id", {"key": "paying", "type": "cohort", "operator": "in"}, None, "key"),
+            ("key_is_a_digit_int_rejects", {"key": "²", "type": "cohort", "operator": "in"}, None, "key"),
+            ("key_overflows_an_id", {"key": "9" * 19, "type": "cohort", "operator": "in"}, None, "key"),
             ("operator_compares_values", {"key": "12", "type": "cohort", "operator": "exact"}, None, "operator"),
         ]
     )

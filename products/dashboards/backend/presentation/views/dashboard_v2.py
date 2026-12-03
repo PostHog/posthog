@@ -124,7 +124,8 @@ class QueryBatchPropertySerializer(serializers.Serializer):
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         if attrs["type"] != QueryBatchPropertyType.COHORT:
             return attrs
-        if not attrs["key"].isdigit():
+        # Not `str.isdigit()`, which accepts characters such as "²" that `int()` rejects. 18 digits fit a bigint.
+        if not re.fullmatch(r"[0-9]{1,18}", attrs["key"]):
             raise serializers.ValidationError({"key": "A cohort property's key is the cohort's ID."})
         if attrs["operator"] not in (PropertyOperator.IN_, PropertyOperator.NOT_IN):
             raise serializers.ValidationError({"operator": "A cohort property takes `in` or `not_in`."})
