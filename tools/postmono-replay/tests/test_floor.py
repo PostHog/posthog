@@ -72,6 +72,12 @@ def floor_violations(
             "policy and evidence producers (tools/postmono/postmono/planner.py): unit signals does not run",
         ),
         (
+            ["M\t.github/scripts/postmono_links.py"],
+            {"ready": plan({"surveys": {"verdict": "run"}, "django": FULL_DJANGO})},
+            {},
+            "policy and evidence producers (.github/scripts/postmono_links.py): unit signals does not run",
+        ),
+        (
             ["M\tproducts/replay_vision/skills/exploring-replay-vision-observations/SKILL.md"],
             {
                 "ready": plan(
@@ -215,6 +221,7 @@ def floor_violations(
         "deferral-lands-nowhere",
         "policy-change-runs-a-subset",
         "planner-change-runs-a-subset",
+        "links-reader-change-runs-a-subset",
         "seeded-skill-skips-its-reader",
         "floor-stage-missing-from-the-plans",
         "suite-with-no-variants",

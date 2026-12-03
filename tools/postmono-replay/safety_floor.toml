@@ -89,13 +89,13 @@ why = "a change to the policy, the planner, Hoglint or a producer must not be ju
 paths = [
   "postmono.toml", "tools/postmono/**", "hoglint.toml", "tools/hoglint/**", "pyproject.toml", "uv.lock",
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js", ".github/scripts/hoglint_run.py",
-  ".github/scripts/backend-full-run-state.js", ".github/scripts/lib-importers.js",
+  ".github/scripts/backend-full-run-state.js", ".github/scripts/lib-importers.js", ".github/scripts/postmono_links.py",
 ]
 # No code in these trees reads Markdown, and the backend filter in .depot/workflows/ci-backend.yml starts no tests
-# for it. No producer reads PostMono's owners file either: postmono.toml lists it in `start_only`, so alone it runs
-# nothing, as today. An owners file under tools/hoglint/ stays in the rule, because turbo-discover.js runs everything
-# for any file there (watchedPolicyChanges).
-excludes = ["**/*.md", "**/*.mdx", "tools/postmono/**/owners.yaml"]
+# for it. Hoglint's owners provider reads PostMono's owners file, but only to name the owners of a finding, and the
+# backend filter starts no job for tools/postmono/**. An owners file under tools/hoglint/ stays in the rule, because
+# turbo-discover.js runs everything for any file there (watchedPolicyChanges).
+excludes = ["**/*.md", "**/*.mdx", "tools/postmono/owners.yaml"]
 stages = ["ready", "recovery", "queue", "unnarrowed"]
 expect = ["every_unit", "suite_full"]
 
