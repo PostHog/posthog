@@ -80,6 +80,7 @@ class TestTemplateZendesk(BaseHogFunctionTemplateTest):
         with pytest.raises(UncaughtHogVMException) as e:
             self.run_function(inputs=create_inputs())
 
+        assert isinstance(e.value.message, str)
         assert e.value.message.startswith("Could not get an access token from zendeskhelp.zendesk.com (status 401)")
         assert len(self.get_mock_fetch_calls()) == 1
 

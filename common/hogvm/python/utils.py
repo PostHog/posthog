@@ -26,9 +26,16 @@ class HogVMException(Exception):
     pass
 
 
+def _format_error_message(message: object) -> str:
+    try:
+        return str(message)
+    except ValueError:
+        return f"<{type(message).__name__}>"
+
+
 class UncaughtHogVMException(HogVMException):
     type: str
-    message: Any
+    message: object
     payload: Any
 
     def __init__(self, type: str, message: object, payload: object) -> None:
@@ -38,7 +45,7 @@ class UncaughtHogVMException(HogVMException):
         self.payload = payload
 
     def __str__(self) -> str:
-        msg = str(self.message).replace("'", "\\'")
+        msg = _format_error_message(self.message).replace("'", "\\'")
         return f"{self.type}('{msg}')"
 
 

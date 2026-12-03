@@ -1385,6 +1385,29 @@ class TestBytecodeExecute:
         assert exc_info.value.message == expected_message
         assert str(exc_info.value) == f"Error('{expected_message}')"
 
+    def test_return_from_try_formats_oversized_int_error_message_without_raising(self) -> None:
+        program = """
+        fun helper() {
+            let x := 1;
+            try {
+                return 2;
+            } catch (e) {
+                return 0;
+            }
+        }
+        helper();
+        let n := 10;
+        for (let i := 0; i < 13; i := i + 1) {
+            n := n * n;
+        }
+        throw Error(n);
+        """
+        with pytest.raises(UncaughtHogVMException) as exc_info:
+            self._run_program(program)
+        assert exc_info.value.type == "Error"
+        assert exc_info.value.message == 10**8192
+        assert str(exc_info.value) == "Error('<int>')"
+
     @parameterized.expand(
         [
             (
