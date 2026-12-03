@@ -21,7 +21,7 @@ from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
-from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days
+from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days, ab_test_metrics_hash
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
@@ -233,7 +233,10 @@ class TestABTestSteps(APIBaseTest):
         config = HogFlow.objects.get(id=flow_id).actions[1]["config"]
         experiment = Experiment.objects.get(id=config["experiment_id"], team=self.team)
         variants = experiment.feature_flag.filters["multivariate"]["variants"]
-        assert config == {"experiment_id": experiment.id}
+        assert config == {
+            "experiment_id": experiment.id,
+            "metrics_hash": ab_test_metrics_hash(experiment.metrics, experiment.metrics_secondary),
+        }
         assert (
             experiment.feature_flag.key.startswith(f"workflow-ab-{flow_id}-{STEP_ID}-") and len(experiment.name) == 400
         )

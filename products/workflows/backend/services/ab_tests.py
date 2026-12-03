@@ -1,4 +1,5 @@
 import re
+import json
 import math
 import uuid
 import hashlib
@@ -69,6 +70,9 @@ class ABTestConfigSerializer(serializers.Serializer):
 
 class _PublishedABTestConfigSerializer(serializers.Serializer):
     experiment_id = serializers.IntegerField(min_value=1, help_text="The experiment that holds the published test.")
+    metrics_hash = serializers.CharField(
+        required=False, help_text="Set by publishing: a hash of the metrics the experiment launched with."
+    )
 
 
 def validate_ab_test_step(
@@ -251,6 +255,15 @@ def _funnel(name: str, series: dict[str, Any], days: int, **extra: Any) -> dict[
     }
 
 
+def ab_test_metrics_hash(metrics: list[dict[str, Any]], metrics_secondary: list[dict[str, Any]]) -> str:
+    """A hash of the metrics an A/B test is judged on, without the ids and keys Experiments generates."""
+    judged = [
+        [{key: value for key, value in metric.items() if key not in ("uuid", "fingerprint")} for metric in section]
+        for section in (metrics, metrics_secondary)
+    ]
+    return hashlib.sha256(json.dumps(judged, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def published_ab_test_configs(actions: list) -> dict[str, dict]:
     return {
         action["id"]: action["config"]
@@ -295,6 +308,7 @@ def launch_ab_tests(
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
     from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415
+    from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
 
     team = Team.objects.get(id=team_id)
     user = User.objects.get(id=user_id)
@@ -347,5 +361,11 @@ def launch_ab_tests(
                 start_date=timezone.now(),
             ),
         )
-        step["config"] = {"experiment_id": experiment.id}
+        # The auto-ship refuses a test whose metrics someone edited, so it keeps what Experiments stored.
+        stored = get_experiment(team=team, experiment_id=experiment.id)
+        assert stored is not None
+        step["config"] = {
+            "experiment_id": experiment.id,
+            "metrics_hash": ab_test_metrics_hash(stored.metrics or [], stored.metrics_secondary or []),
+        }
     return actions
