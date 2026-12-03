@@ -1,5 +1,6 @@
 import time
 import uuid
+import asyncio
 import datetime as dt
 import threading
 
@@ -429,6 +430,39 @@ def test_aspect_model_refuses_to_load_a_tampered_model_onnx(tmp_path) -> None:
     ):
         with pytest.raises(ModelIntegrityError, match="model.onnx"):
             sentiment_shadow._aspect_model()
+
+
+@pytest.mark.parametrize("stuck", ["_check_details", "_capture"])
+@pytest.mark.asyncio
+async def test_shadow_recording_returns_at_its_deadline_while_the_executor_is_busy(stuck: str) -> None:
+    released = threading.Event()
+
+    def blocked(*args: object) -> None:
+        released.wait(timeout=5)
+
+    mention = ShadowMention(
+        check_id="check",
+        brand="Rival",
+        kind="competitor",
+        sentences=("Rival is slow.",),
+        live_label="negative",
+        live_score=0.8,
+    )
+    try:
+        with (
+            patch(f"{_SHADOW}.CAPTURE_GRACE_SECONDS", 0.1),
+            patch(f"{_SHADOW}._check_details", return_value={}),
+            patch(f"{_SHADOW}._capture", return_value=1),
+            patch(f"{_SHADOW}.{stuck}", side_effect=blocked),
+        ):
+            # The labelers are past their deadline, so only the metadata read and the capture are left to wait on.
+            captured = await asyncio.wait_for(
+                sentiment_shadow.record(1, [mention], deadline=time.monotonic()), timeout=2
+            )
+    finally:
+        released.set()
+
+    assert captured == 0
 
 
 @pytest.mark.asyncio

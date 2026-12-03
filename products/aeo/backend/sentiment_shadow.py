@@ -72,7 +72,8 @@ JEV_REQUEST_TEXT_CHARS = QUESTIONS_PER_REQUEST * STATE_TEXT_CHARS
 # most this many mentions per pass. Over a few days that is a large sample, and a pass never waits on it for long.
 MAX_MENTIONS_PER_PASS = 200
 SHADOW_BUDGET_SECONDS = 120.0
-# Captures run after the labelers, inside the margin the activity leaves after the shadow deadline.
+# The metadata read and the captures run after the labelers, inside the margin the activity leaves after the shadow
+# deadline. They wait on the default executor, so they are bounded by wall-clock time, not by their own speed.
 CAPTURE_GRACE_SECONDS = 60.0
 
 _JEV_QUESTION = (
@@ -144,20 +145,41 @@ async def _record(team_id: int, mentions: list[ShadowMention], *, deadline: floa
     aspect, jev = await asyncio.gather(
         _aspect_labels(mentions, deadline=deadline), _jev_labels(team_id, mentions, trace_id, deadline=deadline)
     )
-    checks = await database_sync_to_async(_check_details, thread_sensitive=False)(
-        team_id, {mention.check_id for mention in mentions}
-    )
+    progress = _CaptureProgress()
+    try:
+        await asyncio.wait_for(
+            _capture_events(team_id, mentions, aspect, jev, trace_id, progress),
+            timeout=max(0.0, deadline + CAPTURE_GRACE_SECONDS - time.monotonic()),
+        )
+    except TimeoutError:
+        logger.warning(
+            "aeo_sentiment_shadow_capture_stopped", team_id=team_id, skipped=progress.answers - progress.captured
+        )
+    return progress.captured
+
+
+@frozen(frozen=False)
+class _CaptureProgress:
+    answers: int = 0
+    captured: int = 0
+
+
+async def _capture_events(
+    team_id: int,
+    mentions: list[ShadowMention],
+    aspect: list[_Label],
+    jev: list[_Label],
+    trace_id: str,
+    progress: _CaptureProgress,
+) -> None:
     by_check: dict[str, list[int]] = defaultdict(list)
     for index, mention in enumerate(mentions):
         by_check[mention.check_id].append(index)
-    captured = 0
-    for position, (check_id, indexes) in enumerate(by_check.items()):
-        if time.monotonic() > deadline + CAPTURE_GRACE_SECONDS:
-            logger.warning("aeo_sentiment_shadow_capture_stopped", team_id=team_id, skipped=len(by_check) - position)
-            break
+    progress.answers = len(by_check)
+    checks = await database_sync_to_async(_check_details, thread_sensitive=False)(team_id, set(by_check))
+    for check_id, indexes in by_check.items():
         properties = _event_properties(check_id, checks.get(check_id, {}), mentions, indexes, aspect, jev, trace_id)
-        captured += await database_sync_to_async(_capture, thread_sensitive=False)(team_id, properties)
-    return captured
+        progress.captured += await database_sync_to_async(_capture, thread_sensitive=False)(team_id, properties)
 
 
 def _event_properties(
