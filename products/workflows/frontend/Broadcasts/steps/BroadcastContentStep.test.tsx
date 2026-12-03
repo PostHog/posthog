@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BindLogic } from 'kea'
 import { expectLogic } from 'kea-test-utils'
@@ -19,6 +19,7 @@ import type { HogFlowApi, WorkflowEmailSandboxStatusApi } from 'products/workflo
 import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
 import { workflowsEmailSuspensionLogic } from '../../workflowsEmailSuspensionLogic'
 import { broadcastTestSendLogic } from '../broadcastTestSendLogic'
+import { saveEntrySource } from '../broadcastUsage'
 import { DEFAULT_BROADCAST_EMAIL, broadcastWizardLogic } from '../broadcastWizardLogic'
 import { BroadcastContentStep } from './BroadcastContentStep'
 
@@ -31,6 +32,7 @@ const ADOPTABLE: WorkflowEmailSandboxStatusApi = {
 } as WorkflowEmailSandboxStatusApi
 const VERIFIED_SENDER = { id: 3, kind: 'email', display_name: 'team@example.com', config: { verified: true } }
 const TEST_EVENTS = ['workflows sandbox test sent', 'workflows test email sent']
+const SAVED_DRAFT = { id: 'broadcast-1', status: 'draft', actions: [] }
 
 describe('BroadcastContentStep', () => {
     beforeEach(() => {
@@ -47,10 +49,10 @@ describe('BroadcastContentStep', () => {
         cleanup()
     })
 
-    const renderStep = (): void => {
+    const renderStep = (id = 'new'): void => {
         render(
-            <BindLogic logic={broadcastWizardLogic} props={{ id: 'new' }}>
-                <BindLogic logic={broadcastTestSendLogic} props={{ id: 'new' }}>
+            <BindLogic logic={broadcastWizardLogic} props={{ id }}>
+                <BindLogic logic={broadcastTestSendLogic} props={{ id }}>
                     <BroadcastContentStep />
                 </BindLogic>
             </BindLogic>
@@ -100,6 +102,9 @@ describe('BroadcastContentStep', () => {
     describe('with only the PostHog test sender', () => {
         let submitted: Record<string, any>[]
         let provisioned: number
+        let statusReads: number
+        let provisionWorks: boolean
+        let provisionGate: Promise<void>
 
         const boundary = ({
             senders = [] as object[],
@@ -109,20 +114,28 @@ describe('BroadcastContentStep', () => {
         } = {}): Parameters<typeof useMocks>[0] => {
             submitted = []
             provisioned = 0
+            statusReads = 0
+            provisionWorks = true
+            provisionGate = Promise.resolve()
             return {
                 get: {
                     '/api/environments/:team_id/integrations': { results: senders },
                     '/api/projects/:team_id/integrations': { results: senders },
-                    '/api/projects/:team_id/workflow_email_sandbox/status/': status,
+                    '/api/projects/:team_id/hog_flows/broadcast-1/': SAVED_DRAFT,
+                    '/api/projects/:team_id/workflow_email_sandbox/status/': () => {
+                        statusReads++
+                        return [200, status]
+                    },
                     '/api/projects/:team_id/hog_flows/email_sending_suspension/': {
                         email_sending_suspended: suspended,
                         email_sending_suspension_reason: '',
                     },
                 },
                 post: {
-                    '/api/projects/:team_id/workflow_email_sandbox/provision/': () => {
+                    '/api/projects/:team_id/workflow_email_sandbox/provision/': async () => {
                         provisioned++
-                        return [200, { integration_id: 41 }]
+                        await provisionGate
+                        return provisionWorks ? [200, { integration_id: 41 }] : [500, {}]
                     },
                     '/api/projects/:team_id/hog_flows/new/invocations': async ({ request }) => {
                         submitted.push((await request.json()) as Record<string, any>)
@@ -132,19 +145,30 @@ describe('BroadcastContentStep', () => {
             }
         }
 
-        const openDraftFrom = (source: string): void => {
+        const EMAIL = {
+            ...DEFAULT_BROADCAST_EMAIL,
+            subject: 'Thanks for answering',
+            html: '<p>Hi {{ person.properties.name }}</p>',
+            replyTo: 'support@example.com',
+            cc: 'boss@example.com',
+        }
+
+        const openDraftFrom = async (source: string, draft: 'new' | 'saved' = 'new'): Promise<void> => {
             userLogic.actions.loadUserSuccess(MOCK_DEFAULT_USER)
-            const wizard = broadcastWizardLogic({ id: 'new' })
+            if (draft === 'new') {
+                const wizard = broadcastWizardLogic({ id: 'new' })
+                wizard.mount()
+                wizard.actions.prefillFromLink({ properties: [], source })
+                wizard.actions.setEmail(EMAIL)
+                renderStep()
+                return
+            }
+            saveEntrySource(SAVED_DRAFT.id, source)
+            const wizard = broadcastWizardLogic({ id: SAVED_DRAFT.id })
             wizard.mount()
-            wizard.actions.prefillFromLink({ properties: [], source })
-            wizard.actions.setEmail({
-                ...DEFAULT_BROADCAST_EMAIL,
-                subject: 'Thanks for answering',
-                html: '<p>Hi {{ person.properties.name }}</p>',
-                replyTo: 'support@example.com',
-                cc: 'boss@example.com',
-            })
-            renderStep()
+            await expectLogic(wizard).toDispatchActions(['loadBroadcastSuccess'])
+            wizard.actions.setEmail(EMAIL)
+            renderStep(SAVED_DRAFT.id)
         }
 
         const capturedTestEvents = (): unknown[][] =>
@@ -153,6 +177,7 @@ describe('BroadcastContentStep', () => {
         it.each([
             {
                 outcome: 'accepted',
+                draft: 'new' as const,
                 execResult: { status: 'accepted' },
                 shown: /Sent from the PostHog test sender/,
                 events: [
@@ -173,6 +198,7 @@ describe('BroadcastContentStep', () => {
             },
             {
                 outcome: 'skipped',
+                draft: 'new' as const,
                 execResult: { status: 'skipped', reason: 'not_member' },
                 shown: /only delivers to verified members of your organization/,
                 events: [
@@ -182,43 +208,115 @@ describe('BroadcastContentStep', () => {
                     ],
                 ],
             },
-        ])('sends the signed-in person a test and reports it when $outcome', async ({ execResult, shown, events }) => {
-            useMocks(boundary({ execResult }))
-            jest.mocked(posthog.capture).mockClear()
-            openDraftFrom('survey_respondents')
+            {
+                outcome: 'accepted from a saved draft',
+                draft: 'saved' as const,
+                execResult: { status: 'accepted' },
+                shown: /Sent from the PostHog test sender/,
+                events: [
+                    [
+                        'workflows sandbox test sent',
+                        { status: 'accepted', reason: null, surface: 'broadcast', source: 'survey_respondents' },
+                    ],
+                    [
+                        'workflows test email sent',
+                        {
+                            step_type: 'email_sandbox',
+                            sender_kind: 'sandbox',
+                            surface: 'broadcast',
+                            source: 'survey_respondents',
+                        },
+                    ],
+                ],
+            },
+        ])(
+            'sends the signed-in person a test and reports it when $outcome',
+            async ({ draft, execResult, shown, events }) => {
+                useMocks(boundary({ execResult }))
+                jest.mocked(posthog.capture).mockClear()
+                await openDraftFrom('survey_respondents', draft)
 
-            await userEvent.click(await screen.findByText('Send me a test'))
+                await userEvent.click(await screen.findByText('Send me a test'))
 
-            expect(await screen.findByText(shown)).toBeInTheDocument()
-            expect(provisioned).toBe(1)
-            expect(submitted).toHaveLength(1)
-            const [{ configuration, current_action_id }] = submitted
-            expect(configuration.origin_product).toBeUndefined()
-            expect(configuration.actions.find((action: any) => action.id === current_action_id)).toMatchObject({
-                type: 'email_sandbox',
-                config: {
-                    inputs: {
-                        email: {
-                            templating: 'liquid',
-                            value: {
-                                to: { email: MOCK_DEFAULT_USER.email },
-                                subject: 'Thanks for answering',
-                                html: '<p>Hi {{ person.properties.name }}</p>',
+                expect(await screen.findByText(shown)).toBeInTheDocument()
+                expect(provisioned).toBe(1)
+                expect(submitted).toHaveLength(1)
+                const [{ configuration, current_action_id }] = submitted
+                expect(configuration.origin_product).toBeUndefined()
+                expect(configuration.actions.find((action: any) => action.id === current_action_id)).toMatchObject({
+                    type: 'email_sandbox',
+                    config: {
+                        inputs: {
+                            email: {
+                                templating: 'liquid',
+                                value: {
+                                    to: { email: MOCK_DEFAULT_USER.email },
+                                    subject: 'Thanks for answering',
+                                    html: '<p>Hi {{ person.properties.name }}</p>',
+                                },
                             },
                         },
                     },
-                },
-            })
-            const step = configuration.actions.find((action: any) => action.id === current_action_id)
-            expect(Object.keys(step.config)).toEqual(['inputs'])
-            for (const ownOnly of ['from', 'replyTo', 'cc', 'bcc']) {
-                expect(step.config.inputs.email.value).not.toHaveProperty(ownOnly)
+                })
+                const step = configuration.actions.find((action: any) => action.id === current_action_id)
+                expect(Object.keys(step.config)).toEqual(['inputs'])
+                for (const ownOnly of ['from', 'replyTo', 'cc', 'bcc']) {
+                    expect(step.config.inputs.email.value).not.toHaveProperty(ownOnly)
+                }
+                expect(capturedTestEvents()).toEqual(events)
             }
-            expect(capturedTestEvents()).toEqual(events)
+        )
+
+        it('reads no test sender status with a verified sender', async () => {
+            useMocks(boundary({ senders: [VERIFIED_SENDER] }))
+            await openDraftFrom('cohort_persons_table')
+
+            await expectLogic(integrationsLogic).toDispatchActions(['loadIntegrationsSuccess'])
+
+            expect(await screen.findByText(/Track opens and link clicks/)).toBeInTheDocument()
+            expect(screen.queryByText('Send me a test')).not.toBeInTheDocument()
+            expect(statusReads).toBe(0)
+        })
+
+        it('drops the sent banner once the email changes or a retry fails', async () => {
+            useMocks(boundary())
+            await openDraftFrom('survey_respondents')
+            await userEvent.click(await screen.findByText('Send me a test'))
+            expect(await screen.findByText(/Sent from the PostHog test sender/)).toBeInTheDocument()
+
+            broadcastWizardLogic({ id: 'new' }).actions.setEmail({ ...EMAIL, subject: 'Thanks again' })
+            await waitFor(() => expect(screen.queryByText(/Sent from the PostHog test sender/)).not.toBeInTheDocument())
+
+            broadcastWizardLogic({ id: 'new' }).actions.setEmail(EMAIL)
+            expect(await screen.findByText(/Sent from the PostHog test sender/)).toBeInTheDocument()
+            provisionWorks = false
+            await userEvent.click(screen.getByText('Send me a test'))
+            await waitFor(() => expect(provisioned).toBe(2))
+            await expectLogic(broadcastTestSendLogic({ id: 'new' })).toDispatchActions(['sendSandboxTestFailure'])
+            expect(screen.queryByText(/Sent from the PostHog test sender/)).not.toBeInTheDocument()
+            expect(submitted).toHaveLength(1)
+        })
+
+        it('sends the email as it was when the person clicked', async () => {
+            useMocks(boundary())
+            let releaseProvision = (): void => {}
+            provisionGate = new Promise((resolve) => {
+                releaseProvision = resolve
+            })
+            await openDraftFrom('survey_respondents')
+            await userEvent.click(await screen.findByText('Send me a test'))
+            await waitFor(() => expect(provisioned).toBe(1))
+
+            broadcastWizardLogic({ id: 'new' }).actions.setEmail({ ...EMAIL, subject: 'Half-typed' })
+            releaseProvision()
+
+            await waitFor(() => expect(submitted).toHaveLength(1))
+            const [{ configuration, current_action_id }] = submitted
+            const step = configuration.actions.find((action: any) => action.id === current_action_id)
+            expect(step.config.inputs.email.value.subject).toBe('Thanks for answering')
         })
 
         it.each([
-            { case: 'a verified sender', senders: [VERIFIED_SENDER], status: ADOPTABLE, suspended: false },
             {
                 case: 'a blocked organization',
                 senders: [],
@@ -230,7 +328,7 @@ describe('BroadcastContentStep', () => {
             useMocks(boundary({ senders, status, suspended }))
             sandboxSenderLogic.mount()
             workflowsEmailSuspensionLogic.mount()
-            openDraftFrom('cohort_persons_table')
+            await openDraftFrom('cohort_persons_table')
 
             await expectLogic(integrationsLogic).toDispatchActions(['loadIntegrationsSuccess'])
             await expectLogic(sandboxSenderLogic).toDispatchActions(['loadSandboxStatusSuccess'])

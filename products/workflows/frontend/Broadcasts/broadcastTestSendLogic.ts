@@ -24,6 +24,7 @@ import type { HogFlow, HogFlowAction } from '../Workflows/hogflows/types'
 import { EXIT_NODE_ID, NEW_WORKFLOW, TRIGGER_NODE_ID } from '../Workflows/workflowLogic'
 import { broadcastPreviewLogic } from './broadcastPreviewLogic'
 import { BroadcastChannel } from './broadcastsLogic'
+import { loadEntrySource } from './broadcastUsage'
 import {
     BroadcastEmailSettings,
     BroadcastEmailValue,
@@ -81,6 +82,7 @@ type TestedContent = BroadcastEmailValue | BroadcastPushValue
 export interface broadcastTestSendLogicValues {
     previewPerson: PreviewPerson | null // broadcastPreviewLogic
     broadcast: HogFlowApi | null // broadcastWizardLogic
+    broadcastId: string | null // broadcastWizardLogic
     channel: BroadcastChannel // broadcastWizardLogic
     email: BroadcastEmailValue // broadcastWizardLogic
     emailSettings: BroadcastEmailSettings // broadcastWizardLogic
@@ -101,6 +103,7 @@ export interface broadcastTestSendLogicValues {
     sandboxTestDisabledReason: string | undefined
     sandboxTestResult: HogflowTestResult | null
     sandboxTestResultLoading: boolean
+    sandboxTestedEmail: BroadcastEmailValue | null
     sendDisabledReason: string | undefined
     testSendPartialFailure: string | undefined
     testSendResult: HogflowTestResult | null
@@ -130,6 +133,9 @@ export interface broadcastTestSendLogicActions {
         payload?: {
             value: true
         }
+    }
+    markSandboxTested: (email: BroadcastEmailValue) => {
+        email: BroadcastEmailValue
     }
     markTestSent: (
         to: string,
@@ -183,7 +189,12 @@ export interface broadcastTestSendLogicActions {
 export interface broadcastTestSendLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        sandboxTestBanner: (sandboxTestResult: HogflowTestResult | null) => LemonBannerProps | null
+        sandboxTestBanner: (
+            sandboxTestResult: HogflowTestResult | null,
+            sandboxTestResultLoading: boolean,
+            sandboxTestedEmail: BroadcastEmailValue | null,
+            email: BroadcastEmailValue
+        ) => LemonBannerProps | null
         sandboxTestDisabledReason: (email: BroadcastEmailValue, user: UserType | null) => string | undefined
         lastTestSentTo: (
             lastTestSent: {
@@ -229,7 +240,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
     connect((props: BroadcastWizardLogicProps) => ({
         values: [
             broadcastWizardLogic(props),
-            ['broadcast', 'email', 'emailSettings', 'name', 'channel', 'push', 'entrySource'],
+            ['broadcast', 'broadcastId', 'email', 'emailSettings', 'name', 'channel', 'push', 'entrySource'],
             broadcastPreviewLogic(props),
             ['previewPerson'],
             teamLogic,
@@ -245,6 +256,7 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
         setRecipientDistinctId: (distinctId: string) => ({ distinctId }),
         clearTestSendResult: true,
         markTestSent: (to: string, content: TestedContent) => ({ to, content }),
+        markSandboxTested: (email: BroadcastEmailValue) => ({ email }),
     }),
 
     reducers({
@@ -255,9 +267,13 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
             null as { to: string; content: TestedContent } | null,
             { markTestSent: (_, { to, content }) => ({ to, content }) },
         ],
+        sandboxTestedEmail: [
+            null as BroadcastEmailValue | null,
+            { markSandboxTested: (_, { email }) => email, sendSandboxTestFailure: () => null },
+        ],
     }),
 
-    loaders(({ values, cache }) => ({
+    loaders(({ actions, values, cache }) => ({
         testSendResult: [
             null as HogflowTestResult | null,
             {
@@ -281,20 +297,19 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
             null as HogflowTestResult | null,
             {
                 sendSandboxTest: async (): Promise<HogflowTestResult> => {
+                    const to = values.user?.email ?? ''
+                    const configuration = testFlow(values, toSandboxAction(ownEmailTestAction(values, to)))
+                    const globals = {
+                        ...testGlobals(values, configuration.name, to),
+                        variables: sampleVariables(values),
+                    }
+                    const source = values.entrySource ?? loadEntrySource(values.broadcastId) ?? undefined
+                    actions.markSandboxTested(values.email)
                     if (!(await readySandboxSender(String(values.currentTeamId), 'broadcast_test'))) {
                         throw new Error(SANDBOX_UNAVAILABLE)
                     }
-                    const to = values.user?.email ?? ''
-                    const configuration = testFlow(values, toSandboxAction(ownEmailTestAction(values, to)))
-                    const result = await runTestStep(
-                        configuration,
-                        { ...testGlobals(values, configuration.name, to), variables: sampleVariables(values) },
-                        TEST_EMAIL_ACTION_ID
-                    )
-                    reportEmailTest(configuration, TEST_EMAIL_ACTION_ID, result, {
-                        surface: 'broadcast',
-                        source: values.entrySource ?? undefined,
-                    })
+                    const result = await runTestStep(configuration, globals, TEST_EMAIL_ACTION_ID)
+                    reportEmailTest(configuration, TEST_EMAIL_ACTION_ID, result, { surface: 'broadcast', source })
                     return result
                 },
             },
@@ -303,8 +318,16 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
 
     selectors({
         sandboxTestBanner: [
-            (s) => [s.sandboxTestResult],
-            (result: HogflowTestResult | null): LemonBannerProps | null => {
+            (s) => [s.sandboxTestResult, s.sandboxTestResultLoading, s.sandboxTestedEmail, s.email],
+            (
+                result: HogflowTestResult | null,
+                loading: boolean,
+                testedEmail: BroadcastEmailValue | null,
+                email: BroadcastEmailValue
+            ): LemonBannerProps | null => {
+                if (loading || !testedEmail || !objectsEqual(testedEmail, email)) {
+                    return null
+                }
                 const outcome = sandboxTestOutcome(result)
                 if (outcome) {
                     return sandboxTestBanner(outcome)
