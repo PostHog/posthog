@@ -364,6 +364,7 @@ jobs:
             # The tests also hold the key decrypted in memory, which no mask covers, so never add --showlocals here.
             # The fixtures read the SNOWFLAKE_* names, so this step maps the prefixed org secrets onto them.
             - name: Run Snowflake destination tests
+              id: snowflake-tests
               if: matrix.destination == 'snowflake'
               env:
                   POSTHOG_VENDOR_CREDENTIAL_TESTS: ${{ matrix.vendor }}
@@ -377,7 +378,47 @@ jobs:
               run: |
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
                   read -r -a test_targets <<< "$TEST_PATHS"
-                  pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5
+                  # The JUnit report stays in RUNNER_TEMP and is never uploaded; the next step only summarizes it.
+                  pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5 \
+                      --junitxml="$RUNNER_TEMP/warehouse-destinations-junit.xml"
+
+            # Annotations show the counts and failing tests on the PR. They pass through the same secret masking
+            # as the log, including the key lines masked above, and hold only the first line of each failure.
+            - name: Annotate Snowflake test results
+              if: always() && steps.snowflake-tests.outcome != 'skipped'
+              env:
+                  JUNIT_XML: ${{ runner.temp }}/warehouse-destinations-junit.xml
+              run: |
+                  if [ ! -f "$JUNIT_XML" ]; then
+                      echo "::warning title=Snowflake destination tests::pytest wrote no JUnit report"
+                      exit 0
+                  fi
+                  python - <<'PY'
+                  import os
+                  import xml.etree.ElementTree as ET
+
+                  cases = ET.parse(os.environ["JUNIT_XML"]).getroot().iter("testcase")
+                  counts = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
+                  problems = []
+                  for case in cases:
+                      outcome = next((child for child in case if child.tag in ("failure", "error", "skipped")), None)
+                      kind = "passed" if outcome is None else {"failure": "failed"}.get(outcome.tag, outcome.tag)
+                      counts[kind] += 1
+                      if kind in ("failed", "error"):
+                          message = (outcome.get("message") or "").strip().splitlines()
+                          problems.append((f"{case.get('classname')}::{case.get('name')}", (message or [""])[0][:300]))
+
+                  def escape_data(value):
+                      return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+                  def escape_property(value):
+                      return escape_data(value).replace(":", "%3A").replace(",", "%2C")
+
+                  summary = ", ".join(f"{count} {kind}" for kind, count in counts.items())
+                  print(f"::notice title=Snowflake destination tests::{summary}")
+                  for test, message in problems[:30]:
+                      print(f"::error title={escape_property(test)}::{escape_data(message)}")
+                  PY
 
             - name: Drop this run's Snowflake test databases
               # always() so a cancelled or failed test run still cleans up; it needs the Python install.
