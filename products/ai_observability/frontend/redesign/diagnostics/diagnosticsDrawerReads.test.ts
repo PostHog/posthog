@@ -1,4 +1,6 @@
-import { recentTracesLoadOf, rowWithKey, shownItem, valueFor } from './diagnosticsDrawerReads'
+import { makeErrorListItem } from '../errors/testFixtures'
+import { makeToolListItem } from '../tools/testFixtures'
+import { errorRowOf, recentTracesLoadOf, rowWithKey, shownItem, toolRowOf, valueFor } from './diagnosticsDrawerReads'
 
 const REQUEST = { name: 'search_orders', params: { date_from: '-7d' } }
 const PARAMS = { date_from: '-7d' }
@@ -33,6 +35,13 @@ describe('diagnosticsDrawerReads', () => {
     it('takes the text of any read of the open key, whatever its selection', () => {
         expect(rowWithKey(ROW.key, [null, { key: 'b3RoZXI', text: 'other' }, ROW])).toEqual(ROW)
         expect(rowWithKey(null, [ROW])).toBeNull()
+    })
+
+    it.each([
+        ['errorRowOf', errorRowOf, makeErrorListItem(), makeToolListItem()],
+        ['toolRowOf', toolRowOf, makeToolListItem(), makeErrorListItem()],
+    ] as const)('%s takes a row of its own kind only', (_name, rowOf, own, other) => {
+        expect([rowOf(own), rowOf(other), rowOf(null)]).toEqual([own, null, null])
     })
 
     it.each([
