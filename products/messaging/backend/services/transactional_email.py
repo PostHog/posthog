@@ -243,8 +243,8 @@ PIPELINE_REFUSALS: dict[str, tuple[type[TransactionalEmailError], str]] = {
     ),
     "recipient_unreachable": (
         RecipientUnreachable,
-        "The recipient's address can't receive email: it isn't a valid address, or its domain has no mail servers, "
-        "so the email would bounce. Check the address for a typo.",
+        "The recipient's address can't receive email: it isn't a valid address, its domain has no mail servers, or "
+        "PostHog doesn't deliver to its domain. Check the address for a typo.",
     ),
     "not_sendable": (
         TransactionalEmailPaused,

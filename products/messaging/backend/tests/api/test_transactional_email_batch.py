@@ -538,10 +538,11 @@ class TestTransactionalEmailBatch(APIBaseTest):
             Integration.objects.filter(id=self.sender.id).delete()
             TeamWorkflowsConfig.objects.filter(team_id=self.team.id).update(default_email_integration_id=None)
             form = "code"
-        refusal = {"error": code, "invocation_id": self._id("key-0")}
-        mock_post.return_value = _response(422, refusal)
+        mock_post.return_value = _response(422, {"error": code})
         single = self._single(form)
-        mock_post.return_value = _batch_answer({"status": 422, "body": refusal})
+        mock_post.return_value = _batch_answer(
+            {"status": 422, "body": {"invocation_id": self._id("key-0"), "error": code}}
+        )
 
         response = self._batch(form, self._recipients(1))
 

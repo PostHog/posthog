@@ -59,7 +59,8 @@ def workflow_refused(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
         "This email's workflow is turned off, archived or deleted, or its trigger changed.",
         fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')}. Restore "
         "it if it's archived, and enable it. If its trigger changed, restore the version with the API trigger from "
-        "the workflow's History tab. If the workflow was deleted, make the email's template transactional again. "
+        "the workflow's History tab and publish it. If the workflow was deleted, make the email's template "
+        "transactional again. An email sent without a saved template gets a new workflow when you send it again. "
         "Then send the email again.",
         docs_url=ERRORS_DOCS,
     )
