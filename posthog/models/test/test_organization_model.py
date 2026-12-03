@@ -10,8 +10,14 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationInvite
-from posthog.models.organization import BillingPeriod, OrganizationMembership
+from posthog.models.organization import (
+    BillingPeriod,
+    ExclusiveMembershipError,
+    ExclusiveMembershipReason,
+    OrganizationMembership,
+)
 from posthog.models.user import User
 from posthog.organization_caching import (
     get_cached_organization,
@@ -782,3 +788,69 @@ class TestOrganizationMembership(BaseTest):
             },
             groups=mock.ANY,
         )
+
+
+class TestExclusiveMembership(BaseTest):
+    def setUp(self):
+        super().setUp()
+        self.other_organization = Organization.objects.create(name="Other org")
+
+    def _restrict(self, organization: Organization, *, entitled: bool = True) -> None:
+        organization.enforce_exclusive_membership = True
+        organization.available_product_features = (
+            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        )
+        organization.save()
+
+    @parameterized.expand(
+        [
+            ("neither_restricted", False, False, True, None),
+            ("target_restricted", True, False, True, ExclusiveMembershipReason.TARGET_RESTRICTED),
+            ("current_restricted", False, True, True, ExclusiveMembershipReason.MEMBER_OF_RESTRICTED),
+            ("restricted_without_entitlement", True, True, False, None),
+        ]
+    )
+    def test_join_rule(self, _name, restrict_target, restrict_current, entitled, expected_reason):
+        if restrict_target:
+            self._restrict(self.other_organization, entitled=entitled)
+        if restrict_current:
+            self._restrict(self.organization, entitled=entitled)
+
+        if expected_reason is None:
+            self.user.join(organization=self.other_organization)
+            self.assertTrue(self.user.organizations.filter(pk=self.other_organization.pk).exists())
+            return
+
+        with self.assertRaises(ExclusiveMembershipError) as context:
+            self.user.join(organization=self.other_organization)
+        restricted = self.other_organization if restrict_target else self.organization
+        self.assertEqual(context.exception.reason, expected_reason)
+        self.assertEqual(context.exception.organization_name, restricted.name)
+        self.assertFalse(self.user.organizations.filter(pk=self.other_organization.pk).exists())
+
+    def test_first_membership_in_restricted_organization_is_allowed(self):
+        self._restrict(self.other_organization)
+        newcomer = User.objects.create(email="newcomer@example.com")
+
+        newcomer.join(organization=self.other_organization)
+
+        self.assertTrue(newcomer.organizations.filter(pk=self.other_organization.pk).exists())
+
+    def test_member_of_restricted_organization_cannot_create_organization(self):
+        self._restrict(self.organization)
+        organization_count = Organization.objects.count()
+
+        with self.assertRaises(ExclusiveMembershipError):
+            Organization.objects.bootstrap(self.user, name="Escape hatch")
+
+        self.assertEqual(Organization.objects.count(), organization_count)
+
+    def test_existing_memberships_keep_working_after_enabling(self):
+        membership = OrganizationMembership.objects.create(user=self.user, organization=self.other_organization)
+        self._restrict(self.organization)
+
+        membership.level = OrganizationMembership.Level.ADMIN
+        membership.save()
+
+        membership.refresh_from_db()
+        self.assertEqual(membership.level, OrganizationMembership.Level.ADMIN)

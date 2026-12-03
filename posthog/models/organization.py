@@ -306,6 +306,11 @@ class Organization(ModelActivityMixin, UUIDTModel):
         blank=True,
         help_text="When True, logins, signups, and invites for this organization are restricted to email addresses on its verified domains.",
     )
+    enforce_exclusive_membership = models.BooleanField(
+        default=False,
+        db_default=False,
+        help_text="When True and the organization has member governance, its members can't belong to any other organization.",
+    )
     members_can_invite = models.BooleanField(default=True, null=True, blank=True)
     members_can_create_projects = models.BooleanField(
         default=False,
@@ -413,6 +418,10 @@ class Organization(ModelActivityMixin, UUIDTModel):
     def ip_restrictions_enabled(self) -> bool:
         config = getattr(self, "ip_restrictions_config", None)
         return bool(config.enabled) if config is not None else False
+
+    @property
+    def has_exclusive_membership(self) -> bool:
+        return bool(self.enforce_exclusive_membership) and self.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE)
 
     @classmethod
     def from_db(cls, db: str | None, field_names: Collection[str], values: Collection[Any], **kwargs: Any) -> Self:
@@ -829,6 +838,42 @@ class OrganizationAITerms(Organization):
         verbose_name_plural = "AI terms and conditions"
 
 
+class ExclusiveMembershipReason(models.TextChoices):
+    TARGET_RESTRICTED = "target_restricted"
+    MEMBER_OF_RESTRICTED = "member_of_restricted"
+
+
+class ExclusiveMembershipError(exceptions.ValidationError):
+    def __init__(self, reason: ExclusiveMembershipReason, organization_name: str) -> None:
+        self.reason = reason
+        self.organization_name = organization_name
+        if reason == ExclusiveMembershipReason.TARGET_RESTRICTED:
+            message = f"{organization_name} only allows people who aren't members of any other organization. Leave your other organizations, then try again."
+        else:
+            message = f"{organization_name} doesn't let its members join or create other organizations. Ask an admin of {organization_name} for help."
+        super().__init__(message, code="exclusive_membership")
+
+
+def exclusive_membership_conflict(user_id: int, organization: Organization | None) -> ExclusiveMembershipError | None:
+    """Return the error that refuses a new membership of the user in `organization`, or None when allowed.
+
+    Pass `organization=None` to check whether the user may create a new organization.
+    """
+    other_memberships = OrganizationMembership.objects.filter(user_id=user_id)
+    restricted_organizations = Organization.objects.filter(
+        membership__user_id=user_id, enforce_exclusive_membership=True
+    )
+    if organization is not None:
+        other_memberships = other_memberships.exclude(organization_id=organization.id)
+        restricted_organizations = restricted_organizations.exclude(id=organization.id)
+        if organization.has_exclusive_membership and other_memberships.exists():
+            return ExclusiveMembershipError(ExclusiveMembershipReason.TARGET_RESTRICTED, organization.name)
+    for restricted in restricted_organizations.order_by("name"):
+        if restricted.has_exclusive_membership:
+            return ExclusiveMembershipError(ExclusiveMembershipReason.MEMBER_OF_RESTRICTED, restricted.name)
+    return None
+
+
 class OrganizationMembershipQuerySet(models.QuerySet["OrganizationMembership"]):
     def with_effective_level(self) -> "QuerySet[Any]":
         return self.annotate(resolved_level=models.F("level"))
@@ -894,6 +939,8 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
             raise exceptions.ValidationError(
                 {"level": "Service accounts can only have the member level."}, code="service_account_level"
             )
+        if self._state.adding and (conflict := exclusive_membership_conflict(self.user_id, self.organization)):
+            raise conflict
         super().save(*args, **kwargs)
 
     @property
