@@ -14088,13 +14088,13 @@ Today (15): `bounce_reasons`, `bounce_reasons_by_domain`, `delay_reasons`, `dela
 Diffed against: <https://developers.sparkpost.com/api/metrics/>
 
 - [x] `metrics/deliverability/time-series` — SparkPost's headline deliverability aggregate over time; the single most-queried table for an ESP and completely absent (high)
-- [ ] `metrics/deliverability/domain and /sending-domain` — deliverability broken down by recipient and sending domain - the primary reputation dimension (high)
-- [ ] `metrics/deliverability/campaign and /subject-campaign` — per-campaign send/open/click/bounce rollups; core marketing reporting dimension (high)
+- [x] `metrics/deliverability/domain and /sending-domain` — deliverability broken down by recipient and sending domain - the primary reputation dimension (high). Added as `deliverability_by_domain` and `deliverability_by_sending_domain`.
+- [x] `metrics/deliverability/campaign and /subject-campaign` — per-campaign send/open/click/bounce rollups; core marketing reporting dimension (high). Added `/campaign` as `deliverability_by_campaign`. Skipped `/subject-campaign`: it accepts only Deliverability Add-On metrics.
 - [x] `metrics/deliverability/template` — per-template performance, joining directly to the templates table already synced (high)
 - [x] `metrics/deliverability/bounce-reason, /rejection-reason, /delay-reason (+ their /domain variants)` — failure-reason breakdowns; the standard deliverability troubleshooting cut (high)
 - [ ] `transmissions` — the send jobs themselves with status and recipient counts; today only the resulting events are synced (high); skipped, the current API has no list call, and `GET /transmissions/{id}` is deprecated and returns only scheduled transmissions
-- [ ] `metrics/deliverability/subaccount` — per-subaccount deliverability, joining to the subaccounts table already synced (medium)
-- [ ] `metrics/deliverability/mailbox-provider and /mailbox-provider-region` — inbox performance by Gmail/Outlook/Yahoo etc, a headline deliverability cut (medium)
+- [x] `metrics/deliverability/subaccount` — per-subaccount deliverability, joining to the subaccounts table already synced (medium). Added as `deliverability_by_subaccount`.
+- [x] `metrics/deliverability/mailbox-provider and /mailbox-provider-region` — inbox performance by Gmail/Outlook/Yahoo etc, a headline deliverability cut (medium). Added as `deliverability_by_mailbox_provider` and `deliverability_by_mailbox_provider_region`.
 - [ ] `metrics/deliverability/sending-ip and /ip-pool` — IP-level reputation and warmup tracking (medium)
 - [ ] `ip-pools and sending-ips` — lookup tables resolving the IP pool and sending IP identifiers that appear in events and metrics (medium)
 - [ ] `metrics/deliverability/link-name` — click performance per tracked link name; engagement breakdown (medium)
