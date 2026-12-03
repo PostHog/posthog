@@ -1,4 +1,3 @@
-import os
 import re
 import atexit
 import threading
@@ -397,7 +396,7 @@ def get_client(region: str = "US", **kwargs: Any):
     # A fresh client does not inherit the module-level `disabled` flag that apps.py sets
     # under TEST, so without this a test that runs in cloud mode captures to the real
     # project. Callers can still pass `disabled` explicitly to override.
-    kwargs.setdefault("disabled", bool(settings.TEST or os.environ.get("OPT_OUT_CAPTURE", False)))
+    kwargs.setdefault("disabled", bool(settings.TEST or settings.OPT_OUT_CAPTURE))
     before_send = kwargs.get("before_send")
     private_scout_capture = settings.SCOUT_LIVE_TRIALS_PRIVATE_CAPTURE
 

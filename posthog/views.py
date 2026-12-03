@@ -264,7 +264,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         response = {
             **response,
             "available_timezones": _traced("preflight.available_timezones", get_available_timezones_with_offsets),
-            "opt_out_capture": os.environ.get("OPT_OUT_CAPTURE", False),
+            "opt_out_capture": settings.OPT_OUT_CAPTURE,
             "licensed_users_available": _traced("preflight.licensed_users_available", get_licensed_users_available)
             if not in_cloud
             else None,
