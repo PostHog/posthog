@@ -634,20 +634,21 @@ def calculate_cohort_ch(
         posthoganalytics.tag("feature", Feature.COHORT.value)
         posthoganalytics.tag("cohort_id", cohort_id)
 
-        retry_history = None
+        calculation_history = None
         requested_version = pending_version
         try:
             cohort: Cohort = Cohort.objects.get(pk=cohort_id)
 
-            # Skip calculation if this version is now obsolete (superseded by newer save)
-            dynamic_retry = self.request.retries and not cohort.is_static
-            if dynamic_retry:
-                retry_history = cohort.claim_calculation_retry(requested_version)
-            if (dynamic_retry and retry_history is None) or (
-                not dynamic_retry and cohort.pending_version and pending_version < cohort.pending_version
-            ):
+            if cohort.is_static:
+                skip = cohort.pending_version is not None and pending_version < cohort.pending_version
+            else:
+                calculation_history = cohort.claim_calculation_attempt(
+                    requested_version, retry=bool(self.request.retries)
+                )
+                skip = calculation_history is None
+            if skip:
                 logger.info(
-                    "cohort_calculation_skipped_obsolete",
+                    "cohort_calculation_skipped_obsolete_or_duplicate",
                     cohort_id=cohort_id,
                     task_version=pending_version,
                     current_pending_version=cohort.pending_version,
@@ -668,7 +669,7 @@ def calculate_cohort_ch(
                 tags.celery_task_id = self.request.id
             update_tags(tags)
 
-            if retry_history is not None:
+            if calculation_history is not None:
                 assert cohort.pending_version is not None
                 pending_version = cohort.pending_version
         except Exception as err:
@@ -689,7 +690,7 @@ def calculate_cohort_ch(
         cohort.calculate_people_ch(
             pending_version,
             initiating_user_id=initiating_user_id,
-            retry_history=retry_history,
+            calculation_history=calculation_history,
             will_retry=lambda err: not _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS)),
         )
 

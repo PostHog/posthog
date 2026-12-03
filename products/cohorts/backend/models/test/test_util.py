@@ -1964,6 +1964,39 @@ class TestGetFriendlyErrorMessage(SimpleTestCase):
 class TestCohortCalculationCount(BaseTest):
     CLASS_DATA_LEVEL_SETUP = False
 
+    def test_failed_start_closes_the_single_reserved_attempt(self) -> None:
+        cohort = Cohort.objects.create(team=self.team, pending_version=1, is_calculating=True)
+        attempt = cohort.claim_calculation_attempt(1, retry=False)
+        assert attempt is not None
+        duplicate = cohort.claim_calculation_attempt(1, retry=False)
+        self.assertIsNone(duplicate)
+
+        Cohort.record_calculation_start_failure(cohort.pk, 1)
+        cohort.refresh_from_db()
+        attempt.refresh_from_db()
+        self.assertFalse(cohort.is_calculating)
+        self.assertEqual(cohort.errors_calculating, 1)
+        self.assertEqual(attempt.error_code, CohortErrorCode.INTERRUPTED)
+        self.assertIsNotNone(attempt.finished_at)
+
+    def test_duplicate_initial_delivery_preserves_published_membership(self) -> None:
+        cohort = Cohort.objects.create(
+            team=self.team,
+            pending_version=1,
+            groups=[{"properties": [{"key": "plan", "value": "paid", "type": "person"}]}],
+        )
+        original = create_person(team=self.team, properties={"plan": "paid"})
+        calculate_cohort_ch.apply(args=(cohort.pk, 1), throw=True)
+        create_person(team=self.team, properties={"plan": "paid"})
+        calculate_cohort_ch.apply(args=(cohort.pk, 1), throw=True)
+
+        cohort.refresh_from_db()
+        members = sync_execute(
+            GET_COHORTPEOPLE_BY_COHORT_ID, {"team_id": self.team.pk, "cohort_id": cohort.pk, "version": cohort.version}
+        )
+        self.assertEqual(cohort.count, 1)
+        self.assertEqual(members, [(original.uuid,)])
+
     @parameterized.expand([("native", False), ("http", True)])
     def test_publishes_the_retry_snapshot_size(self, _name: str, use_http: bool) -> None:
         sibling = Team.objects.create(organization=self.organization, project=self.team.project)
@@ -1988,7 +2021,7 @@ class TestCohortCalculationCount(BaseTest):
         )
         other_member = create_person(team=self.team, properties={"region": "west", "status": "active"})
         failed_attempt_member = create_person(team=self.team)
-        interrupted = cohort.claim_calculation_retry(1)
+        interrupted = cohort.claim_calculation_attempt(1, retry=True)
         assert interrupted is not None
         sync_execute(
             "INSERT INTO cohortpeople (person_id, cohort_id, team_id, sign, version) VALUES",

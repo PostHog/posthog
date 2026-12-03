@@ -920,7 +920,7 @@ def recalculate_cohortpeople(
     pending_version: int,
     *,
     initiating_user_id: Optional[int],
-    retry_history: CohortCalculationHistory | None = None,
+    calculation_history: CohortCalculationHistory | None = None,
 ) -> int:
     """
     Recalculate cohort people for all environments of the project.
@@ -931,10 +931,10 @@ def recalculate_cohortpeople(
     tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT, cohort_id=cohort.id)
     if initiating_user_id:
         tag_queries(user_id=initiating_user_id)
-    if retry_history is not None:
+    if calculation_history is not None:
         tag_queries(team_id=cohort.team_id)
         count_by_team_id[cohort.team_id] = _recalculate_cohortpeople_for_team(
-            cohort, pending_version, cohort.team, history=retry_history
+            cohort, pending_version, cohort.team, history=calculation_history
         )
         relevant_teams = relevant_teams.exclude(pk=cohort.team_id)
     for team in relevant_teams:

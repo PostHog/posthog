@@ -786,37 +786,22 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             is_calculating=False
         )
 
-    def _retry_history_id(self, requested_version: int, snapshot_version: int) -> UUID:
+    def _calculation_history_id(self, requested_version: int, snapshot_version: int) -> UUID:
         return uuid5(NAMESPACE_URL, f"posthog/cohort/{self.pk}/request/{requested_version}/snapshot/{snapshot_version}")
 
     def _owns_calculation_version(self, requested_version: int) -> bool:
         if self.pending_version is None or self.pending_version <= requested_version:
             return True
         return CohortCalculationHistory.objects.filter(
-            pk=self._retry_history_id(requested_version, self.pending_version), cohort=self, team_id=self.team_id
+            pk=self._calculation_history_id(requested_version, self.pending_version), cohort=self, team_id=self.team_id
         ).exists()
 
-    @classmethod
-    def record_calculation_start_failure(cls, cohort_id: int, requested_version: int) -> None:
-        current = cls.objects.filter(pk=cohort_id, is_calculating=True).only("pending_version", "team_id").first()
-        if current is not None and current._owns_calculation_version(requested_version):
-            cls.objects.filter(pk=cohort_id, pending_version=current.pending_version, is_calculating=True).update(
-                is_calculating=False, errors_calculating=F("errors_calculating") + 1, last_error_at=timezone.now()
-            )
+    def _interrupt_calculation_attempt(self, requested_version: int) -> None:
+        from products.cohorts.backend.models.util import CohortErrorCode, get_friendly_error_message
 
-    @transaction.atomic
-    def claim_calculation_retry(self, requested_version: int) -> CohortCalculationHistory | None:
-        locked = (
-            Cohort.objects.select_for_update().only("pending_version", "team_id").get(pk=self.pk, team_id=self.team_id)
-        )
-        if not locked._owns_calculation_version(requested_version):
-            return None
-        # The history row commits with the claim, so losing the Postgres reply cannot orphan the request.
-        if locked.pending_version is not None and locked.pending_version > requested_version:
-            from products.cohorts.backend.models.util import CohortErrorCode, get_friendly_error_message
-
+        if self.pending_version is not None:
             CohortCalculationHistory.objects.filter(
-                pk=self._retry_history_id(requested_version, locked.pending_version),
+                pk=self._calculation_history_id(requested_version, self.pending_version),
                 cohort=self,
                 team_id=self.team_id,
                 finished_at__isnull=True,
@@ -825,15 +810,48 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
                 error_code=CohortErrorCode.INTERRUPTED,
                 error=get_friendly_error_message(CohortErrorCode.INTERRUPTED),
             )
-        next_version = max(requested_version, locked.pending_version or 0) + 1
-        history = CohortCalculationHistory.objects.create(
-            pk=self._retry_history_id(requested_version, next_version),
+
+    @classmethod
+    @transaction.atomic
+    def record_calculation_start_failure(cls, cohort_id: int, requested_version: int) -> None:
+        current = cls.objects.filter(pk=cohort_id, is_calculating=True).only("pending_version", "team_id").first()
+        if current is not None and current._owns_calculation_version(requested_version):
+            updated = cls.objects.filter(
+                pk=cohort_id, pending_version=current.pending_version, is_calculating=True
+            ).update(is_calculating=False, errors_calculating=F("errors_calculating") + 1, last_error_at=timezone.now())
+            if updated:
+                current._interrupt_calculation_attempt(requested_version)
+
+    @transaction.atomic
+    def claim_calculation_attempt(self, requested_version: int, *, retry: bool) -> CohortCalculationHistory | None:
+        locked = (
+            Cohort.objects.select_for_update()
+            .only("version", "pending_version", "team_id")
+            .get(pk=self.pk, team_id=self.team_id)
+        )
+        snapshot_version = requested_version
+        if retry:
+            if not locked._owns_calculation_version(requested_version):
+                return None
+            locked._interrupt_calculation_attempt(requested_version)
+            snapshot_version = max(requested_version, locked.pending_version or 0) + 1
+        elif (locked.pending_version or 0) > requested_version or (
+            locked.version is not None and locked.version >= requested_version
+        ):
+            return None
+
+        # A request can arrive through the management command and its queued task before either write finishes.
+        history, created = CohortCalculationHistory.objects.get_or_create(
+            pk=self._calculation_history_id(requested_version, snapshot_version),
             team_id=self.team_id,
             cohort=self,
-            filters=self.properties.to_dict() if self.properties.values else {},
+            defaults={"filters": self.properties.to_dict() if self.properties.values else {}},
         )
-        Cohort.objects.filter(pk=self.pk, team_id=self.team_id).update(pending_version=next_version)
-        self.pending_version = next_version
+        if not created:
+            return None
+        if retry:
+            Cohort.objects.filter(pk=self.pk, team_id=self.team_id).update(pending_version=snapshot_version)
+        self.pending_version = snapshot_version
         return history
 
     def calculate_people_ch(
@@ -841,7 +859,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         pending_version: int,
         *,
         initiating_user_id: Optional[int] = None,
-        retry_history: CohortCalculationHistory | None = None,
+        calculation_history: CohortCalculationHistory | None = None,
         will_retry: Optional[Callable[[Exception], bool]] = None,
     ) -> None:
         """
@@ -873,7 +891,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         retry_pending = False
         try:
             count = recalculate_cohortpeople(
-                self, pending_version, initiating_user_id=initiating_user_id, retry_history=retry_history
+                self, pending_version, initiating_user_id=initiating_user_id, calculation_history=calculation_history
             )
             self.count = count
 
