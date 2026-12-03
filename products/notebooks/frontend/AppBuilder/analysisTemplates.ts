@@ -34,15 +34,7 @@ export type AnalysisTemplateOptions =
     | { kind: 'experiment'; experimentId: number }
     | { kind: 'activation' | 'retention' | 'funnel'; entryEvent: string; outcomeEvent: string }
 
-export function buildAnalysisTemplate(
-    markdown: string,
-    layout: NotebookAppLayoutApi,
-    options: AnalysisTemplateOptions
-): {
-    markdown: string
-    layout: NotebookAppLayoutApi
-    tabId: string
-} {
+function validateTemplate(layout: NotebookAppLayoutApi, options: AnalysisTemplateOptions): void {
     if (layout.blocks.some((block) => block.canvas_exports !== undefined)) {
         throw new Error('Switch to a grid of cards before adding an analysis template.')
     }
@@ -56,6 +48,18 @@ export function buildAnalysisTemplate(
     ) {
         throw new Error('Choose the sources for this template before saving.')
     }
+}
+
+export function buildAnalysisTemplate(
+    markdown: string,
+    layout: NotebookAppLayoutApi,
+    options: AnalysisTemplateOptions
+): {
+    markdown: string
+    layout: NotebookAppLayoutApi
+    tabId: string
+} {
+    validateTemplate(layout, options)
     const empty = isEmptyAppLayout(layout)
     const tabId = empty ? layout.tabs[0].id : uuid()
     const title = ANALYSIS_TEMPLATES[options.kind].title

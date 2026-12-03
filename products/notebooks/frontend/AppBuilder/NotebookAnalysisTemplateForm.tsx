@@ -9,6 +9,12 @@ import { Popover } from 'lib/lemon-ui/Popover/Popover'
 import { type AnalysisTemplateKind } from './analysisTemplates'
 import { notebookAppLogic } from './notebookAppLogic'
 
+const EVENT_LABELS = {
+    activation: ['Signup event', 'Activation event'],
+    retention: ['Starting event', 'Returning event'],
+    funnel: ['Entry event', 'Conversion event'],
+}
+
 export function NotebookAnalysisTemplateForm({
     shortId,
     kind,
@@ -31,22 +37,12 @@ export function NotebookAnalysisTemplateForm({
             : [
                   {
                       key: 'entry',
-                      label:
-                          kind === 'activation'
-                              ? 'Signup event'
-                              : kind === 'retention'
-                                ? 'Starting event'
-                                : 'Entry event',
+                      label: EVENT_LABELS[kind][0],
                       value: entry,
                   },
                   {
                       key: 'outcome',
-                      label:
-                          kind === 'activation'
-                              ? 'Activation event'
-                              : kind === 'retention'
-                                ? 'Returning event'
-                                : 'Conversion event',
+                      label: EVENT_LABELS[kind][1],
                       value: outcome,
                   },
               ]
