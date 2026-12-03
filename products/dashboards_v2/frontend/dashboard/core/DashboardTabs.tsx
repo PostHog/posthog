@@ -45,7 +45,7 @@ type TabInsert = {
 
 /** `locked` holds the shown tab while an export steps through the tabs itself. */
 export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Element | null {
-    const { dashboard, activeTab, disabledReasonFor, can, onActiveTabChange, onEdit } = useDashboard()
+    const { dashboard, activeTab, disabledReasonFor, isAbleTo, onActiveTabChange, onEdit } = useDashboard()
     const { dropTarget } = useGridDrag()
     const [draft, setDraft] = useState<TabDraft | null>(null)
     const [draggedId, setDraggedId] = useState<string | null>(null)
@@ -67,7 +67,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
         scroller.addEventListener('wheel', onWheel, { passive: false })
         return () => scroller.removeEventListener('wheel', onWheel)
     }, [scroller])
-    const canMove = can('moveTab')
+    const canMove = isAbleTo('moveTab')
     const tabIds = dashboard.tabs.map((tab) => tab.id)
 
     const endDrag = (): void => {
@@ -110,7 +110,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
 
     const tabActions = (tab: DashboardTab, position: number): MenuAction[] => {
         const actions: MenuAction[] = []
-        if (can('renameTab')) {
+        if (isAbleTo('renameTab')) {
             actions.push({
                 key: 'rename',
                 label: 'Rename',
@@ -137,7 +137,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
                 }
             )
         }
-        if (can('setTabColor')) {
+        if (isAbleTo('setTabColor')) {
             const setColor = (color: string | null) => (): void => onEdit({ edit: 'setTabColor', id: tab.id, color })
             actions.push({
                 key: 'color',
@@ -174,7 +174,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
                 ],
             })
         }
-        if (can('removeTab')) {
+        if (isAbleTo('removeTab')) {
             actions.push({
                 key: 'remove',
                 label: 'Delete',
@@ -187,7 +187,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
         return actions
     }
 
-    if (dashboard.tabs.length === 1 && !can('addTab')) {
+    if (dashboard.tabs.length === 1 && !isAbleTo('addTab')) {
         return null
     }
     return (
@@ -309,7 +309,7 @@ export function DashboardTabs({ locked = false }: { locked?: boolean }): JSX.Ele
                     })}
                 </TabsList>
             </Tabs>
-            {can('addTab') && (
+            {isAbleTo('addTab') && (
                 <Button
                     size="xs"
                     className="DashboardTabs__add"

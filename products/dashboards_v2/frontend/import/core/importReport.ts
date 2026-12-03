@@ -4,6 +4,7 @@ import { type Dashboard, GRID, type TilePlace, type Tile } from '../../dashboard
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import type { ChartConfig, ChartTarget } from '../../panels/chart/chartSpec'
 import { barSpec } from '../../panels/chart/viz/bar/barSpec'
+import { bigNumberSpec } from '../../panels/chart/viz/bigNumber/bigNumberSpec'
 import { lineSpec } from '../../panels/chart/viz/line/lineSpec'
 import { metricSpec } from '../../panels/chart/viz/metric/metricSpec'
 import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
@@ -206,6 +207,7 @@ const MIN_SIZES: Record<string, { minW: number; minH: number }> = {
     line: lineSpec.size,
     bar: barSpec.size,
     metric: metricSpec.size,
+    'big-number': bigNumberSpec.size,
 }
 
 /**

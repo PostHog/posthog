@@ -1,7 +1,20 @@
 from django.db import models
-from django.db.models import Case, CharField, Exists, Expression, F, FloatField, Func, OuterRef, Value, When
+from django.db.models import (
+    Case,
+    CharField,
+    Exists,
+    Expression,
+    F,
+    FloatField,
+    Func,
+    IntegerField,
+    OuterRef,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
+from django.db.models.lookups import Exact
 
 from posthog.migration_helpers import deprecate_field
 from posthog.models.utils import UUIDModel
@@ -265,6 +278,18 @@ def hydrate_for_serialization(
             scanner_prompt_valence=F("scanner__prompt_valence"),
             viewed=viewed,
         )
+    )
+
+
+def snapshot_version() -> Case:
+    """`scanner_snapshot.scanner_version` as an integer, null when it isn't a JSON number so a bad row can't fail the query."""
+    return Case(
+        When(
+            Exact(jsonb_typeof(KeyTransform("scanner_version", "scanner_snapshot")), "number"),
+            then=Cast(KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()),
+        ),
+        default=Value(None),
+        output_field=IntegerField(),
     )
 
 
