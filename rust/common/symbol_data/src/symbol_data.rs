@@ -118,14 +118,16 @@ pub fn known_decompressed_size(data: &[u8]) -> Result<Option<usize>, Error> {
     match version {
         V1_VERSION => {
             assert_at_least_as_long_as(v1_header_len(), data.len())?;
+            assert_container_holds_parts_as_written(data, version, Compression::None)?;
             Ok(Some(data.len() - v1_header_len()))
         }
         VERSION => {
             assert_at_least_as_long_as(v2_header_len(), data.len())?;
+            let compression = Compression::try_from(data[v2_header_len() - 1])?;
+            assert_container_holds_parts_as_written(data, version, compression)?;
             let payload = &data[v2_header_len()..];
-            match Compression::try_from(data[v2_header_len() - 1])? {
-                // A JVM bundle compresses its parts inside an uncompressed container, and a reader
-                // decompresses its mapping while it parses.
+            match compression {
+                // A reader decompresses a JVM bundle's mapping while it parses.
                 Compression::None if is_data_type(data, SymbolDataType::JvmBundle) => {
                     crate::data_types::jvm::parse_size(payload)
                 }
@@ -185,6 +187,7 @@ where
         V1_VERSION => {
             assert_at_least_as_long_as(v1_header_len(), data.len())?;
             assert_data_type_impl(data, T::data_type())?;
+            assert_container_holds_parts_as_written(data, version, Compression::None)?;
             let payload = &data[v1_header_len()..];
             assert_within_limit(payload.len(), max_bytes)?;
             T::from_bytes_limited(payload.to_vec(), max_bytes).map(|v| (v, payload.len()))
@@ -193,6 +196,7 @@ where
             assert_at_least_as_long_as(v2_header_len(), data.len())?;
             assert_data_type_impl(data, T::data_type())?;
             let compression = Compression::try_from(data[v2_header_len() - 1])?;
+            assert_container_holds_parts_as_written(data, version, compression)?;
             let payload = &data[v2_header_len()..];
             let decompressed = match compression {
                 Compression::None => {
@@ -229,6 +233,25 @@ pub(crate) fn decompress_zstd_limited(data: &[u8], max_bytes: usize) -> Result<V
 fn assert_within_limit(len: usize, max_bytes: usize) -> Result<(), Error> {
     if len > max_bytes {
         return Err(Error::DecompressedTooLarge(max_bytes as u64));
+    }
+    Ok(())
+}
+
+// A JVM bundle compresses each part on its own. A reader takes one part out of the payload as
+// written, and the size estimate reads the mapping size from the header of the mapping's frame. A
+// v1 container or a compressed v2 container hides both, so the estimate would leave out the mapping.
+fn assert_container_holds_parts_as_written(
+    data: &[u8],
+    version: u32,
+    compression: Compression,
+) -> Result<(), Error> {
+    if is_data_type(data, SymbolDataType::JvmBundle)
+        && (version != VERSION || compression != Compression::None)
+    {
+        return Err(Error::UnsupportedContainer(format!(
+            "{:?}",
+            SymbolDataType::JvmBundle
+        )));
     }
     Ok(())
 }

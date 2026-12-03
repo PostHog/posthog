@@ -29,6 +29,8 @@ pub enum Error {
     TooManyEntries(u64, u64),
     #[error("Entries are not in order, or repeat a key")]
     UnsortedEntries,
+    #[error("A {0} must be in an uncompressed version 2 container")]
+    UnsupportedContainer(String),
 }
 
 impl From<FromUtf8Error> for Error {
