@@ -7588,6 +7588,7 @@ export namespace Schemas {
         | "s3-compatible"
         | "snowflake"
         | "motherduck"
+        | "notion"
         | "youtube-analytics"
         | "twitter-ads";
     export type ErrorTrackingExternalReferenceIntegration = {

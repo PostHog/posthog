@@ -11,6 +11,7 @@ rules:
           - '/tools/projects.integration.test.ts'
       owners: mcp-analytics
     - match:
+          - '/unit/error-tracking-issue-reports-hooks.test.ts'
           - '/unit/scout-config-urls.test.ts'
           - '/unit/scout-list-tools-size.test.ts'
       owners: team-self-driving

@@ -194,7 +194,8 @@ class Attestation:
     `job` that publishes and the `events` it may run on. That job signs its check run with a GitHub
     Actions OIDC token, and the server passes a result whose token, job and code it verified to the
     engine (`WORKFLOW_PROOF_KEY`, see the backend's `workflow_proofs.py`). `lifts` names the deny
-    categories the check may lift, `paths` the files it may lift them for, and `sibling_files` the
+    categories the check may lift. It may be empty only on an entry that pins its publisher, whose
+    proof then only covers an admitted bot's files. `paths` names the files it may lift them for, and `sibling_files` the
     companion filenames that are lifted with a file beside them. `title`, when set, is a pattern for the PR titles the publisher
     posts a result for. A PR whose title does not match never waits for the check, because none is
     coming.
@@ -246,12 +247,16 @@ class BotAuthor:
     """A bot whose PRs the hosted server may admit to review.
 
     `login` and `id` together name one GitHub account, because a login can be renamed and claimed
-    by someone else while the numeric id cannot.
+    by someone else while the numeric id cannot. `attestations` names the entries whose proofs count
+    for this bot. Empty means every entry that pins its publisher. A bot whose credential other
+    workflows can reach must name only the lanes that check its own output, because an any-author
+    lane such as a revert proof would otherwise vouch for whatever that credential opens.
     """
 
     name: str
     login: str
     id: int
+    attestations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -384,6 +389,7 @@ ISSUER_MANIFEST_MAX_PATHS = 32
 _ISSUER_PATH_RE = re.compile(r"[A-Za-z0-9._/-]+")
 _GLOB_CHARACTERS_RE = re.compile(r"[*?\[\]{}\\]")
 _BOT_AUTHOR_KEYS = {"name", "login", "id"}
+_OPTIONAL_BOT_AUTHOR_KEYS = {"attestations"}
 _DENY_SCOPES = {"any", "titles", "paths", "edit_paths"}
 _BREADTH_RULES = {"single-area", "not-cross-cutting"}
 
@@ -557,7 +563,8 @@ def _parse_attestations(raw: Any, deny: Mapping[str, DenyCategory]) -> tuple[Att
         else:
             _require_workflow_publisher(entry, context)
             workflow, job, events = entry["workflow"], entry["job"], tuple(entry["events"])
-        lifts = _parse_string_list(entry["lifts"], f"{context}.lifts", non_empty=True)
+        pins_publisher = "issuer" in entry or bool(entry.get("publisher_files"))
+        lifts = _parse_string_list(entry["lifts"], f"{context}.lifts", non_empty=not pins_publisher)
         for category in lifts:
             _require(category in deny, f"{context}.lifts: unknown deny category {category!r}")
             _require(category != "stamphog_policy", f"{context}.lifts: stamphog_policy cannot be lifted")
@@ -681,20 +688,35 @@ def with_issuer_paths(policy: Policy, root: Path) -> Policy:
     return replace(policy, attestations=attestations)
 
 
-def _parse_bot_authors(raw: Any) -> tuple[BotAuthor, ...]:
+def _parse_bot_authors(raw: Any, attestations: tuple[Attestation, ...]) -> tuple[BotAuthor, ...]:
     _require(isinstance(raw, list), "bot_authors: must be a list")
     bot_authors: list[BotAuthor] = []
     for index, entry in enumerate(raw):
         context = f"bot_authors[{index}]"
         _require(isinstance(entry, dict), f"{context}: must be a mapping")
-        _require(set(entry) == _BOT_AUTHOR_KEYS, f"{context}: keys must be {sorted(_BOT_AUTHOR_KEYS)}")
+        _require(
+            _BOT_AUTHOR_KEYS <= set(entry) <= _BOT_AUTHOR_KEYS | _OPTIONAL_BOT_AUTHOR_KEYS,
+            f"{context}: keys must be {sorted(_BOT_AUTHOR_KEYS)} and optionally {sorted(_OPTIONAL_BOT_AUTHOR_KEYS)}",
+        )
         name, login = entry["name"], entry["login"]
         _require(isinstance(name, str) and bool(name), f"{context}.name: must be a non-empty string")
         _require(name not in {b.name for b in bot_authors}, f"{context}.name: duplicate {name!r}")
         # GitHub appends [bot] to every App's login, so a bare login names a person or a machine user.
         _require(isinstance(login, str) and login.endswith("[bot]"), f"{context}.login: must end with [bot]")
         _require(login not in {b.login for b in bot_authors}, f"{context}.login: duplicate {login!r}")
-        bot_authors.append(BotAuthor(name=name, login=login, id=_require_positive_int(entry["id"], f"{context}.id")))
+        pinned = {attestation.name for attestation in attestations if attestation.pins_publisher}
+        allowed = (
+            _parse_string_list(entry["attestations"], f"{context}.attestations", non_empty=True)
+            if "attestations" in entry
+            else ()
+        )
+        for attestation_name in allowed:
+            _require(
+                attestation_name in pinned,
+                f"{context}.attestations: {attestation_name!r} is not an attestation that pins its publisher",
+            )
+        user_id = _require_positive_int(entry["id"], f"{context}.id")
+        bot_authors.append(BotAuthor(name=name, login=login, id=user_id, attestations=allowed))
     return tuple(bot_authors)
 
 
@@ -1021,6 +1043,7 @@ def _parse_policy(raw: Any, *, lockfile_names: Iterable[str], ownership_formats:
     overrides = _parse_overrides(raw["overrides"])
     _require_ceilings_cover_globals(size_gate, overrides)
     deny = _parse_deny(raw["deny"], lockfile_names)
+    attestations = _parse_attestations(raw.get("attestations", []), deny)
     return Policy(
         version=1,
         deny=deny,
@@ -1032,8 +1055,8 @@ def _parse_policy(raw: Any, *, lockfile_names: Iterable[str], ownership_formats:
         familiarity=_parse_familiarity(raw["familiarity"]),
         ownership=_parse_ownership(raw["ownership"], ownership_formats),
         deny_exceptions=_parse_deny_exceptions(raw.get("deny_exceptions", {}), deny),
-        attestations=_parse_attestations(raw.get("attestations", []), deny),
-        bot_authors=_parse_bot_authors(raw.get("bot_authors", [])),
+        attestations=attestations,
+        bot_authors=_parse_bot_authors(raw.get("bot_authors", []), attestations),
     )
 
 
