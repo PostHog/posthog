@@ -1,11 +1,7 @@
-"""What an extraction run needs from the runtime that executes it.
-
-The extraction body runs inside a Temporal activity or inside a queue consumer. Only the runtime
-knows how to heartbeat, how to detect a shutdown, which attempt this is, and which ids the run has.
-`RunControl` carries those values, so the extraction body does not call `activity.info()`.
-"""
+"""What an extraction run needs from its runtime, so the extraction body does not call `activity.info()`."""
 
 import asyncio
+import threading
 import contextlib
 from collections.abc import AsyncIterator, Callable
 
@@ -19,18 +15,15 @@ from products.warehouse_sources.backend.temporal.data_imports.import_attempt imp
 
 @frozen
 class RunControl:
-    # Called once per run. The run holds the returned context manager open while it extracts.
     heartbeat: Callable[[], contextlib.AbstractAsyncContextManager[object]]
-    # Entered by the run. The pipeline checks it between batches.
     shutdown_monitor: ShutdownMonitor
-    # 1-based. A value above 1 means an earlier attempt of the same job ran.
+    # 1-based.
     attempt: int
     workflow_id: str | None
     workflow_run_id: str | None
-    # True when the run holds the V3 pipeline lock under `workflow_run_id` and must confirm it
-    # still holds it before it creates the job row.
+    # True when the run holds the V3 pipeline lock under `workflow_run_id`.
     verify_v3_lock: bool
-    # Seconds after the shutdown signal that the run keeps extracting before it hands off.
+    # Seconds the monitor waited after the shutdown signal before it reported the shutdown.
     shutdown_grace_seconds: float = 0.0
 
 
@@ -55,9 +48,7 @@ def temporal_run_control(shutdown_grace_seconds: float = 0.0) -> RunControl:
 class EventShutdownMonitor(ShutdownMonitor):
     """A `ShutdownMonitor` that follows an `asyncio.Event` instead of the Temporal worker.
 
-    The owner of the event sets it when the process must stop, for example on SIGTERM. The
-    arguments after the event become the fields of the `WorkerShuttingDownError`, because there is
-    no activity context to read them from.
+    The monitor adds no grace: the owner sets the event when the run must stop.
     """
 
     def __init__(
@@ -79,28 +70,37 @@ class EventShutdownMonitor(ShutdownMonitor):
         self._attempt = attempt
         self._workflow_id = workflow_id
         self._workflow_type = workflow_type
+        self._report_lock = threading.Lock()
+
+    def _report_shutdown(self) -> None:
+        # A check can see the injected event before the watcher task runs, and the run can then
+        # leave the monitor at once. So the first caller of either kind runs the callbacks.
+        with self._report_lock:
+            if self._is_shutdown_event_sync.is_set():
+                return
+            self._record_shutdown_time()
+            self._run_shutdown_callbacks()
+            self._is_shutdown_event_sync.set()
 
     def start(self) -> None:
-        # The watcher only feeds `wait_for_worker_shutdown`. `is_worker_shutdown` reads the
-        # injected event directly, so a check right after `start()` does not wait for a loop tick.
         async def monitor() -> None:
             await self._shutdown_event.wait()
-            self._run_shutdown_callbacks()
+            self._report_shutdown()
             self._is_shutdown_event.set()
-            self._is_shutdown_event_sync.set()
 
         self._monitor_shutdown_task = asyncio.create_task(monitor())
 
     def start_sync(self) -> None:
-        # No thread is necessary: `is_worker_shutdown` reads the event, and reading `is_set()` is
-        # safe from any thread.
+        # No thread is necessary: `is_worker_shutdown` reads the event, which is safe from any thread.
         return None
 
     def stop_sync(self) -> None:
         return None
 
     def is_worker_shutdown(self) -> bool:
-        return self._shutdown_event.is_set() or super().is_worker_shutdown()
+        if self._shutdown_event.is_set():
+            self._report_shutdown()
+        return super().is_worker_shutdown()
 
     def raise_if_is_worker_shutdown(self) -> None:
         if self.is_worker_shutdown():

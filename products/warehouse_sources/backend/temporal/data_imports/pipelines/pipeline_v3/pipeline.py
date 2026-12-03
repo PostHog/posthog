@@ -259,8 +259,6 @@ class PipelineV3(Generic[ResumableData]):
         progress: DurableProgress | None = None,
         shutdown_grace_seconds: float = 0.0,
     ) -> None:
-        # `attempt`, `workflow_id` and `workflow_run_id` fall back to the Temporal activity context
-        # when not given. A run outside an activity must give them.
         self._resource = source_response
         self._kept_rows_synced = kept_rows_synced
         self._ride_out = ride_out

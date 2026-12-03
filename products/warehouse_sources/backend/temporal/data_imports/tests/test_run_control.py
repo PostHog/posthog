@@ -35,6 +35,7 @@ async def test_the_injected_event_trips_the_monitor_outside_an_activity(set_befo
         await asyncio.wait_for(monitor.wait_for_worker_shutdown(), timeout=5)
         assert await asyncio.wait_for(sync_wait, timeout=5)
         assert monitor.is_worker_shutdown()
+        assert monitor.seconds_since_shutdown() is not None
         with pytest.raises(WorkerShuttingDownError) as exc_info:
             monitor.raise_if_is_worker_shutdown()
 
@@ -49,7 +50,8 @@ async def test_the_injected_event_trips_the_monitor_outside_an_activity(set_befo
 
 
 @pytest.mark.asyncio
-async def test_the_injected_event_runs_the_registered_shutdown_callbacks_before_waiters_wake() -> None:
+@pytest.mark.parametrize("seen_by", ["waiter", "check_before_the_watcher_runs", "check_then_waiter"])
+async def test_the_injected_event_runs_the_registered_shutdown_callbacks_once(seen_by: str) -> None:
     event = asyncio.Event()
     calls: list[str] = []
 
@@ -57,6 +59,9 @@ async def test_the_injected_event_runs_the_registered_shutdown_callbacks_before_
         monitor.run_on_shutdown(lambda: calls.append("callback"))
         event.set()
 
-        await asyncio.wait_for(monitor.wait_for_worker_shutdown(), timeout=5)
+        if seen_by != "waiter":
+            assert monitor.is_worker_shutdown()
+        if seen_by != "check_before_the_watcher_runs":
+            await asyncio.wait_for(monitor.wait_for_worker_shutdown(), timeout=5)
 
     assert calls == ["callback"]

@@ -955,9 +955,8 @@ def resolve_log_source(workflow_type: str, workflow_id: str) -> tuple[str | None
         log_source_id = workflow_id.split("-Backfill")[0]
         log_source = "batch_exports_backfill"
     elif workflow_type == "external-data-job":
-        # Every starter puts the schema id first, but the suffix differs: a schedule adds
-        # f"-{data_interval_end}", an ad-hoc run adds a prefix and a timestamp. The rsplit only
-        # handles the schedule shape, so it is the fallback for ids without a UUID prefix.
+        # Every starter puts the schema id first. The rsplit only handles the schedule's
+        # f"{schema_id}-{data_interval_end}", so it is the fallback for ids without a UUID prefix.
         log_source_id = _leading_uuid(workflow_id) or workflow_id.rsplit("-", maxsplit=3)[0]
         log_source = "external_data_jobs"
     elif workflow_type == "cdc-extraction":

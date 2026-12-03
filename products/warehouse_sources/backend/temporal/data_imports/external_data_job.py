@@ -475,12 +475,7 @@ IMPORT_ACTIVITY_TYPE = import_data_activity_sync.__name__
 
 
 def _failure_type(cause: BaseException) -> str | None:
-    """The class name of the exception a run failed with, read the same way for both runtimes.
-
-    Temporal converts an exception that leaves an activity into an `ApplicationError` whose `type`
-    is the original class name. A run outside an activity raises the original exception, so its
-    class name is the same value. Other Temporal failures (a cancel, a timeout) have no such type.
-    """
+    """The class name of the original exception: Temporal keeps it as `ApplicationError.type`."""
     if isinstance(cause, exceptions.ApplicationError):
         return cause.type
     if isinstance(cause, exceptions.FailureError):
@@ -692,19 +687,12 @@ class FailureOutcome:
 
 
 def classify_failure(cause: BaseException | None, *, is_v3: bool, activity_type: str | None = None) -> FailureOutcome:
-    """How the finalizer records a run that failed with `cause`.
-
-    `cause` is the `ApplicationError` of a failed import activity, or the plain exception of a run
-    outside an activity. `activity_type` names the activity that failed, and is None outside one.
-    The workflow calls this, so it must stay pure: no I/O and no clock.
-    """
+    """The workflow calls this, so it must stay pure: no I/O and no clock."""
     failure_type = _failure_type(cause) if cause is not None else None
     if failure_type == "WorkerShuttingDownError":
         if not is_v3:
             return FailureOutcome(kind=FailureKind.WORKER_SHUTDOWN, status=None, internal_error=None, latest_error=None)
-        # No final batch reached the queue, so the loader can never complete this job.
-        # A COMPLETED write would release the pipeline lock and let the buffered run
-        # extract the same table again on top of this run's still-queued batches.
+        # FAILED for the reason `_fail_for_worker_restarts` gives.
         return FailureOutcome(
             kind=FailureKind.WORKER_SHUTDOWN,
             status=ExternalDataJob.Status.FAILED,
@@ -1723,13 +1711,13 @@ class ExternalDataJobWorkflow(PostHogWorkflow):
 
         except exceptions.ActivityError as e:
             failure = classify_failure(e.cause, is_v3=is_v3, activity_type=e.activity_type)
-            # Set before the buffer-one activity so a failure there cannot skip it.
-            failure.apply_to(update_inputs)
             if failure.kind == FailureKind.WORKER_SHUTDOWN:
                 await self._fail_for_worker_restarts(inputs, update_inputs, is_v3=is_v3, internal_error=str(e.cause))
-            elif failure.should_reraise:
-                run_cancelled = isinstance(e.cause, exceptions.CancelledError)
-                raise
+            else:
+                failure.apply_to(update_inputs)
+                if failure.should_reraise:
+                    run_cancelled = isinstance(e.cause, exceptions.CancelledError)
+                    raise
         except Exception as e:
             # Catch all
             update_inputs.internal_error = str(e)

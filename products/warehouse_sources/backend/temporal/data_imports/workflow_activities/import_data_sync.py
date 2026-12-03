@@ -667,9 +667,11 @@ async def _extract(
             schema_name=model.schema.name if model.schema is not None else None,
             sync_type=model.schema.sync_type if model.schema is not None else None,
             pipeline_version=model.pipeline_version,
-            workflow_run_id=activity.info().workflow_run_id if activity.in_activity() else None,
+            workflow_run_id=control.workflow_run_id,
         )
-        control.shutdown_monitor.run_on_shutdown(functools.partial(_log_worker_shutdown_during_import, logger))
+        control.shutdown_monitor.run_on_shutdown(
+            functools.partial(_log_worker_shutdown_during_import, logger, control.attempt)
+        )
 
         job_inputs = PipelineInputs(
             source_id=inputs.source_id,
@@ -1107,7 +1109,7 @@ POSTHOG_DATABASE_UNAVAILABLE_MESSAGE = (
 )
 
 
-def _log_worker_shutdown_during_import(logger: FilteringBoundLogger) -> None:
+def _log_worker_shutdown_during_import(logger: FilteringBoundLogger, attempt: int) -> None:
     # One line per import still running when the shutdown grace after SIGTERM ended. A matching
     # hand-off line from _handle_import_error means the import moved to another pod; without one,
     # the import held this pod until it finished or the graceful shutdown timeout ran out.
@@ -1117,7 +1119,7 @@ def _log_worker_shutdown_during_import(logger: FilteringBoundLogger) -> None:
         fields["attempt_elapsed_seconds"] = round(
             (dt.datetime.now(dt.UTC) - activity.info().started_time).total_seconds()
         )
-    logger.info("Worker shutdown detected while import is running", attempt=current_import_attempt(), **fields)
+    logger.info("Worker shutdown detected while import is running", attempt=attempt, **fields)
 
 
 def _spent_resumable_cap_without_resuming(
