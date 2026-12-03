@@ -3101,7 +3101,7 @@ Note (2026-11-19): Diffed the 70-route swagger.json against the current tables a
 
 ## Checkly — gaps
 
-Today (14): `alert_channels`, `alert_notifications`, `check_alerts`, `check_groups`, `check_reports`, `check_results`, `check_statuses`, `checks`, `error_groups`, `locations`, `private_locations`, `status_page_incident_updates`, `status_page_incidents`, `status_pages`
+Today (16): `alert_channels`, `alert_notifications`, `check_alerts`, `check_groups`, `check_reports`, `check_results`, `check_statuses`, `checks`, `error_groups`, `locations`, `private_locations`, `status_page_incident_updates`, `status_page_incidents`, `status_pages`, `test_sessions`, `usage_series`
 
 Diffed against: <https://api.checklyhq.com/openapi.json>
 
@@ -3113,8 +3113,8 @@ Diffed against: <https://api.checklyhq.com/openapi.json>
 - [x] `Alert notifications (GET /v1/alert-notifications)` — measure notification delivery failures and connect alerts with delivery channels (medium). Added as `alert_notifications`, read in 24-hour windows over 30 days, without alert configs and delivery responses.
 - [x] `Error groups (GET /v1/error-groups)` — group recurring failures and measure their impact across checks (medium). Added as `error_groups`, without raw error messages and root cause analyses.
 - [x] `Status pages, incidents, and updates (GET /v3/status-pages; GET /v3/status-pages/{statusPageId}/incidents; GET /v3/status-pages/{statusPageId}/incidents/{incidentId}/incident-updates)` — track customer-visible incidents, recovery times, and communication history (medium). Added as `status_pages`, `status_page_incidents`, and `status_page_incident_updates`.
-- [ ] `Test sessions (GET /v1/test-sessions)` — compare deployment and branch test outcomes across development workflows (medium)
-- [ ] `Usage series (GET /v1/usage/series)` — measure check consumption over time and attribute usage to accounts and check types (medium)
+- [x] `Test sessions (GET /v1/test-sessions)` — compare deployment and branch test outcomes across development workflows (medium). Added as `test_sessions`, without repository URLs.
+- [x] `Usage series (GET /v1/usage/series)` — measure check consumption over time and attribute usage to accounts and check types (medium). Added as `usage_series`, read from `GET /v2/usage/series` because v1 is deprecated, one row per UTC day, account, usage term, pricing rule, and check type.
 
 Note: Fetched the official OpenAPI document and checked all GET paths, including heartbeat events and nested status page incidents. Existing check results use /v2 and retain runLocation, making the public location catalog a direct lookup gap. Alert requests require six-hour windows; notification requests require 24-hour windows, and nested collections need parent IDs. Secrets, scripts, certificates, trigger configuration, and asset downloads are excluded.
 
@@ -3376,7 +3376,7 @@ Re-audited 2026-11-19 against <https://developer.clari.com/default/documentation
 
 ## Clarifai — gaps
 
-Today (18): `annotations`, `apps`, `collaborators`, `concept_relations`, `concepts`, `dataset_inputs`, `dataset_versions`, `datasets`, `evaluations`, `inputs`, `model_versions`, `models`, `pipeline_version_runs`, `pipeline_versions`, `pipelines`, `tasks`, `workflow_versions`, `workflows`
+Today (22): `annotations`, `apps`, `collaborators`, `compute_clusters`, `concept_relations`, `concepts`, `dataset_inputs`, `dataset_versions`, `datasets`, `deployments`, `evaluations`, `inputs`, `model_versions`, `models`, `nodepools`, `pipeline_version_runs`, `pipeline_versions`, `pipelines`, `searches`, `tasks`, `workflow_versions`, `workflows`
 
 Diffed against: <https://raw.githubusercontent.com/Clarifai/clarifai-python-grpc/master/clarifai_grpc/grpc/api/service_pb2.py>
 
@@ -3399,11 +3399,11 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/Clarifai/clari
 - [x] `Pipelines (ListPipelines, GET /v2/users/{user_id}/apps/{app_id}/pipelines)` — Pipeline definitions in the app, the newer orchestration object next to workflows (medium)
 - [x] `Pipeline versions (ListPipelineVersions, GET /v2/users/{user_id}/apps/{app_id}/pipelines/{pipeline_id}/versions)` — Version history per pipeline, fan-out under pipelines (medium)
 - [x] `Pipeline version runs (ListPipelineVersionRuns, GET /v2/users/{user_id}/apps/{app_id}/pipelines/{pipeline_id}/versions/{pipeline_version_id}/runs)` — Run history and status of pipeline executions, to measure failures and volume (medium)
-- [ ] `Deployments (ListDeployments, GET /v2/users/{user_id}/deployments)` — Model deployments on compute, to see what is serving and where (medium)
-- [ ] `Compute clusters (ListComputeClusters, GET /v2/users/{user_id}/compute_clusters)` — Compute infrastructure the user owns, parent for nodepools and deployments (low)
-- [ ] `Nodepools (ListNodepools, GET /v2/users/{user_id}/compute_clusters/{compute_cluster_id}/nodepools)` — Nodepool capacity and config per cluster, fan-out under compute clusters (low)
+- [x] `Deployments (ListDeployments, GET /v2/users/{user_id}/deployments)` — Model deployments on compute, to see what is serving and where (medium)
+- [x] `Compute clusters (ListComputeClusters, GET /v2/users/{user_id}/compute_clusters)` — Compute infrastructure the user owns, parent for nodepools and deployments (low)
+- [x] `Nodepools (ListNodepools, GET /v2/users/{user_id}/compute_clusters/{compute_cluster_id}/nodepools)` — Nodepool capacity and config per cluster, fan-out under compute clusters (low)
 - [ ] `Label orders (ListLabelOrders, GET /v2/users/{user_id}/apps/{app_id}/label_orders)` — Outsourced labeling orders and their status, to track labeling spend and progress (low)
-- [ ] `Saved searches (ListSearches, GET /v2/users/{user_id}/apps/{app_id}/searches)` — Saved search definitions in the app (low)
+- [x] `Saved searches (ListSearches, GET /v2/users/{user_id}/apps/{app_id}/searches)` — Saved search definitions in the app (low)
 - [ ] `Status codes (ListStatusCodes, GET /v2/status_codes)` — Lookup that resolves the numeric status codes carried on inputs, annotations and model versions we sync (low)
 
 Note (2026-11-19): The Swagger and docs hosts were not used. I decoded the serialized service descriptor in the official Python gRPC package and listed every List and Get method plus its HTTP path. Existing appendix items are all built and were not repeated. Excluded keys, secrets, scopes, uploads, streams, predict and output endpoints, logs, and model type or license catalogs. Most routes need parent IDs; apps and the user-level infra routes need only user_id. I did not confirm each response field list, only the method names and paths.
@@ -3553,9 +3553,9 @@ Diffed against: <https://www.clockodo.com/en/api/>
 - [x] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
 - [x] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
 - [x] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
-- [ ] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
-- [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low)
-- [ ] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
+- [x] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
+- [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low). Skipped: `/v3/entriesTexts` is an autocomplete search that needs a `mode`, has no paging and returns at most 800 texts; entries hold their text inline, not a reference to it.
+- [x] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
 
 Note: Endpoint list taken from the API doc index navigation. Excluded /register, /webhooks, and /clock (ephemeral running-timer state). Source config is static, no dynamic discovery.
 
@@ -3843,7 +3843,7 @@ Note: Cohere's API is overwhelmingly POST inference (chat, embed, rerank, classi
 
 ## CoinApi — gaps
 
-Today (10): `assets`, `exchange_rates`, `exchange_rates_history`, `exchanges`, `metrics_listing`, `metrics_symbol_history`, `ohlcv_history`, `quotes_history`, `symbols`, `trades_history`
+Today (14): `assets`, `exchange_rates`, `exchange_rates_history`, `exchanges`, `metrics_asset_history`, `metrics_exchange_history`, `metrics_listing`, `metrics_symbol_history`, `ohlcv_history`, `ohlcv_periods`, `orderbooks_history`, `quotes_history`, `symbols`, `trades_history`
 
 Diffed against: <https://raw.githubusercontent.com/api-bricks/api-bricks-sdk/master/coinapi/market-data-api-rest/spec/openapi.json>
 
@@ -3851,10 +3851,10 @@ Diffed against: <https://raw.githubusercontent.com/api-bricks/api-bricks-sdk/mas
 - [x] `/v1/metrics/listing` — catalogue of every metric id CoinAPI supports; the lookup table needed to make any metrics sync interpretable (high)
 - [x] `/v1/metrics/symbol/history` — funding rate, open interest and other derivative metrics per symbol - resolves ids from the symbols table we already sync (high)
 - [x] `/v1/exchangerate/{asset_id_base}/{asset_id_quote}/history` — historical FX timeseries; today only the current-rate snapshot is synced (high)
-- [ ] `/v1/orderbooks/{symbol_id}/history` — historical order book snapshots for liquidity and spread analysis (medium)
-- [ ] `/v1/metrics/exchange/history` — per-exchange metric history joining to the exchanges table already synced (medium)
-- [ ] `/v1/metrics/asset/history` — per-asset metric history joining to the assets table already synced (medium)
-- [ ] `/v1/ohlcv/periods` — lookup of valid period_id values that the synced ohlcv_history is parameterised by (medium)
+- [x] `/v1/orderbooks/{symbol_id}/history` — historical order book snapshots for liquidity and spread analysis (medium)
+- [x] `/v1/metrics/exchange/history` — per-exchange metric history joining to the exchanges table already synced (medium)
+- [x] `/v1/metrics/asset/history` — per-asset metric history joining to the assets table already synced (medium)
+- [x] `/v1/ohlcv/periods` — lookup of valid period_id values that the synced ohlcv_history is parameterised by (medium)
 - [ ] `/v1/symbols/map/{exchange_id}` — maps CoinAPI symbol_id to each exchange's native symbol - the join key for blending in exchange-side data (medium)
 - [ ] `/v1/chains` — blockchain/chain metadata lookup for assets (medium)
 - [ ] `/v1/ohlcv/exchanges/{exchange_id}/history` — exchange-wide candles without enumerating every symbol (medium)
@@ -3881,7 +3881,7 @@ Diffed against: <https://docs.coingecko.com/llms.txt>
 - [x] `/exchange_rates` — BTC-to-currency rates, the standard normaliser for cross-currency reporting (medium)
 - [x] `/derivatives/exchanges and /derivatives/tickers` — derivatives venues and open interest, entirely absent from current coverage (medium)
 - [x] `/nfts/markets` — NFT collections with floor price, market cap and volume - a whole product surface with no table today (medium)
-- [ ] `/coins/{id}/supply_breakdown` — per-coin circulating/non-circulating supply split with non-circulating wallet detail (Pro, Analyst plan and above); fans out per coin over the configured coin list, like the chart tables (medium)
+- [x] `/coins/{id}/supply_breakdown` — per-coin circulating/non-circulating supply split with non-circulating wallet detail (Pro, Analyst plan and above); fans out per coin over the configured coin list, like the chart tables (medium)
 - [x] `/rwas/markets` — tokenized real-world assets (stocks, commodities, ETFs) with aggregated onchain price, market cap and volume; all plans (medium)
 - [x] `/rwas/list` — reference list of supported RWAs with id, name, symbol and asset type (medium)
 - [x] `/rwas/issuers/list` — reference list of RWA issuers, the values /rwas/markets filters by (low)
@@ -3890,7 +3890,7 @@ Note: docs.coingecko.com/reference/\* pages are client-rendered and unparseable 
 
 ## CoinMarketCap — gaps
 
-Today (17): `categories`, `cmc_ai_coins_latest`, `cmc_ai_latest`, `cryptocurrency_info`, `cryptocurrency_map`, `exchange_info`, `exchange_listings_latest`, `exchange_map`, `exchange_quotes_historical`, `fiat_map`, `global_metrics_quotes_historical`, `liquidations_by_cryptocurrency_latest`, `liquidations_by_exchange_latest`, `listings_historical`, `listings_latest`, `ohlcv_historical`, `quotes_historical`
+Today (21): `categories`, `category_coins`, `cmc_ai_coins_latest`, `cmc_ai_latest`, `cryptocurrency_info`, `cryptocurrency_map`, `cryptocurrency_market_pairs_latest`, `exchange_info`, `exchange_listings_latest`, `exchange_map`, `exchange_market_pairs_latest`, `exchange_quotes_historical`, `fear_and_greed_historical`, `fiat_map`, `global_metrics_quotes_historical`, `liquidations_by_cryptocurrency_latest`, `liquidations_by_exchange_latest`, `listings_historical`, `listings_latest`, `ohlcv_historical`, `quotes_historical`
 
 Diffed against: <https://pro.coinmarketcap.com/api/documentation/pro-api-reference/cryptocurrency.md>
 
@@ -3901,17 +3901,17 @@ Diffed against: <https://pro.coinmarketcap.com/api/documentation/pro-api-referen
 - [x] `GET /v1/exchange/listings/latest` — ranked exchanges with volume and liquidity; exchange_map alone carries no metrics (high)
 - [x] `GET /v1/exchange/info` — exchange metadata lookup resolving the ids in the synced exchange_map (medium)
 - [x] `GET /v1/cryptocurrency/listings/historical` — historical ranked snapshots, letting you reconstruct rank changes without polling listings/latest (medium)
-- [ ] `GET /v2/cryptocurrency/market-pairs/latest` — per-coin market pairs and where volume actually trades (medium)
-- [ ] `GET /v1/exchange/market-pairs/latest` — per-exchange market pairs; joins exchanges to cryptocurrencies (medium)
+- [x] `GET /v2/cryptocurrency/market-pairs/latest` — per-coin market pairs and where volume actually trades (medium)
+- [x] `GET /v1/exchange/market-pairs/latest` — per-exchange market pairs; joins exchanges to cryptocurrencies (medium)
 - [x] `GET /v1/exchange/quotes/historical` — historical exchange volume for venue share analysis (medium)
-- [ ] `GET /v1/cryptocurrency/category` — coin membership per category - the categories table we sync lists categories but not their constituents (medium)
-- [ ] `GET /v3/fear-and-greed/historical` — CMC's proprietary sentiment index over time, a commonly requested signal (medium)
+- [x] `GET /v1/cryptocurrency/category` — coin membership per category - the categories table we sync lists categories but not their constituents (medium)
+- [x] `GET /v3/fear-and-greed/historical` — CMC's proprietary sentiment index over time, a commonly requested signal (medium)
 - [x] `GET /v5/derivatives/liquidations/cryptocurrency/list/latest` — latest long/short liquidations per coin over rolling 1h/4h/24h windows (medium)
 - [x] `GET /v5/derivatives/liquidations/exchange/list/latest` — latest long/short liquidations per derivatives exchange over rolling 1h/4h/24h windows (medium)
 - [x] `GET /v5/cmc-ai/latest` — market-wide CMC AI questions, answers and top news from the homepage (low)
 - [x] `GET /v5/cmc-ai/coins/latest` — per-coin CMC AI questions and answers from Coin Detail Pages (low)
 
-Note: coinmarketcap.com/api/documentation is a client-rendered zudoku app, but every page is served as markdown by appending .md, and pro.coinmarketcap.com/llms.txt indexes the whole reference by family (Cryptocurrency 19, Exchange 7, Global Metrics 6, DEX/Token 16, Holder 5, Derivatives 3, RWA 7, CMC Index 4...). The cryptocurrency and global-metrics historical families are now covered, as is the exchange family apart from market pairs, assets and proof-of-reserves. The DEX (Token/Pool/Holder/OHLCV) and Real World Assets families are also entirely uncovered but are treated as separate products rather than enumerated here.
+Note: coinmarketcap.com/api/documentation is a client-rendered zudoku app, but every page is served as markdown by appending .md, and pro.coinmarketcap.com/llms.txt indexes the whole reference by family (Cryptocurrency 19, Exchange 7, Global Metrics 6, DEX/Token 16, Holder 5, Derivatives 3, RWA 7, CMC Index 4...). The cryptocurrency and global-metrics historical families are now covered, as is the exchange family apart from assets and proof-of-reserves. The DEX (Token/Pool/Holder/OHLCV) and Real World Assets families are also entirely uncovered but are treated as separate products rather than enumerated here.
 
 ## Commercetools — gaps
 
@@ -4100,7 +4100,7 @@ Note: Kit (formerly ConvertKit) publishes a complete llms.txt index of its v4 AP
 
 ## Coolify — gaps
 
-Today (15): `application_task_executions`, `applications`, `audit_events`, `backup_executions`, `databases`, `deployments`, `preview_deployments`, `project_environments`, `projects`, `servers`, `service_applications`, `service_databases`, `service_task_executions`, `services`, `teams`
+Today (19): `application_task_executions`, `applications`, `audit_events`, `backup_executions`, `databases`, `deployments`, `destinations`, `docker_cleanup_executions`, `preview_deployments`, `project_environments`, `projects`, `servers`, `service_applications`, `service_databases`, `service_task_executions`, `services`, `tags`, `teams`, `vulnerabilities`
 
 Diffed against: <https://raw.githubusercontent.com/coollabsio/coolify/main/openapi.json>
 
@@ -4116,10 +4116,10 @@ Note: The official OpenAPI specification was parsed for every GET operation and 
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/coollabsio/coolify/main/openapi.json>
 
-- [ ] `Vulnerabilities (GET /vulnerabilities)` — Image-scan security status per application, service and database (medium)
-- [ ] `Tags (GET /tags)` — Lookup for tags attached to applications, services and databases (low)
-- [ ] `Docker network destinations (GET /destinations)` — Docker networks that resources deploy to (low)
-- [ ] `Docker cleanup executions (GET /servers/{uuid}/docker-cleanup/executions)` — History of cleanup runs per server, for disk-hygiene reporting (low)
+- [x] `Vulnerabilities (GET /vulnerabilities)` — Image-scan security status per application, service and database (medium)
+- [x] `Tags (GET /tags)` — Lookup for tags attached to applications, services and databases (low)
+- [x] `Docker network destinations (GET /destinations)` — Docker networks that resources deploy to (low)
+- [x] `Docker cleanup executions (GET /servers/{uuid}/docker-cleanup/executions)` — History of cleanup runs per server, for disk-hygiene reporting (low)
 
 Note (2026-11-19): Listed every GET path in the official OpenAPI file and removed everything already built in the existing appendix. Docker cleanup executions need a request per server. Vulnerabilities depends on image scanning being enabled. Excluded env vars, keys, tokens, logs, notification settings and cloud-provider catalogs.
 

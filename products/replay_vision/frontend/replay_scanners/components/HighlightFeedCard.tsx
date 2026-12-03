@@ -66,7 +66,7 @@ import { HighlightFeedScannerChip } from './HighlightFeedScannerChip'
  * feed, so a feed made up entirely of them means the window turned up no findings at all. */
 export const FILLER_REASON_KINDS = new Set(['unviewed_recent', 'recent'])
 
-const WATCH_CATEGORY_COPY: Record<
+const HIGHLIGHT_CATEGORY_COPY: Record<
     HighlightFeedCategoryEnumApi,
     { alone: string; withSimilar: (similar: string) => string }
 > = {
@@ -90,7 +90,9 @@ export function highlightReasonCopy(reason: HighlightFeedReasonApi): string {
         case 'embedding_pick': {
             // Sessions, not people, so the count matches the card's similar sessions button.
             const similar = reason.similar_count ?? 0
-            const copy = reason.watch_category ? WATCH_CATEGORY_COPY[reason.watch_category] : null
+            // A backend pod from before the rename sends only `watch_category`.
+            const category = reason.highlight_category ?? reason.watch_category
+            const copy = category ? HIGHLIGHT_CATEGORY_COPY[category] : null
             if (similar === 0) {
                 return copy?.alone ?? 'This session stands out for this scanner.'
             }
