@@ -35,6 +35,40 @@ describe('resolveHighlightFeedEmptyReason', () => {
             'all-capped',
         ],
         ['a quiet window while the fleet is healthy', [scanner()], quota(false), 'quiet-window'],
+        // A window is only called quiet when something is scanning; stopped scanners get their own reason.
+        ['every scanner with a filter error', [scanner({ status: 'filter_error' })], quota(false), 'filter-error'],
+        [
+            'a filter paused by its own error',
+            [scanner({ status: 'paused', status_reason: 'filter_error' })],
+            quota(false),
+            'filter-error',
+        ],
+        [
+            'scanners stopped for different reasons',
+            [scanner({ status: 'filter_error' }), scanner({ id: 'b', status: 'no_sampling' })],
+            quota(false),
+            'stuck',
+        ],
+        [
+            'experiment scanners waiting on their experiment',
+            [scanner({ status: 'paused', status_reason: 'experiment_not_running' })],
+            quota(false),
+            'experiment-paused',
+        ],
+        ['a first scan with nothing else scanning', [scanner({ status: 'starting' })], quota(false), 'first-scan'],
+        [
+            'a quiet window when one scanner is past its first scan',
+            [scanner({ status: 'starting' }), scanner({ id: 'b', status: 'running' })],
+            quota(false),
+            'quiet-window',
+        ],
+        [
+            'a quiet window while one scanner finds no matches',
+            [scanner({ status: 'no_matches' }), scanner({ id: 'b', status: 'running' })],
+            quota(false),
+            'quiet-window',
+        ],
+        ['a quiet window behind schedule', [scanner({ status: 'delayed' })], quota(false), 'delayed'],
         // A capped scanner the reader already turned off says nothing about the ones still running.
         [
             'a quiet window despite a disabled capped scanner',

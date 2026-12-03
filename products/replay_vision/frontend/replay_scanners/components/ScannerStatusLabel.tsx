@@ -6,7 +6,7 @@ export type StatusTone = 'success' | 'warning' | 'danger' | 'muted'
 // which reads as urgent, so this slows it to 3s; reduced-motion users get a still dot.
 const ACTIVE_PULSE = 'animate-[pulse_3s_cubic-bezier(0.4,0,0.6,1)_infinite] motion-reduce:animate-none'
 
-const TONE_DOT: Record<StatusTone, string> = {
+export const TONE_DOT: Record<StatusTone, string> = {
     success: 'bg-success',
     warning: 'bg-warning',
     danger: 'bg-danger',

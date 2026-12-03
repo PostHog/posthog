@@ -2,6 +2,7 @@ import { urls } from 'scenes/urls'
 
 import type { ReplayScannerApi, VisionQuotaApi } from '../generated/api.schemas'
 import type { RecordingsBlock } from '../logics/replayRecordingsLogic'
+import { type ScannerStatus, scannerStatus } from './scannerStatus'
 
 /**
  * Why the highlight feed came back with nothing. Each value is a different answer for the
@@ -14,6 +15,13 @@ export type HighlightFeedEmptyReason =
     | 'quota-exhausted'
     | 'all-disabled'
     | 'all-capped'
+    | 'filter-error'
+    | 'no-matches'
+    | 'no-sampling'
+    | 'experiment-paused'
+    | 'stuck'
+    | 'first-scan'
+    | 'delayed'
     | 'quiet-window'
 
 /** The reasons no new sessions can reach the feed, whether or not it still has older ones to show. */
@@ -67,8 +75,8 @@ export interface HighlightFeedEmptyInput {
 }
 
 /**
- * Resolves the one reason to show. A block the reader cannot lift from this tab is checked before
- * their own filters, because clearing those would leave the feed just as empty.
+ * Resolves the one reason to show. Project-wide blocks come first, then scanners that are on but
+ * cannot scan, so a quiet window is only claimed when something is actually scanning.
  */
 export function resolveHighlightFeedEmptyReason({
     scanners,
@@ -97,5 +105,45 @@ export function resolveHighlightFeedEmptyReason({
     if (enabledScanners.every((scanner) => scanner.limit_reached)) {
         return 'all-capped'
     }
-    return recordingsBlock === 'no-recordings' ? 'no-recordings' : 'quiet-window'
+    if (recordingsBlock === 'no-recordings') {
+        return 'no-recordings'
+    }
+    const kinds = enabledScanners.map((scanner) => stuckKind(scannerStatus(scanner)))
+    // Every scanner that is on is stopped, so the feed says what each one needs rather than calling the window quiet.
+    if (kinds.every((kind) => kind !== null)) {
+        return kinds.every((kind) => kind === kinds[0]) ? (kinds[0] as HighlightFeedEmptyReason) : 'stuck'
+    }
+    const statuses = enabledScanners.map((scanner) => scannerStatus(scanner).kind)
+    if (statuses.some((kind) => kind === 'starting') && !statuses.some(isScanning)) {
+        return 'first-scan'
+    }
+    return statuses.includes('delayed') ? 'delayed' : 'quiet-window'
+}
+
+/** The reason a scanner that is on cannot scan, or null when it can. */
+export function stuckKind(status: ScannerStatus): HighlightFeedEmptyReason | null {
+    switch (status.kind) {
+        case 'limit_reached':
+            return 'all-capped'
+        case 'filter_error':
+            return 'filter-error'
+        case 'no_matches':
+            return 'no-matches'
+        case 'no_sampling':
+            return 'no-sampling'
+        case 'paused':
+            return status.reason === 'experiment_not_running'
+                ? 'experiment-paused'
+                : status.reason === 'filter_error'
+                  ? 'filter-error'
+                  : status.reason === 'credit_limit'
+                    ? 'all-capped'
+                    : 'stuck'
+        default:
+            return null
+    }
+}
+
+function isScanning(kind: ScannerStatus['kind']): boolean {
+    return kind === 'running' || kind === 'delayed' || kind === 'throttled'
 }

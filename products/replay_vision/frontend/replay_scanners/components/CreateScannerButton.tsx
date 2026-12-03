@@ -28,7 +28,7 @@ export function CreateScannerButton({
     acceptedLabel: string
     dataAttr: string
     size?: 'small' | 'medium'
-    type?: 'primary' | 'tertiary'
+    type?: 'primary' | 'secondary' | 'tertiary'
     fullWidth?: boolean
     className?: string
 }): JSX.Element {

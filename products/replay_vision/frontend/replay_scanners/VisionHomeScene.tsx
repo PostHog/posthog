@@ -50,7 +50,10 @@ export function VisionHomeScene(): JSX.Element {
             />
 
             <IngestionLimitBanner />
-            <RecordingsBlockBanner />
+            {/* An empty feed already explains a recordings block in its own note, so the banner would repeat it. */}
+            {!(feedItems?.length === 0 && (emptyReason === 'replay-off' || emptyReason === 'no-recordings')) && (
+                <RecordingsBlockBanner />
+            )}
             <FieldGuideBanner />
 
             {/* One grid, so the two headings share a row and the rail's cards start level with the highlight cards.
