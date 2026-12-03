@@ -1338,32 +1338,23 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-def _cohort_references(filters: Mapping[str, Any], cohort_ids: Iterable[int] | None = None) -> collections.Counter:
-    """Count the cohort conditions in `filters`, or only those that target a cohort in `cohort_ids`.
+def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
+    """Count the cohort conditions in `filters`.
 
     Two conditions count as one reference when they target the same cohort with the same operator,
     negation, and aggregation. The evaluator reads an absent operator as `in`.
     """
-    wanted = None if cohort_ids is None else set(cohort_ids)
     groups = filters.get("groups") or []
     flag_aggregation = filters.get("aggregation_group_type_index")
     references: collections.Counter = collections.Counter()
     for located in _iter_flag_filter_properties(groups):
         prop = located.prop
         cohort_id = _condition_cohort_id(prop.get("value"))
-        if prop.get("type") != "cohort" or cohort_id is None or (wanted is not None and cohort_id not in wanted):
+        if prop.get("type") != "cohort" or cohort_id is None:
             continue
         aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
         references[(cohort_id, prop.get("operator") or "in", bool(prop.get("negation")), aggregation)] += 1
     return references
-
-
-def _added_hidden_cohort(
-    filters: Mapping[str, Any], stored_filters: Mapping[str, Any], hidden_ids: Iterable[int]
-) -> int | None:
-    """Return a cohort in `hidden_ids` that `filters` references more often than `stored_filters` does."""
-    added = _cohort_references(filters, hidden_ids) - _cohort_references(stored_filters, hidden_ids)
-    return next(iter(added))[0] if added else None
 
 
 def _cohort_access_denied(cohort_id: int) -> serializers.ValidationError:
@@ -1443,7 +1434,8 @@ def validate_stored_cohort_references(flag: FeatureFlag, request: Any = None) ->
     if not values:
         return
     cohorts_by_id = _load_condition_cohort_objects(values, flag.team.project_id)
-    viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), request)
+    # View access only decides whether a deleted cohort's error names it.
+    viewable_ids = _viewable_cohort_ids([cohort for cohort in cohorts_by_id.values() if cohort.deleted], request)
     for value in values:
         _validate_cohort_reference(value, cohorts_by_id, viewable_ids)
 
@@ -2727,20 +2719,34 @@ class FeatureFlagSerializer(
 
         return merged
 
+    @functools.cached_property
+    def _cohort_viewable(self) -> dict[int, bool]:
+        """Whether the user can view each cohort that this write has looked up."""
+        return {}
+
+    def _added_hidden_cohort(self, filters: Mapping[str, Any], baseline: Mapping[str, Any]) -> int | None:
+        """Return a cohort the user can't view that `filters` references more often than `baseline` does.
+
+        A write may keep the references to such a cohort, but it may not add one. Changing the operator,
+        the negation, or the aggregation of a reference counts as adding one.
+        """
+        added = _cohort_references(filters) - _cohort_references(baseline)
+        unknown = {key[0] for key in added} - self._cohort_viewable.keys()
+        if unknown:
+            cohorts = _load_condition_cohort_objects(unknown, self.context["project_id"])
+            viewable_ids = _viewable_cohort_ids(cohorts.values(), self.context.get("request"))
+            self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts})
+        return next((key[0] for key in added if self._cohort_viewable.get(key[0]) is False), None)
+
     def _recheck_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
-        """Raise if the written filters add a reference that the locked row lacks to a cohort the user can't view.
+        """Repeat the hidden-cohort check against the locked row.
 
         Validation compares with the flag loaded before the lock. Another writer can remove a reference
         in between, and a write that resends it, or that keeps the stored filters, then adds it back.
         """
         if "filters" not in write:
             return
-        added = _cohort_references(write["filters"] or {}) - _cohort_references(locked.filters or {})
-        if not added:
-            return
-        cohorts_by_id = _load_condition_cohort_objects({key[0] for key in added}, self.context["project_id"])
-        hidden_ids = cohorts_by_id.keys() - _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
-        cohort_id = next((key[0] for key in added if key[0] in hidden_ids), None)
+        cohort_id = self._added_hidden_cohort(write["filters"] or {}, locked.filters or {})
         if cohort_id is not None:
             raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
 
@@ -2750,22 +2756,17 @@ class FeatureFlagSerializer(
         merged: Mapping[str, Any],
         stored_filters: Mapping[str, Any],
     ) -> list[Cohort]:
-        """Return the cohort each cohort condition targets, or raise if a condition can't be saved.
-
-        A write may keep the stored references to a cohort the user can't view, but it may not add one.
-        Changing the operator, the negation, or the aggregation of a reference counts as adding one.
-        """
+        """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
         if not cohort_conditions:
             return []
         cohorts_by_id = _load_condition_cohort_objects(
             [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
-        hidden_ids = frozenset(cohorts_by_id.keys() - viewable_ids)
-        if hidden_ids:
-            added = _added_hidden_cohort(merged, stored_filters, hidden_ids)
-            if added is not None:
-                raise _cohort_access_denied(added)
+        self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
+        added = self._added_hidden_cohort(merged, stored_filters)
+        if added is not None:
+            raise _cohort_access_denied(added)
         return [
             _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids)
             for located in cohort_conditions
