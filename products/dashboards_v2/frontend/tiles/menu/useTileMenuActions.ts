@@ -4,7 +4,8 @@ import posthog from 'posthog-js'
 // oxlint-disable-next-line no-restricted-imports
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
-import { imageActions } from '../../dashboard/actions/dashboardImage'
+import { exportActions } from '../../dashboard/actions/dashboardImage'
+import { jsonEntries, tileDocument } from '../../dashboard/actions/dashboardJson'
 import { useDashboard } from '../../dashboard/core/dashboardContext'
 import {
     type SectionPanel,
@@ -171,14 +172,19 @@ const TILE_BACKGROUND_COLOR = {
 }
 
 function useTileImageActions(id: string): MenuAction[] {
-    const { downloadImage, copyImage, downloadingImage } = useDashboard()
-    return imageActions({
+    const { dashboard, downloadImage, copyImage, downloadingImage } = useDashboard()
+    return exportActions({
         downloadLabel: 'Download as',
-        copyLabel: 'Copy as image',
+        copyLabel: 'Copy as',
         dataAttrPrefix: 'dashboard-v2-tile',
         making: downloadingImage,
         download: (format) => downloadImage(format, id),
         copy: () => copyImage(id),
+        data: jsonEntries({
+            dataAttrPrefix: 'dashboard-v2-tile',
+            section: 'Data',
+            document: () => tileDocument(dashboard, id),
+        }),
     })
 }
 
