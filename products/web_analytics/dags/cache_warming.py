@@ -1870,11 +1870,13 @@ def report_warming_plan_op(context: dagster.OpExecutionContext, queries: list[di
         # own core, so the run pod needs CPU for the shards and memory for that
         # many Django interpreters. Capped at 6 CPUs: the dagster nodepool runs
         # 8-core nodes with ~7.9 allocatable, so an 8-CPU request never schedules.
+        # Memory is temporarily 16Gi (was 12Gi) because runs were still OOM-killed
+        # at 12Gi; lower it again once peak run memory is back under 12Gi.
         "dagster-k8s/config": {
             "container_config": {
                 "resources": {
-                    "requests": {"cpu": "6000m", "memory": "12Gi"},
-                    "limits": {"memory": "12Gi"},
+                    "requests": {"cpu": "6000m", "memory": "16Gi"},
+                    "limits": {"memory": "16Gi"},
                 }
             }
         },

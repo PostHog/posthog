@@ -200,6 +200,67 @@ E_CONOMIC_ENDPOINTS: dict[str, EConomicEndpointConfig] = {
         # Archived orders carry no `lastUpdated` to filter on, so full refresh only.
         partition_key="date",
     ),
+    # Quotes move draft -> sent -> archived like orders, so each state slice is a full refresh snapshot.
+    "quotes_drafts": EConomicEndpointConfig(
+        name="quotes_drafts",
+        path="/quotes/drafts",
+        primary_keys=["quoteNumber"],
+        sort="quoteNumber",
+    ),
+    "quotes_sent": EConomicEndpointConfig(
+        name="quotes_sent",
+        path="/quotes/sent",
+        primary_keys=["quoteNumber"],
+        sort="quoteNumber",
+    ),
+    "quotes_archived": EConomicEndpointConfig(
+        name="quotes_archived",
+        path="/quotes/archived",
+        primary_keys=["quoteNumber"],
+        sort="quoteNumber",
+        partition_key="date",
+    ),
+    # A booked invoice leaves this slice when it is paid, and its `remainder` changes with each
+    # payment, so full refresh only.
+    "invoices_unpaid": EConomicEndpointConfig(
+        name="invoices_unpaid",
+        path="/invoices/unpaid",
+        primary_keys=["bookedInvoiceNumber"],
+        sort="bookedInvoiceNumber",
+    ),
+    # Electronic delivery records of booked invoices. The API rejects every `sort` field here.
+    "invoices_sent": EConomicEndpointConfig(
+        name="invoices_sent",
+        path="/invoices/sent",
+        primary_keys=["id"],
+    ),
+    "customer_contacts": EConomicEndpointConfig(
+        name="customer_contacts",
+        path="/customers/{customerNumber}/contacts",
+        primary_keys=["customerNumber", "customerContactNumber"],
+        fanout=DependentEndpointConfig(
+            parent_name="customers",
+            resolve_param="customerNumber",
+            resolve_field="customerNumber",
+            include_from_parent=["customerNumber"],
+            parent_field_renames={"customerNumber": "customerNumber"},
+            parent_params={"sort": "customerNumber"},
+            child_params={"sort": "customerContactNumber"},
+        ),
+    ),
+    "accounting_periods": EConomicEndpointConfig(
+        name="accounting_periods",
+        path="{periods_path}",
+        primary_keys=["accountingYear", "periodNumber"],
+        fanout=DependentEndpointConfig(
+            parent_name="accounting_years",
+            resolve_param="periods_path",
+            resolve_field="periods_path",
+            include_from_parent=[],
+            parent_params={"sort": "year"},
+            child_params={"sort": "periodNumber"},
+        ),
+    ),
     "accounting_year_entries": EConomicEndpointConfig(
         name="accounting_year_entries",
         path="{entries_path}",

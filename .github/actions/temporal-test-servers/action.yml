@@ -81,8 +81,8 @@ runs:
                   echo "::warning::The cached Temporal test servers do not match their pinned digests, so the SDK downloads them instead"
                   exit 0
               fi
-              # Product tests run pytest under turbo, which strips undeclared env vars. If it strips
-              # TMPDIR, the SDK there resolves /tmp even when the runner sets TMPDIR elsewhere.
+              # The SDK resolves its download dir from TMPDIR in the test process, and a test launcher
+              # can pass TMPDIR or drop it, so link the binaries into both dirs.
               for temp_dir in "${TMPDIR:-/tmp}" /tmp; do
                   while read -r _ binary; do
                       ln -sf "$CACHE_DIR/$binary" "$temp_dir/$binary"

@@ -107,7 +107,7 @@ class ReplacePlaceholders(CloningVisitor):
         self._deadline: Optional[float] = None
         self._remaining_memory = MAX_MEMORY
 
-    def visit_placeholder(self, node):
+    def visit_placeholder(self, node: ast.Placeholder) -> ast.Expr:
         # avoid circular imports
         from posthog.hogql.compiler.bytecode import create_bytecode
 
@@ -151,7 +151,10 @@ class ReplacePlaceholders(CloningVisitor):
         self._remaining_memory -= response.max_memory_used
 
         if isinstance(response.result, dict) and ("__hx_ast" in response.result or "__hx_tag" in response.result):
-            response.result = deserialize_hx_ast(response.result)
+            try:
+                response.result = deserialize_hx_ast(response.result)
+            except ValueError as err:
+                raise QueryError(str(err)) from err
 
         if time.monotonic() >= self._deadline:
             raise QueryError("Expanding this query's placeholders took too long. Simplify it and try again.")
@@ -172,6 +175,16 @@ class ReplacePlaceholders(CloningVisitor):
             f"Placeholder returned an unexpected type: {type(response.result).__name__}. "
             "Expected an AST node or a simple value."
         )
+
+    def visit_sample_expr(self, node: ast.SampleExpr) -> ast.SampleExpr:
+        sample = super().visit_sample_expr(node)
+        # The parser puts a placeholder straight into `sample_value` and `offset_value`. Later passes read `left`
+        # and `right` from these two fields without checking the node class, so the node that replaced the
+        # placeholder must be a ratio.
+        for ratio in (sample.sample_value, sample.offset_value):
+            if ratio is not None and not isinstance(ratio, ast.RatioExpr):
+                raise QueryError(ast.SAMPLE_RATIO_ERROR)
+        return sample
 
 
 def replace_placeholders(node: ast.Expr, placeholders: Optional[dict[str, ast.Expr]]) -> ast.Expr:

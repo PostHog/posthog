@@ -41,8 +41,11 @@ from products.replay_vision.backend.tests.helpers import (
     _VisionAPITestCase,
     create_experiment,
     make_scanner,
+    mark_edited_and_swept,
     snapshot_for as _snapshot_for,
 )
+
+RECENT_RECORDINGS_PROBE = "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
 
 
 @frozen
@@ -496,9 +499,7 @@ class TestScannerSpend(_VisionAPITestCase):
         ReplayScanner.objects.filter(pk=free.pk).update(free_only=True)
         self._succeeded_observation(capped, "capped-spend")
 
-        with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
-        ) as recent_recordings_probe:
+        with patch(RECENT_RECORDINGS_PROBE) as recent_recordings_probe:
             resp = self.client.get(self.scanners_url)
         self.assertEqual(resp.status_code, 200, resp.json())
         recent_recordings_probe.assert_not_called()
@@ -516,9 +517,7 @@ class TestScannerSpend(_VisionAPITestCase):
 
         self.team.session_recording_opt_in = True
         self.team.save()
-        with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
-        ):
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True):
             by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
         self.assertEqual(
             {name: (row["status"], row["status_reason"]) for name, row in by_name.items()},
@@ -540,7 +539,7 @@ class TestScannerSpend(_VisionAPITestCase):
         self.team.save()
         scanner = self._create_scanner(name="quiet")
         quiet = self._create_scanner(name="matching")
-        edited = timezone.now() - timedelta(days=2)
+        edited = mark_edited_and_swept(scanner, quiet)
         if matched_before:
             self._succeeded_observation(scanner, "before-edit", created_at=edited - timedelta(hours=1))
         if version_after_edit is not None:
@@ -551,20 +550,25 @@ class TestScannerSpend(_VisionAPITestCase):
         self._succeeded_observation(quiet, "after-edit", created_at=edited + timedelta(hours=1))
         # Every observation so far snapshots version 1, so the edit to version 2 leaves the quiet scanner unmatched.
         ReplayScanner.all_origins.filter(pk=scanner.pk).update(scanner_version=2)
-        ReplayScanner.all_origins.filter(pk__in=[scanner.pk, quiet.pk]).update(
-            created_at=edited - timedelta(days=1), updated_at=edited, version_changed_at=edited
-        )
-        ReplayScannerSweepState.objects.unscoped().filter(pk__in=[scanner.pk, quiet.pk]).update(
-            last_swept_at=timezone.now() - timedelta(hours=1)
-        )
 
-        with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
-        ):
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True):
             by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
 
         self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
         self.assertEqual(by_name["matching"]["status"], "running")
+
+    def test_a_scanner_with_no_version_change_date_is_never_checked_for_matches(self) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        mark_edited_and_swept(scanner)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(version_changed_at=None)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True), CaptureQueriesContext(connection) as queries:
+            row = self.client.get(self.scanners_url).json()["results"][0]
+
+        self.assertEqual((row["status"], row["status_reason"]), ("running", None))
+        self.assertFalse([q for q in queries if "jsonb_typeof" in q["sql"]])
 
     @parameterized.expand(
         [
@@ -582,14 +586,7 @@ class TestScannerSpend(_VisionAPITestCase):
     ) -> None:
         self.team.session_recording_opt_in = opt_in
         self.team.save()
-        scanner = self._create_scanner(name="quiet")
-        edited = timezone.now() - timedelta(days=2)
-        ReplayScanner.all_origins.filter(pk=scanner.pk).update(
-            created_at=edited - timedelta(days=1), updated_at=edited, version_changed_at=edited
-        )
-        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-            last_swept_at=timezone.now() - timedelta(hours=1)
-        )
+        mark_edited_and_swept(self._create_scanner(name="quiet"))
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -599,9 +596,7 @@ class TestScannerSpend(_VisionAPITestCase):
             label="scanner-read-only", user=self.user, secure_value=hash_key_value(key), scopes=["replay_scanner:read"]
         )
 
-        with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=recent
-        ):
+        with patch(RECENT_RECORDINGS_PROBE, return_value=recent):
             self.assertEqual(self.client.get(self.scanners_url).json()["results"][0]["status"], status)
             if caller == "member denied recordings":
                 AccessControl.objects.create(
@@ -634,14 +629,8 @@ class TestScannerSpend(_VisionAPITestCase):
         def settled_scanner(name: str) -> ReplayScanner:
             # Old and swept since its last edit, so the batched no-matches lookup covers it too.
             scanner = self._create_scanner(name=name)
-            ReplayScanner.objects.filter(pk=scanner.pk).update(
-                credit_limit=10_000,
-                created_at=timezone.now() - timedelta(days=3),
-                updated_at=timezone.now() - timedelta(days=2),
-            )
-            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-                last_swept_at=timezone.now() - timedelta(hours=1)
-            )
+            ReplayScanner.objects.filter(pk=scanner.pk).update(credit_limit=10_000)
+            mark_edited_and_swept(scanner)
             return scanner
 
         one = settled_scanner("scanner-0")

@@ -384,7 +384,6 @@ pub async fn build_components(
         replay_overflow_limiter,
         config.capture_v1_scatter_gather_min_batch,
         config.ai_gateway_signing_secret.clone(),
-        config.capture_v1_gateway_provenance_in_options,
         ingestion_warning_emitter,
     );
 

@@ -31,6 +31,7 @@ const CONFIGURATION: PlatformAlertConfigurationApi = {
     state_timeline: [],
     destination_types: ['slack', 'pagerduty'],
     source_kind: 'logs',
+    alert_kind: 'threshold',
     source_config: {
         filters: { serviceNames: ['checkout'], severityLevels: ['error'] },
         condition: { threshold_count: 100, threshold_operator: 'above', window_minutes: 5 },
@@ -41,6 +42,7 @@ const CONFIGURATION: PlatformAlertConfigurationApi = {
     evaluation_periods: 3,
     datapoints_to_alarm: 2,
     cooldown_minutes: 30,
+    send_resolved: true,
     schedule_restriction: { blocked_windows: [{ start: '22:00', end: '07:00' }] },
     next_check_at: '2026-10-05T12:01:00Z',
     consecutive_failures: 0,
