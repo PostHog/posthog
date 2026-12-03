@@ -307,7 +307,7 @@ describe('EmailStatusService', () => {
         }
     )
 
-    it("writes another project's refused send while one project holds its share of the refused sends in flight", async () => {
+    it("writes another project's refused send while one project holds its share of the refused sends in flight, until the projects fill the cap", async () => {
         const recipientsProduced: string[] = []
         const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
             recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
@@ -332,10 +332,12 @@ describe('EmailStatusService', () => {
         for (const n of [1, 2, 3, 4]) {
             refuse(2, `a${n}@example.com`)
         }
-        refuse(3, 'b@example.com')
+        refuse(3, 'b1@example.com')
+        refuse(3, 'b2@example.com')
+        refuse(4, 'c@example.com')
         await service.flush()
 
-        expect(recipientsProduced).toEqual(['a1@example.com', 'a2@example.com', 'b@example.com'])
+        expect(recipientsProduced).toEqual(['a1@example.com', 'a2@example.com', 'b1@example.com', 'b2@example.com'])
     })
 
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
