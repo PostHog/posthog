@@ -127,6 +127,25 @@ describe('scannerAlertNotificationLogic', () => {
         })
     })
 
+    it('creates each destination once when a second is added before the first finishes', async () => {
+        let finishFirst: (value: unknown) => void = () => {}
+        mockCreate.mockReturnValueOnce(new Promise((resolve) => (finishFirst = resolve)) as any)
+        mockCreate.mockResolvedValue({} as any)
+        logic = scannerAlertNotificationLogic({ alertId: 'alert-1' })
+        logic.mount()
+
+        logic.actions.addPendingNotification({ type: 'webhook', webhookUrl: 'https://example.com/first' })
+        logic.actions.addPendingNotification({ type: 'webhook', webhookUrl: 'https://example.com/second' })
+        finishFirst({})
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockCreate.mock.calls.map(([, , payload]) => payload.webhook_url)).toEqual([
+            'https://example.com/first',
+            'https://example.com/second',
+        ])
+        expect(logic.values.pendingNotifications).toEqual([])
+    })
+
     it.each([
         ['an existing alert creates on add and points at Save to retry', 'alert-1', 'Save the alert to try again'],
         ['a new alert creates on submit and points at reopening', undefined, 'Reopen the alert'],

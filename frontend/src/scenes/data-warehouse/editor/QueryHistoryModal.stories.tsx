@@ -58,6 +58,20 @@ const mockActivityItem = {
     created_at: '2024-01-15T10:00:00Z',
 }
 
+const mockAgentActivityItem = {
+    ...mockActivityItem,
+    client: 'mcp',
+    detail: {
+        ...mockActivityItem.detail,
+        trigger: {
+            job_type: 'agent',
+            job_id: '3f2a9c1e-7b4d-4e8a-9c6f-1d2e3f4a5b6c',
+            payload: { intent: 'Only count paid orders in daily revenue' },
+        },
+    },
+    created_at: '2024-01-15T11:00:00Z',
+}
+
 type Story = StoryObj<typeof QueryHistoryModal>
 const meta: Meta<typeof QueryHistoryModal> = {
     title: 'Data Warehouse/Query history modal',
@@ -72,7 +86,7 @@ const meta: Meta<typeof QueryHistoryModal> = {
             get: {
                 '/api/environments/:team_id/warehouse_saved_queries/:id/activity': () => [
                     200,
-                    { results: [mockActivityItem], count: 1 },
+                    { results: [mockAgentActivityItem, mockActivityItem], count: 2 },
                 ],
             },
         }),

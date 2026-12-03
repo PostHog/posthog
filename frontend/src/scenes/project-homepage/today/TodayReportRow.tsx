@@ -2,10 +2,9 @@ import { useActions, useValues } from 'kea'
 
 import { hasOpenImplementationPr } from '@posthog/agent-contracts/signal-report-state'
 
-import { urls } from 'scenes/urls'
-
 import { SignalReport } from 'products/signals/frontend/inbox/types'
 
+import { projectHomepageLogic } from '../projectHomepageLogic'
 import { todayLogic, type TodayReportOpenSource } from './todayLogic'
 import { priorityTone } from './todayPriority'
 import { TodayReportRowDetail } from './TodayReportRowDetail'
@@ -27,11 +26,12 @@ export function TodayReportRow({
 }): JSX.Element {
     const { reportPreviews, expandedReportRows } = useValues(todayLogic)
     const { reportStateOverrides } = useValues(todayVerdictLogic)
+    const { todayReportUrl } = useValues(projectHomepageLogic)
     const { reportOpened, toggleReportRow } = useActions(todayLogic)
     const state = reportStateOverrides[report.id]
     const preview = reportPreviews[report.id]
     const { facts, reason } = reportRowFacts(report, state)
-    const to = urls.todayReport(report.id)
+    const to = todayReportUrl(report.id)
     const target: TodayReportVerdictTarget = {
         reportId: report.id,
         title: reportTitle(report),

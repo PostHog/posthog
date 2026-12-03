@@ -124,6 +124,20 @@ function formatPinnedContextSwitchMessage(pinned: {
     )
 }
 
+/**
+ * Returned for `switch-project` and `switch-organization` when the request carries no
+ * MCP session, `conversation_id` or client conversation id. No later request could
+ * find the saved selection, so the server does not apply the switch.
+ */
+export class ContextSwitchWithoutHandleError extends Error {
+    constructor() {
+        super(
+            'Switch not applied. Retry with the returned `conversation_id` and include it on subsequent calls. If your client cannot retain it, pin the project or organization in the connection URL.'
+        )
+        this.name = 'ContextSwitchWithoutHandleError'
+    }
+}
+
 export const SESSION_RESET_REQUIRED_REASON = 'session_reset_required'
 
 /**

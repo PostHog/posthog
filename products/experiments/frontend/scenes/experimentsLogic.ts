@@ -8,7 +8,6 @@ import api, { CountedPaginatedResponse } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
 import { parseNumericArrayFilter, parseTagsFilter, toParams } from 'lib/utils/url'
-import { getFlagVariants } from 'scenes/experiments/utils'
 import { FLAGS_PER_PAGE, type FeatureFlagsResult, featureFlagsLogic } from 'scenes/feature-flags/featureFlagsLogic'
 import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -27,6 +26,8 @@ import {
 } from '~/types'
 import type { AvailableFeature, UserType } from '~/types'
 import type { TeamPublicType, TeamType } from '~/types'
+
+import { getFlagVariants } from 'products/experiments/frontend/utils'
 
 export const EXPERIMENTS_PER_PAGE = 100
 

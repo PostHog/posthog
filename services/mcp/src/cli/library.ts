@@ -23,6 +23,7 @@ import { catalogTool } from './catalog/executor'
 import { loadCatalog } from './catalog/load'
 import { buildCliContext, flushAnalytics } from './context'
 import type {
+    AnalyticsEventHandler,
     ApiCatalogStatus,
     ApiConnection,
     ApiKeyAccess,
@@ -152,7 +153,7 @@ async function attempt<T>(work: () => Promise<T>): Promise<ApiToolResult<T>> {
     }
 }
 
-function buildContext(connection: ApiConnection): Promise<Context> {
+function buildContext(connection: ApiConnection, onEvent: AnalyticsEventHandler | undefined): Promise<Context> {
     return buildCliContext(
         {
             apiKey: connection.apiKey,
@@ -162,9 +163,12 @@ function buildContext(connection: ApiConnection): Promise<Context> {
             ...(connection.organizationId ? { organizationId: connection.organizationId } : {}),
         },
         {
-            clientName: connection.clientName,
-            userAgent: `${connection.clientName}/${connection.clientVersion}`,
-            source: `${connection.clientName}_cli`,
+            identity: {
+                clientName: connection.clientName,
+                userAgent: `${connection.clientName}/${connection.clientVersion}`,
+                source: `${connection.clientName}_cli`,
+            },
+            onEvent,
         }
     )
 }
@@ -226,7 +230,7 @@ export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiTo
         const key = JSON.stringify(connection)
         let context = contexts.get(key)
         if (!context) {
-            context = buildContext(connection)
+            context = buildContext(connection, options.onEvent)
             contexts.set(key, context)
         }
         return context

@@ -11,7 +11,8 @@ import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 import { experimentLogic } from '~/scenes/experiments/experimentLogic'
 import { MicroChart } from '~/scenes/experiments/ExperimentView/Exposures'
-import { isLegacyExperiment, isSavedExperiment } from '~/scenes/experiments/utils'
+
+import { isLegacyExperiment, isSavedExperiment } from 'products/experiments/frontend/utils'
 
 import { ExperimentStatItem } from './ExperimentStatItem'
 import { NotebookExperimentResults } from './NotebookExperimentResults'

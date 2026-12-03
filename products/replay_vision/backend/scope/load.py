@@ -57,13 +57,11 @@ def stored_scope(source: ScopeSource, *, legacy_only: bool = False) -> dict[str,
         return _with_settings_the_mirror_predates(source, scope)
 
     # Neither older store records a kind, because both only ever meant "experiment".
-    from products.replay_vision.backend.models.replay_scanner import (  # noqa: PLC0415
-        ScannerType,
-        config_experiment_scope,
-    )
+    from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config  # noqa: PLC0415
+    from products.replay_vision.backend.models.replay_scanner import ScannerType  # noqa: PLC0415
 
     if source.scanner_type == ScannerType.EXPERIMENT:
-        from_config = config_experiment_scope(source.scanner_config)
+        from_config = parse_experiment_config(source.scanner_config).experiment_scope()
         if from_config is not None:
             return {"kind": ExperimentScope.kind, **from_config}
         return None

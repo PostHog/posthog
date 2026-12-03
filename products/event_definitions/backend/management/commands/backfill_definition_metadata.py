@@ -16,9 +16,9 @@ MAX_BATCH_ATTEMPTS = 3
 
 class Command(BaseCommand):
     help = (
-        "Copy the ee definition rows to the team-scoped metadata tables, in batches by id. "
-        "It is safe to run again: a rerun changes only the rows that drifted, so its count is a parity check. "
-        "--start-after resumes a stopped run."
+        "Copy the ee definition rows that have no metadata row to the team-scoped metadata tables, in batches "
+        "by id. It never overwrites a metadata row, which edits now write, so it is safe to run again: a rerun "
+        "counts the rows that were still missing. --start-after resumes a stopped run."
     )
 
     def add_arguments(self, parser: Any) -> None:
@@ -44,10 +44,10 @@ class Command(BaseCommand):
             changed += self._copy_batch(kind, ids, sleep_seconds=options["sleep_seconds"])
             batches += 1
             after = ids[-1]
-            self.stdout.write(f"batch {batches}: {changed} rows changed, last id {after}")
+            self.stdout.write(f"batch {batches}: {changed} rows added, last id {after}")
             time.sleep(options["sleep_seconds"])
 
-        self.stdout.write(f"done: {batches} batches, {changed} rows changed, last id {after}")
+        self.stdout.write(f"done: {batches} batches, {changed} rows added, last id {after}")
 
     def _copy_batch(self, kind: DefinitionKind, ids: list[str], *, sleep_seconds: float) -> int:
         for attempt in range(1, MAX_BATCH_ATTEMPTS + 1):
