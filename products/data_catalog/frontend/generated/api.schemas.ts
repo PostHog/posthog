@@ -1143,6 +1143,77 @@ export interface UsageSnapshotApi {
     hidden_topics: number
 }
 
+export interface SuggestedMetricApi {
+    /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
+    key: string
+    /**
+     * Drafted metric name, or null when the measure has no draft.
+     * @nullable
+     */
+    name: string | null
+    /**
+     * Readable description of the measure. Null for a proposal, which merges measures.
+     * @nullable
+     */
+    measure: string | null
+    /** What the drafted metric counts. Empty when the measure has no draft. */
+    description: string
+    /** Drafted HogQL definition. A measure without a draft shows one query that computes it. Empty when the drafter named a proposal but wrote no definition. */
+    sql: string
+    /** Recurring measures that the row merges. 1 for a single measure. */
+    measures: number
+    /** slice: a catalog metric computes the measure without the extra filters. uncovered: no catalog metric computes it.
+     *
+     * * `covered` - Covered
+     * * `slice` - Slice
+     * * `uncovered` - Uncovered */
+    outcome: ShapeOutcomeEnumApi
+    /**
+     * The catalog metric that computes the measure, for a slice.
+     * @nullable
+     */
+    matched_metric_id: string | null
+    /** Distinct people who wrote the measures or created a chart of them, directly or through an agent. Without scouts. */
+    people: number
+    /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+    views: number
+    /** Times a person or an agent wrote the most-built measure, plus one per chart, notebook query or canvas query. */
+    built: number
+    /** Saved charts that ran the queries and that the reader may open, most people first. */
+    charts: ChartSourceApi[]
+    /** Saved charts that are not listed in charts. */
+    other_charts: number
+    /** Web app areas that ran the queries outside a saved chart. */
+    surfaces: SurfaceSourceApi[]
+    /** Agent use, or null when no agent use was counted. */
+    agents: AgentSourceApi | null
+    /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+    complexity: number
+    /** Rank score from complexity and the people who built or viewed the measures. A higher score ranks first. 0 on scans before the score existed. */
+    priority: number
+}
+
+export interface SuggestedMetricsPageApi {
+    /** Start of the scanned window. */
+    window_start: string
+    /** End of the scanned window. */
+    window_end: string
+    /**
+     * When the scan finished.
+     * @nullable
+     */
+    computed_at: string | null
+    /** Rows that the reader may see and that match the search, across all pages. At most 70. */
+    count: number
+    /** The rows of this page, highest rank first. */
+    results: SuggestedMetricApi[]
+    /**
+     * Why the scan step that builds the list failed, or null when it did not fail.
+     * @nullable
+     */
+    failure_reason: string | null
+}
+
 export type DataCatalogCertificationsListParams = {
     /**
      * Number of results to return per page.
@@ -1233,4 +1304,23 @@ export type DataCatalogRelationshipProposalsListParams = {
      * Only relationships involving this table on either side.
      */
     table_name?: string
+}
+
+export type DataCatalogUsageSuggestedMetricsRetrieveParams = {
+    /**
+     * Rows on the page.
+     * @minimum 1
+     * @maximum 70
+     */
+    limit?: number
+    /**
+     * Rows to skip before the page.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * Text that the name, the measure or the description must contain. The match ignores case.
+     * @maxLength 200
+     */
+    search?: string
 }

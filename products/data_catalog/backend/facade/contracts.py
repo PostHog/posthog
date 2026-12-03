@@ -230,6 +230,20 @@ class SuggestedMetric:
     tables: list[str] | None
 
 
+@dataclass(frozen=True, kw_only=True)
+class SuggestedMetricsPage:
+    """One page of the Suggested list of the newest finished scan, as one reader may see it."""
+
+    window_start: datetime
+    window_end: datetime
+    computed_at: datetime | None
+    # The rows that the reader may see and that match the search, across all pages.
+    count: int
+    results: list[SuggestedMetric]
+    # Why the scan step that builds the list failed. None when the step did not fail.
+    failure_reason: str | None
+
+
 @dataclass(frozen=True)
 class SectionFailure:
     """A scan step that failed after its retries. Its section stays None."""

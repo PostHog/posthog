@@ -668,6 +668,91 @@ class ProposedMetricSerializer(serializers.Serializer):
     )
 
 
+class SuggestedMetricSerializer(serializers.Serializer):
+    key = serializers.CharField(
+        help_text="Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash "
+        "of its definition."
+    )
+    name = serializers.CharField(
+        allow_null=True, help_text="Drafted metric name, or null when the measure has no draft."
+    )
+    measure = serializers.CharField(
+        allow_null=True, help_text="Readable description of the measure. Null for a proposal, which merges measures."
+    )
+    description = serializers.CharField(
+        allow_blank=True, help_text="What the drafted metric counts. Empty when the measure has no draft."
+    )
+    sql = serializers.CharField(
+        allow_blank=True,
+        help_text="Drafted HogQL definition. A measure without a draft shows one query that computes it. "
+        "Empty when the drafter named a proposal but wrote no definition.",
+    )
+    measures = serializers.IntegerField(help_text="Recurring measures that the row merges. 1 for a single measure.")
+    outcome = serializers.ChoiceField(
+        choices=ShapeOutcome.choices,
+        help_text="slice: a catalog metric computes the measure without the extra filters. "
+        "uncovered: no catalog metric computes it.",
+    )
+    matched_metric_id = serializers.UUIDField(
+        allow_null=True, help_text="The catalog metric that computes the measure, for a slice."
+    )
+    people = serializers.IntegerField(
+        help_text="Distinct people who wrote the measures or created a chart of them, directly or through an agent. "
+        "Without scouts."
+    )
+    views = serializers.IntegerField(
+        help_text="Runs of the measure that a person saw, in the web app or an agent session. At least the built count."
+    )
+    built = serializers.IntegerField(
+        help_text="Times a person or an agent wrote the most-built measure, plus one per chart, notebook query or "
+        "canvas query."
+    )
+    charts = ChartSourceSerializer(
+        many=True, help_text="Saved charts that ran the queries and that the reader may open, most people first."
+    )
+    other_charts = serializers.IntegerField(help_text="Saved charts that are not listed in charts.")
+    surfaces = SurfaceSourceSerializer(many=True, help_text="Web app areas that ran the queries outside a saved chart.")
+    agents = AgentSourceSerializer(allow_null=True, help_text="Agent use, or null when no agent use was counted.")
+    complexity = serializers.IntegerField(
+        help_text="How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse."
+    )
+    priority = serializers.FloatField(
+        help_text="Rank score from complexity and the people who built or viewed the measures. A higher score ranks "
+        "first. 0 on scans before the score existed."
+    )
+
+
+class SuggestedMetricsQuerySerializer(serializers.Serializer):
+    limit = serializers.IntegerField(
+        min_value=1,
+        max_value=api.SHOWN_SUGGESTED_METRICS,
+        default=api.SHOWN_SUGGESTED_METRICS,
+        help_text="Rows on the page.",
+    )
+    offset = serializers.IntegerField(min_value=0, default=0, help_text="Rows to skip before the page.")
+    search = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=200,
+        help_text="Text that the name, the measure or the description must contain. The match ignores case.",
+    )
+
+
+class SuggestedMetricsPageSerializer(serializers.Serializer):
+    window_start = serializers.DateTimeField(help_text="Start of the scanned window.")
+    window_end = serializers.DateTimeField(help_text="End of the scanned window.")
+    computed_at = serializers.DateTimeField(allow_null=True, help_text="When the scan finished.")
+    count = serializers.IntegerField(
+        help_text=f"Rows that the reader may see and that match the search, across all pages. "
+        f"At most {api.SHOWN_SUGGESTED_METRICS}."
+    )
+    results = SuggestedMetricSerializer(many=True, help_text="The rows of this page, highest rank first.")
+    failure_reason = serializers.CharField(
+        allow_null=True, help_text="Why the scan step that builds the list failed, or null when it did not fail."
+    )
+
+
 class SectionFailureSerializer(serializers.Serializer):
     section = serializers.ChoiceField(choices=UsageSection.choices, help_text="The payload section whose step failed.")
     reason = serializers.CharField(help_text="Why the scan step failed.")

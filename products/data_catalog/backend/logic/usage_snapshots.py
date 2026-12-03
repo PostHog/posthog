@@ -9,6 +9,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 import posthoganalytics
@@ -28,6 +29,7 @@ from products.product_analytics.backend.facade.api import viewable_insight_defin
 
 from ..facade.contracts import (
     AdjustedRun,
+    ChartSource,
     MetricRunCounts,
     MetricUsage,
     ProposedMetric,
@@ -288,12 +290,12 @@ def latest_usage_snapshot(team_id: int, reader: UsageReader) -> UsageSnapshotDet
 
 
 def _charts_the_reader_may_open(
-    proposals: list[ProposedMetric], team: Team, user: User, access: UserAccessControl
-) -> list[ProposedMetric]:
-    short_ids = {chart.insight_short_id for proposal in proposals for chart in proposal.charts}
+    chart_lists: list[list[ChartSource]], team: Team, user: User, access: UserAccessControl
+) -> list[list[ChartSource]]:
+    short_ids = {chart.insight_short_id for charts in chart_lists for chart in charts}
     viewable = set(viewable_insight_definitions(team=team, user=user, short_ids=short_ids))
     dashboard_ids = (
-        {chart.dashboard_id for proposal in proposals for chart in proposal.charts}
+        {chart.dashboard_id for charts in chart_lists for chart in charts}
         if access.check_access_level_for_resource("dashboard", "viewer")
         else set()
     )
@@ -304,39 +306,59 @@ def _charts_the_reader_may_open(
         user_access_control=access,
     )
     return [
-        dataclasses.replace(
-            proposal,
-            charts=[
-                chart
-                if chart.dashboard_id in viewable_dashboards
-                else dataclasses.replace(chart, dashboard_id=None, dashboard_name=None)
-                for chart in proposal.charts
-                if chart.insight_short_id in viewable
-            ],
-        )
-        for proposal in proposals
+        [
+            chart
+            if chart.dashboard_id in viewable_dashboards
+            else dataclasses.replace(chart, dashboard_id=None, dashboard_name=None)
+            for chart in charts
+            if chart.insight_short_id in viewable
+        ]
+        for charts in chart_lists
     ]
 
 
-def _viewable_charts(payload: UsageSnapshotPayload, reader: UsageReader) -> UsageSnapshotPayload:
+@frozen
+class ShownCharts:
+    """The charts that one row lists, and how many other charts ran its queries."""
+
+    charts: list[ChartSource]
+    other_charts: int
+
+
+def shown_charts(rows: list[ShownCharts], reader: UsageReader) -> list[ShownCharts]:
     """Show the top charts the reader may open, and dashboard names only for a reader who may see dashboards.
 
     The scan stores more charts than the tab shows, so a chart the reader may not open leaves its place to the next one.
     """
+    chart_lists = [row.charts for row in rows]
+    if (
+        reader.user_access_control is not None
+        and reader.team is not None
+        and reader.user is not None
+        and any(chart_lists)
+    ):
+        chart_lists = _charts_the_reader_may_open(chart_lists, reader.team, reader.user, reader.user_access_control)
+    return [
+        ShownCharts(
+            charts=charts[:MAX_CHART_SOURCES],
+            other_charts=row.other_charts + max(0, len(charts) - MAX_CHART_SOURCES),
+        )
+        for row, charts in zip(rows, chart_lists, strict=True)
+    ]
+
+
+def _viewable_charts(payload: UsageSnapshotPayload, reader: UsageReader) -> UsageSnapshotPayload:
     if not payload.proposed_metrics:
         return payload
     proposals = payload.proposed_metrics
-    if reader.user_access_control is not None and reader.team is not None and reader.user is not None:
-        proposals = _charts_the_reader_may_open(proposals, reader.team, reader.user, reader.user_access_control)
+    shown = shown_charts(
+        [ShownCharts(charts=proposal.charts, other_charts=proposal.other_charts) for proposal in proposals], reader
+    )
     return dataclasses.replace(
         payload,
         proposed_metrics=[
-            dataclasses.replace(
-                proposal,
-                charts=proposal.charts[:MAX_CHART_SOURCES],
-                other_charts=proposal.other_charts + max(0, len(proposal.charts) - MAX_CHART_SOURCES),
-            )
-            for proposal in proposals
+            dataclasses.replace(proposal, charts=row.charts, other_charts=row.other_charts)
+            for proposal, row in zip(proposals, shown, strict=True)
         ],
     )
 
@@ -412,19 +434,20 @@ def write_payload_sections(team_id: int, snapshot_id: UUID, **sections: Unpack[P
     another step on the same snapshot.
     """
     with transaction.atomic():
-        row = UsageSnapshot.objects.for_team(team_id).select_for_update().get(id=snapshot_id)
+        row = UsageSnapshot.objects.for_team(team_id).select_for_update().defer("suggested_metrics").get(id=snapshot_id)
         payload = dataclasses.replace(payload_from_json(row.payload), **sections)
         row.payload = payload_to_json(payload)
         row.save(update_fields=["payload"])
 
 
-def _latest_done(team_id: int) -> UsageSnapshot | None:
+def done_snapshots_newest_first(team_id: int) -> QuerySet[UsageSnapshot]:
     return (
-        UsageSnapshot.objects.for_team(team_id)
-        .filter(status=UsageSnapshotStatus.DONE.value)
-        .order_by("-computed_at")
-        .first()
+        UsageSnapshot.objects.for_team(team_id).filter(status=UsageSnapshotStatus.DONE.value).order_by("-computed_at")
     )
+
+
+def _latest_done(team_id: int) -> UsageSnapshot | None:
+    return done_snapshots_newest_first(team_id).defer("suggested_metrics").first()
 
 
 def is_stale(row: UsageSnapshot) -> bool:

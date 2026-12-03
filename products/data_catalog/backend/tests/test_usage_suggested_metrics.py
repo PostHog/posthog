@@ -1,6 +1,6 @@
 import dataclasses
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from posthog.test.base import BaseTest
 from unittest.mock import patch
@@ -12,9 +12,10 @@ from parameterized import parameterized
 from products.data_catalog.backend.facade.contracts import ProposedMetric, SuggestedMetric, UncoveredGroup
 from products.data_catalog.backend.facade.enums import ShapeOutcome, UsageSnapshotStatus
 from products.data_catalog.backend.logic import usage_suggested_metrics
-from products.data_catalog.backend.logic.usage_snapshots import STORED_SAMPLE_SQL_CHARS
+from products.data_catalog.backend.logic.usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageReader
 from products.data_catalog.backend.logic.usage_suggested_metrics import (
     build_suggested_metrics,
+    visible_suggested_metrics,
     write_uncovered_sections,
 )
 from products.data_catalog.backend.models import UsageSnapshot
@@ -28,6 +29,7 @@ def _group(
     digest: str,
     *,
     outcome: ShapeOutcome = ShapeOutcome.UNCOVERED,
+    matched: UUID | None = None,
     priority: float = 1.0,
     complexity: int = 1,
     sample_sql: str = _EVENTS_SQL,
@@ -38,7 +40,7 @@ def _group(
         fingerprint_digest=digest,
         measure=digest,
         outcome=outcome,
-        matched_metric_id=None,
+        matched_metric_id=matched,
         distinct_people=2,
         built=2,
         sample_sql=sample_sql,
@@ -172,6 +174,70 @@ class TestBuildSuggestedMetrics(SimpleTestCase):
         rows = {_label(row): row for row in build_suggested_metrics(uncovered, proposed)}
 
         assert rows[key].tables == expected
+
+
+_VISIBLE = UUID(int=1)
+_HIDDEN = UUID(int=2)
+_AMOUNT_SQL = "SELECT sum(amount) FROM events"
+
+
+def _ranked_rows() -> list[SuggestedMetric]:
+    return build_suggested_metrics(
+        [
+            _group("revenue_measure", priority=8, draft_name="revenue", draft_definition=_EVENTS_SQL),
+            _group("slice_hidden", outcome=ShapeOutcome.SLICE, matched=_HIDDEN, priority=7),
+            _group("slice_visible", outcome=ShapeOutcome.SLICE, matched=_VISIBLE, priority=6),
+            _group("long", sample_sql=_EVENTS_SQL + " " * STORED_SAMPLE_SQL_CHARS, priority=5),
+            _group(
+                "billing_measure",
+                sample_sql="SELECT sum(amount) FROM billing",
+                draft_name="amount",
+                draft_definition=_AMOUNT_SQL,
+                priority=3,
+            ),
+            _group("amount_measure", draft_name="amount", draft_definition=_AMOUNT_SQL, priority=2),
+        ],
+        [
+            _proposal("revenue", priority=10, digests=["revenue_measure"]),
+            _proposal("amount", priority=4, definition=_AMOUNT_SQL, digests=["billing_measure", "amount_measure"]),
+        ],
+    )
+
+
+class TestVisibleSuggestedMetrics(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_denied_table", frozenset(), 70, ["proposal-revenue", "slice_visible", "long", "proposal-amount"]),
+            (
+                "a_hidden_proposal_lets_its_readable_measure_show",
+                frozenset({"billing"}),
+                70,
+                ["proposal-revenue", "slice_visible", "amount_measure"],
+            ),
+            ("up_to_the_rows_the_list_shows", frozenset(), 2, ["proposal-revenue", "slice_visible"]),
+        ]
+    )
+    def test_reader_sees_the_ranked_rows_they_may_read(
+        self, _name: str, denied_tables: frozenset[str], shown: int, expected: list[str]
+    ) -> None:
+        reader = UsageReader(visible_metric_ids=frozenset({_VISIBLE}), denied_tables=denied_tables)
+
+        with patch.object(usage_suggested_metrics, "SHOWN_SUGGESTED_METRICS", shown):
+            rows = visible_suggested_metrics(_ranked_rows(), reader)
+
+        assert [_label(row) for row in rows] == expected
+
+    def test_a_proposal_past_the_stored_rows_still_hides_its_measures(self) -> None:
+        uncovered = [
+            _group("merged_a", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+            _group("merged_b", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+        ]
+        with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 1):
+            stored = build_suggested_metrics(uncovered, [_proposal("revenue", digests=["merged_a", "merged_b"])])
+
+        rows = visible_suggested_metrics(stored, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset()))
+
+        assert [_label(row) for row in rows] == ["proposal-revenue"]
 
 
 class TestWriteSuggestedMetrics(BaseTest):
