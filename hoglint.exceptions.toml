@@ -42,3 +42,35 @@ reason = "Survey site snapshots check recording access through the session repla
 owners = ["team-replay", "conversations"]
 scope = "prod"
 review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "posthog_ai", "dst.package" = "session_replay" }
+reason = "PostHog AI's HogQL example script builds a recordings listing query from session replay's query code. The loop back runs through session replay's experiment exposure filters, experiments' imports of tasks and tasks' imports of posthog_ai. Exit: the same change that removes the experiments to session_replay exception."
+owners = ["team-replay", "team-surfaces"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "actions" }
+reason = "Session replay resolves action filters through the actions facade, the intended direction. The loop back runs through actions' imports of the experiments facade and experiments' imports of session replay. Exit: the same change that removes the experiments to session_replay exception."
+owners = ["team-replay", "team-analytics"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "cohorts" }
+reason = "Session replay's cohort subquery reads the Cohort model. The loop back runs through cohorts' imports of feature flags, feature flags' imports of dashboards and the dashboards view's imports of session replay's API. Exit: one edge of that loop moves behind a declaration, as exports finds the recording renderer."
+owners = ["team-replay", "team-feature-flags"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "session_replay", "dst.package" = "experiments" }
+reason = "The other direction of the experiments to session_replay exception: session replay filters recordings by experiment exposure through the experiments facade, and experiments reads session replay events and retention. Exit: the same as that exception."
+owners = ["team-replay", "team-experiments"]
+scope = "prod"
+review_by = 2027-03-01
