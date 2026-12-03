@@ -31,6 +31,19 @@ What the person says overrides the count, for example "I've never used flags".
 For someone new, define each term in one short line the first time it comes up: an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
 Put each definition where the term first appears, not in a block up front.
 
+## Questions before creating
+
+A clear request goes straight to creation, for example "only show the new greeting to 50% of iOS users".
+Ask only when the request leaves open something that changes the flag:
+
+- Is the feature new, or already live for some people? A new feature's flag starts off. An already-live feature's flag starts on for the people who have it today.
+- What should people without the flag see?
+- Who should get it first?
+
+Give every question the answer you recommend and a short reason, so the person can just accept it.
+For example: "I'd start with 10% of users, so a problem reaches few people."
+Before you create the flag, show who the condition reaches with `feature-flags-user-blast-radius-create`.
+
 ## Step 2: Pick the flag type
 
 Say why you picked it, in one line.
