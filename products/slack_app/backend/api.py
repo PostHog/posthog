@@ -44,7 +44,7 @@ from posthog.slack.block_actions import BlockActionHandler, block_action_handler
 from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
 from posthog.temporal.common.client import sync_connect
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_instance_region, safe_cache_set
+from posthog.utils import get_instance_region, safe_cache_delete, safe_cache_set
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.commands.backend.facade import api as commands_api
@@ -264,9 +264,11 @@ EDITED_MENTION_WINDOW_SECONDS = 60 * 60
 # Outlives the window, because an expired marker would let an edit start a second run.
 MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
 
-# Slack retries a failed delivery up to 3 times over about 5 minutes. The marker that lets a retry
-# through must outlive that window, or the last retry is dropped like a duplicate.
+# Outlives Slack's retry window (3 retries over about 5 minutes), so the last retry can still claim the marker.
 EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS = 60 * 10
+# Outlives the slowest routing attempt (claims probe plus the cross-region forward). It expires if the worker dies
+# mid-attempt, so a later retry is dropped as before.
+EVENT_IN_FLIGHT_MARKER_TTL_SECONDS = 60
 
 ROUTE_HANDLED_LOCALLY = "handled_locally"
 ROUTE_PROXIED = "proxied"
@@ -802,8 +804,7 @@ def _proxy_request_headers(request: HttpRequest) -> dict[str, str]:
     # Drop Host plus the host-identifying forwarded headers so the receiver computes its own
     # host from the new TCP connection rather than mirroring the sender's edge. X-Forwarded-For
     # is intentionally preserved so the original Slack client IP survives the inter-region hop.
-    # The retry headers are stripped because the receiver drops every request that carries them.
-    # A replayed Slack retry must reach the receiver as a first delivery.
+    # The receiver drops every request with Slack retry headers, so a replayed retry must arrive without them.
     stripped = {"host", "x-forwarded-host", "forwarded", "x-slack-retry-num", "x-slack-retry-reason"}
     headers = {key: value for key, value in request.headers.items() if key.lower() not in stripped}
     headers[REGION_PROXY_HEADER] = "1"
@@ -1595,7 +1596,7 @@ def _mark_message_handled(slack_team_id: str, event: dict[str, Any], handled_as:
         cache.set(cache_key, handled_as, timeout=MESSAGE_HANDLED_MARKER_TTL_SECONDS)
 
 
-def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str) -> str | None:
+def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str, *, replayed: bool = False) -> str | None:
     """Why an edited ``app_mention`` must start nothing, or None when it must start a run.
 
     The marker claim is atomic and comes last, so a second edit of the same message stops here.
@@ -1616,7 +1617,11 @@ def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str) -> s
     if time.time() - posted_at > EDITED_MENTION_WINDOW_SECONDS:
         return "too_old"
     if not claim_message_handled(slack_team_id, event, "edited_mention"):
-        return f"handled_as_{cache.get(cache_key) or 'unknown'}"
+        handled_as = cache.get(cache_key)
+        # The first attempt of a replay took this claim before its route failed.
+        if replayed and handled_as == "edited_mention":
+            return None
+        return f"handled_as_{handled_as or 'unknown'}"
     return None
 
 
@@ -2880,6 +2885,7 @@ def route_posthog_code_event_to_relevant_region(
     event_id: str | None = None,
     *,
     is_ext_shared_channel: bool = False,
+    replayed: bool = False,
 ) -> str:
     event_type = event.get("type")
     incoming_host = request.get_host()
@@ -2975,6 +2981,7 @@ def route_posthog_code_event_to_relevant_region(
                 slack_team_id,
                 event_id=event_id,
                 is_ext_shared_channel=is_ext_shared_channel,
+                write_events=not replayed,
             )
             # The emit sees only this region's connections, and the drops below end a top-level post
             # before the pipeline's region gate could forward it. For a channel trigger, every
@@ -2984,19 +2991,21 @@ def route_posthog_code_event_to_relevant_region(
             if not proxied and cross_region_routing_enabled():
                 if should_try_other_region:
                     return _proxy_event_and_return_route(request, other_domain)
-                _mirror_message_event_to_other_region(
-                    request,
-                    event,
-                    slack_team_id=slack_team_id,
-                    incoming_host=incoming_host,
-                    other_domain=other_domain,
-                )
+                # The first attempt of a replay already queued the mirror before its route failed.
+                if not replayed:
+                    _mirror_message_event_to_other_region(
+                        request,
+                        event,
+                        slack_team_id=slack_team_id,
+                        incoming_host=incoming_host,
+                        other_domain=other_domain,
+                    )
 
         if event_type == "app_mention":
             ignore_reason = _app_mention_ignore_reason(event)
             drop_context: dict[str, Any] = {}
             if ignore_reason == "edit":
-                edit_ignore_cause = _edited_mention_ignore_cause(event, slack_team_id)
+                edit_ignore_cause = _edited_mention_ignore_cause(event, slack_team_id, replayed=replayed)
                 if edit_ignore_cause is None:
                     ignore_reason = None
                     logger.info(
@@ -5483,6 +5492,82 @@ def _claim_event_route_failed_marker(event_id: str) -> bool:
         return False
 
 
+def _slack_event_id(data: Any) -> str | None:
+    event_id = data.get("event_id") if isinstance(data, dict) else None
+    return event_id if isinstance(event_id, str) and event_id else None
+
+
+def _event_in_flight_cache_key(event_id: str) -> str:
+    return f"slack_app:event_in_flight:v1:{event_id}"
+
+
+def _event_attempt_in_flight(event_id: str) -> bool:
+    try:
+        return cache.get(_event_in_flight_cache_key(event_id)) is not None
+    except Exception:
+        logger.warning("slack_app_event_in_flight_marker_read_failed", event_id=event_id, exc_info=True)
+        return False
+
+
+RetryDisposition = Literal["first_delivery", "replay", "in_flight", "drop"]
+_RETRY_DISPOSITION_STATUS: dict[RetryDisposition, int] = {"in_flight": 503, "drop": 200}
+_RETRY_DISPOSITION_LOG_EVENT: dict[RetryDisposition, str] = {
+    "replay": "slack_app_event_retry_replayed",
+    "in_flight": "slack_app_event_retry_deferred",
+    "drop": "slack_app_event_retry",
+}
+
+
+def _retry_disposition(request: HttpRequest, event_id: str | None) -> RetryDisposition:
+    retry_num = request.headers.get("X-Slack-Retry-Num")
+    if not retry_num:
+        return "first_delivery"
+    # A slow first attempt can succeed after Slack gave up on it, so a retry replays only an event we answered
+    # with 502. Slack sends the first retry as soon as its 3s deadline passes, which can be before the first
+    # attempt returns. A 503 then makes Slack retry later, when the first attempt has an outcome.
+    disposition: RetryDisposition = "drop"
+    if event_id and _claim_event_route_failed_marker(event_id):
+        disposition = "replay"
+    elif event_id and _event_attempt_in_flight(event_id):
+        disposition = "in_flight"
+    logger.info(
+        _RETRY_DISPOSITION_LOG_EVENT[disposition],
+        retry_num=retry_num,
+        retry_reason=request.headers.get("X-Slack-Retry-Reason"),
+        event_id=event_id,
+    )
+    return disposition
+
+
+def _route_and_mark_failure(
+    request: HttpRequest,
+    event: dict[str, Any],
+    slack_team_id: str,
+    *,
+    event_id: str | None,
+    is_ext_shared_channel: bool,
+    replayed: bool,
+) -> str:
+    if event_id:
+        safe_cache_set(_event_in_flight_cache_key(event_id), True, timeout=EVENT_IN_FLIGHT_MARKER_TTL_SECONDS)
+    try:
+        result = route_posthog_code_event_to_relevant_region(
+            request,
+            event,
+            slack_team_id,
+            event_id=event_id,
+            is_ext_shared_channel=is_ext_shared_channel,
+            replayed=replayed,
+        )
+        if result == ROUTE_PROXY_FAILED and event_id:
+            safe_cache_set(_event_route_failed_cache_key(event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS)
+        return result
+    finally:
+        # Deleted after the failed marker is written, so a retry always finds one of the two markers.
+        if event_id:
+            safe_cache_delete(_event_in_flight_cache_key(event_id))
+
+
 @csrf_exempt
 def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if request.method != "POST":
@@ -5499,22 +5584,10 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         data = json.loads(request.body)
     except json.JSONDecodeError:
         data = None
-    raw_event_id = data.get("event_id") if isinstance(data, dict) else None
-    event_id = raw_event_id if isinstance(raw_event_id, str) and raw_event_id else None
-
-    retry_num = request.headers.get("X-Slack-Retry-Num")
-    if retry_num:
-        # Drop retries by default, because a slow first attempt can succeed after Slack gave up on it.
-        # Replay only a retry of an event that this region answered with a 502.
-        if not event_id or not _claim_event_route_failed_marker(event_id):
-            logger.info("slack_app_event_retry", retry_num=retry_num, event_id=event_id)
-            return HttpResponse(status=200)
-        logger.info(
-            "slack_app_event_retry_replayed",
-            retry_num=retry_num,
-            retry_reason=request.headers.get("X-Slack-Retry-Reason"),
-            event_id=event_id,
-        )
+    event_id = _slack_event_id(data)
+    retry_disposition = _retry_disposition(request, event_id)
+    if retry_status := _RETRY_DISPOSITION_STATUS.get(retry_disposition):
+        return HttpResponse(status=retry_status)
 
     if data is None:
         return HttpResponse("Invalid JSON", status=400)
@@ -5547,12 +5620,13 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                     resources=_link_shared_resource_refs(event),
                 )
             is_ext_shared = bool(raw_is_ext_shared_channel)
-            result = route_posthog_code_event_to_relevant_region(
+            result = _route_and_mark_failure(
                 request,
                 event,
                 slack_team_id,
                 event_id=event_id,
                 is_ext_shared_channel=is_ext_shared,
+                replayed=retry_disposition == "replay",
             )
             logger.info(
                 "slack_app_event_dispatch_result",
@@ -5561,10 +5635,6 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                 event_id=event_id,
             )
             if result == ROUTE_PROXY_FAILED:
-                if event_id:
-                    safe_cache_set(
-                        _event_route_failed_cache_key(event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS
-                    )
                 return HttpResponse(status=502)
 
         return HttpResponse(status=202)

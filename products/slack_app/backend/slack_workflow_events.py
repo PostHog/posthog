@@ -72,13 +72,15 @@ def emit_slack_message_event(
     *,
     event_id: str | None,
     is_ext_shared_channel: bool,
+    write_events: bool = True,
 ) -> bool:
     """Write one internal event per PostHog project connected to this Slack workspace.
 
     Returns whether the event still needs a home: True only when a workflow could have triggered on
     it and no connection in this region holds the workspace. The caller turns that into a
     cross-region hand-off. Every other outcome is False, including the cases where there was nothing
-    to emit at all, so a disabled setting or an edit never costs a hop.
+    to emit at all, so a disabled setting or an edit never costs a hop. With ``write_events`` off it
+    only answers that question, for a replayed delivery whose first attempt already wrote the events.
 
     Never raises. This runs inside the Slack event webhook, which owes Slack an ack within three
     seconds and shares the handler with mention routing, so a failure here has to cost neither.
@@ -99,6 +101,9 @@ def emit_slack_message_event(
         # into a cross-region hop for every message in every channel.
         logger.exception("slack_workflow_event_integration_lookup_failed", slack_team_id=slack_team_id)
         return False
+
+    if not write_events:
+        return not integrations
 
     distinct_id = str(event.get("user") or event.get("bot_id") or event.get("channel") or slack_team_id)
 
