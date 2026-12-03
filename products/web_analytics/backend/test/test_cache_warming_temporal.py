@@ -1,0 +1,257 @@
+import gzip
+import json
+import uuid
+import logging
+from datetime import timedelta
+
+import pytest
+from posthog.test.base import BaseTest
+from unittest.mock import patch
+
+from parameterized import parameterized
+from prometheus_client import REGISTRY
+from temporalio import activity
+from temporalio.client import WorkflowFailureError
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import ActivityEnvironment, WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
+
+from posthog.models import Team
+from posthog.models.instance_setting import override_instance_config
+from posthog.temporal.common.registration import validate_registration
+
+from products.web_analytics.backend.facade.temporal import TEMPORAL
+from products.web_analytics.backend.temporal.cache_warming import activities
+from products.web_analytics.backend.temporal.cache_warming.types import (
+    CacheWarmingInputs,
+    CacheWarmingResult,
+    SelectionInputs,
+    SelectionResult,
+    ShardInputs,
+    ShardResult,
+)
+from products.web_analytics.backend.temporal.cache_warming.workflows import WebAnalyticsCacheWarmingWorkflow
+from products.web_analytics.backend.warming import warm_pass
+
+UNSUPPORTED_DEMAND = json.dumps({"lane": "demand", "outcome": "unsupported"}, sort_keys=True)
+
+
+class _FakeObjectStorage:
+    def __init__(self) -> None:
+        self.store: dict[str, bytes] = {}
+
+    def write(self, key: str, content: bytes) -> None:
+        self.store[key] = content
+
+    def read_bytes(self, key: str, missing_ok: bool = False) -> bytes | None:
+        return self.store.get(key)
+
+    def delete_objects(self, keys: list[str]) -> list[str]:
+        for key in keys:
+            self.store.pop(key, None)
+        return []
+
+
+def _shape(team_id: int, n: int) -> dict:
+    return {
+        "team_id": team_id,
+        "query_json": {"kind": "WebVitalsQuery", "n": n},
+        "query_count": 5,
+        "representative_query_count": 5,
+        "normalized_query_hash": f"h{n}",
+        "observed_date_froms": [],
+    }
+
+
+class _FakeActivities:
+    def __init__(self, shard_count: int, failing_shard: int | None) -> None:
+        self.shard_count = shard_count
+        self.failing_shard = failing_shard
+        self.calls: list[str] = []
+        self.shards: list[int] = []
+
+    def activities(self) -> list:
+        @activity.defn(name="web-analytics-cache-warming-volume-floor")
+        async def floor() -> None:
+            self.calls.append("floor")
+
+        @activity.defn(name="web-analytics-cache-warming-select")
+        async def select(inputs: SelectionInputs) -> SelectionResult:
+            self.calls.append("select")
+            shard_count = 0 if inputs.request.dry_run else self.shard_count
+            return SelectionResult(run_key=inputs.run_key, shard_count=shard_count, shape_count=12, team_count=4)
+
+        @activity.defn(name="web-analytics-cache-warming-shard")
+        async def shard(inputs: ShardInputs) -> ShardResult:
+            self.shards.append(inputs.shard_index)
+            if inputs.shard_index == self.failing_shard:
+                raise ApplicationError("shard broke", non_retryable=True)
+            return ShardResult(
+                shape_count=3,
+                outcomes={"queries_warmed": 2, "queries_failed": 1},
+                query_outcomes={},
+                model_decisions={},
+            )
+
+        @activity.defn(name="web-analytics-cache-warming-cleanup")
+        async def cleanup(selection: SelectionResult) -> None:
+            self.calls.append("cleanup")
+
+        return [floor, select, shard, cleanup]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "dry_run,failing_shard,expected_calls,expected_shards,expected_result",
+    [
+        (
+            False,
+            None,
+            ["floor", "select", "cleanup"],
+            [0, 1, 2, 3],
+            CacheWarmingResult(shape_count=12, team_count=4, outcomes={"queries_warmed": 8, "queries_failed": 4}),
+        ),
+        (False, 1, ["floor", "select", "cleanup"], [0, 1, 2, 3], None),
+        (True, None, ["select"], [], CacheWarmingResult(shape_count=12, team_count=4, outcomes={})),
+    ],
+)
+async def test_workflow_runs_every_shard_and_cleans_up(
+    caplog: pytest.LogCaptureFixture,
+    dry_run: bool,
+    failing_shard: int | None,
+    expected_calls: list[str],
+    expected_shards: list[int],
+    expected_result: CacheWarmingResult | None,
+) -> None:
+    caplog.set_level(logging.INFO, logger="temporalio.workflow")
+    caplog.set_level(logging.INFO, logger="temporalio.activity")
+    fakes = _FakeActivities(shard_count=4, failing_shard=failing_shard)
+    task_queue = str(uuid.uuid4())
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue=task_queue,
+            workflows=[WebAnalyticsCacheWarmingWorkflow],
+            activities=fakes.activities(),
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            run = env.client.execute_workflow(
+                WebAnalyticsCacheWarmingWorkflow.run,
+                CacheWarmingInputs(dry_run=dry_run),
+                id=str(uuid.uuid4()),
+                task_queue=task_queue,
+                execution_timeout=timedelta(minutes=1),
+            )
+            if expected_result is None:
+                with pytest.raises(WorkflowFailureError):
+                    await run
+            else:
+                assert await run == expected_result
+    assert fakes.calls == expected_calls
+    assert sorted(fakes.shards) == expected_shards
+
+
+@pytest.mark.asyncio
+async def test_shard_activity_exports_child_counters_and_stops_retries_past_the_deadline() -> None:
+    inputs = ShardInputs(run_key="run", shard_index=0, mode="full", release_window_seconds=0)
+    child_result = ShardResult(shape_count=2, outcomes={}, query_outcomes={UNSUPPORTED_DEMAND: 2.0}, model_decisions={})
+    labels = {"lane": "demand", "outcome": "unsupported"}
+    before = REGISTRY.get_sample_value("posthog_web_analytics_warming_queries_total", labels) or 0.0
+
+    with patch.object(activities, "run_shard_in_child_process", return_value=child_result):
+        await ActivityEnvironment().run(activities.warm_shard_activity, inputs)
+    assert REGISTRY.get_sample_value("posthog_web_analytics_warming_queries_total", labels) == before + 2.0
+
+    with patch.object(
+        activities,
+        "run_shard_in_child_process",
+        side_effect=warm_pass.WarmingPassDeadlineExceeded("past the deadline"),
+    ):
+        with pytest.raises(ApplicationError) as raised:
+            await ActivityEnvironment().run(activities.warm_shard_activity, inputs)
+    assert raised.value.non_retryable
+    assert raised.value.type == activities.PASS_DEADLINE_ERROR
+
+
+def test_core_accepts_the_web_analytics_temporal_declaration() -> None:
+    validate_registration("web_analytics", TEMPORAL)
+
+
+class TestCacheWarmingActivities(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.storage = _FakeObjectStorage()
+        self.even_team = Team.objects.create(id=987660, organization=self.organization, name="even")
+        self.odd_team = Team.objects.create(id=987661, organization=self.organization, name="odd")
+
+    def _select(self, **overrides) -> SelectionResult:
+        inputs = SelectionInputs(run_key="run", request=CacheWarmingInputs(**overrides))
+        rows = [
+            (team_id, json.dumps({"kind": "WebOverviewQuery", "n": n}), 10 - n, 10 - n, n, ["-7d"])
+            for n, team_id in enumerate([self.even_team.pk, self.odd_team.pk, self.even_team.pk])
+        ]
+        with (
+            patch("products.web_analytics.backend.warming.demand_selection.sync_execute", return_value=rows),
+            patch("products.web_analytics.backend.warming.demand_selection.object_storage", self.storage),
+            patch.object(activities, "object_storage", self.storage),
+            override_instance_config("WEB_ANALYTICS_WARMING_SHARDS", 3),
+        ):
+            return ActivityEnvironment().run(
+                activities.select_warmable_queries_activity.__wrapped__,  # type: ignore[attr-defined]
+                inputs,
+            )
+
+    def _stored_shard_team_ids(self) -> list[list[int]]:
+        return [
+            [shape["team_id"] for shape in json.loads(gzip.decompress(self.storage.store[key]))]
+            for key in (activities.run_queries_key("run", shard_index) for shard_index in range(3))
+        ]
+
+    @parameterized.expand(
+        [
+            ("whole_selection", False, 0, [[987660, 987660], [987661], []]),
+            ("scoped_to_a_team", True, 0, [[987660, 987660], [], []]),
+            ("limited", False, 1, [[987660], [], []]),
+        ]
+    )
+    def test_selection_stores_the_scoped_run_split_by_shard(
+        self, _name: str, scope_to_even_team: bool, limit: int, expected_shard_team_ids: list[list[int]]
+    ) -> None:
+        result = self._select(team_ids=[self.even_team.pk] if scope_to_even_team else [], limit=limit)
+
+        self.assertEqual(self._stored_shard_team_ids(), expected_shard_team_ids)
+        self.assertEqual(result.shape_count, sum(len(shard) for shard in expected_shard_team_ids))
+        self.assertEqual(result.shard_count, 3)
+
+    def test_dry_run_stores_nothing_for_shards(self) -> None:
+        result = self._select(dry_run=True)
+
+        self.assertEqual(result.shard_count, 0)
+        for shard_index in range(3):
+            self.assertNotIn(activities.run_queries_key("run", shard_index), self.storage.store)
+
+    @parameterized.expand([("bad_mode", {"mode": "bogus"}), ("window_too_wide", {"release_window_seconds": 99999})])
+    def test_invalid_manual_inputs_fail_without_retrying(self, _name: str, overrides: dict) -> None:
+        with self.assertRaises(ApplicationError) as raised:
+            self._select(**overrides)
+
+        self.assertTrue(raised.exception.non_retryable)
+
+    def test_each_shard_warms_only_its_own_teams_and_reports_counter_increases(self) -> None:
+        shapes = [
+            _shape(team_id, n) for n, team_id in enumerate([self.even_team.pk, self.odd_team.pk, self.even_team.pk])
+        ]
+        with patch.object(activities, "object_storage", self.storage):
+            activities.write_run_queries("run", shapes, shard_count=2)
+            results = [
+                activities.warm_shard(
+                    ShardInputs(run_key="run", shard_index=index, mode="full", release_window_seconds=0)
+                )
+                for index in range(2)
+            ]
+
+        self.assertEqual([result.shape_count for result in results], [2, 1])
+        self.assertEqual(
+            [result.query_outcomes for result in results], [{UNSUPPORTED_DEMAND: 2.0}, {UNSUPPORTED_DEMAND: 1.0}]
+        )
+        self.assertEqual([result.outcomes["queries_unsupported"] for result in results], [2, 1])

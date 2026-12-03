@@ -3,7 +3,7 @@ import logging
 from django.conf import settings
 
 from posthog.clickhouse.client import sync_execute
-from posthog.clickhouse.client.connection import Workload
+from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import publish_volume_floor_teams
@@ -32,6 +32,7 @@ def publish_volume_floor(log: logging.Logger) -> None:
             trigger="webAnalyticsQueryWarming",
             product=Product.WEB_ANALYTICS,
             query_type="web_cache_warming_volume_floor",
+            ch_user=ClickHouseUser.WEB_ANALYTICS,
         ):
             rows = sync_execute(
                 """

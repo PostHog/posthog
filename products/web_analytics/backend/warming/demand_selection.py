@@ -14,8 +14,9 @@ import structlog
 from prometheus_client import Gauge
 
 from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_log_archive import QUERY_LOG_ARCHIVE_DATA_TABLE
-from posthog.clickhouse.query_tagging import Feature
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
 from posthog.models.instance_setting import get_instance_setting
 from posthog.settings import CLICKHOUSE_CLUSTER
@@ -465,102 +466,109 @@ def queries_to_keep_fresh(
     else:
         row_columns, source, demand_filter = _ARCHIVE_ROW_COLUMNS, _ARCHIVE_SOURCE, _ARCHIVE_DEMAND_FILTER
 
-    # nosemgrep: clickhouse-fstring-param-audit (interpolations are module-level constants from hardcoded tuples, not user input; everything dynamic is parameterized)
-    results = sync_execute(
-        f"""
-        SELECT
-            team_id,
-            -- Representative = the shape's most-requested exact variant (its real
-            -- date range, modifiers, …). Picking the mode rather than an arbitrary
-            -- any() keeps a rare ineligible variant — an all-time range, a UUID
-            -- join mode requested once — from being the one that gets replayed.
-            argMax(query_json_raw, variant_count) AS representative_query_json,
-            -- Summed across variants so date/compare variants of one lazy shape
-            -- combine to clear the selection floor: one shared bucket serves them.
-            sum(variant_count) AS query_count,
-            -- The representative variant's OWN demand. The raw (ineligible) replay
-            -- path gates on this, not the sum, so an expensive variant can't
-            -- inherit a popular sibling's demand — raw replays aren't shared, so
-            -- each stale hour re-runs a full live query.
-            max(variant_count) AS representative_query_count,
-            cityHash64(normalized_shape) AS normalized_query_hash,
-            -- The distinct date ranges this shape was queried at, read from each
-            -- variant's own JSON. The representative's range is arbitrary after
-            -- normalization, so the warmer deepens it to the widest of these
-            -- (see deepen_to_widest_warmable_range).
-            groupUniqArray(JSONExtractString(query_json_raw, 'dateRange', 'date_from')) AS observed_date_froms
-            {preset_outer_columns}
-        FROM (
+    with tags_context(
+        product=Product.WEB_ANALYTICS,
+        feature=Feature.CACHE_WARMUP,
+        trigger="webAnalyticsQueryWarming",
+        query_type="web_cache_warming_selection",
+        ch_user=ClickHouseUser.WEB_ANALYTICS,
+    ):
+        # nosemgrep: clickhouse-fstring-param-audit (interpolations are module-level constants from hardcoded tuples, not user input; everything dynamic is parameterized)
+        results = sync_execute(
+            f"""
             SELECT
                 team_id,
-                normalized_shape,
-                query_json_raw,
-                uniqExact(request_id) AS variant_count
-                {preset_variant_columns}
+                -- Representative = the shape's most-requested exact variant (its real
+                -- date range, modifiers, …). Picking the mode rather than an arbitrary
+                -- any() keeps a rare ineligible variant — an all-time range, a UUID
+                -- join mode requested once — from being the one that gets replayed.
+                argMax(query_json_raw, variant_count) AS representative_query_json,
+                -- Summed across variants so date/compare variants of one lazy shape
+                -- combine to clear the selection floor: one shared bucket serves them.
+                sum(variant_count) AS query_count,
+                -- The representative variant's OWN demand. The raw (ineligible) replay
+                -- path gates on this, not the sum, so an expensive variant can't
+                -- inherit a popular sibling's demand — raw replays aren't shared, so
+                -- each stale hour re-runs a full live query.
+                max(variant_count) AS representative_query_count,
+                cityHash64(normalized_shape) AS normalized_query_hash,
+                -- The distinct date ranges this shape was queried at, read from each
+                -- variant's own JSON. The representative's range is arbitrary after
+                -- normalization, so the warmer deepens it to the widest of these
+                -- (see deepen_to_widest_warmable_range).
+                groupUniqArray(JSONExtractString(query_json_raw, 'dateRange', 'date_from')) AS observed_date_froms
+                {preset_outer_columns}
             FROM (
-            SELECT
-                -- The shape key: every top-level query field except the range-
-                -- varying / non-shape ones the precompute namespace ignores, so
-                -- date-range and compare variants of one shape group together
-                -- (char(31)/char(30) are control-char separators that can't occur
-                -- in JSON keys). Sorted so field order in the payload is irrelevant.
-                arrayStringConcat(
-                    arraySort(arrayMap(
-                        kv -> concat(kv.1, char(31), kv.2),
-                        arrayFilter(
-                            kv -> NOT has(%(shape_ignored_fields)s, kv.1),
-                            JSONExtractKeysAndValuesRaw(query_json_raw)
-                        )
-                    )),
-                    char(30)
-                ) AS normalized_shape,
-                {row_columns}
-                {preset_row_columns}
-            {source}
-        ) AS sub
-        WHERE
-            team_id != 0
-            AND query_json_raw != ''
-            AND startsWith(web_query_kind, %(kind_prefix)s)
-            AND web_query_kind NOT IN %(unwarmable_kinds)s
-            AND NOT ({_INTERNAL_QUERY_TYPE_FILTER})
-            AND feature != %(cache_warmup_feature)s
-            -- Demand should reflect real product usage, not background query
-            -- traffic.
-            AND {demand_filter}
+                SELECT
+                    team_id,
+                    normalized_shape,
+                    query_json_raw,
+                    uniqExact(request_id) AS variant_count
+                    {preset_variant_columns}
+                FROM (
+                SELECT
+                    -- The shape key: every top-level query field except the range-
+                    -- varying / non-shape ones the precompute namespace ignores, so
+                    -- date-range and compare variants of one shape group together
+                    -- (char(31)/char(30) are control-char separators that can't occur
+                    -- in JSON keys). Sorted so field order in the payload is irrelevant.
+                    arrayStringConcat(
+                        arraySort(arrayMap(
+                            kv -> concat(kv.1, char(31), kv.2),
+                            arrayFilter(
+                                kv -> NOT has(%(shape_ignored_fields)s, kv.1),
+                                JSONExtractKeysAndValuesRaw(query_json_raw)
+                            )
+                        )),
+                        char(30)
+                    ) AS normalized_shape,
+                    {row_columns}
+                    {preset_row_columns}
+                {source}
+            ) AS sub
+            WHERE
+                team_id != 0
+                AND query_json_raw != ''
+                AND startsWith(web_query_kind, %(kind_prefix)s)
+                AND web_query_kind NOT IN %(unwarmable_kinds)s
+                AND NOT ({_INTERNAL_QUERY_TYPE_FILTER})
+                AND feature != %(cache_warmup_feature)s
+                -- Demand should reflect real product usage, not background query
+                -- traffic.
+                AND {demand_filter}
+                GROUP BY
+                    team_id,
+                    normalized_shape,
+                    query_json_raw
+            ) AS variants
             GROUP BY
                 team_id,
-                normalized_shape,
-                query_json_raw
-        ) AS variants
-        GROUP BY
-            team_id,
-            normalized_shape
-        HAVING {having}
-        ORDER BY
-            {preset_order_by}query_count DESC
-        LIMIT %(max_shapes_per_team)s BY team_id
-        LIMIT %(max_shapes)s
-        """,
-        {
-            "cluster": CLICKHOUSE_CLUSTER,
-            "days": days,
-            "minimum_query_count": minimum_query_count,
-            "max_shapes": max_shapes,
-            "max_shapes_per_team": max_shapes_per_team,
-            "predictive_rollout_percent": rollout_percent,
-            "shape_ignored_fields": sorted(SHAPE_CAP_KEY_IGNORED_QUERY_FIELDS),
-            "kind_prefix": WARMABLE_QUERY_KIND_PREFIX,
-            "unwarmable_kinds": UNWARMABLE_QUERY_KINDS,
-            "background_triggers": tuple(BACKGROUND_WARMING_TRIGGERS | SHARED_BACKGROUND_WARMING_TRIGGERS),
-            "cache_warmup_feature": Feature.CACHE_WARMUP.value,
-            "excluded_request_kind": EXCLUDED_REQUEST_KIND,
-            "demand_request_kind": DEMAND_REQUEST_KIND,
-            "async_query_task_kind": ASYNC_QUERY_TASK_KIND,
-            "async_query_task_id": ASYNC_QUERY_TASK_ID,
-        },
-        settings={"max_bytes_to_read": SELECTION_MAX_BYTES_TO_READ, "max_execution_time": 600},
-    )
+                normalized_shape
+            HAVING {having}
+            ORDER BY
+                {preset_order_by}query_count DESC
+            LIMIT %(max_shapes_per_team)s BY team_id
+            LIMIT %(max_shapes)s
+            """,
+            {
+                "cluster": CLICKHOUSE_CLUSTER,
+                "days": days,
+                "minimum_query_count": minimum_query_count,
+                "max_shapes": max_shapes,
+                "max_shapes_per_team": max_shapes_per_team,
+                "predictive_rollout_percent": rollout_percent,
+                "shape_ignored_fields": sorted(SHAPE_CAP_KEY_IGNORED_QUERY_FIELDS),
+                "kind_prefix": WARMABLE_QUERY_KIND_PREFIX,
+                "unwarmable_kinds": UNWARMABLE_QUERY_KINDS,
+                "background_triggers": tuple(BACKGROUND_WARMING_TRIGGERS | SHARED_BACKGROUND_WARMING_TRIGGERS),
+                "cache_warmup_feature": Feature.CACHE_WARMUP.value,
+                "excluded_request_kind": EXCLUDED_REQUEST_KIND,
+                "demand_request_kind": DEMAND_REQUEST_KIND,
+                "async_query_task_kind": ASYNC_QUERY_TASK_KIND,
+                "async_query_task_id": ASYNC_QUERY_TASK_ID,
+            },
+            settings={"max_bytes_to_read": SELECTION_MAX_BYTES_TO_READ, "max_execution_time": 600},
+        )
 
     rows = [
         {
