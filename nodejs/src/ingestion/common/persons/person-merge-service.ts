@@ -382,16 +382,26 @@ export class PersonMergeService {
             promiseRetry(attempt, 'merge_distinct_ids', undefined, undefined, undefined, nonRetriable)
         const resend = (): Promise<PersonMergeResult> =>
             bounded([ConnectError, PersonMergeResponseMismatchError, PersonMergeNotAppliedError])
+        // A call that fails with no verdict ends the run at once. Otherwise each re-send would retry a
+        // leader that is still unavailable through the whole bounded run, and the backoff of the wait
+        // would not pace the calls.
+        const pacedResend = (): Promise<PersonMergeResult> =>
+            bounded([
+                ConnectError,
+                PersonMergeResponseMismatchError,
+                PersonMergeNotAppliedError,
+                PersonMergeCallFailedError,
+            ])
         try {
             return await bounded([ConnectError, PersonMergeResponseMismatchError])
         } catch (error) {
             if (error instanceof PersonMergeNotAppliedError) {
                 // Each re-send is a full bounded run, so a verdict the accepted
                 // call answers keeps the retries it would have had without the wait.
-                return await this.waitOutNotApplied(resend, error)
+                return await this.waitOutNotApplied(resend, pacedResend, error)
             }
             if (isLeaderUnavailable(error)) {
-                return await this.waitOutLeaderUnavailable(resend, error)
+                return await this.waitOutLeaderUnavailable(pacedResend, error)
             }
             throw error
         }
@@ -400,6 +410,7 @@ export class PersonMergeService {
     /** The wait is for capacity, not for a saga, so it cannot stack on a saga deadline. */
     private async waitOutNotApplied(
         attempt: () => Promise<PersonMergeResult>,
+        unavailableAttempt: () => Promise<PersonMergeResult>,
         refusal: PersonMergeNotAppliedError
     ): Promise<PersonMergeResult> {
         const call = this.context.event.event
@@ -413,6 +424,11 @@ export class PersonMergeService {
             return outcome.result
         }
         if (outcome.kind === 'failed') {
+            if (isLeaderUnavailable(outcome.error)) {
+                // The refusal cleared and the leader then went away. Both waits share the batch
+                // deadline, so this continues the same wait and adds no time to it.
+                return await this.waitOutLeaderUnavailable(unavailableAttempt, outcome.error)
+            }
             mergeNotAppliedRetriesCounter.labels({ call, outcome: 'accepted_failed' }).inc()
             throw outcome.error
         }

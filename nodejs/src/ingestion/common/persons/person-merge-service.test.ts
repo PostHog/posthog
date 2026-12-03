@@ -401,9 +401,30 @@ describe('PersonMergeService store-owned merges', () => {
             const mergeResult = await merging
 
             expect(mergeResult.success).toBe(true)
-            expect(store.mergePersons).toHaveBeenCalledTimes(6)
+            expect(store.mergePersons).toHaveBeenCalledTimes(4)
             expect(warningTypes()).toContain('merge_settled_failure')
             expect(await outcomes()).toEqual({ failed: 1 })
+        })
+
+        it('keeps waiting when a refused merge then meets an unavailable leader', async () => {
+            for (let i = 0; i < 3; i++) {
+                store.mergePersons.mockRejectedValueOnce(
+                    new PersonMergeNotAppliedError('refused before it ran', 'load_shed', new Error('shed'))
+                )
+            }
+            for (let i = 0; i < 3; i++) {
+                store.mergePersons.mockRejectedValueOnce(leaderUnavailable())
+            }
+            const service = makeService('$identify', undefined, false, 5_000)
+
+            const merging = service.handleIdentifyOrAlias()
+            await jest.advanceTimersByTimeAsync(5_000)
+            const mergeResult = await merging
+
+            expect(mergeResult).toMatchObject({ success: true, person: survivor })
+            expect(warningTypes()).toEqual([])
+            expect(await outcomes()).toEqual({ recovered: 1 })
+            expect(await counterTotal(mergeNotAppliedRetriesCounter)).toBe(0)
         })
 
         it.each([
