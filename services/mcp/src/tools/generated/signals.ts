@@ -2155,7 +2155,19 @@ const scoutConfigSync = (): ToolBase<
 const ScoutConfigUpdateSchema = () => {
     const SignalsScoutConfigUpdateBody = orvalSchemas.SignalsScoutConfigUpdateBody()
     const SignalsScoutConfigUpdateParams = orvalSchemas.SignalsScoutConfigUpdateParams()
-    return SignalsScoutConfigUpdateParams.omit({ project_id: true }).extend(SignalsScoutConfigUpdateBody.shape)
+    return SignalsScoutConfigUpdateParams.omit({ project_id: true })
+        .extend(SignalsScoutConfigUpdateBody.shape)
+        .extend({
+            spend_limit_usd: SignalsScoutConfigUpdateBody.shape['spend_limit_usd'].describe(
+                'Most this scout may spend per window, in USD. Null means no limit. One run can go over it.'
+            ),
+            spend_limit_window: SignalsScoutConfigUpdateBody.shape['spend_limit_window'].describe(
+                'Rolling window for `spend_limit_usd`. Set both fields, or set both to null.'
+            ),
+            lifecycle_locked: SignalsScoutConfigUpdateBody.shape['lifecycle_locked'].describe(
+                "Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic pause."
+            ),
+        })
 }
 
 const scoutConfigUpdate = (): ToolBase<
@@ -2217,6 +2229,12 @@ const scoutConfigUpdate = (): ToolBase<
         }
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
+        }
+        if (params.spend_limit_usd !== undefined) {
+            body['spend_limit_usd'] = params.spend_limit_usd
+        }
+        if (params.spend_limit_window !== undefined) {
+            body['spend_limit_window'] = params.spend_limit_window
         }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
@@ -3964,7 +3982,19 @@ const signalsScoutConfigSync = (): ToolBase<
 const SignalsScoutConfigUpdateSchema = () => {
     const SignalsScoutConfigUpdateBody = orvalSchemas.SignalsScoutConfigUpdateBody()
     const SignalsScoutConfigUpdateParams = orvalSchemas.SignalsScoutConfigUpdateParams()
-    return SignalsScoutConfigUpdateParams.omit({ project_id: true }).extend(SignalsScoutConfigUpdateBody.shape)
+    return SignalsScoutConfigUpdateParams.omit({ project_id: true })
+        .extend(SignalsScoutConfigUpdateBody.shape)
+        .extend({
+            spend_limit_usd: SignalsScoutConfigUpdateBody.shape['spend_limit_usd'].describe(
+                'Most this scout may spend per window, in USD. Null means no limit. One run can go over it.'
+            ),
+            spend_limit_window: SignalsScoutConfigUpdateBody.shape['spend_limit_window'].describe(
+                'Rolling window for `spend_limit_usd`. Set both fields, or set both to null.'
+            ),
+            lifecycle_locked: SignalsScoutConfigUpdateBody.shape['lifecycle_locked'].describe(
+                "Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic pause."
+            ),
+        })
 }
 
 const signalsScoutConfigUpdate = (): ToolBase<
@@ -4026,6 +4056,12 @@ const signalsScoutConfigUpdate = (): ToolBase<
         }
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
+        }
+        if (params.spend_limit_usd !== undefined) {
+            body['spend_limit_usd'] = params.spend_limit_usd
+        }
+        if (params.spend_limit_window !== undefined) {
+            body['spend_limit_window'] = params.spend_limit_window
         }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
