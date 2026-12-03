@@ -4,6 +4,7 @@ import re
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 from uuid import UUID
@@ -11,6 +12,7 @@ from uuid import UUID
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from pydantic import BaseModel
 
@@ -371,8 +373,10 @@ def normalize_directory_resume_snapshot_mount_path(snapshot_mount_path: object) 
     return None
 
 
-def is_resume_snapshot_usable(mount_path: str | None) -> bool:
-    return mount_path is not None
+def is_resume_snapshot_usable(mount_path: str | None, *, expires_at: str | None, now: datetime) -> bool:
+    if mount_path is None:
+        return False
+    return expires_at is None or now < datetime.fromisoformat(expires_at)
 
 
 class RunState(BaseModel, extra="allow"):
@@ -396,6 +400,7 @@ class RunState(BaseModel, extra="allow"):
     same_run_resume_idle: bool = False
     snapshot_external_id: str | None = None
     snapshot_mount_path: str | None = None
+    snapshot_expires_at: str | None = None
     sandbox_id: str | None = None
     sandbox_url: str | None = None
     sandbox_connect_token: str | None = None
@@ -418,7 +423,9 @@ class RunState(BaseModel, extra="allow"):
         return normalize_directory_resume_snapshot_mount_path(self.snapshot_mount_path)
 
     def resume_snapshot_is_usable(self) -> bool:
-        return is_resume_snapshot_usable(self.resume_snapshot_mount_path())
+        return is_resume_snapshot_usable(
+            self.resume_snapshot_mount_path(), expires_at=self.snapshot_expires_at, now=timezone.now()
+        )
 
     def resume_snapshot_carry_state(self) -> dict[str, Any]:
         """State keys a successor run must copy (always the full set, never the external ID
@@ -432,6 +439,8 @@ class RunState(BaseModel, extra="allow"):
         mount_path = self.resume_snapshot_mount_path()
         if mount_path is not None:
             carried["snapshot_mount_path"] = mount_path
+        if self.snapshot_expires_at is not None:
+            carried["snapshot_expires_at"] = self.snapshot_expires_at
         # The snapshot holds files written during another member's turns.
         if self.agent_memory_locked:
             carried["agent_memory_locked"] = True

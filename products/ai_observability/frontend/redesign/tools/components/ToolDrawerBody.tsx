@@ -4,18 +4,12 @@ import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 import { TZLabel } from 'lib/components/TZLabel'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
-import type {
-    ToolGroupDetailApi,
-    ToolListItemApi,
-    TraceListItemApi,
-    TracePreviewApi,
-} from '../../../generated/api.schemas'
+import type { ToolListItemApi, TraceListItemApi, TracePreviewApi } from '../../../generated/api.schemas'
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
-import { EntityDetailChart } from '../../diagnostics/components/EntityDetailChart'
+import { EntityDetailChart, EntityDetailChartProps } from '../../diagnostics/components/EntityDetailChart'
 import { RecentTraceMoment, RecentTracesList } from '../../diagnostics/components/RecentTracesList'
 import type { CellLoads, TraceCellLoad } from '../../shared/cellLoads'
 import { EntityDrawer, EntityDrawerProps, EntityDrawerTile } from '../../shared/components/EntityDrawer'
-import type { DetailLoad } from '../../shared/drawerReads'
 import type { ToolTraceSection } from '../toolDrawerLogic'
 import { FailureRateCell } from './FailureRateCell'
 
@@ -31,7 +25,7 @@ export interface ToolDrawerBodyProps extends Pick<
     name: string | null
     /** The tool's row, from the list or the detail. Null until one of them is known. */
     item: ToolListItemApi | null
-    detail: DetailLoad<ToolGroupDetailApi>
+    detail: EntityDetailChartProps['detail']
     showsFailures: boolean
     recentFailures: TraceCellLoad<TraceListItemApi[]>
     recentCalls: TraceCellLoad<TraceListItemApi[]>
@@ -45,7 +39,7 @@ export interface ToolDrawerBodyProps extends Pick<
     onOpenTrace: (section: ToolTraceSection, trace: TraceListItemApi) => void
 }
 
-function tilesOf(item: ToolListItemApi | null, detail: DetailLoad<ToolGroupDetailApi>): EntityDrawerTile[] {
+function tilesOf(item: ToolListItemApi | null, detail: EntityDetailChartProps['detail']): EntityDrawerTile[] {
     if (item) {
         return [
             { label: 'Calls', value: humanFriendlyNumber(item.calls) },

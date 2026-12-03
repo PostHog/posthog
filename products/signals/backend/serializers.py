@@ -890,6 +890,13 @@ class SourceFilterPreviewResponseSerializer(FilterExpressionErrorSerializer):
     excluded = SourceFilterPreviewRecordSerializer(
         many=True, help_text="The newest records that the filter excludes, at most 10."
     )
+    skipped_table_count = serializers.IntegerField(
+        help_text=(
+            "Synced warehouse tables of the source that the preview did not read. The preview reads at most 20 "
+            "tables, the most recently synced first, so the counts and records leave out the rest. 0 when it read "
+            "every table, and 0 unless `status` is `ok`."
+        )
+    )
 
 
 class SourceFilterValidateResponseSerializer(FilterExpressionErrorSerializer):
@@ -2383,6 +2390,22 @@ class PersonalRankingQuerySerializer(serializers.Serializer):
             "The oldest `checked_at` you accept. When the stored list is older, the request reads every candidate "
             "report, which can take some seconds, and starts a build if your inbox changed. Leave it out to get "
             "the stored list quickly. A new report then joins the list at the next scheduled build."
+        ),
+    )
+
+
+class SignalReportErrorTrackingIssueQuerySerializer(serializers.Serializer):
+    issue_id = serializers.UUIDField(help_text="Id of an error tracking issue in this project.")
+
+
+class SignalReportErrorTrackingIssueResponseSerializer(serializers.Serializer):
+    report_ids = serializers.ListField(
+        child=serializers.UUIDField(),
+        help_text=(
+            "Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report "
+            "references the issue when its signals came from the issue, when a scout cited the issue as evidence, "
+            "or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list "
+            "means no report references the issue."
         ),
     )
 

@@ -7,6 +7,7 @@ import { urls } from 'scenes/urls'
 import { WizardRunEnvironmentIcon } from '../../../components/run-tags/WizardRunEnvironmentIcon'
 import { WizardRunStatusIcon } from '../../../components/run-tags/WizardRunStatusIcon'
 import type { WizardRunApi, WizardRunTaskApi } from '../../../generated/api.schemas'
+import { wizardRunPendingAppSelection } from '../../../lib/wizardAppSelection'
 import {
     wizardRunActivityLabel,
     wizardRunIsActive,
@@ -43,7 +44,13 @@ export function WizardRunSidebarRun({
                 <span className="truncate text-xs font-semibold ph-no-capture">{run.program.name}</span>
                 <span aria-hidden />
                 <span className="flex min-w-0 gap-1 text-xs text-muted ph-no-capture">
-                    <span className="truncate">{wizardRunActivityLabel(run, tasks)}</span>
+                    {wizardRunPendingAppSelection(run) ? (
+                        <span className="truncate font-semibold text-accent" data-attr="wizard-run-sidebar-choose-app">
+                            Choose an app to continue
+                        </span>
+                    ) : (
+                        <span className="truncate">{wizardRunActivityLabel(run, tasks)}</span>
+                    )}
                     {wizardRunIsActive(run) && total > 0 && (
                         <span className="shrink-0">{`· ${completed} of ${total} ${total === 1 ? 'step' : 'steps'}`}</span>
                     )}

@@ -82,15 +82,13 @@ describe('CLI catalog loading', () => {
         expect(loadCatalog(catalogWith(() => {}, HOOKED_TOOL))).toMatchObject({ ok: true, dropped: [] })
     })
 
-    it('leaves staff-only tools out of the public catalog, so hog keeps them built in', () => {
+    it('leaves staff-only tools out of the public catalog, so hog keeps them built in', async () => {
         const names = buildCliCatalog(null).tools.map((tool) => tool.name)
 
         expect(names).not.toContain('managed-migrations-support-list')
         expect(names).toContain(TOOL)
         expect(
-            createApiToolLibrary({ catalog: buildCliCatalog(null) })
-                .tools()
-                .map((tool) => tool.name)
+            (await createApiToolLibrary({ catalog: buildCliCatalog(null) })).tools().map((tool) => tool.name)
         ).toContain('managed-migrations-support-list')
     })
 
@@ -109,42 +107,34 @@ describe('CLI catalog loading', () => {
         expect(loaded.ok && loaded.dropped).toEqual([{ name: TOOL, reason: 'another tool already has this name' }])
     })
 
-    it('runs the downloaded definition of a tool, and the compiled-in one when its entry is dropped', () => {
-        const compiledSummary = createApiToolLibrary()
-            .tools()
-            .find((tool) => tool.name === TOOL)!.summary
+    it('runs the downloaded definition of a tool, and the compiled-in one when its entry is dropped', async () => {
+        const compiledSummary = (await createApiToolLibrary()).tools().find((tool) => tool.name === TOOL)!.summary
         const changed = catalogWith((entry) => (entry.definition.summary = 'Downloaded summary'))
 
-        const downloaded = createApiToolLibrary({ catalog: changed })
+        const downloaded = await createApiToolLibrary({ catalog: changed })
         expect(downloaded.tools().find((tool) => tool.name === TOOL)?.summary).toBe('Downloaded summary')
         expect(downloaded.catalog()).toMatchObject({ source: 'downloaded', build: 'test-build', dropped: [] })
-        expect(
-            createApiToolLibrary()
-                .tools()
-                .find((tool) => tool.name === TOOL)?.summary
-        ).toBe(compiledSummary)
+        expect((await createApiToolLibrary()).tools().find((tool) => tool.name === TOOL)?.summary).toBe(compiledSummary)
 
         const broken = catalogWith((entry) => {
             entry.definition.summary = 'Downloaded summary'
             entry.response.redact = ['email']
         })
-        const fallback = createApiToolLibrary({ catalog: broken })
+        const fallback = await createApiToolLibrary({ catalog: broken })
         expect(fallback.tools().find((tool) => tool.name === TOOL)?.summary).toBe(compiledSummary)
         expect(fallback.catalog().dropped).toEqual([
             { name: TOOL, reason: 'unknown field response.redact', builtIn: true },
         ])
     })
 
-    it('runs the compiled-in tool when a kept entry has an input schema this build cannot read', () => {
-        const compiled = createApiToolLibrary()
-            .tools()
-            .find((tool) => tool.name === TOOL)!
+    it('runs the compiled-in tool when a kept entry has an input schema this build cannot read', async () => {
+        const compiled = (await createApiToolLibrary()).tools().find((tool) => tool.name === TOOL)!
         const catalog = catalogWith((entry) => {
             entry.definition.summary = 'Downloaded summary'
             entry.inputSchema = { type: 'object', properties: { limit: { type: 'not-a-type' } } }
         })
 
-        const library = createApiToolLibrary({ catalog })
+        const library = await createApiToolLibrary({ catalog })
 
         expect(library.tools().find((tool) => tool.name === TOOL)).toEqual(compiled)
         expect(library.catalog()).toMatchObject({
@@ -153,20 +143,20 @@ describe('CLI catalog loading', () => {
         })
     })
 
-    it('adds a tool the compiled-in catalog does not have', () => {
+    it('adds a tool the compiled-in catalog does not have', async () => {
         const catalog = catalogWith(() => {})
         const copy = structuredClone(catalog.tools.find((tool: { name: string }) => tool.name === TOOL))
         catalog.tools.push({ ...copy, name: 'annotations-list-next' })
 
-        const library = createApiToolLibrary({ catalog })
+        const library = await createApiToolLibrary({ catalog })
 
         expect(library.tools().map((tool) => tool.name)).toContain('annotations-list-next')
     })
 
-    it('serves the compiled-in tools when the whole catalog is ignored', () => {
-        const library = createApiToolLibrary({ catalog: { ...buildCliCatalog(null), schemaVersion: 99 } })
+    it('serves the compiled-in tools when the whole catalog is ignored', async () => {
+        const library = await createApiToolLibrary({ catalog: { ...buildCliCatalog(null), schemaVersion: 99 } })
 
         expect(library.catalog()).toMatchObject({ source: 'bundled', rejected: expect.stringContaining('format 99') })
-        expect(library.tools().length).toBe(createApiToolLibrary().tools().length)
+        expect(library.tools().length).toBe((await createApiToolLibrary()).tools().length)
     })
 })

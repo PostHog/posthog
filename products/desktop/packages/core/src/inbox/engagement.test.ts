@@ -37,6 +37,8 @@ const NO_FILTERS = {
   scope: "for-you" as const,
   reportStateFilter: DEFAULT_REPORT_STATE_FILTER,
   defaultReportStateFilter: DEFAULT_REPORT_STATE_FILTER,
+  sortField: "recommended",
+  sortDirection: "asc" as const,
 };
 
 describe("buildBulkActionEvents", () => {
@@ -221,6 +223,8 @@ describe("buildInboxViewedProperties", () => {
     expect(props.pulls_tab_count).toBeUndefined();
     expect(props.reports_tab_count).toBeUndefined();
     expect(props.scope).toBe("for-you");
+    expect(props.sort_field).toBe("recommended");
+    expect(props.sort_direction).toBe("asc");
   });
 });
 
