@@ -1,6 +1,6 @@
 from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import JsonValue
 
@@ -46,6 +46,7 @@ __all__ = [
     "content_location_from_s3_uri",
     "create_default_playlists",
     "describe_query",
+    "ensure_recording",
     "list_recording_blocks",
     "navigation_from_export_context",
     "normalize_date_filter",
@@ -53,6 +54,7 @@ __all__ = [
     "rasterization_input_from_context",
     "read_stuck_session_ids",
     "recording_access_ref",
+    "recording_access_satisfied",
     "recording_status_month_to_date",
     "recording_viewer_access",
     "recordings_query_from_filters",
@@ -65,6 +67,7 @@ __all__ = [
     "saved_filter_view_counts",
     "session_id_lower_bound",
     "session_ids_from_csv",
+    "shared_recording_data",
     "soon_to_expire_sessions_by_team_query",
     "store_pinned_recording_metadata",
     "validate_retention_period",
@@ -205,3 +208,28 @@ def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
     )
 
     return has_event_filters(query)
+
+
+def ensure_recording(team_id: int, session_id: str) -> None:
+    """Persist the recording's row if it has none yet, so a share or export can link to it."""
+    recordings.ensure_recording(team_id, session_id)
+
+
+def recording_access_satisfied(
+    team_id: int, session_id: str, subject: Subject | None, required_level: Literal["viewer", "editor"]
+) -> bool:
+    """Whether the subject may view or edit the recording.
+
+    A recording with no row yet has no object-level rules, so the project's recording access decides.
+    `subject=None` means the principal of the current request.
+    """
+    return recordings.recording_access_satisfied(team_id, session_id, subject, required_level)
+
+
+def shared_recording_data(
+    team_id: int, session_id: str, *, serializer_context: Mapping[str, object], create_missing: bool
+) -> dict[str, JsonValue] | None:
+    """The recording as the shared and exported player reads it, or None when it has no row and none is created."""
+    return recordings.shared_recording_data(
+        team_id, session_id, serializer_context=serializer_context, create_missing=create_missing
+    )

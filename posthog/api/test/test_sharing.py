@@ -2214,6 +2214,7 @@ class TestSharingResourceEditChecks(APIBaseTest):
         sharing = Mock(spec=SharingConfiguration)
         for field_name in SharingConfiguration.shareable_resource_fields():
             setattr(sharing, field_name, None)
+        sharing.recording_id = None
         sharing.interviewee_context = Mock()
         sharing.team = self.team
 

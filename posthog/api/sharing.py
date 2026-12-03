@@ -71,6 +71,7 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
+from products.authorization.backend.facade.contracts import Subject
 from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.facade.access import dashboard_access_method, record_dashboard_view
 from products.dashboards.backend.facade.api import get_dashboard
@@ -92,8 +93,7 @@ from products.notebooks.backend.presentation.views.notebook import NotebookSeria
 from products.product_analytics.backend.facade.api import insight_variables_for_team, record_insight_view
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
-from products.session_replay.backend.api.session_recording_api import SessionRecordingSerializer
-from products.session_replay.backend.models import SessionRecording
+from products.session_replay.backend.facade import api as session_replay_api
 
 logger = structlog.get_logger(__name__)
 
@@ -202,6 +202,16 @@ def _require_resource_access(resource: APIScopeObject, resource_label: str) -> S
     return check
 
 
+def _require_recording_access(user: User, sharing: SharingConfiguration, required_level: AccessControlLevel) -> None:
+    if not session_replay_api.recording_access_satisfied(
+        sharing.team_id,
+        str(sharing.recording_id),
+        Subject(user_id=user.pk),
+        "editor" if required_level == "editor" else "viewer",
+    ):
+        raise PermissionDenied(_denied_message("recording", required_level))
+
+
 # Maps every shareable FK on SharingConfiguration to the permission check that gates access to it.
 # A ``None`` value means the resource is created server-side and is not reachable through this viewset; if such
 # a config ever reaches the gate we fail closed rather than fall through to "allowed". The relationship is
@@ -254,6 +264,11 @@ def check_can_access_sharing_configuration(
     user_access_control = UserAccessControl(cast(User, request.user), team=view.team)
 
     for field_name, access_check in SHARING_RESOURCE_ACCESS_CHECKS.items():
+        if field_name == "recording":
+            # A recording may have no row before it is shared, so session replay decides by its session id.
+            if sharing.recording_id is not None:
+                _require_recording_access(cast(User, request.user), sharing, required_level)
+            continue
         target = getattr(sharing, field_name)
         if target is None:
             continue
@@ -436,8 +451,8 @@ class SharingConfigurationViewSet(
             except Insight.DoesNotExist:
                 raise NotFound("Insight not found.")
         if recording_id:
-            # NOTE: Recordings are a special case as we don't want to query CH just for this.
-            context["recording"] = SessionRecording.get_or_build(recording_id, team=self.team)
+            # A recording may have no row until it is shared; ensure_recording creates it at the write paths.
+            context["recording_session_id"] = str(recording_id)
         if notebook_short_id:
             try:
                 context["notebook"] = Notebook.objects.get(short_id=notebook_short_id, team=self.team)
@@ -463,14 +478,14 @@ class SharingConfigurationViewSet(
         dashboard_summary: DashboardSummary | None = context.get("dashboard")
         dashboard_id = dashboard_summary.id if dashboard_summary else None
         insight = context.get("insight")
-        recording = context.get("recording")
+        recording_session_id = context.get("recording_session_id")
         notebook = context.get("notebook")
 
         config_kwargs = {
             "team_id": self.team_id,
             "insight": insight,
             "dashboard_id": dashboard_id,
-            "recording": recording,
+            "recording_id": recording_session_id,
             "notebook": notebook,
             "expires_at": None,
         }
@@ -480,7 +495,7 @@ class SharingConfigurationViewSet(
             team_id=self.team_id,
             insight=insight,
             dashboard_id=dashboard_id,
-            recording=recording,
+            recording_id=recording_session_id,
             notebook=notebook,
         )
         if instance is None:
@@ -551,10 +566,8 @@ class SharingConfigurationViewSet(
         serializer.is_valid(raise_exception=True)
 
         with transaction.atomic():
-            if context.get("recording"):
-                recording = cast(SessionRecording, context.get("recording"))
-                # Recordings may not have a persisted row until they are shared.
-                recording.save()
+            if context.get("recording_session_id"):
+                session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
 
             instance.lock_resource()
             instance = self._get_sharing_configuration(context, dedupe=True)
@@ -650,7 +663,7 @@ class SharingConfigurationViewSet(
             )
 
         # Open-graph image rendering is only wired up for dashboards/insights today.
-        if not context.get("recording") and not context.get("notebook") and serializer.data.get("enabled"):
+        if not context.get("recording_session_id") and not context.get("notebook") and serializer.data.get("enabled"):
             export_asset_for_opengraph(instance)
 
         return response.Response(serializer.data)
@@ -660,10 +673,8 @@ class SharingConfigurationViewSet(
         context = self.get_serializer_context()
         instance = self._get_sharing_configuration(context)
 
-        if context.get("recording"):
-            recording = cast(SessionRecording, context.get("recording"))
-            # Special case where we need to save the instance for recordings so that the actual record gets created
-            recording.save()
+        if context.get("recording_session_id"):
+            session_replay_api.ensure_recording(self.team_id, context["recording_session_id"])
 
         check_can_access_sharing_configuration(self, request, instance)
 
@@ -1240,13 +1251,7 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 except (ValueError, TypeError):
                     timestamp = 0  # Default to start if invalid
 
-            # Create a SessionRecording object for the replay
             try:
-                # First, try to get existing recording from database
-                recording, _ = SessionRecording.objects.get_or_create(
-                    session_id=session_recording_id, team=resource.team
-                )
-
                 # Create a scoped JWT for the recording
                 export_access_token = ""
                 if resource.created_by and resource.created_by.id:
@@ -1264,7 +1269,9 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                 if mode not in ("screenshot", "video"):
                     mode = "screenshot"
 
-                recording_data = SessionRecordingSerializer(recording, context=context).data
+                recording_data = session_replay_api.shared_recording_data(
+                    resource.team_id, session_recording_id, serializer_context=context, create_missing=True
+                )
 
                 exported_data.update(
                     {
@@ -1379,9 +1386,11 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                     "themes": get_themes_for_team(resource.team),
                 }
             )
-        elif isinstance(resource, SharingConfiguration) and resource.recording:
+        elif isinstance(resource, SharingConfiguration) and resource.recording_id:
             asset_title = "Session Recording"
-            recording_data = SessionRecordingSerializer(resource.recording, context=context).data
+            recording_data = session_replay_api.shared_recording_data(
+                resource.team_id, str(resource.recording_id), serializer_context=context, create_missing=False
+            )
             exported_data.update({"recording": recording_data})
         elif isinstance(resource, SharingConfiguration) and resource.notebook and not resource.notebook.deleted:
             asset_title = resource.notebook.title or "Notebook"

@@ -195,13 +195,29 @@ class TestSessionRecordingsSharingAccessControl(APIBaseTest, ClickhouseTestMixin
 
     @parameterized.expand(
         [
-            ("viewer", status.HTTP_403_FORBIDDEN),
-            ("editor", status.HTTP_200_OK),
+            ("viewer", None, status.HTTP_403_FORBIDDEN),
+            ("editor", None, status.HTTP_200_OK),
+            # A recording with a row is judged by its own rule, which overrides project-wide editor access.
+            ("editor", "viewer", status.HTTP_403_FORBIDDEN),
+            ("editor", "editor", status.HTTP_200_OK),
         ]
     )
     @time_machine.travel("2023-01-01T12:00:00Z", tick=False)
-    def test_enable_sharing_requires_editor_access(self, access_level: str, expected_status: int) -> None:
+    def test_enable_sharing_requires_editor_access(
+        self, access_level: str, recording_access_level: str | None, expected_status: int
+    ) -> None:
         self._grant_recording_access(access_level)
+        if recording_access_level is not None:
+            recording = SessionRecording.objects.create(team=self.team, session_id=self.session_id)
+            AccessControl.objects.create(
+                team=self.team,
+                resource="session_recording",
+                resource_id=str(recording.id),
+                access_level=recording_access_level,
+                organization_member=OrganizationMembership.objects.get(
+                    user=self.member_user, organization=self.organization
+                ),
+            )
         self.client.force_login(self.member_user)
 
         response = self.client.patch(
