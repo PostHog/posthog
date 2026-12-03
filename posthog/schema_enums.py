@@ -1522,6 +1522,7 @@ class ExperimentExposureHealthFindingActionKind(StrEnum):
     ADJUST_DISTRIBUTION = "adjust_distribution"
     USE_FIRST_SEEN_VARIANT = "use_first_seen_variant"
     MOVE_START_DATE = "move_start_date"
+    SHOW_SETUP_CODE = "show_setup_code"
 
 
 class ExperimentExposureHealthFindingCode(StrEnum):
@@ -2062,6 +2063,7 @@ class IntegrationKind(StrEnum):
     S3_COMPATIBLE = "s3-compatible"
     SNOWFLAKE = "snowflake"
     MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     YOUTUBE_ANALYTICS = "youtube-analytics"
     TWITTER_ADS = "twitter-ads"
 

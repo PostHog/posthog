@@ -11,7 +11,11 @@ use cymbal::{
     error::UnhandledError,
     fingerprinting::{Fingerprint, FingerprintVersion},
     frames::Frame,
-    modes::processing::{lane::LANE_HEADER, ProcessingConfig},
+    modes::processing::{
+        lane::LANE_HEADER,
+        team_db_slots::{acquire_connection, ConnectionLimits, SlotAdmission},
+        ProcessingConfig,
+    },
     router::get_router,
     symbolication::symbol_store::saving::SymbolSetRecord,
     types::{
@@ -315,6 +319,42 @@ impl TestHarness {
             .execute(&self.db)
             .await
             .expect("Should update issue status");
+    }
+
+    async fn resolve(&self, issue_id: Uuid, resolved_until: &str) {
+        sqlx::query(
+            "UPDATE posthog_errortrackingissue SET status = 'resolved', resolved_at = NOW(), resolved_until = $2 WHERE id = $1",
+        )
+        .bind(issue_id)
+        .bind(resolved_until)
+        .execute(&self.db)
+        .await
+        .expect("Should resolve issue");
+    }
+
+    async fn issue_status_and_latest_release(&self, issue_id: Uuid) -> (String, Option<Uuid>) {
+        sqlx::query_as(
+            "SELECT status, latest_release_id FROM posthog_errortrackingissue WHERE id = $1",
+        )
+        .bind(issue_id)
+        .fetch_one(&self.db)
+        .await
+        .expect("Issue should exist")
+    }
+
+    async fn insert_release(&self, version: &str, created_at: DateTime<Utc>) -> Uuid {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO posthog_errortrackingrelease (id, team_id, hash_id, created_at, version, project) VALUES ($1, 1, $2, $3, $4, 'my-app')",
+        )
+        .bind(id)
+        .bind(format!("hash-{version}"))
+        .bind(created_at)
+        .bind(version)
+        .execute(&self.db)
+        .await
+        .expect("Release should be inserted");
+        id
     }
 
     async fn get_issue_id(&self) -> Uuid {
@@ -1098,6 +1138,67 @@ async fn enforced_slots_shed_new_fingerprints_on_the_main_lane_and_on_overflow_p
 }
 
 #[sqlx::test(migrations = "./tests/test_migrations")]
+async fn a_known_issue_records_a_new_release_while_its_team_has_no_free_slot(db: PgPool) {
+    let harness = TestHarness::new(db.clone());
+    let base: DateTime<Utc> = "2026-03-01T12:00:00Z".parse().unwrap();
+    let older = harness.insert_release("1.0.0", base).await;
+    let newer = harness
+        .insert_release("2.0.0", base + chrono::Duration::days(2))
+        .await;
+    let ctx = utils::build_context(
+        db.clone(),
+        STORAGE_BUCKET.to_string(),
+        Arc::new(TestHarness::create_s3_mock()),
+        |config| {
+            config.team_db_slots_mode = "enforce".to_string();
+            config.team_db_slots = 1;
+        },
+    )
+    .await;
+    let send = |release| {
+        let ctx = ctx.clone();
+        async move {
+            let event = make_release_event("no-free-slot", Some(release));
+            let response = get_router(ctx)
+                .oneshot(lane_request(&[event], "redirect"))
+                .await
+                .unwrap();
+            item_results(response).await
+        }
+    };
+    let created = send(older).await;
+    assert_eq!(created[0]["result"], "ok", "{created:?}");
+    let issue_id = harness.get_issue_id().await;
+    let slots = ctx
+        .team_db_slots
+        .as_deref()
+        .expect("enforce mode builds the slots");
+    let _held = acquire_connection(
+        Some(slots),
+        &db,
+        1,
+        ConnectionLimits {
+            deadline: None,
+            admission: SlotAdmission::RefuseAtLimit,
+        },
+    )
+    .await
+    .unwrap();
+
+    let recorded = send(newer).await;
+    assert_eq!(recorded[0]["result"], "ok", "{recorded:?}");
+    assert_eq!(
+        harness.issue_status_and_latest_release(issue_id).await,
+        ("active".to_string(), Some(newer))
+    );
+    assert!(!slots.is_hot(1));
+
+    harness.resolve(issue_id, "next_occurrence").await;
+    let reopened = send(newer).await;
+    assert_eq!(retry_code(&reopened[0]), Some("team_busy"), "{reopened:?}");
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
 async fn an_enforcing_budget_sheds_events_still_waiting_for_a_connection(
     _: PgPoolOptions,
     connect: PgConnectOptions,
@@ -1220,6 +1321,99 @@ async fn suppressed_issue_returns_suppressed_response(db: PgPool) {
     assert!(
         body.first_event().is_none(),
         "Suppressed event should not be present"
+    );
+}
+
+fn make_release_event(fingerprint: &str, release_id: Option<Uuid>) -> AnyEvent {
+    let mut event = make_event_with_options(
+        vec![make_exception("TypeError", "cannot read property")],
+        Some(fingerprint),
+        Some(false),
+    );
+    if let Some(release_id) = release_id {
+        event.properties["$release_id"] = json!(release_id.to_string());
+    }
+    event
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn a_resolved_issue_follows_its_resolve_mode(db: PgPool) {
+    let harness = TestHarness::new(db);
+    let base: DateTime<Utc> = "2026-03-01T12:00:00Z".parse().unwrap();
+    // The test schema stores a release's `created_at` without a time zone, so a database that does
+    // not run in UTC shifts it by hours. Days apart keeps the releases in order.
+    let older = harness.insert_release("1.0.0", base).await;
+    let newer = harness
+        .insert_release("2.0.0", base + chrono::Duration::days(2))
+        .await;
+    let (_, created): (_, SuccessResponse) = harness
+        .post_event(&make_release_event("latest-release", Some(older)))
+        .await;
+    let issue_id = created.take_properties().issue_id();
+    assert_eq!(
+        harness.issue_status_and_latest_release(issue_id).await,
+        ("active".to_string(), Some(older))
+    );
+
+    let cases = [
+        ("new_release", Some(older), "resolved", Some(older)),
+        ("next_occurrence", Some(older), "active", Some(older)),
+        ("new_release", None, "active", Some(older)),
+        ("new_release", Some(newer), "active", Some(newer)),
+        ("new_release", Some(newer), "resolved", Some(newer)),
+    ];
+    for (resolved_until, release, expected_status, expected_latest) in cases {
+        harness.resolve(issue_id, resolved_until).await;
+
+        let (status, body): (_, SuccessResponse) = harness
+            .post_event(&make_release_event("latest-release", release))
+            .await;
+
+        assert!(status.is_success());
+        assert_eq!(body.take_properties().issue_id(), issue_id);
+        assert_eq!(
+            harness.issue_status_and_latest_release(issue_id).await,
+            (expected_status.to_string(), expected_latest),
+            "{resolved_until} {release:?}"
+        );
+    }
+}
+
+#[sqlx::test(migrations = "./tests/test_migrations")]
+async fn each_release_in_a_batch_is_applied_to_the_issue(db: PgPool) {
+    let harness = TestHarness::new(db);
+    let base: DateTime<Utc> = "2026-03-01T12:00:00Z".parse().unwrap();
+    let older = harness.insert_release("1.0.0", base).await;
+    let newer = harness
+        .insert_release("2.0.0", base + chrono::Duration::days(2))
+        .await;
+    let newest = harness
+        .insert_release("3.0.0", base + chrono::Duration::days(4))
+        .await;
+    let (_, created): (_, SuccessResponse) = harness
+        .post_event(&make_release_event("same-batch", Some(older)))
+        .await;
+    let issue_id = created.take_properties().issue_id();
+    harness.resolve(issue_id, "new_release").await;
+
+    let mut events = vec![
+        make_release_event("same-batch", Some(older)),
+        make_release_event("same-batch", Some(newer)),
+        make_release_event("same-batch", Some(newest)),
+    ];
+    events.extend((0..200).map(|_| make_release_event("same-batch", Some(older))));
+    let (status, body): (_, SuccessResponse) = harness.post_events(events).await;
+
+    assert!(status.is_success());
+    assert_eq!(body.0.len(), 203);
+    for event in &body.0 {
+        let properties: ProcessedExceptionProperties =
+            serde_json::from_value(event.as_ref().unwrap().properties.clone()).unwrap();
+        assert_eq!(properties.issue_id(), issue_id);
+    }
+    assert_eq!(
+        harness.issue_status_and_latest_release(issue_id).await,
+        ("active".to_string(), Some(newest))
     );
 }
 

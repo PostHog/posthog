@@ -75,7 +75,7 @@ filters:
         - posthog/temporal/ai_observability/trace_clustering/metrics.py
         - posthog/temporal/ai_observability/trace_summarization/metrics.py
         - posthog/temporal/mcp_analytics/intent_clustering/metrics.py
-        - posthog/temporal/session_replay/delete_recordings/metrics.py
+        - products/session_replay/backend/temporal/delete_recordings/metrics.py
         - posthog/temporal/usage_report/metrics.py
         - products/logs/backend/facade/internal_logs.py
         - products/logs/backend/internal_logs_producer.py
@@ -140,6 +140,7 @@ filters:
         - posthog/clickhouse/cluster.py
     dataWarehouseMetadata:
         - *sharedWorkerBase
+        - posthog/storage/customer_s3.py
         - 'posthog/hogql*/**'
         - 'products/data_modeling/backend/temporal/**'
         - 'products/customer_analytics/backend/**'
@@ -935,6 +936,7 @@ filters:
         - 'common/hogvm/**'
     healthCheckWorker:
         - *sharedWorkerBase
+        - posthog/storage/customer_s3.py
         - 'posthog/temporal/health_checks/**'
         - '!posthog/temporal/health_checks/**/tests/**'
         - 'products/*/backend/temporal/health_checks/**'
@@ -991,6 +993,7 @@ filters:
         - 'posthog/egress/observability/**'
     batchExportsWorker:
         - *sharedWorkerBase
+        - posthog/storage/customer_s3.py
         - 'products/batch_exports/backend/temporal/**'
         - products/batch_exports/backend/service.py
         - 'products/batch_exports/backend/models/**'
@@ -1178,10 +1181,19 @@ filters:
         - products/ai_observability/backend/models/clustering_config.py
         - products/ai_observability/backend/models/clustering_job.py
         - products/ai_observability/backend/summarization/models.py
+        - 'products/mcp_analytics/backend/temporal/wrapped/**'
+        - '!products/mcp_analytics/backend/temporal/wrapped/tests/**'
+        - 'products/mcp_analytics/backend/wrapped/**'
+        - 'products/mcp_analytics/backend/facade/**'
+        - products/mcp_analytics/backend/custom_harnesses.py
+        - products/mcp_analytics/backend/mcp_harness.py
         - products/mcp_analytics/backend/intent_clustering.py
-        - products/mcp_analytics/backend/hogql_queries/base.py
+        - 'products/mcp_analytics/backend/hogql_queries/**'
+        - products/mcp_analytics/shared/ai_labs.json
         - products/mcp_analytics/backend/constants.py
         - products/mcp_analytics/backend/models.py
+        - products/mcp_analytics/backend/logic.py
+        - posthog/api/capture.py
         - products/error_tracking/backend/indexed_embedding.py
         - posthog/api/embedding_worker.py
         - products/ui_customization/backend/facade/api.py
@@ -1493,6 +1505,10 @@ filters:
         - posthog/templates/email/styles.html
         - posthog/sync.py
         - posthog/schema.py
+        - posthog/enums.py
+        - posthog/errors.py
+        - posthog/shared_link_user.py
+        - posthog/synthetic_user.py
         - posthog/event_usage.py
         - posthog/dns_utils.py
         - posthog/persons_db.py
@@ -1511,8 +1527,8 @@ filters:
         - 'posthog/usage_ingestion/**'
         - 'posthog/integrations/**'
         - 'posthog/credentials_service/**'
-        - 'posthog/hogql/**'
-        - 'posthog/hogql_queries/**'
+        - 'posthog/hogql*/**'
+        - '!posthog/hogql_{client,service}/**/test_*.py'
         - 'posthog/clickhouse/**'
         - 'common/hogvm/**'
         - 'posthog/egress/firecrawl/**'
@@ -1815,6 +1831,7 @@ filters:
         - products/cdp/backend/models/hog_functions/hog_function.py
         - products/exports/backend/facade/api.py
         - products/exports/backend/models/exported_asset.py
+        - products/exports/backend/facade/contracts.py
         - products/warehouse_sources/backend/facade/api.py
         - products/warehouse_sources/backend/facade/models.py
         - 'products/warehouse_sources/backend/models/**'
@@ -1827,7 +1844,7 @@ filters:
         - 'products/web_analytics/backend/temporal/health_checks/**'
         - products/web_analytics/backend/models/health_rollups.py
         - products/web_analytics/backend/rollups/host_proxy.py
-        - products/replay/backend/prompts.py
+        - products/session_replay/backend/prompts.py
         - products/signals/backend/facade/api.py
         - products/signals/backend/facade/source_configs.py
         - products/signals/backend/facade/trial.py
@@ -1933,9 +1950,11 @@ filters:
         - 'posthog/egress/observability/**'
     sessionReplayWorker:
         - *sharedWorkerBase
-        - 'posthog/temporal/session_replay/**'
-        - 'products/replay/backend/temporal/**'
-        - '!products/replay/backend/temporal/**/tests/**'
+        - posthog/storage/customer_s3.py
+        - 'products/session_replay/backend/temporal/**'
+        - products/session_replay/backend/facade/api.py
+        - products/session_replay/backend/facade/contracts.py
+        - '!products/session_replay/backend/temporal/**/tests/**'
         - 'posthog/session_recordings/queries/**'
         - '!posthog/session_recordings/queries/test/**'
         - posthog/session_recordings/data_retention.py
@@ -1956,8 +1975,10 @@ filters:
         - products/exports/backend/source_authentication.py
         - products/exports/backend/tasks/failure_handler.py
         - products/exports/backend/models/exported_asset.py
-        - products/batch_exports/backend/facade/contracts.py
-        - products/batch_exports/backend/temporal/destinations/s3_batch_export.py
+        - products/exports/backend/asset_render.py
+        - products/exports/backend/facade/api_renders.py
+        - products/exports/backend/facade/contracts.py
+        - products/exports/backend/facade/exporters.py
         - products/actions/backend/facade/api.py
         - products/actions/backend/facade/contracts.py
         - products/actions/backend/logic/actions.py
@@ -1994,10 +2015,17 @@ filters:
         - *sharedWorkerBase
         - 'products/replay_vision/backend/**'
         - '!products/replay_vision/backend/tests/**'
-        - posthog/temporal/session_replay/rasterize_recording/activities/rasterize.py
-        - posthog/temporal/session_replay/rasterize_recording/activities/stuck_counter.py
-        - posthog/temporal/session_replay/rasterize_recording/storage_keys.py
-        - posthog/temporal/session_replay/rasterize_recording/types.py
+        - products/session_replay/backend/facade/api.py
+        - products/session_replay/backend/facade/contracts.py
+        - 'products/session_replay/backend/temporal/rasterize_recording/**'
+        - '!products/session_replay/backend/temporal/rasterize_recording/tests/**'
+        - 'products/session_replay/backend/temporal/delete_recordings/**'
+        - '!products/session_replay/backend/temporal/delete_recordings/tests/**'
+        - products/exports/backend/analytics.py
+        - products/exports/backend/tasks/failure_handler.py
+        - products/exports/backend/asset_render.py
+        - products/exports/backend/facade/api_renders.py
+        - products/exports/backend/facade/contracts.py
         - 'posthog/session_recordings/queries/**'
         - '!posthog/session_recordings/queries/test/**'
         - posthog/session_recordings/session_recording_v2_service.py
@@ -2484,6 +2512,7 @@ filters:
         - products/exports/backend/facade/api.py
         - products/exports/backend/facade/exporters.py
         - products/exports/backend/models/exported_asset.py
+        - products/exports/backend/facade/contracts.py
         - products/exports/backend/source_authentication.py
         - products/exports/backend/url_security.py
         - 'posthog/tasks/alerts/**'
@@ -3047,6 +3076,7 @@ filters:
         - products/context_layer/backend/store.py
         - products/exports/backend/facade/api.py
         - products/exports/backend/models/exported_asset.py
+        - products/exports/backend/facade/contracts.py
         - 'products/mcp_store/backend/**'
         - '!products/mcp_store/backend/test/**'
         - '!products/mcp_store/backend/presentation/**'

@@ -50,7 +50,7 @@ import {
 import { GUIDANCE_RULE_FLAGS } from './guidance/rules'
 import type { SelfDrivingGuidanceCaller } from './guidance/self-driving-activation'
 import { withSelfDrivingStatusNotes } from './guidance/self-driving-status-note'
-import { isInboxNudgeEligible } from './inbox-nudge'
+import { isInboxNudgeEligible, isInboxNudgeShown } from './inbox-nudge'
 import { MCP_INTENT_PROMPT_FLAG, resolveIntentPrompt } from './intent-prompt'
 import {
     type InterviewRecruitmentConfig,
@@ -511,7 +511,7 @@ export class RequestStateResolver {
 
         return {
             reqCtx,
-            context,
+            context: { ...context, inboxNudgeShown: isInboxNudgeShown(inboxNudge, inboxWaitingCount) },
             useSingleExec,
             splitWrites,
             viaMcpStore: props.viaMcpStore,
