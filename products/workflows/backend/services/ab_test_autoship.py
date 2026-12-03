@@ -1,12 +1,13 @@
 """Ships the winner of each running workflow A/B test once its experiment's results are clear."""
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import Any, Final
 
 from django.core.cache import cache
 
 import structlog
-from rest_framework.exceptions import APIException
+from rest_framework.exceptions import APIException, PermissionDenied
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse, ProductKey
 
@@ -14,6 +15,7 @@ from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.dataclasses import frozen
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models import Team, User
+from posthog.user_permissions import user_can_access_team
 
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.ab_tests import AB_TEST_ACTION_TYPE, ab_tests_enabled
@@ -43,7 +45,7 @@ class MetricResult:
     # Whether the test variant's rate is above control's.
     test_higher: bool
     # Whether a higher rate is worse, as for the bounces and complaints go-live adds with the goal "decrease".
-    harm: bool = True
+    harm: bool = False
 
 
 @frozen
@@ -64,7 +66,7 @@ def pick_winner(
         return None
     if not primary.significant:
         return None
-    test_wins = primary.test_higher
+    test_wins = primary.test_higher != primary.harm
     # The winner is worse on a guardrail when it moves the rate the wrong way for that metric's goal.
     if any(
         guardrail.significant and (guardrail.test_higher == test_wins) == guardrail.harm for guardrail in guardrails
@@ -73,9 +75,8 @@ def pick_winner(
     return TEST if test_wins else CONTROL
 
 
-def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
-    """Ship every clear winner among the live workflows' A/B tests, and return each workflow, experiment and variant."""
-    shipped = []
+def autoship_workflow_ab_tests(now: datetime) -> Iterator[ShippedTest]:
+    """Ship every clear winner among the live workflows' A/B tests, and yield each workflow, experiment and variant as it ships."""
     enabled: dict[int, bool] = {}
     flows = HogFlow.objects.filter(
         status=HogFlow.State.ACTIVE, actions__contains=[{"type": AB_TEST_ACTION_TYPE}]
@@ -106,8 +107,7 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
                 )
                 continue
             if result:
-                shipped.append(result)
-    return shipped
+                yield result
 
 
 def _refused_key(experiment_id: int) -> str:
@@ -154,10 +154,14 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
     current = get_experiment(team=flow.team, experiment_id=experiment_id)
     if current is None or current.status != "running":
         return None
+    creator = User.objects.filter(id=experiment.created_by_id, is_active=True).first()
     try:
+        # Experiments checks only the flag's access, which a creator keeps after losing the project.
+        if creator is None or not user_can_access_team(creator, flow.team):
+            raise PermissionDenied()
         ship_variant(
             team=flow.team,
-            user=User.objects.get(id=experiment.created_by_id),
+            user=creator,
             experiment_id=experiment_id,
             variant_key=variant,
             release_to_everyone=True,
@@ -216,12 +220,13 @@ def _result(
         higher = max((baseline, compared), key=lambda arm: rates[arm.key])
         if rates[CONTROL] != rates[TEST] and higher.sum >= SPARSE_EVENTS:
             return MetricResult(exposures=exposures, significant=True, test_higher=higher.key == TEST, harm=harm)
-    # The interval is the compared arm's lift over the baseline, which an editor can set to either arm.
-    compared_higher = bool(interval and interval[0] > 0)
+    # The interval is the compared arm's lift over the baseline, which an editor can set to either arm. A Bayesian
+    # result is significant at a 95% chance to win, before its 95% interval clears zero, so its middle gives the direction.
+    lift = sum(interval) / 2 if interval else 0
     return MetricResult(
         exposures=exposures,
         significant=bool(compared.significant and interval),
-        test_higher=compared_higher if compared.key == TEST else bool(interval and interval[1] < 0),
+        test_higher=lift > 0 if compared.key == TEST else lift < 0,
         harm=harm,
     )
 

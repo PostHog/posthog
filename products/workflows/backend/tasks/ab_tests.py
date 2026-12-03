@@ -1,5 +1,7 @@
 import html
+from datetime import timedelta
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from celery import shared_task
@@ -10,6 +12,7 @@ from posthog.helpers.email_utils import sanitize_display_name, sanitize_email_st
 from posthog.models.scoping import with_team_scope
 from posthog.scoping_audit import skip_team_scope_audit
 from posthog.tasks.utils import CeleryQueue
+from posthog.user_permissions import user_can_access_team
 
 from products.notifications.backend.facade.api import (
     NotificationData,
@@ -23,19 +26,29 @@ from products.workflows.backend.services.ab_test_autoship import autoship_workfl
 
 logger = get_logger(__name__)
 
+SCAN_LOCK_KEY = "workflow_ab_test_autoship_scan"
+SCAN_LOCK_TIMEOUT = int(timedelta(hours=2).total_seconds())
+
 
 @shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
 @skip_team_scope_audit
 def autoship_workflow_ab_tests_task() -> None:
-    for shipped in autoship_workflow_ab_tests(timezone.now()):
-        notify_workflow_ab_test_shipped.delay(
-            team_id=shipped.flow.team_id,
-            hog_flow_id=str(shipped.flow.id),
-            experiment_id=shipped.experiment_id,
-            variant=shipped.variant,
-            holdout=shipped.holdout,
-            refused=shipped.refused,
-        )
+    # A scan that outlasts the hour must not run twice, or both pay for the same queries.
+    if not cache.add(SCAN_LOCK_KEY, True, timeout=SCAN_LOCK_TIMEOUT):
+        return
+    try:
+        # Each notice goes out as its test ships, so a scan that dies partway loses none.
+        for shipped in autoship_workflow_ab_tests(timezone.now()):
+            notify_workflow_ab_test_shipped.delay(
+                team_id=shipped.flow.team_id,
+                hog_flow_id=str(shipped.flow.id),
+                experiment_id=shipped.experiment_id,
+                variant=shipped.variant,
+                holdout=shipped.holdout,
+                refused=shipped.refused,
+            )
+    finally:
+        cache.delete(SCAN_LOCK_KEY)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -48,8 +61,8 @@ def notify_workflow_ab_test_shipped(
     creator = flow.created_by if flow else None
     if flow is None or creator is None or not creator.is_active:
         return
-    # Without access control the filter below passes everyone, including someone who left the organization.
-    if not creator.organization_memberships.filter(organization_id=flow.team.organization_id).exists():
+    # The access control filter below passes someone who left the organization or lost the project.
+    if not user_can_access_team(creator, flow.team):
         return
     if not RecipientsResolver().filter_by_access_control([creator.id], "hog_flow", flow.team):
         return
