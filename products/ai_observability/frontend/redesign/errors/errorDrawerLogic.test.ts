@@ -71,12 +71,14 @@ describe('errorDrawerLogic', () => {
     let pageKeys: string[]
     let firstSeenReads: { params: Record<string, string>; keys: string[] }[]
     let pageHeld: Promise<void> | null
-    let failing: { read: DrawerRead; status: number; body?: Record<string, string> } | null
+    let failing: { read: DrawerRead | DrawerRead[]; status: number; body?: Record<string, string> } | null
     let held: Promise<void> | null
     let tracesHeld: Promise<void> | null
     let capture: jest.SpyInstance
     let logic: ReturnType<typeof errorDrawerLogic.build>
 
+    const failureOf = (read: DrawerRead): typeof failing =>
+        failing && [failing.read].flat().includes(read) ? failing : null
     const drawer = (): ReturnType<typeof diagnosticsDrawerLogic.build> => diagnosticsDrawerLogic({ kind: 'error' })
     const param = (name: string): string | null => new URLSearchParams(router.values.location.search).get(name)
     const captured = (event: string): unknown[] =>
@@ -109,8 +111,9 @@ describe('errorDrawerLogic', () => {
                     detailRequests.push({ key: String(params.key), params: Object.fromEntries(searchParams) })
                     readSignals.detail.push(request.signal)
                     await held
-                    if (failing?.read === 'detail') {
-                        return [failing.status, failing.body ?? { detail: 'failed' }]
+                    const failure = failureOf('detail')
+                    if (failure) {
+                        return [failure.status, failure.body ?? { detail: 'failed' }]
                     }
                     const narrower = searchParams.get('date_from') === NARROWER_RANGE
                     return [200, makeDetail(MESSAGE, narrower ? 320 : 640)]
@@ -125,8 +128,9 @@ describe('errorDrawerLogic', () => {
                     readSignals.recent_traces.push(request.signal)
                     await held
                     await tracesHeld
-                    if (failing?.read === 'recent_traces') {
-                        return [failing.status, { detail: 'failed' }]
+                    const failure = failureOf('recent_traces')
+                    if (failure) {
+                        return [failure.status, { detail: 'failed' }]
                     }
                     const narrower = searchParams.get('date_from') === NARROWER_RANGE
                     return [200, makeTraceListPage(narrower ? ['trace-3'] : ['trace-1', 'trace-2'])]
@@ -136,8 +140,9 @@ describe('errorDrawerLogic', () => {
                 [ERROR_FIRST_SEEN_URL]: async ({ request }: { request: Request }) => {
                     const { keys }: { keys: string[] } = await request.json()
                     firstSeenReads.push({ params: Object.fromEntries(new URL(request.url).searchParams), keys })
-                    if (failing?.read === 'first_seen') {
-                        return [failing.status, { detail: 'failed' }]
+                    const failure = failureOf('first_seen')
+                    if (failure) {
+                        return [failure.status, { detail: 'failed' }]
                     }
                     const items = keys.map((key) => makeErrorFirstSeen(key, { isNew: key === MESSAGE_KEY }))
                     return [200, makeErrorFirstSeenList(items)]
@@ -145,7 +150,8 @@ describe('errorDrawerLogic', () => {
                 [TRACE_CELL_URLS.previews]: async ({ request }: { request: Request }) => {
                     const body: TracePageRequestApi = await request.json()
                     previewReads.push(body.trace_ids)
-                    if (failing?.read === 'previews') {
+                    const failure = failureOf('previews')
+                    if (failure) {
                         return [500, { detail: 'failed' }]
                     }
                     const missing = previewInputsTimeOut
@@ -343,6 +349,24 @@ describe('errorDrawerLogic', () => {
         expect(logic.values.recentTracesLoad).toMatchObject({ status: 'ready' })
         expect({ detail: detailRequests.length, recent_traces: traceRequests.length }).toEqual({
             detail: 1,
+            recent_traces: 2,
+        })
+    })
+
+    it('reads both again on retry when the detail and the recent traces of a row both fail', async () => {
+        silenceKeaLoadersErrors()
+        failing = { read: ['detail', 'recent_traces'], status: 500 }
+        await mountAt(LIST_URL)
+        logic.actions.openError(makeErrorListItem({ key: MESSAGE_KEY, message: MESSAGE }))
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.recentTracesLoad).toEqual({ status: 'error' })
+
+        failing = null
+        await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+
+        expect(logic.values.recentTracesLoad).toMatchObject({ status: 'ready' })
+        expect({ detail: detailRequests.length, recent_traces: traceRequests.length }).toEqual({
+            detail: 2,
             recent_traces: 2,
         })
     })
