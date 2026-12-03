@@ -91,6 +91,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.conversations.backend.ai.evidence import citations_for_ticket, hydrate_ai_sources
 from products.conversations.backend.ai.handoff import (
     HANDOFF_STATUSES,
@@ -1813,9 +1814,12 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         if not self.team.conversations_enabled:
             return Response(TicketAiHandoffCountsResponseSerializer(dict.fromkeys(_AI_HANDOFF_COUNT_KEYS, 0)).data)
 
-        # `_filter_queryset_by_access_level` only filters the list action, so this aggregate asks
-        # the access control directly. Without it the counts include tickets the caller is denied.
-        visible = self.user_access_control.filter_queryset_by_access_level(Ticket.objects.filter(team_id=self.team_id))
+        # `_filter_queryset_by_access_level` only filters the list action, so this aggregate filters
+        # explicitly. Without it the counts include tickets the caller is denied.
+        visible = filter_queryset(
+            Ticket.objects.filter(team_id=self.team_id),
+            resource=Resource(type=ResourceType.TICKET, project_id=self.team_id),
+        )
         counts = filter_ai_handoffs(visible).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
