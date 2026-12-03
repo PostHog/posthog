@@ -71,7 +71,10 @@ function NoticeCallout({ notice, onDismiss }: { notice: Notice; onDismiss?: () =
     )
 }
 
-function DismissibleStack({ animateIn }: { animateIn?: boolean }): React.ReactElement {
+function DismissibleStack({
+    animateIn,
+    ...stackProps
+}: Omit<React.ComponentProps<typeof CalloutStack>, 'children'>): React.ReactElement {
     const [notices, setNotices] = React.useState(NOTICES)
     const [key, setKey] = React.useState(0)
     const reset = (): void => {
@@ -85,7 +88,7 @@ function DismissibleStack({ animateIn }: { animateIn?: boolean }): React.ReactEl
                 Reset
             </Button>
             <div className="w-full">
-                <CalloutStack key={key} animateIn={animateIn}>
+                <CalloutStack key={key} animateIn={animateIn} {...stackProps}>
                     {notices.map((notice) => (
                         <NoticeCallout
                             key={notice.id}
@@ -116,6 +119,61 @@ export const Default: Story = {
 /** The callouts fall into place one after another when the stack mounts. Press Reset to replay it. */
 export const AnimateIn: Story = {
     render: () => <DismissibleStack animateIn />,
+}
+
+/** One tone icon per callout replaces the previous and next buttons. Click an icon to bring its callout to the front. */
+export const IconIndicator: Story = {
+    render: () => <DismissibleStack indicator="icons" />,
+}
+
+/**
+ * One callout counts the others and shows their tones. Show all opens every callout in a panel over the content
+ * below, so the page does not move. Escape or a click outside closes it.
+ */
+export const Summary: Story = {
+    render: () => (
+        <div className="flex max-w-xl flex-col gap-4">
+            <DismissibleStack variant="summary" />
+            <PlaceholderPage />
+        </div>
+    ),
+}
+
+/**
+ * A stack with no navigation. A click anywhere on it, other than a button or link, unfolds every callout over the
+ * content below. Escape or a click outside folds it back.
+ */
+export const Expand: Story = {
+    render: () => (
+        <div className="flex max-w-xl flex-col gap-4">
+            <DismissibleStack variant="expand" />
+            <PlaceholderPage />
+        </div>
+    ),
+}
+
+function PlaceholderPage(): React.ReactElement {
+    return (
+        <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1">
+                <div className="text-base font-semibold">Weekly active users</div>
+                <div className="text-xs text-muted-foreground">Last 90 days, grouped by week</div>
+            </div>
+            <div className="flex h-40 items-end gap-2 rounded-lg border border-border p-4">
+                {[40, 55, 48, 62, 70, 66, 74, 81, 78, 86, 90, 95].map((height, i) => (
+                    <div key={i} className="flex-1 rounded-sm bg-primary/60" style={{ height: `${height}%` }} />
+                ))}
+            </div>
+            <div className="flex flex-col gap-2">
+                {['Signed up', 'Created a dashboard', 'Invited a teammate'].map((step) => (
+                    <div key={step} className="flex justify-between rounded-md border border-border px-3 py-2 text-xs">
+                        <span>{step}</span>
+                        <span className="text-muted-foreground">{Math.round(step.length * 3.1)}%</span>
+                    </div>
+                ))}
+            </div>
+        </div>
+    )
 }
 
 export const TwoCallouts: Story = {

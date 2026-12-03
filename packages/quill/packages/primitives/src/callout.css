@@ -86,19 +86,9 @@
 
     /*
      * In a CalloutStack, the front callout shows previous and next buttons and
-     * its position, left of the close button, on the close button's line. The
-     * callout reserves their width as it does the close button's.
+     * its position, left of the close button, on the close button's line.
+     * callout-stack.css reserves their width.
      */
-    .quill-callout:has(> .quill-callout__stack-nav) {
-        --quill-callout-stack-nav-width: 4.75rem;
-
-        padding-inline-end: calc(var(--quill-callout-stack-nav-width) + 1rem);
-    }
-
-    .quill-callout:has(> .quill-callout__stack-nav):has(> .quill-callout__close) {
-        padding-inline-end: calc(var(--quill-callout-stack-nav-width) + 2.625rem);
-    }
-
     .quill-callout__stack-nav {
         position: absolute;
         inset-block-start: calc(0.625rem + var(--quill-callout-row) / 2 - 0.75rem);

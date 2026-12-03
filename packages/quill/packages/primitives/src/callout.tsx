@@ -191,6 +191,7 @@ export {
     CalloutDescription,
     CalloutActions,
     CalloutClose,
+    defaultToneIcons,
     type CalloutTone,
     type CalloutProps,
 }
