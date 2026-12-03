@@ -52,17 +52,7 @@ export function importDashboard(
 ): ImportResult | { error: string } {
     try {
         const result = convert(text, filters, panels)
-        if ('error' in result) {
-            return result
-        }
-        // A tile the query batch endpoint rejects fails every other tile's query in the same batch, so it can't open.
-        // The saved form is checked, because a loaded tile carries its shared panel's content next to its `ref`.
-        const [problem] = validateDashboard(saveDashboard(result.dashboard), panels, filters)
-        if (problem) {
-            return { error: `This board can't be opened: ${problem.path}: ${problem.message}` }
-        }
-        const unsaveable = saveProblem(result)
-        return unsaveable ? { error: unsaveable } : result
+        return 'error' in result ? result : checkedImport(result, filters, panels)
     } catch (error) {
         // Checking and serializing recurse once per level, so a deeply nested value overflows the stack.
         if (error instanceof RangeError) {
@@ -70,6 +60,22 @@ export function importDashboard(
         }
         throw error
     }
+}
+
+/** The converted board, or why it can't be opened or saved. */
+export function checkedImport(
+    result: ImportResult,
+    filters: FilterSpec[] = [TIME_FILTER_SPEC, variableFilterSpec()],
+    panels: PanelTypeSpec[] = DEFAULT_PANELS
+): ImportResult | { error: string } {
+    // A tile the query batch endpoint rejects fails every other tile's query in the same batch, so it can't open.
+    // The saved form is checked, because a loaded tile carries its shared panel's content next to its `ref`.
+    const [problem] = validateDashboard(saveDashboard(result.dashboard), panels, filters)
+    if (problem) {
+        return { error: `This board can't be opened: ${problem.path}: ${problem.message}` }
+    }
+    const unsaveable = saveProblem(result)
+    return unsaveable ? { error: unsaveable } : result
 }
 
 function convert(text: string, filters: FilterSpec[], panels: PanelTypeSpec[]): ImportResult | { error: string } {
