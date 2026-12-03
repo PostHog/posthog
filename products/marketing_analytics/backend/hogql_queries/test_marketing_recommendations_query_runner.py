@@ -474,6 +474,34 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         [
             ("primary_actions_by_default", None, BOTH_SPLITS, "alpha", 100.0, "target_cpa", []),
             ("selected_secondary_action", [SIGNUP], BOTH_SPLITS, "beta", 200.0, "account", []),
+            (
+                "team_target_saved_for_the_selected_action",
+                [SIGNUP],
+                BOTH_SPLITS,
+                "beta",
+                200.0,
+                "team_target",
+                [],
+                SIGNUP,
+                1000000000,
+                "2026-01-15",
+                None,
+                f"google:actions:{SIGNUP}",
+            ),
+            (
+                "team_target_saved_for_other_conversions",
+                [SIGNUP],
+                BOTH_SPLITS,
+                "beta",
+                200.0,
+                "account",
+                ["team_target_cpa_mismatch"],
+                SIGNUP,
+                1000000000,
+                "2026-01-15",
+                None,
+                "google:primary",
+            ),
             ("no_split_tables", [SIGNUP], (), "alpha", 100.0, "target_cpa", ["conversion_action_tables_not_synced"]),
             (
                 "only_campaign_split",
@@ -554,7 +582,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         campaign_cost_micros: int = 1000000000,
         campaign_day: str = "2026-01-15",
         other_campaign_day: str | None = None,
+        team_target_unit: str | None = None,
     ) -> None:
+        if team_target_unit:
+            self.team.marketing_analytics_config.target_cpa_by_account = {
+                "1": {"value": 100.0, "currency": "", "conversionUnit": team_target_unit}
+            }
+            self.team.marketing_analytics_config.save()
         campaigns = self._table(
             "campaign",
             {
@@ -1196,7 +1230,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             ("acme", "brand_campaign", 0.3),
         ]
 
-    def test_customer_goals_and_brand_names_change_the_cache_key(self) -> None:
+    def test_customer_goals_and_recommendation_settings_change_the_cache_key(self) -> None:
         def cache_key() -> str:
             return MarketingAnalyticsRecommendationsQueryRunner(
                 query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="2026-01-01")),
@@ -1220,8 +1254,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         with_customers = cache_key()
         self.team.marketing_analytics_config.brand_names = ["acme"]
         self.team.marketing_analytics_config.save()
+        with_brands = cache_key()
+        self.team.marketing_analytics_config.target_cpa_by_account = {
+            "1": {"value": 50.0, "currency": "USD", "conversionUnit": "google:primary"}
+        }
+        self.team.marketing_analytics_config.save()
 
-        assert len({before, with_customers, cache_key()}) == 3
+        assert len({before, with_customers, with_brands, cache_key()}) == 4
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):
@@ -1280,6 +1319,9 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 [],
                 ["posthog_conversions_not_ready"],
                 None,
+                False,
+                # A target saved for PostHog conversions waits for them instead of asking to be saved again.
+                "posthog:signups",
             ),
             (
                 "failed_query_falls_back",
@@ -1316,6 +1358,19 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 ["Sign ups"],
                 True,
             ),
+            (
+                "target_saved_for_a_goal_that_stopped_counting",
+                True,
+                "user signed up",
+                None,
+                (),
+                None,
+                ["Broad"],
+                ["posthog_conversion_goals_unusable", "team_target_cpa_mismatch"],
+                ["Sign ups"],
+                True,
+                "posthog:purchases,signups",
+            ),
         ]
     )
     def test_marked_conversion_goals_replace_google_ads_conversions(
@@ -1330,7 +1385,13 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         gaps: list[str],
         counted_goals: list[str] | None,
         unusable_second_goal: bool = False,
+        saved_target_unit: str | None = None,
     ) -> None:
+        if saved_target_unit:
+            # These campaign tables carry no customer id, so the account's target is saved under an empty one.
+            self.team.marketing_analytics_config.target_cpa_by_account = {
+                "": {"value": 100.0, "currency": "USD", "conversionUnit": saved_target_unit}
+            }
         goal = {
             "kind": "EventsNode",
             "schema_map": {"utm_campaign_name": "utm_campaign", "utm_source_name": "utm_source"},

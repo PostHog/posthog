@@ -40783,6 +40783,19 @@
                         "$ref": "#/definitions/SourceMap"
                     },
                     "type": "object"
+                },
+                "target_cpa_by_account": {
+                    "anyOf": [
+                        {
+                            "additionalProperties": {
+                                "$ref": "#/definitions/MarketingAnalyticsTargetCpa"
+                            },
+                            "type": "object"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
                 }
             },
             "type": "object"
@@ -41015,8 +41028,8 @@
             "type": "object"
         },
         "MarketingAnalyticsRecommendationCpaBenchmarkSource": {
-            "description": "The benchmark a recommendation compares a CPA with, in this order of preference:\n- `target_cpa`: the campaign's target CPA in Google Ads, when the campaign bids to one.\n- `campaign`: the campaign's own non-brand CPA, when it has enough conversions to be stable. Only search terms use   it, since a campaign is never compared with itself.\n- `account`: the non-brand CPA of the ad account. Brand searches convert cheaply, so they stay out of it.",
-            "enum": ["target_cpa", "campaign", "account"],
+            "description": "The benchmark a recommendation compares a CPA with, in this order of preference:\n- `target_cpa`: the campaign's target CPA in Google Ads, when the campaign bids to one.\n- `campaign`: the campaign's own non-brand CPA, when it has enough conversions to be stable. Only search terms use   it, since a campaign is never compared with itself.\n- `team_target`: the target CPA the project saved for the ad account, for campaigns without a usable target CPA in   Google Ads. It is compared with non-brand CPA.\n- `account`: the non-brand CPA of the ad account. Brand searches convert cheaply, so they stay out of it.",
+            "enum": ["target_cpa", "campaign", "team_target", "account"],
             "type": "string"
         },
         "MarketingAnalyticsRecommendationDetectedChange": {
@@ -41182,7 +41195,8 @@
                 "posthog_conversion_goals_unusable",
                 "posthog_campaigns_unmatched",
                 "posthog_conversions_failed",
-                "hidden_search_spend"
+                "hidden_search_spend",
+                "team_target_cpa_mismatch"
             ],
             "type": "string"
         },
@@ -42369,6 +42383,25 @@
                 }
             },
             "required": ["results"],
+            "type": "object"
+        },
+        "MarketingAnalyticsTargetCpa": {
+            "additionalProperties": false,
+            "description": "A target CPA saved for one Google Ads account, keyed by its customer id.",
+            "properties": {
+                "conversionUnit": {
+                    "description": "Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used.",
+                    "type": "string"
+                },
+                "currency": {
+                    "description": "Currency of the ad account when the target was saved.",
+                    "type": "string"
+                },
+                "value": {
+                    "type": "number"
+                }
+            },
+            "required": ["value", "currency", "conversionUnit"],
             "type": "object"
         },
         "MarketingIntegrationConfig": {

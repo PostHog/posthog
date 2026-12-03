@@ -2255,6 +2255,7 @@ class MarketingAnalyticsOrderByEnum(StrEnum):
 class MarketingAnalyticsRecommendationCpaBenchmarkSource(StrEnum):
     TARGET_CPA = "target_cpa"
     CAMPAIGN = "campaign"
+    TEAM_TARGET = "team_target"
     ACCOUNT = "account"
 
 
@@ -2327,6 +2328,7 @@ class MarketingAnalyticsRecommendationsDataGapKind(StrEnum):
     POSTHOG_CAMPAIGNS_UNMATCHED = "posthog_campaigns_unmatched"
     POSTHOG_CONVERSIONS_FAILED = "posthog_conversions_failed"
     HIDDEN_SEARCH_SPEND = "hidden_search_spend"
+    TEAM_TARGET_CPA_MISMATCH = "team_target_cpa_mismatch"
 
 
 class MarketingAnalyticsRecommendationsSourceType(StrEnum):

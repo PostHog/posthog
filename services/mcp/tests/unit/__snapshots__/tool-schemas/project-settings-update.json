@@ -4053,6 +4053,38 @@
                         "type": "string"
                     },
                     "type": "object"
+                },
+                "target_cpa_by_account": {
+                    "anyOf": [
+                        {
+                            "additionalProperties": {
+                                "properties": {
+                                    "conversionUnit": {
+                                        "description": "Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used.",
+                                        "type": "string"
+                                    },
+                                    "currency": {
+                                        "description": "Currency of the ad account when the target was saved.",
+                                        "type": "string"
+                                    },
+                                    "value": {
+                                        "type": "number"
+                                    }
+                                },
+                                "required": ["conversionUnit", "currency", "value"],
+                                "type": "object"
+                            },
+                            "description": "Target CPA per Google Ads customer id.",
+                            "propertyNames": {
+                                "type": "string"
+                            },
+                            "type": "object"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Target CPA per Google Ads customer id (digits only), used by marketing recommendations for campaigns without a usable target CPA in Google Ads. Each entry carries the account currency and the conversions it counts, as `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>` with ids sorted and comma-separated; a target saved for other conversions or another currency is not used. Replaces the whole map on write. Null removes every target."
                 }
             },
             "type": "object"

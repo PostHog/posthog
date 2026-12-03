@@ -75,12 +75,14 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
 export const BENCHMARK_SOURCE_LABELS: Record<MarketingAnalyticsRecommendationCpaBenchmarkSource, string> = {
     target_cpa: "the campaign's target CPA",
     campaign: "the campaign's non-brand CPA",
+    team_target: 'your target CPA',
     account: "the account's non-brand CPA",
 }
 
 export const BENCHMARK_SOURCE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationCpaBenchmarkSource, string> = {
     target_cpa: 'The target CPA this campaign bids to in Google Ads.',
     campaign: 'This campaign has enough conversions in the selected dates to compare its search terms with it.',
+    team_target: 'The target CPA saved for this ad account, compared with non-brand cost per conversion.',
     account:
         'The cost per conversion of your non-brand Search campaigns, or of every non-brand campaign if you have no Search campaigns. Brand searches cost less, so they are left out.',
 }
@@ -520,6 +522,7 @@ const SERVER_DATA_GAP_ACTIONS: Record<
     // It also covers a truncated result, which no goal edit fixes.
     posthog_conversions_failed: null,
     posthog_campaigns_unmatched: 'open_utm_audit',
+    team_target_cpa_mismatch: null,
 }
 
 export type ServerDataGap = { kind: MarketingAnalyticsRecommendationsDataGapKind; message: string } & (

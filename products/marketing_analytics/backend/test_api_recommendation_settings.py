@@ -36,6 +36,24 @@ class TestBrandNamesValidation(SimpleTestCase):
         assert "brand_names" in serializer.errors
 
 
+class TestTargetCpaValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("not_a_customer_id", {"abc": {"value": 50, "currency": "USD", "conversionUnit": "google:primary"}}),
+            ("zero_target", {"123": {"value": 0, "currency": "USD", "conversionUnit": "google:primary"}}),
+            ("missing_unit", {"123": {"value": 50, "currency": "USD"}}),
+            ("unsorted_actions", {"123": {"value": 50, "currency": "USD", "conversionUnit": "google:actions:b,a"}}),
+            ("unknown_unit", {"123": {"value": 50, "currency": "USD", "conversionUnit": "conversions"}}),
+            ("lowercase_currency", {"123": {"value": 50, "currency": "usd", "conversionUnit": "google:primary"}}),
+        ]
+    )
+    def test_invalid_targets(self, _name: str, targets: object) -> None:
+        serializer = TeamMarketingAnalyticsConfigSerializer(data={"target_cpa_by_account": targets}, partial=True)
+
+        assert not serializer.is_valid()
+        assert "target_cpa_by_account" in serializer.errors
+
+
 class TestBrandNamesApi(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -65,3 +83,14 @@ class TestBrandNamesApi(APIBaseTest):
         assert response.json() == {
             "suggestions": [{"name": self.team.name, "origin": "project_name", "search_spend_share": None}]
         }
+
+    def test_saved_target_cpa_reaches_the_config(self) -> None:
+        targets = {"1234567890": {"value": 50.0, "currency": "USD", "conversionUnit": "google:primary"}}
+        response = self.client.patch(
+            f"/api/projects/{self.team.pk}/",
+            {"marketing_analytics_config": {"target_cpa_by_account": targets}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.json()
+        assert TeamMarketingAnalyticsConfig.objects.get(team=self.team).target_cpa_by_account == targets

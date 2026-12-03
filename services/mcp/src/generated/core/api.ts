@@ -2825,6 +2825,30 @@ export const OrganizationsProjectsCreateBody = () => zod
                     .describe(
                         'Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.'
                     ),
+                target_cpa_by_account: zod
+                    .union([
+                        zod
+                            .record(
+                                zod.string(),
+                                zod.object({
+                                    conversionUnit: zod
+                                        .string()
+                                        .describe(
+                                            'Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used.'
+                                        ),
+                                    currency: zod
+                                        .string()
+                                        .describe('Currency of the ad account when the target was saved.'),
+                                    value: zod.number(),
+                                })
+                            )
+                            .describe('Target CPA per Google Ads customer id.'),
+                        zod.null(),
+                    ])
+                    .optional()
+                    .describe(
+                        'Target CPA per Google Ads customer id (digits only), used by marketing recommendations for campaigns without a usable target CPA in Google Ads. Each entry carries the account currency and the conversions it counts, as `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>` with ids sorted and comma-separated; a target saved for other conversions or another currency is not used. Replaces the whole map on write. Null removes every target.'
+                    ),
             })
             .optional(),
         customer_analytics_config: zod
@@ -5817,6 +5841,30 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                     .nullish()
                     .describe(
                         'Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.'
+                    ),
+                target_cpa_by_account: zod
+                    .union([
+                        zod
+                            .record(
+                                zod.string(),
+                                zod.object({
+                                    conversionUnit: zod
+                                        .string()
+                                        .describe(
+                                            'Conversions the target counts, when it was saved: `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>`, with ids sorted and comma-separated. A target saved for other conversions or another currency is not used.'
+                                        ),
+                                    currency: zod
+                                        .string()
+                                        .describe('Currency of the ad account when the target was saved.'),
+                                    value: zod.number(),
+                                })
+                            )
+                            .describe('Target CPA per Google Ads customer id.'),
+                        zod.null(),
+                    ])
+                    .optional()
+                    .describe(
+                        'Target CPA per Google Ads customer id (digits only), used by marketing recommendations for campaigns without a usable target CPA in Google Ads. Each entry carries the account currency and the conversions it counts, as `posthog:<goal ids>`, `google:primary` or `google:actions:<action ids>` with ids sorted and comma-separated; a target saved for other conversions or another currency is not used. Replaces the whole map on write. Null removes every target.'
                     ),
             })
             .optional(),

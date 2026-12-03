@@ -2561,6 +2561,23 @@ class MarketingAnalyticsSearchSource(BaseModel):
     )
 
 
+class MarketingAnalyticsTargetCpa(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    conversionUnit: str = Field(
+        ...,
+        description=(
+            "Conversions the target counts, when it was saved: `posthog:<goal ids>`,"
+            " `google:primary` or `google:actions:<action ids>`, with ids sorted and"
+            " comma-separated. A target saved for other conversions or another currency"
+            " is not used."
+        ),
+    )
+    currency: str = Field(..., description="Currency of the ad account when the target was saved.")
+    value: float
+
+
 class MarketingIntegrationConfig1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -34472,6 +34489,7 @@ class MarketingAnalyticsConfig(BaseModel):
     custom_source_mappings: dict[str, list[str]] | None = None
     filter_test_accounts: bool | None = None
     sources_map: dict[str, SourceMap] | None = None
+    target_cpa_by_account: dict[str, MarketingAnalyticsTargetCpa] | None = None
 
 
 class MarketingAnalyticsCostFallback(BaseModel):

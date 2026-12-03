@@ -318,6 +318,16 @@ class TeamMarketingAnalyticsConfig(models.Model):
         "admin",
     )
 
+    target_cpa_by_account = field_access_control(
+        models.JSONField(
+            null=True,
+            blank=True,
+            help_text="Target CPA per Google Ads customer id, with the currency and conversions it was saved for",
+        ),
+        "project",
+        "admin",
+    )
+
     # Mangled fields incoming:
     # Because we want to validate the schema for these fields, we'll have mangled DB fields/columns
     # that are then wrapped by schema-validation getters/setters
