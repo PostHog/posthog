@@ -69,7 +69,7 @@ All SQL lives in `core/jobs_db.py`; the polling/retry/recovery engine is `core/b
     The stranded-run sweep does not catch these runs, because the group makes progress on the later batches.
 - **Sync producer** (`pipeline_v3/postgres_queue/producer.py`, in warehouse_sources): runs inside Temporal activities, plain `psycopg.Connection` with autocommit. Each queue row is a single INSERT.
   The v3 pipeline holds each batch's row back by one (`hold_batch`): staging batch N inserts the row for batch N-1, and the end of the run inserts the held row with `is_final_batch = true`, so the run's last data row is its own final marker and the loader reads every parquet file once.
-  A resumable source releases the held row before it commits a cursor (`release_held_batch`), because the cursor promises that every row before it is loadable; when that leaves nothing held at the end, `send_final_batch` inserts the last batch a second time as a final-only marker, which the loader still accepts (`_run_post_load_for_already_processed_batch`).
+  A resumable source releases the held row before it commits a cursor (`release_held_batch`), because the cursor promises that every row before it is loadable; when that leaves nothing held at the end, `send_final_batch` inserts the last batch a second time as a final-only marker, which the loader still accepts (`run_post_load_for_already_processed_batch`).
   The CDC extraction activities know at send time whether a batch is final and keep using `send_batch_notification` directly.
 - **New DB**: we created a new DB to store these tables.
 - **Daily range partitioning** on `created_at`: both tables use `PARTITION BY RANGE (created_at)` with daily partitions and a DEFAULT partition catching rows that miss one.
@@ -83,9 +83,9 @@ All SQL lives in `core/jobs_db.py`; the polling/retry/recovery engine is `core/b
 - **Claim eligibility coupled to retention**: a batch is only claimable (or recovery-sweepable) while younger than `CLAIM_ELIGIBILITY_INTERVAL` (`6 days 12 hours`, `jobs_db.py`), which must stay below the 7-day retention window (`RETENTION_DAYS` in `posthog/temporal/warehouse_sources_queue_partition_management/activities.py`).
   Otherwise the partition drop may delete a batch the loader has claimed.
   The bucket's 8-day lifecycle rule for extraction files also stays above this window, so a claimable batch's parquet still exists.
-  `TestClaimEligibilityWindow` in `products/warehouse_sources/backend/temporal/data_imports/pipelines/pipeline_v3/postgres_queue/test_jobs_db.py` enforces the retention coupling.
+  `TestClaimEligibilityWindow` in `products/warehouse_sources/backend/temporal/data_imports/pipelines/pipeline_v3/postgres_queue/tests/test_jobs_db.py` enforces the retention coupling.
   The bucket rule lives in the infrastructure repo, and nothing in this repo checks it.
-  As a second guard, the loader refuses to complete a job when an earlier batch of the final batch's run did not reach `succeeded` (`_refuse_incomplete_run` in `load/processor.py`). The consumer then fails the run, so the staged cursor never moves past rows that did not load.
+  As a second guard, the loader refuses to complete a job when an earlier batch of the final batch's run did not reach `succeeded` (`_refuse_incomplete_run` in `load/run_completion.py`). The consumer then fails the run, so the staged cursor never moves past rows that did not load.
 - **Partition pruning bounds**: consumer queries include `created_at > now() - interval '14 days'` (2x the retention) so the planner can skip dropped partitions.
 
 ### Query cost scales with the answer, not with history
@@ -148,6 +148,8 @@ The tail is best effort, because not every status row is dated at its insert tim
 A shutdown marker (`MARK_SHUTDOWN_INTERRUPTIONS_SQL` in `core/jobs_db.py`) gets the start time of its attempt as `created_at`, which can be minutes before the insert.
 A poller whose cursor is already past that time does not see the marker.
 A reader that must show the current state of a batch reads `latest_state` on `sourcebatch`, and uses the tail only to find which batches changed.
+A reader that must show the source type reads `metadata->>'source_type'` on `sourcebatch`, because the source type is otherwise only in the main database.
+The producer writes the key on each new row and leaves it out when the pipeline has no source type, so rows written before this key also read NULL.
 
 ### What we left out
 

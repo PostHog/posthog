@@ -43,7 +43,6 @@ from temporalio.common import WorkflowIDConflictPolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.admin import register_all_admin
-from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
 from posthog.admin.console.api_key_search_tool import ApiKeySearchForm
 from posthog.admin.console.moved import MovedAction, MovedPage
 from posthog.admin.console.organization_panels import BillingPanel, QuotaLimits
@@ -1531,6 +1530,8 @@ class TestAdminConsoleViews(BaseTest):
         [
             ("starts_the_workflow", True, False, None, None, False, 302, True),
             ("staff_outside_the_deletion_group", False, False, None, None, False, 403, False),
+            ("clickhouse_staff", True, False, None, None, False, 302, True),
+            ("data_deletion_staff", True, False, None, None, False, 302, True),
             ("bulk_deletes_paused", True, True, None, None, False, 503, False),
             ("workflow_start_fails", True, False, RuntimeError("temporal down"), None, False, 500, False),
             (
@@ -1563,7 +1564,11 @@ class TestAdminConsoleViews(BaseTest):
         report_deleted: MagicMock,
     ) -> None:
         if in_group:
-            Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0].user_set.add(self.user)
+            group_name = {
+                "clickhouse_staff": "ClickHouse Team",
+                "data_deletion_staff": "Data Deletion",
+            }.get(_name, "Platform Features Team")
+            Group.objects.get_or_create(name=group_name)[0].user_set.add(self.user)
         start.side_effect = start_error
         report_deleted.side_effect = report_error
         url = f"/admin/console/organizations/{self.organization.pk}/deletion/delete/"
@@ -2092,7 +2097,7 @@ class TestAdminConsoleProjectDeletion(BaseTest):
         super().setUp()
         self.user.is_staff = True
         self.user.save()
-        self.user.groups.add(Group.objects.get_or_create(name=DELETION_AUTHORIZED_GROUP)[0])
+        self.user.groups.add(Group.objects.get_or_create(name="Platform Features Team")[0])
         self.client.force_login(self.user)
         start_patcher = patch("posthog.temporal.delete_teams.dispatch.start_delete_project_data_workflow")
         self.start = start_patcher.start()
@@ -2109,10 +2114,18 @@ class TestAdminConsoleProjectDeletion(BaseTest):
             f"/admin/console/projects/{self.project.pk}/deletion/{operation_key}/", {"reason": "Customer asked"}
         )
 
-    @parameterized.expand([("with_ingested_data", True, timedelta(hours=48)), ("without_ingested_data", False, None)])
+    @parameterized.expand(
+        [
+            ("with_ingested_data", "Platform Features Team", True, timedelta(hours=48)),
+            ("without_ingested_data", "Platform Features Team", False, None),
+            ("clickhouse_staff", "ClickHouse Team", True, timedelta(hours=48)),
+            ("data_deletion_staff", "Data Deletion", True, timedelta(hours=48)),
+        ]
+    )
     def test_deleting_a_project_starts_the_workflow_and_marks_it_pending(
-        self, _name: str, has_ingested_data: bool, expected_delay: timedelta | None
+        self, _name: str, group_name: str, has_ingested_data: bool, expected_delay: timedelta | None
     ) -> None:
+        self.user.groups.set([Group.objects.get_or_create(name=group_name)[0]])
         self.team.ingested_event = has_ingested_data
         self.team.save(update_fields=["ingested_event"])
 
@@ -2180,7 +2193,15 @@ class TestAdminConsoleProjectDeletion(BaseTest):
 
         assert f"{self.team.name} ({self.team.pk})" in content
 
-    def test_delete_now_cancels_the_wait_and_starts_the_workflow(self) -> None:
+    @parameterized.expand(
+        [
+            ("platform_features", "Platform Features Team"),
+            ("clickhouse", "ClickHouse Team"),
+            ("data_deletion", "Data Deletion"),
+        ]
+    )
+    def test_delete_now_cancels_the_wait_and_starts_the_workflow(self, _name: str, group_name: str) -> None:
+        self.user.groups.set([Group.objects.get_or_create(name=group_name)[0]])
         self._mark_pending(hours=48)
 
         response = self._post("delete-now")

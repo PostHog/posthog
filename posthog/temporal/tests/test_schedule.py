@@ -17,9 +17,9 @@ from posthog.temporal.common.registration import TemporalRegistration
 from posthog.temporal.schedule import (
     a_init_general_queue_schedules,
     cleanup_non_cloud_ai_observability_schedules,
+    cleanup_replay_count_metrics_schedule,
     create_batch_trace_summarization_schedule,
     create_evaluation_sampler_schedule,
-    create_replay_count_metrics_schedule,
     create_run_quota_limiting_schedule,
     create_wa_digest_notification_schedule,
     create_wa_weekly_digest_schedule,
@@ -151,6 +151,32 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
 
 
 @pytest.mark.asyncio
+async def test_retired_workflow_cleanup_skips_runs_that_already_closed() -> None:
+    client = mock.MagicMock(spec=Client)
+    terminated: list[str] = []
+
+    async def list_workflows(query: str):
+        for workflow_id in ["closed-run", "open-run"]:
+            yield mock.MagicMock(id=workflow_id, run_id="run")
+
+    def get_workflow_handle(workflow_id: str, run_id: str):
+        async def terminate(reason: str) -> None:
+            if workflow_id == "closed-run":
+                raise RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")
+            terminated.append(workflow_id)
+
+        return mock.MagicMock(terminate=terminate)
+
+    client.list_workflows.side_effect = list_workflows
+    client.get_workflow_handle.side_effect = get_workflow_handle
+
+    with mock.patch("posthog.temporal.schedule.a_schedule_exists", new=mock.AsyncMock(return_value=False)):
+        await cleanup_replay_count_metrics_schedule(client)
+
+    assert terminated == ["open-run"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "create_schedule,lookback",
     [
@@ -174,27 +200,6 @@ async def test_fixed_window_schedules_preserve_coverage(
     interval = schedule.spec.intervals[0]
     assert interval.every + (schedule.spec.jitter or timedelta(0)) <= lookback
     assert (interval.offset or timedelta(0)) == timedelta(0)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("schedule_exists", [False, True])
-async def test_replay_count_metrics_schedule_adds_jitter(schedule_exists: bool) -> None:
-    client = mock.MagicMock(spec=Client)
-    handle = client.get_schedule_handle.return_value
-    handle.describe = mock.AsyncMock(
-        side_effect=None if schedule_exists else RPCError("not found", RPCStatusCode.NOT_FOUND, b"")
-    )
-    handle.update = mock.AsyncMock()
-
-    await create_replay_count_metrics_schedule(client)
-
-    if schedule_exists:
-        schedule = (await handle.update.call_args.kwargs["updater"](mock.MagicMock())).schedule
-    else:
-        schedule = client.create_schedule.call_args.kwargs["schedule"]
-
-    assert schedule.spec.intervals[0].every == timedelta(hours=1)
-    assert schedule.spec.jitter == timedelta(minutes=5)
 
 
 @pytest.mark.asyncio

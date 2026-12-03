@@ -1,15 +1,20 @@
+import './FlameGraphLoading.css'
+
 import { Skeleton } from '@posthog/quill'
 
 // Each row's frames as widths, narrowing with depth like a call stack.
-const ROWS = [['w-full'], ['w-3/5', 'w-1/3'], ['w-2/5', 'w-1/6', 'w-1/5'], ['w-1/4', 'w-1/12']]
+const ROWS = [['full'], ['3-5', '1-3'], ['2-5', '1-6', '1-5'], ['1-4', '1-12']]
 
 export function FlameGraphLoading(): JSX.Element {
     return (
-        <div className="flex min-h-0 flex-1 flex-col gap-0.5" aria-busy="true">
+        <div className="FlameGraphLoading" aria-busy="true">
             {ROWS.map((row, depth) => (
-                <div key={depth} className="flex gap-0.5">
-                    {row.map((widthClass, index) => (
-                        <Skeleton key={index} className={`h-5 rounded-sm ${widthClass}`} />
+                <div key={depth} className="FlameGraphLoading__row">
+                    {row.map((width, index) => (
+                        <Skeleton
+                            key={index}
+                            className={`FlameGraphLoading__frame FlameGraphLoading__frame--${width}`}
+                        />
                     ))}
                 </div>
             ))}

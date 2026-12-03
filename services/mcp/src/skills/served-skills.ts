@@ -57,10 +57,19 @@ export const CONTEXT_MILL_AUDIENCES: readonly string[] = ['customer']
 export const PRODUCT_AUDIENCES: readonly string[] = ['customer', 'scout']
 
 // The CLI reads this from the bundle it downloads, not from a list built into its binary, so a newly
-// published skill is served without an upgrade. It cannot evaluate feature flags, so it does not apply
-// a skill's flag. It names no consumer, so it leaves out a skill limited to one.
-export function isHeaderServedToCli(header: SkillHeader, audiences: readonly string[]): boolean {
-    return header.audience !== undefined && audiences.includes(header.audience) && header.consumers === undefined
+// published skill is served without an upgrade. A skill behind a feature flag is served only when the
+// CLI's flags turn it on, as on the server. The CLI names no consumer, so it leaves out a skill limited to one.
+export function isHeaderServedToCli(
+    header: SkillHeader,
+    audiences: readonly string[],
+    featureFlags: EvaluatedFlags = {}
+): boolean {
+    return (
+        header.audience !== undefined &&
+        audiences.includes(header.audience) &&
+        header.consumers === undefined &&
+        (header.featureFlag === undefined || featureFlags[header.featureFlag] === true)
+    )
 }
 
 export function isSkillServed(

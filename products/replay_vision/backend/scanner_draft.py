@@ -51,6 +51,11 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.event_definitions.backend.models import EventDefinition
 from products.experiments.backend.facade.replay import targetable_experiments
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.scanners.stored_config import (
+    ClassifierConfig,
+    parse_experiment_config,
+    parse_scanner_config,
+)
 from products.replay_vision.backend.gemini_client import (
     REASONING_TEXT_MODEL,
     StructuredOutputError,
@@ -63,7 +68,6 @@ from products.replay_vision.backend.models.replay_scanner import (
     ScannerModel,
     ScannerType,
     apply_experiment_targeting,
-    config_experiment_scope,
 )
 from products.replay_vision.backend.queries.action_volume import recent_action_sessions
 from products.replay_vision.backend.queries.event_volume import recent_event_sessions
@@ -392,13 +396,13 @@ def _existing_scanners(team: Team, user_access_control: UserAccessControl) -> li
         qs = user_access_control.filter_queryset_by_access_level(qs)
         rows = qs.order_by("-created_at").values_list("name", "scanner_type", "description", "scanner_config")
         for name, scanner_type, description, config in rows[:_MAX_EXISTING_SCANNERS]:
-            prompt = str(config.get("prompt", "")) if isinstance(config, dict) else ""
-            gist = (description or prompt).strip()[:_SCANNER_GIST_CHARS]
+            stored = parse_scanner_config(scanner_type, config)
+            gist = (description or stored.prompt).strip()[:_SCANNER_GIST_CHARS]
             tags: tuple[str, ...] = ()
-            if scanner_type == ScannerType.CLASSIFIER and isinstance(config, dict):
+            if isinstance(stored, ClassifierConfig):
                 # Sibling vocabularies keep a drafted classifier's tags stylistically consistent
                 # and let the model avoid re-covering a dimension that's already scanned.
-                tags = tuple(str(t) for t in config.get("tags", []))[:_MAX_DRAFT_TAGS]
+                tags = stored.tags[:_MAX_DRAFT_TAGS]
             out.append(_ExistingScanner(name=name, scanner_type=scanner_type, gist=gist, tags=tags))
     except Exception:
         logger.warning("replay_vision.scanner_draft.existing_scanners_failed", team_id=team.id, exc_info=True)
@@ -1891,7 +1895,7 @@ def draft_scanner_from_goal(
             # Targeting survives the page fallback: the goal named the experiment, so a population
             # that ignores it answers a different question, and unlike an event filter it cannot be
             # the dead part — the exposure read is resolved from the experiment itself.
-            experiment_targeting=config_experiment_scope(draft.scanner_config),
+            experiment_targeting=parse_experiment_config(draft.scanner_config).experiment_scope(),
             monthly_credit_budget=monthly_credit_budget,
             credits_per_observation=observation_credits_for_model(draft.model or ScannerModel.GEMINI_3_FLASH_PREVIEW),
         )
@@ -1904,7 +1908,8 @@ def draft_scanner_from_goal(
                 team=team,
                 user=user,
                 query=apply_experiment_targeting(
-                    RecordingsQuery.model_validate(query), config_experiment_scope(draft.scanner_config)
+                    RecordingsQuery.model_validate(query),
+                    parse_experiment_config(draft.scanner_config).experiment_scope(),
                 ),
             )
 

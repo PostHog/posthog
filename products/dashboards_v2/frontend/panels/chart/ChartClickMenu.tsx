@@ -1,3 +1,5 @@
+import './ChartClickMenu.css'
+
 import { DropdownMenu, DropdownMenuContent } from '@posthog/quill'
 
 import type { MenuAction } from '../../menu/menuAction'
@@ -12,22 +14,20 @@ export function ChartClickMenu({ open, onClose }: { open: OpenChartClick | null;
     const anchor = { getBoundingClientRect: () => DOMRect.fromRect({ ...point, width: 0, height: 0 }) }
     return (
         <DropdownMenu open={!!open} onOpenChange={(next) => !next && onClose()}>
-            <DropdownMenuContent anchor={anchor} align="start" className="min-w-48 max-w-80">
+            <DropdownMenuContent anchor={anchor} align="start" className="ChartClickMenu__content">
                 {open && (
                     <>
-                        <div className="flex items-baseline gap-3 px-2 pt-1.5 pb-2 border-b mb-1">
-                            <div className="flex min-w-0 flex-col">
+                        <div className="ChartClickMenu__title">
+                            <div className="ChartClickMenu__heading">
                                 {open.title.property && (
-                                    <span className="text-xs text-muted-foreground">{open.title.property}</span>
+                                    <span className="ChartClickMenu__property">{open.title.property}</span>
                                 )}
-                                <span className="truncate font-medium" title={open.title.value}>
+                                <span className="ChartClickMenu__value" title={open.title.value}>
                                     {open.title.value}
                                 </span>
                             </div>
                             {open.title.count !== undefined && (
-                                <span className="ml-auto text-xs tabular-nums text-muted-foreground">
-                                    {open.title.count.toLocaleString()}
-                                </span>
+                                <span className="ChartClickMenu__count">{open.title.count.toLocaleString()}</span>
                             )}
                         </div>
                         <MenuActionList actions={open.actions} parts={DROPDOWN_PARTS} />

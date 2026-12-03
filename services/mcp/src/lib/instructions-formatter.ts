@@ -1,4 +1,4 @@
-import { MCP_CLAUDE_TOOL_DOMAINS_CHAR_BUDGET, MCP_INSTRUCTIONS_CHAR_BUDGET } from '@/lib/constants'
+import { INBOX_LIST_TOOL, MCP_CLAUDE_TOOL_DOMAINS_CHAR_BUDGET, MCP_INSTRUCTIONS_CHAR_BUDGET } from '@/lib/constants'
 import {
     buildAvailableToolsBlock,
     nameExecRead,
@@ -53,6 +53,8 @@ import EXAMPLES from 'products/product_analytics/mcp/instructions/examples.md'
 import EXPLAIN_CHART from 'products/product_analytics/mcp/instructions/explain-chart.md'
 import QUERY_TOOL_ROUTING from 'products/product_analytics/mcp/instructions/query-tool-routing.md'
 import RETRIEVING_DATA from 'products/product_analytics/mcp/instructions/retrieving-data.md'
+import INBOX_NUDGE_WAITING from 'products/signals/mcp/instructions/inbox-nudge-waiting.md'
+import INBOX_NUDGE from 'products/signals/mcp/instructions/inbox-nudge.md'
 
 export const HOGQL_GUIDE_ID = 'hogql'
 export const HOGQL_TABLES_GUIDE_ID = 'hogql-tables'
@@ -103,6 +105,9 @@ export interface InstructionsContext {
     inboxFirstEnabled?: boolean | undefined
     /** Read-only connections lack `inbox-reports-claim`, so they get no pull-request line. */
     inboxClaimEnabled?: boolean | undefined
+    /** Set only when the nudge flag is on, `inbox-reports-list` is advertised, and a person works with the agent directly. Independent of `inboxFirstEnabled`. */
+    inboxNudgeEnabled?: boolean | undefined
+    inboxWaitingCount?: number | undefined
     metricCatalog?: MetricCatalogContent | undefined
     learnToolEnabled?: boolean | undefined
     splitWrites?: boolean | undefined
@@ -118,6 +123,22 @@ const ENDPOINTS_ROUTING =
 
 const BUSINESS_KNOWLEDGE_SEARCH_TOOL = 'business-knowledge-documents-search'
 const BUSINESS_KNOWLEDGE_REPO_SEARCH_TOOL = 'business-knowledge-repositories-search'
+
+function inboxToolRef(name: string, execSyntax: boolean): string {
+    return execSyntax ? `\`call ${name} <json_input>\`` : `the \`${name}\` tool`
+}
+
+// A larger number tells the agent nothing more, and a bounded sentence keeps the exec text under the claude.ai cap.
+const INBOX_WAITING_DISPLAY_CAP = 99
+
+function inboxWaitingSentence(count: number | undefined): string {
+    if (!count || count < 1) {
+        return ''
+    }
+    const shown = count > INBOX_WAITING_DISPLAY_CAP ? `${INBOX_WAITING_DISPLAY_CAP}+` : String(count)
+    const reports = count === 1 ? '1 report' : `${shown} reports`
+    return ` ${formatPrompt(INBOX_NUDGE_WAITING, { reports })}`
+}
 
 function businessKnowledgeSearchLine(execSyntax: boolean): string {
     if (execSyntax) {
@@ -302,15 +323,26 @@ export class InstructionsFormatter {
         if (!ctx.inboxFirstEnabled) {
             return []
         }
-        const toolRef = (name: string): string =>
-            execSyntax ? `\`call ${name} <json_input>\`` : `the \`${name}\` tool`
+        const toolRef = (name: string): string => inboxToolRef(name, execSyntax)
         return [
             formatPrompt(INBOX_FIRST, {
-                inbox_list: toolRef('inbox-reports-list'),
+                inbox_list: toolRef(INBOX_LIST_TOOL),
                 inbox_retrieve: toolRef('inbox-reports-retrieve'),
                 inbox_claim_line: ctx.inboxClaimEnabled
-                    ? `- When you fix the problem, attach your pull request to the report with ${toolRef('inbox-reports-claim')} and \`pr_url\`. Its merge then resolves the report.`
+                    ? `- When you fix the problem, put the report's \`_posthogUrl\` in your pull request description so reviewers can see the context. Then attach the pull request to the report with ${toolRef('inbox-reports-claim')} and \`pull_requests\`. Its merge then resolves the report.`
                     : '',
+            }),
+        ]
+    }
+
+    private inboxNudgeSections(ctx: InstructionsContext, execSyntax: boolean): string[] {
+        if (!ctx.inboxNudgeEnabled) {
+            return []
+        }
+        return [
+            formatPrompt(INBOX_NUDGE, {
+                inbox_list: inboxToolRef(INBOX_LIST_TOOL, execSyntax),
+                waiting: inboxWaitingSentence(ctx.inboxWaitingCount),
             }),
         ]
     }
@@ -369,6 +401,7 @@ export class InstructionsFormatter {
                 BASIC_FUNCTIONALITY,
                 ...this.knowledgeFirstSections(ctx),
                 ...this.inboxFirstSections(ctx, false),
+                ...this.inboxNudgeSections(ctx, false),
                 TOOL_SEARCH,
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
                 RETRIEVING_DATA,
@@ -584,6 +617,8 @@ export class InstructionsFormatter {
                 ...(learnSection ? [learnSection] : []),
                 // claude.ai drops `exec` when its inputSchema passes the registry cap, and this section pushes the reference over it.
                 ...(claudeChat ? [] : this.inboxFirstSections(ctx, true)),
+                // The full nudge passes the same cap, so claude.ai gets its short form.
+                ...this.inboxNudgeSections(ctx, true),
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY_COMPACT, { learnAnalytics: !!learnSection }),
                 ...(ctx.cliLearnLayout ? [QUERY_TOOL_ROUTING] : []),
                 CLI_SCHEMA_DRILLDOWN,
@@ -613,6 +648,7 @@ export class InstructionsFormatter {
         const sections = [
             CLI_SYNTAX,
             ...this.inboxFirstSections(ctx, true),
+            ...this.inboxNudgeSections(ctx, true),
             ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY),
             CLI_SCHEMA_DRILLDOWN,
             CLI_DATA_DISCOVERY,

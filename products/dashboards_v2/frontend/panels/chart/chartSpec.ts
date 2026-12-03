@@ -2,13 +2,14 @@ import { z } from 'zod'
 
 import { BREAKDOWN_FILTER_TYPE } from '../../filters/breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../../filters/filtersContext'
-import { type FilterSpec, findFilterType } from '../../filters/filterSpec'
+import { type FilterSpec, findFilterKind } from '../../filters/filterSpec'
 import { timeRangeSchema, type TimeRange } from '../../filters/time/timeRangeSchema'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
 import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
 import { areaSpec } from './viz/area/areaSpec'
 import { barSpec } from './viz/bar/barSpec'
 import { barListSpec } from './viz/barList/barListSpec'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
 import { flameGraphSpec } from './viz/flameGraph/flameGraphSpec'
@@ -67,7 +68,7 @@ export function chartTimeOverride(config: ChartConfig): TimeRange | undefined {
 // A saved board is not checked filter by filter when it loads, so an override no kind accepts is dropped where it
 // applies. A host with no filter kinds accepts none, so nothing unchecked ever reaches a query.
 function acceptsOverride(kinds: FilterSpec[], filter: ChartFilterOverrides['values'][number]): boolean {
-    const kind = findFilterType(kinds, filter.type)
+    const kind = findFilterKind(kinds, filter.type)
     return (
         !!kind && kind.configSchema.safeParse(filter.config).success && kind.valueSchema.safeParse(filter.value).success
     )
@@ -193,6 +194,7 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
 /** Every built-in kind of chart, without components, so code outside the browser can validate a document. */
 export const BUILT_IN_VIZ_SPECS = [
     metricSpec,
+    bigNumberSpec,
     lineSpec,
     barSpec,
     areaSpec,

@@ -765,10 +765,12 @@ class _WarehouseParentRows:
         schema_name: str,
         parent_name: str,
         start_position: Optional["ScanPosition"],
+        resumable_source_manager: ResumableSourceManager[StripeResumeConfig],
         table_id: Optional[str] = None,
     ) -> None:
         self._table = table
         self.table_id = table_id
+        self._resumable_source_manager = resumable_source_manager
         self._columns = columns
         self._parent_name = parent_name
         self._page_size = page_size
@@ -781,21 +783,29 @@ class _WarehouseParentRows:
         # noqa reason: keeps deltalake/pyarrow off the import path of the Stripe module — the
         # reader stack loads only when a warehouse-parent sweep actually runs.
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.warehouse_parent import (  # noqa: PLC0415
+            WarehouseParentSnapshotFileMissingError,
             iter_parent_pages_with_positions,
         )
 
-        for page in iter_parent_pages_with_positions(
-            table=self._table,
-            parent_name=self._parent_name,
-            columns=self._columns,
-            page_size=self._page_size,
-            schema_name=self._schema_name,
-            start_position=self._start_position,
-        ):
-            for index, row in enumerate(page.rows):
-                self.position_at_current = page.position_at(index, table=self._table)
-                self.position_after_current = page.position_after(index, table=self._table)
-                yield row
+        try:
+            for page in iter_parent_pages_with_positions(
+                table=self._table,
+                parent_name=self._parent_name,
+                columns=self._columns,
+                page_size=self._page_size,
+                schema_name=self._schema_name,
+                start_position=self._start_position,
+            ):
+                for index, row in enumerate(page.rows):
+                    self.position_at_current = page.position_at(index, table=self._table)
+                    self.position_after_current = page.position_after(index, table=self._table)
+                    yield row
+        except WarehouseParentSnapshotFileMissingError:
+            # Every stored position names the pinned version, and `_reconcile_warehouse_resume`
+            # pins a retry back to that version, so the retry would hit the same missing file.
+            # Without state, the retry pins the current version and overwrites the table.
+            self._resumable_source_manager.clear_state()
+            raise
 
 
 def _fixed_state(position: StripeResumeConfig) -> Callable[[pa.Table], StripeResumeConfig]:
@@ -1315,6 +1325,7 @@ def get_rows(
                     schema_name=endpoint,
                     parent_name=converted.schema,
                     start_position=warehouse_start,
+                    resumable_source_manager=resumable_source_manager,
                     table_id=warehouse_table_id,
                 )
                 parent_rows = parent_pages
