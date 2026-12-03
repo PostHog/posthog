@@ -178,6 +178,12 @@ async fn async_main(config: Config) -> Result<()> {
                 ],
             )
             .expect("request_events buckets")
+            // The bucket at 0.0 counts only the requests that finished nothing.
+            .set_buckets_for_metric(
+                Matcher::Full("ingestion_consumer_request_budget_finished_ratio".into()),
+                &[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0],
+            )
+            .expect("request_budget_finished_ratio buckets")
             .set_buckets_for_metric(
                 Matcher::Full("ingestion_consumer_request_bytes".into()),
                 &[

@@ -419,6 +419,7 @@ impl ActiveState {
                 sent.message_count
             ));
         }
+        self.record_finished_ratio(accepted as usize, sent.message_count);
         effects.worker_outcomes.push(WorkerOutcome {
             worker: sent.worker.clone(),
             fault: false,
@@ -467,7 +468,9 @@ impl ActiveState {
         }
         let assignment_epoch = sent.class.assignment_epoch;
         let unfinished_count = unfinished.len();
+        let sent_count = sent.message_count;
         let partial_runs = sent.partially_accepted(accepted, unfinished)?;
+        self.record_finished_ratio(accepted as usize, sent_count);
         counter!("ingestion_consumer_request_budget_partials_total").increment(1);
         counter!("ingestion_consumer_request_budget_unfinished_messages_total")
             .increment(unfinished_count as u64);
@@ -603,6 +606,13 @@ impl ActiveState {
                 "applied" => if decision.applied { "true" } else { "false" }
             )
             .increment(1);
+        }
+    }
+
+    fn record_finished_ratio(&self, finished: usize, sent: usize) {
+        if self.soft_budget.is_some() && sent > 0 {
+            histogram!("ingestion_consumer_request_budget_finished_ratio")
+                .record(finished as f64 / sent as f64);
         }
     }
 
@@ -843,6 +853,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::num::NonZeroUsize;
 
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
     use rstest::rstest;
 
     use super::*;
@@ -2199,6 +2210,121 @@ mod tests {
                 (fault_at, a(), Some(BUDGET)),
             ]
         );
+    }
+
+    fn labels(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_metrics_report_how_long_each_request_took_and_how_much_of_it_finished() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = budgeted_batcher(4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![run("a", &[1, 2]), run("b", &[3])],
+        );
+        let first = effects.sends[0].request;
+        let unfinished = || vec![message("a", 0, 2), message("b", 0, 3)];
+        let (batcher, effects) = batcher.on_request_partial(
+            now + Duration::from_secs(1),
+            &workers,
+            first,
+            1,
+            unfinished(),
+        );
+        let second = effects.sends[0].request;
+        let nothing_at = now + Duration::from_secs(2);
+        let (batcher, _) =
+            batcher.on_request_partial(nothing_at, &workers, second, 0, unfinished());
+        let (batcher, effects) = batcher.on_wakeup(nothing_at + BUSY_DELAY, &workers);
+        let third = effects.sends[0].request;
+        let (_, effects) = batcher.on_request_succeeded(
+            nothing_at + BUSY_DELAY + Duration::from_secs(2),
+            &workers,
+            third,
+            2,
+        );
+        assert!(effects.fatal.is_none());
+        let (unbudgeted, effects) =
+            self::batcher(4, now).on_groups(now, &workers, 0, vec![run("c", &[4])]);
+        let (_, effects) =
+            unbudgeted.on_request_succeeded(now, &workers, effects.sends[0].request, 1);
+        assert!(effects.fatal.is_none());
+        let (failing, effects) =
+            budgeted_batcher(4, now).on_groups(now, &workers, 0, vec![run("d", &[5])]);
+        let send = &effects.sends[0];
+        let (_, effects) = failing.on_request_failed(
+            now,
+            &workers,
+            send.request,
+            FailureCause::Fault,
+            sent_messages(send),
+        );
+        assert!(effects.fatal.is_none());
+
+        let mut durations = Vec::new();
+        let mut finished_ratios = Vec::new();
+        let mut bounces = Vec::new();
+        for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+            let labels: Vec<_> = key
+                .key()
+                .labels()
+                .map(|label| (label.key().to_string(), label.value().to_string()))
+                .collect();
+            let samples = |value: DebugValue| match value {
+                DebugValue::Histogram(samples) => {
+                    samples.iter().map(|sample| sample.into_inner()).collect()
+                }
+                _ => Vec::new(),
+            };
+            match key.key().name() {
+                "ingestion_consumer_request_duration_seconds" => {
+                    durations.push((labels, samples(value)))
+                }
+                "ingestion_consumer_request_budget_finished_ratio" => {
+                    finished_ratios.extend(samples(value))
+                }
+                "ingestion_consumer_request_budget_bounces_total" => {
+                    if let DebugValue::Counter(count) = value {
+                        bounces.push(count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        durations.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            durations,
+            vec![
+                (
+                    labels(&[("budgeted", "false"), ("outcome", "accepted")]),
+                    vec![0.0]
+                ),
+                (
+                    labels(&[("budgeted", "true"), ("outcome", "accepted")]),
+                    vec![2.0]
+                ),
+                (
+                    labels(&[("budgeted", "true"), ("outcome", "failed")]),
+                    vec![0.0]
+                ),
+                (
+                    labels(&[("budgeted", "true"), ("outcome", "partial")]),
+                    vec![1.0, 1.0]
+                ),
+            ]
+        );
+        assert_eq!(finished_ratios, vec![1.0 / 3.0, 0.0, 1.0]);
+        assert_eq!(bounces, vec![1]);
     }
 
     #[test]
