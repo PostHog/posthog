@@ -4,24 +4,30 @@ import { useState } from 'react'
 import { IconDocument } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonMenu, Link } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { urls } from 'scenes/urls'
 
 import type { TicketMacroApi } from 'products/conversations/frontend/generated/api.schemas'
 
+import { QuillMacroPicker } from './QuillMacroPicker'
 import { macroPreview, matchMacros } from './renderMacro'
 import { supportMacrosLogic } from './supportMacrosLogic'
 
-export function MacroPicker({
-    disabledReason,
-    onInsert,
-}: {
+export interface MacroPickerProps {
     disabledReason?: string | JSX.Element
     onInsert: (macro: TicketMacroApi) => void
-}): JSX.Element {
+}
+
+export function MacroPicker({ disabledReason, onInsert }: MacroPickerProps): JSX.Element {
     const { macrosSorted, macrosLoading, macrosLoadFailed } = useValues(supportMacrosLogic)
     const { ensureMacrosLoaded } = useActions(supportMacrosLogic)
     const [query, setQuery] = useState('')
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const matches = matchMacros(macrosSorted, query)
+
+    if (todayRailNav) {
+        return <QuillMacroPicker disabledReason={disabledReason} onInsert={onInsert} />
+    }
 
     return (
         <LemonMenu
