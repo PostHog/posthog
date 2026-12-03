@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import re
+from typing import TypeGuard
 
 from django.core.cache import caches
 from django.utils.connection import ConnectionProxy
 
 provisioning_cache = ConnectionProxy(caches, "provisioning")
+
+AUTH_CODE_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
+
+
+def is_well_formed_auth_code(code: object) -> TypeGuard[str]:
+    return isinstance(code, str) and AUTH_CODE_RE.fullmatch(code) is not None
+
 
 SUPPORTED_VERSIONS = ["0.1d"]
 MAX_TIMESTAMP_DRIFT_SECONDS = 300

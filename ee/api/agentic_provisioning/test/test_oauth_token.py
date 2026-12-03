@@ -25,6 +25,7 @@ from ee.api.agentic_provisioning.test.base import (
     TEST_PARTNER_SCOPES,
     ConcurrentRedeemAfterRead,
     ProvisioningTestBase,
+    UnreachableCache,
     provisioning_config,
 )
 
@@ -127,6 +128,17 @@ class TestOAuthTokenExchange(ProvisioningTestBase):
         code, verifier = self._mint_auth_code()
         assert self._exchange_code(code, verifier).status_code == 200
         res = self._exchange_code(code, verifier)
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+
+    @parameterized.expand([("oversized", "a" * 129), ("not_url_safe", "abc$def"), ("not_a_string", 123)])
+    def test_malformed_code_is_rejected_without_a_cache_read(self, _name, code):
+        with (
+            patch("ee.api.agentic_provisioning.region_proxy.get_instance_region", return_value="US"),
+            patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()),
+            patch("ee.api.agentic_provisioning.views.oauth_token.provisioning_cache", UnreachableCache()),
+        ):
+            res = self._post_api(TOKEN_URL, {"grant_type": "authorization_code", "code": code, "code_verifier": "x"})
         assert res.status_code == 400
         assert res.json()["error"] == "invalid_grant"
 

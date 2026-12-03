@@ -35,7 +35,7 @@ from posthog.utils import get_instance_region
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_region_proxy_event
-from ee.partners.stripe.api.provisioning.constants import provisioning_cache
+from ee.partners.stripe.api.provisioning.constants import is_well_formed_auth_code, provisioning_cache
 
 logger = structlog.get_logger(__name__)
 
@@ -203,7 +203,7 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
 
     if grant_type == "authorization_code":
         code = payload.get("code", "")
-        if not code:
+        if not is_well_formed_auth_code(code):
             return False
         cached = _cache_get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
         # An unreachable cache can't confirm the code is local, and handling it

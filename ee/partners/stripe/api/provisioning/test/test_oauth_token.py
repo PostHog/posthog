@@ -19,7 +19,7 @@ from posthog.models.utils import generate_random_oauth_refresh_token
 
 from products.access_control.backend.models.access_control import AccessControl
 
-from ee.api.agentic_provisioning.test.base import ConcurrentRedeemAfterRead
+from ee.api.agentic_provisioning.test.base import ConcurrentRedeemAfterRead, UnreachableCache
 from ee.partners.stripe.api.provisioning.test.base import (
     BASE_PATH,
     HMAC_SECRET,
@@ -56,6 +56,19 @@ class TestOAuthToken(StripeProvisioningTestBase):
         self._seed_auth_code("code_once")
         assert self._post_token({"grant_type": "authorization_code", "code": "code_once"}).status_code == 200
         res = self._post_token({"grant_type": "authorization_code", "code": "code_once"})
+        assert res.status_code == 400
+        assert res.json()["error"] == "invalid_grant"
+
+    @parameterized.expand([("oversized", "a" * 129), ("not_url_safe", "abc$def")])
+    def test_malformed_code_is_rejected_without_a_cache_read(self, _name, code):
+        region_proxy = "ee.partners.stripe.api.provisioning.region_proxy"
+        with (
+            patch(f"{region_proxy}.get_instance_region", return_value="US"),
+            patch(f"{region_proxy}.provisioning_cache", UnreachableCache()),
+            patch(f"{region_proxy}.requests.request", side_effect=AssertionError("forwarded to the other region")),
+            patch("ee.partners.stripe.api.provisioning.views.provisioning_cache", UnreachableCache()),
+        ):
+            res = self._post_token({"grant_type": "authorization_code", "code": code})
         assert res.status_code == 400
         assert res.json()["error"] == "invalid_grant"
 

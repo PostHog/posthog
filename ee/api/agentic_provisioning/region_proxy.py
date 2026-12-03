@@ -36,7 +36,7 @@ from posthog.models.oauth import find_oauth_access_token, find_oauth_refresh_tok
 from posthog.utils import get_instance_region
 
 from ee.api.agentic_provisioning.analytics import capture_region_proxy_event
-from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, provisioning_cache
+from ee.api.agentic_provisioning.constants import AUTH_CODE_CACHE_PREFIX, is_well_formed_auth_code, provisioning_cache
 from ee.api.agentic_provisioning.exceptions import Envelope, ProvisioningError, provisioning_error_body
 from ee.api.agentic_provisioning.throttling import RegionProxyThrottle
 
@@ -186,7 +186,7 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
 
     if grant_type == "authorization_code":
         code = payload.get("code", "")
-        if not code:
+        if not is_well_formed_auth_code(code):
             return False
         cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
         return provisioning_cache.get(cache_key) is None
