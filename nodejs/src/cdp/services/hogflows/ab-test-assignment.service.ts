@@ -34,6 +34,7 @@ export class ABTestAssignmentService {
             body: JSON.stringify({ token: flag.apiToken, distinct_id: distinctId, flag_keys: [flag.flagKey] }),
         })
         if (response.status !== 200) {
+            await response.dump()
             throw new Error(`Flags service answered ${response.status}`)
         }
         const body = (await response.json()) as { flags?: Record<string, { variant?: string | null }> }
