@@ -15,7 +15,9 @@ from django.db import transaction
 
 from posthog.dataclasses import frozen
 
+from products.dashboards.backend.facade.api import unknown_dashboard_ids
 from products.metrics.backend.models import MetricsDashboardSuggestion, MetricsDashboardTemplate
+from products.metrics.backend.suggested_dashboards.dashboards import drop_preview
 from products.metrics.backend.suggested_dashboards.matching import template_metric_names
 from products.metrics.backend.suggested_dashboards.spec import TemplateDefinition
 
@@ -89,7 +91,12 @@ def _merge_suggestions(source: MetricsDashboardTemplate, target: MetricsDashboar
             kept[suggestion.team_id] = suggestion
             continue
         current.dismissed_at = current.dismissed_at or suggestion.dismissed_at
-        current.dashboard_id = current.dashboard_id or suggestion.dashboard_id
+        linked = [linked_id for linked_id in (current.dashboard_id, suggestion.dashboard_id) if linked_id is not None]
+        deleted = set(unknown_dashboard_ids(linked, team_id=current.team_id)) if linked else set()
+        # Keep a live dashboard over a deleted one, and the target's when both are live.
+        current.dashboard_id = next(
+            (linked_id for linked_id in linked if linked_id not in deleted), current.dashboard_id
+        )
         current.save(update_fields=["dismissed_at", "dashboard_id", "updated_at"])
         suggestion.delete()
     return len(moving)
@@ -111,9 +118,10 @@ def sync_curated_templates() -> int:
             definition = template.definition
             replaced = {
                 row.key: row
-                for row in MetricsDashboardTemplate.objects.select_for_update().filter(
-                    source=MetricsDashboardTemplate.Source.GENERATED, key__in=definition.replaces
-                )
+                # A generating row waits for a later sweep, so a late generation step cannot write onto the banked row.
+                for row in MetricsDashboardTemplate.objects.select_for_update()
+                .filter(source=MetricsDashboardTemplate.Source.GENERATED, key__in=definition.replaces)
+                .exclude(status=MetricsDashboardTemplate.Status.GENERATING)
             }
             # The first replaced template becomes the file's row, so it keeps its id and its suggestions.
             row = existing.get(key) or next(
@@ -125,7 +133,7 @@ def sync_curated_templates() -> int:
                 or row.content_hash != template.content_hash
                 or row.status != MetricsDashboardTemplate.Status.APPROVED
             ):
-                values = {
+                values: dict[str, object] = {
                     "key": key,
                     "name": definition.name,
                     "description": definition.description,
@@ -136,10 +144,14 @@ def sync_curated_templates() -> int:
                     "metric_names": template_metric_names(definition.panels),
                     "content_hash": template.content_hash,
                     "source_team_id": None,
+                    "generation": {},
+                    "reviewed_by": None,
+                    "reviewed_at": None,
                 }
                 if row is None:
                     row = MetricsDashboardTemplate.objects.create(**values)
                 else:
+                    drop_preview(row)
                     for field, value in values.items():
                         setattr(row, field, value)
                     row.save()

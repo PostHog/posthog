@@ -460,10 +460,14 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
         other = Team.objects.create(organization=self.organization, name="Other")
         first = _template("generated-a", "approved", *QUEUE_METRICS, source="generated")
         second = _template("generated-b", "approved", *QUEUE_METRICS, source="generated")
+        live = Dashboard.objects.create(team=self.team, name="Live")
+        gone = Dashboard.objects.create(team=self.team, name="Gone", deleted=True)
         MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
-            team_id=self.team.id, template=first, dismissed_at=dt.datetime.now(dt.UTC)
+            team_id=self.team.id, template=first, dismissed_at=dt.datetime.now(dt.UTC), dashboard_id=live.id
         )
-        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(team_id=self.team.id, template=second)
+        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
+            team_id=self.team.id, template=second, dashboard_id=gone.id
+        )
         MetricsDashboardSuggestion.objects.for_team(other.id).create(team_id=other.id, template=first, dashboard_id=42)
         banked = CuratedTemplate(
             key="job-queue",
@@ -489,6 +493,7 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
         assert (row.id, row.source) == (second.id, "curated")
         assert MetricsDashboardTemplate.objects.get(id=first.id).status == "rejected"
         assert self.client.get(f"{self.base_url}/suggested_dashboards/").json() == []
+        assert MetricsDashboardSuggestion.objects.for_team(self.team.id).get().dashboard_id == live.id
         moved = MetricsDashboardSuggestion.objects.for_team(other.id).get()
         assert (moved.template_id, moved.dashboard_id) == (row.id, 42)
 
