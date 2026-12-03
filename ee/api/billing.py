@@ -156,6 +156,12 @@ def translate_managed_by_provider_refusal() -> Iterator[None]:
         raise BillingManagedByProviderError(message if isinstance(message, str) and message else None) from error
 
 
+def _plan_change_status(body: object) -> int:
+    """202 when billing accepted a plan change it hasn't applied yet. The client polls billing until it shows."""
+    pending = isinstance(body, dict) and body.get("status") == "pending"
+    return status.HTTP_202_ACCEPTED if pending else status.HTTP_200_OK
+
+
 def _raise_spending_limit_error(error: BillingServiceResponseError, update: dict[str, Any]) -> NoReturn:
     match error.status_code, error.body:
         case 400, {"type": "validation_error", "attr": str(field)}:
@@ -691,6 +697,10 @@ class BillingActivationResponseSerializer(serializers.Serializer):
         child=serializers.CharField(), required=False, help_text="Products activated by this request."
     )
     error = serializers.CharField(required=False, allow_null=True, help_text="Reason activation failed.")
+    status = serializers.CharField(
+        required=False,
+        help_text="`pending` when billing accepted the change but hasn't applied it yet. The response is then a 202.",
+    )
 
 
 class BillingAuthorizationResponseSerializer(serializers.Serializer):
@@ -797,6 +807,13 @@ class BillingSwitchPlanRequestSerializer(serializers.Serializer):
     from_plan_key = serializers.CharField(help_text="Plan the organization is subscribed to now.")
     to_product_key = serializers.CharField(help_text="Product to switch to.")
     to_plan_key = serializers.CharField(help_text="Plan to switch to.")
+
+
+class BillingSwitchPlanResponseSerializer(serializers.Serializer):
+    status = serializers.CharField(
+        required=False,
+        help_text="`pending` when billing accepted the change but hasn't applied it yet. The response is then a 202.",
+    )
 
 
 class BillingTrialActivationRequestSerializer(serializers.Serializer):
@@ -1070,7 +1087,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         return self.list(request, *args, **kwargs)
 
-    @extend_schema(request=BillingActivationRequestSerializer, responses={200: BillingActivationResponseSerializer})
+    @extend_schema(
+        request=BillingActivationRequestSerializer,
+        responses={200: BillingActivationResponseSerializer, 202: BillingActivationResponseSerializer},
+    )
     @action(
         methods=["POST"],
         detail=False,
@@ -1084,7 +1104,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         data = {key: value for key, value in serializer.validated_data.items() if key != "organization_id"}
         with translate_managed_by_provider_refusal():
             res = billing_manager.activate_subscription(organization, data)
-        return Response(res, status=status.HTTP_200_OK)
+        return Response(res, status=_plan_change_status(res))
 
     @extend_schema_serializer(component_name="BillingDeactivateRequest")
     class DeactivateSerializer(serializers.Serializer):
@@ -1124,7 +1144,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
         return self.list(request, *args, **kwargs)
 
-    @extend_schema(request=BillingSwitchPlanRequestSerializer)
+    @extend_schema(
+        request=BillingSwitchPlanRequestSerializer,
+        responses={200: BillingSwitchPlanResponseSerializer, 202: BillingSwitchPlanResponseSerializer},
+    )
     # nosemgrep: api-path-underscore -- shipped public API path, a rename breaks clients
     @action(
         methods=["POST"],
@@ -1136,7 +1159,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         organization = self._get_org_required()
         billing_manager = self.get_billing_manager()
         res = billing_manager.switch_plan(organization, request.data)
-        return Response(res, status=status.HTTP_200_OK)
+        return Response(res, status=_plan_change_status(res))
 
     @action(
         methods=["GET"],

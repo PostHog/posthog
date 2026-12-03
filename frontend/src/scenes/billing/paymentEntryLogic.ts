@@ -6,7 +6,7 @@ import posthog from 'posthog-js'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { FEATURE_FLAGS } from 'lib/constants'
-import { billingLogic, fetchBilling } from 'lib/logic/billing/billingLogic'
+import { PlanChangeTarget, billingLogic, fetchBilling, isPendingPlanChange } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
@@ -155,6 +155,17 @@ interface PaymentFlow {
 }
 
 type CompletionParams = Record<string, string | boolean>
+
+const activatedPlans = (body: Omit<BillingActivationRequestApi, 'organization_id'>): PlanChangeTarget['plans'] => {
+    const plans = (body.products ?? '')
+        .split(',')
+        .map((pair) => {
+            const [productKey, planKey] = pair.split(':').map((part) => part.trim())
+            return { productKey, ...(planKey ? { planKey } : {}) }
+        })
+        .filter(({ productKey }) => productKey && productKey !== 'all_products')
+    return body.intent_product ? [...plans, { productKey: body.intent_product }] : plans
+}
 
 const navigateAfterPayment = (redirectPath: string | null, searchParams: CompletionParams): void => {
     const onCallbackPage = router.values.location.pathname === urls.billingAuthorizationStatus()
@@ -323,6 +334,13 @@ export const paymentEntryLogic = kea<paymentEntryLogicType>([
                 async (response) => {
                     if (response.success) {
                         await asyncActions.completePaymentFlow(redirectPath, searchParams)
+                        if (isPendingPlanChange(response)) {
+                            billingLogic.actions.waitForPlanChange({
+                                organizationId,
+                                plans: activatedPlans(body),
+                                activatesSubscription: true,
+                            })
+                        }
                         return
                     }
                     actions.setLoading(false)
@@ -334,6 +352,12 @@ export const paymentEntryLogic = kea<paymentEntryLogicType>([
                 },
                 (error) => {
                     actions.setLoading(false)
+                    // A 409 is billing still applying an earlier plan change, and its message says to wait.
+                    const { status, detail } = (error ?? {}) as { status?: number; detail?: unknown }
+                    if (status === 409 && typeof detail === 'string' && detail) {
+                        lemonToast.error(detail)
+                        return
+                    }
                     posthog.captureException(new Error(errorMessage, { cause: error }))
                     lemonToast.error('Failed to activate subscription. Please try again.')
                 }
