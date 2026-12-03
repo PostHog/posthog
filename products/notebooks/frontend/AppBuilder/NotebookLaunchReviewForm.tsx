@@ -1,8 +1,8 @@
-import { useValues } from 'kea'
 import { useState } from 'react'
 
 import { LemonBanner, LemonButton, LemonInput, LemonModal, LemonSelect } from '@posthog/lemon-ui'
 
+import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 import { TaxonomicFilter } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { Popover } from 'lib/lemon-ui/Popover/Popover'
@@ -16,8 +16,8 @@ import {
 } from 'products/feature_flags/frontend/featureFlagConfigFormat'
 
 import { notebookFunnel } from './launchReview'
+import type { LaunchReviewSources } from './launchReview'
 import { appCellTitle } from './notebookAppLayout'
-import { notebookAppLogic } from './notebookAppLogic'
 
 function flagValues(config: FeatureFlagType['filters']): string[] {
     if (isV1FeatureFlagConfig(config)) {
@@ -39,20 +39,20 @@ function eventFunnel(entry: string, adoption: string): FunnelsQuery | undefined 
 }
 
 export function NotebookLaunchReviewForm({
-    shortId,
+    cells,
+    onSubmit,
     emptyApp,
     replaceLayout = false,
     saving,
     onClose,
 }: {
-    shortId: string
+    cells: NotebookBlockNode[]
+    onSubmit: (sources: LaunchReviewSources) => Promise<string | null>
     emptyApp: boolean
     replaceLayout?: boolean
     saving: boolean
     onClose: () => void
 }): JSX.Element {
-    const logic = notebookAppLogic({ shortId })
-    const { cells } = useValues(logic)
     const [saveError, setSaveError] = useState<string | null>(null)
     const [picker, setPicker] = useState<'flag' | 'entry' | 'adoption' | null>(null)
     const [flag, setFlag] = useState<{ id: number; key: string; values: string[] } | null>(null)
@@ -179,15 +179,15 @@ export function NotebookLaunchReviewForm({
                     onClick={async () => {
                         if (flag && funnel) {
                             setSaveError(null)
-                            await logic.asyncActions.createLaunchReview({
+                            const error = await onSubmit({
                                 flagId: flag.id,
                                 flagKey: flag.key,
                                 flagValue: flagValue.trim(),
                                 funnel,
                                 replaceLayout,
                             })
-                            if (logic.values.error) {
-                                setSaveError(logic.values.error)
+                            if (error) {
+                                setSaveError(error)
                             } else {
                                 onClose()
                             }

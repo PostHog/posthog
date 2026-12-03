@@ -1,4 +1,4 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
@@ -19,6 +19,8 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
+import { notebookAppCreationLogic } from 'products/notebooks/frontend/AppBuilder/notebookAppCreationLogic'
+import { NotebookAppTemplateModal } from 'products/notebooks/frontend/AppBuilder/NotebookAppTemplateModal'
 import { notebooksEmptyState } from 'products/notebooks/frontend/emptyState/notebooksEmptyState'
 import { ReusableWidgetCatalog } from 'products/notebooks/frontend/ReusableWidgetCatalog/ReusableWidgetCatalog'
 
@@ -35,11 +37,32 @@ export function NotebooksScene(): JSX.Element {
     const { searchParams } = useValues(router)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const appBuilder = useFeatureFlag('NOTEBOOK_APP_BUILDER')
-    const newAppUrl = `${urls.notebook('new')}?view=builder`
+    const creationLogic = notebookAppCreationLogic()
+    const { createdNotebookLoading, error, templateModalOpen } = useValues(creationLogic)
+    const { createApp, showTemplateModal, hideTemplateModal } = useActions(creationLogic)
+    const openTemplateModal = (): void => {
+        showTemplateModal()
+        posthog.capture('notebook app creation started')
+    }
     const activeTab = searchParams.tab === 'widgets' ? 'widgets' : 'notebooks'
 
     return (
         <SceneContent>
+            {appBuilder && templateModalOpen && (
+                <NotebookAppTemplateModal
+                    cells={[]}
+                    emptyApp
+                    showBlankSlate
+                    saving={createdNotebookLoading}
+                    error={error}
+                    onClose={hideTemplateModal}
+                    onBlankSlate={() => createApp(null)}
+                    onSubmit={async (sources) => {
+                        await creationLogic.asyncActions.createApp(sources)
+                        return creationLogic.values.error
+                    }}
+                />
+            )}
             <SceneTitleSection
                 name="Notebooks"
                 resourceType={{
@@ -53,19 +76,15 @@ export function NotebooksScene(): JSX.Element {
                                 minAccessLevel={AccessControlLevel.Editor}
                             >
                                 {todayRailNav ? (
-                                    <Button
-                                        data-attr="new-notebook-app"
-                                        render={<LinkPrimitive to={newAppUrl} />}
-                                        onClick={() => posthog.capture('notebook app creation started')}
-                                    >
+                                    <Button data-attr="new-notebook-app" onClick={openTemplateModal}>
                                         Build an app
                                     </Button>
                                 ) : (
                                     <LemonButton
                                         type="secondary"
                                         data-attr="new-notebook-app"
-                                        to={newAppUrl}
-                                        onClick={() => posthog.capture('notebook app creation started')}
+                                        size="small"
+                                        onClick={openTemplateModal}
                                     >
                                         Build an app
                                     </LemonButton>

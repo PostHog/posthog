@@ -207,6 +207,13 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
             {editing && (templateModalOpen || choosingInitialTemplate) && (
                 <NotebookAppTemplateModal
                     shortId={shortId}
+                    cells={cells}
+                    saving={savedNotebookLoading}
+                    onBlankSlate={closeTemplateModal}
+                    onSubmit={async (sources) => {
+                        await logic.asyncActions.createLaunchReview(sources)
+                        return logic.values.error
+                    }}
                     emptyApp={emptyApp || choosingInitialTemplate}
                     showBlankSlate={choosingInitialTemplate}
                     onClose={closeTemplateModal}

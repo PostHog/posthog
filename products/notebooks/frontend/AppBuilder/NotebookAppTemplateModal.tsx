@@ -1,50 +1,63 @@
-import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useState } from 'react'
 
 import { IconChevronRight } from '@posthog/icons'
-import { LemonButton, LemonModal } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonModal } from '@posthog/lemon-ui'
 
-import { notebookAppLogic } from './notebookAppLogic'
+import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
+
+import type { LaunchReviewSources } from './launchReview'
 import { NotebookLaunchReviewForm } from './NotebookLaunchReviewForm'
 
 export function NotebookAppTemplateModal({
     shortId,
+    cells,
+    saving,
+    error,
+    onSubmit,
+    onBlankSlate,
     emptyApp,
     showBlankSlate = false,
     onClose,
 }: {
-    shortId: string
+    shortId?: string
+    cells: NotebookBlockNode[]
+    saving: boolean
+    error?: string | null
+    onSubmit: (sources: LaunchReviewSources) => Promise<string | null>
+    onBlankSlate: () => void
     emptyApp: boolean
     showBlankSlate?: boolean
     onClose: () => void
 }): JSX.Element {
     const [configuringReview, setConfiguringReview] = useState(false)
-    const { savedNotebookLoading } = useValues(notebookAppLogic({ shortId }))
     return (
-        <LemonModal simple onClose={onClose} closable={!savedNotebookLoading}>
+        <LemonModal simple onClose={onClose} closable={!saving}>
             <LemonModal.Header>
                 <h3>{configuringReview ? 'Feature launch review' : 'Choose a template'}</h3>
             </LemonModal.Header>
             {configuringReview ? (
                 <NotebookLaunchReviewForm
-                    shortId={shortId}
+                    cells={cells}
+                    onSubmit={onSubmit}
                     emptyApp={emptyApp}
                     replaceLayout={showBlankSlate}
-                    saving={savedNotebookLoading}
+                    saving={saving}
                     onClose={onClose}
                 />
             ) : (
                 <LemonModal.Content className="flex flex-col gap-3">
+                    {error && <LemonBanner type="error">{error}</LemonBanner>}
                     {showBlankSlate && (
                         <LemonButton
                             type="secondary"
                             fullWidth
+                            loading={saving}
                             sideIcon={<IconChevronRight />}
                             data-attr="notebook-app-blank-slate"
                             onClick={() => {
                                 posthog.capture('notebook app blank slate selected', { short_id: shortId })
-                                onClose()
+                                onBlankSlate()
                             }}
                         >
                             <span className="flex flex-col gap-1 py-1">
@@ -58,6 +71,7 @@ export function NotebookAppTemplateModal({
                     <LemonButton
                         type="secondary"
                         fullWidth
+                        disabledReason={saving ? 'Creating your app.' : undefined}
                         aria-label="Feature launch review"
                         aria-describedby="notebook-launch-review-description"
                         sideIcon={<IconChevronRight />}

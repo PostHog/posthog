@@ -114,19 +114,11 @@ export function NotebookScene(): JSX.Element {
             }
 
             const buildApp = featureFlags[FEATURE_FLAGS.NOTEBOOK_APP_BUILDER] && searchParams.get('view') === 'builder'
-            createNotebook(
-                NotebookTarget.Scene,
-                title,
-                content,
-                buildApp
-                    ? (logic) => {
-                          router.actions.replace(urls.notebook(logic.props.shortId), {
-                              view: 'builder',
-                              template: 'choose',
-                          })
-                      }
-                    : undefined
-            )
+            if (buildApp) {
+                router.actions.replace(urls.notebooks(), { template: 'choose' })
+                return
+            }
+            createNotebook(NotebookTarget.Scene, title, content)
         }
         // oxlint-disable-next-line exhaustive-deps
     }, [notebookId])

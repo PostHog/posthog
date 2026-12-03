@@ -60,7 +60,7 @@ The app builder requires `notebook-app-builder`. When the notebook API cannot re
 
 Choose **Create app** beside the notebook title to build a layout from text, inputs, and notebook cells. Choose **App builder** to edit an existing app.
 
-On the notebooks index, **Build an app** creates a notebook and opens the template chooser. Choose **Blank slate** to describe a new app, or **Feature launch review** to configure the built-in template. **App settings** in the overflow menu opens the title, description, width, and app data controls for either presentation. The canvas full-screen control sits in its top-right corner.
+On the notebooks index, **Build an app** opens the template chooser on the list page. No notebook is created until you choose **Blank slate** or save a configured **Feature launch review** template. Closing the chooser leaves the list unchanged. **App settings** in the overflow menu opens the title, description, width, and app data controls for either presentation. The canvas full-screen control sits in its top-right corner.
 
 Local and self-hosted installations can enable the builder with `notebook-app-builder` in `PERSISTED_FEATURE_FLAGS`. The browser and backend honor that setting; cloud installations still evaluate the project rollout.
 

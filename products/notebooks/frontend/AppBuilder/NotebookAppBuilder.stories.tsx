@@ -642,13 +642,20 @@ const demoFlag = {
 }
 const launchEvents = ['checkout opened', 'order placed']
 export const LaunchReview: Story = {
-    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=builder&template=choose` },
-    beforeEach: () => {
-        launchNotebook = { ...structuredClone(notebook), app_draft: null, app_published: null }
-    },
+    parameters: { pageUrl: urls.notebooks() },
     decorators: [
         mswDecorator({
             get: {
+                '/api/projects/:team_id/notebooks': () => [
+                    200,
+                    {
+                        results: [
+                            { ...notebook, id: 'existing-notebook', short_id: 'existing-notebook' },
+                            ...(launchNotebook ? [launchNotebook] : []),
+                        ],
+                        count: launchNotebook ? 2 : 1,
+                    },
+                ],
                 '/api/projects/:team_id/feature_flags': { results: [demoFlag], count: 1 },
                 '/api/projects/:team_id/feature_flags/42': demoFlag,
                 '/api/projects/:team_id/feature_flags/42/status': {
@@ -674,6 +681,15 @@ export const LaunchReview: Story = {
                 },
             },
             post: {
+                '/api/projects/:team_id/notebooks': async ({ request }) => {
+                    if (failNextDraftSave) {
+                        failNextDraftSave = false
+                        return [503, { detail: 'Could not create the app. Try again.' }]
+                    }
+                    const body = (await request.json()) as Partial<NotebookFixture>
+                    launchNotebook = { ...structuredClone(notebook), ...body, app_published: null }
+                    return [201, launchNotebook]
+                },
                 '/api/projects/:team_id/query/:kind': async ({ request }) => {
                     const { query } = (await request.json()) as { query: ActorsQuery | FunnelsQuery }
                     const source = query.kind === NodeKind.ActorsQuery ? query.source : undefined
@@ -730,7 +746,18 @@ export const LaunchReview: Story = {
     play: async ({ canvasElement }) => {
         const canvas = within(canvasElement)
         const body = within(document.body)
-        const dialog = within(await body.findByRole('dialog', {}, { timeout: 60000 }))
+        const buildAppButton = await canvas.findByRole('button', { name: 'Build an app' }, { timeout: 60000 })
+        const listPath = router.values.location.pathname
+        await userEvent.click(buildAppButton)
+        let dialog = within(await body.findByRole('dialog'))
+        expect(router.values.location.pathname).toBe(listPath)
+        expect(launchNotebook).toBeNull()
+        await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
+        await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+        expect(launchNotebook).toBeNull()
+        expect(router.values.location.pathname).toBe(listPath)
+        await userEvent.click(canvas.getByRole('button', { name: 'Build an app' }))
+        dialog = within(await body.findByRole('dialog'))
         await waitFor(() => expect(dialog.getByRole('heading', { name: 'Choose a template' })).toBeVisible())
         expect(dialog.queryByRole('button', { name: 'Feature flag' })).not.toBeInTheDocument()
         await userEvent.click(dialog.getByRole('button', { name: 'Feature launch review' }))
@@ -745,12 +772,13 @@ export const LaunchReview: Story = {
             await waitFor(() => expect(option).not.toBeInTheDocument())
             expect(dialog.getByRole('button', { name: field })).toHaveTextContent(value)
         }
-        const initialDraft = structuredClone(launchNotebook?.app_draft)
+        expect(launchNotebook).toBeNull()
+        expect(router.values.location.pathname).toBe(listPath)
         failNextDraftSave = true
         await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
-        expect(await dialog.findByText('The notebook changed. Try saving the draft again.')).toBeVisible()
+        expect(await dialog.findByText('Could not create the app. Try again.')).toBeVisible()
         expect(dialog.getByRole('button', { name: 'Feature flag' })).toHaveTextContent(demoFlag.key)
-        expect(launchNotebook?.app_draft).toEqual(initialDraft)
+        expect(launchNotebook).toBeNull()
         await userEvent.click(dialog.getByRole('button', { name: 'Save to draft' }))
         await waitFor(() => expect(launchNotebook?.app_draft?.blocks).toHaveLength(3))
         expect(launchNotebook?.app_published).toBeNull()
