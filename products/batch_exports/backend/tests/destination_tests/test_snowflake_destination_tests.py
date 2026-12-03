@@ -13,6 +13,7 @@ from products.batch_exports.backend.destination_tests.snowflake import (
     Status,
 )
 from products.batch_exports.backend.temporal.destinations.snowflake_batch_export import load_private_key
+from products.batch_exports.backend.tests.temporal.destinations.snowflake.utils import snowflake_test_database_name
 
 REQUIRED_ENV_VARS = (
     "SNOWFLAKE_WAREHOUSE",
@@ -29,7 +30,9 @@ def snowflake_env_vars_are_set():
     return True
 
 
-SKIP_IF_MISSING_REQUIRED_ENV_VARS = pytest.mark.requires_vendor_credentials(check=snowflake_env_vars_are_set)
+SKIP_IF_MISSING_REQUIRED_ENV_VARS = pytest.mark.requires_vendor_credentials(
+    check=snowflake_env_vars_are_set, vendor="snowflake"
+)
 
 pytestmark = [SKIP_IF_MISSING_REQUIRED_ENV_VARS, pytest.mark.asyncio]
 
@@ -37,7 +40,7 @@ pytestmark = [SKIP_IF_MISSING_REQUIRED_ENV_VARS, pytest.mark.asyncio]
 @pytest.fixture
 def database():
     """Generate a unique database name for tests."""
-    return f"test_batch_exports_{uuid.uuid4()}"
+    return snowflake_test_database_name()
 
 
 @pytest.fixture

@@ -131,8 +131,10 @@ After acquiring an AWS account, simply log in to it and run the tests like norma
 
 Snowflake batch exports are tested against a real Snowflake instance, with additional setup steps required. Due to this requirement, these tests are skipped unless Snowflake credentials are specified in the environment.
 
-> [!WARNING]
-> Since Snowflake batch export tests require additional setup, we skip them by default and will not be ran by automated CI pipelines. Please ensure these tests pass when making changes that affect Snowflake batch exports.
+> [!NOTE]
+> The `Batch exports destinations CI` workflow (`.github/workflows/ci-batch-exports-destinations.yml`) runs these tests against a CI Snowflake account on pull requests that change the Snowflake destination, and nightly on master.
+> The check is not required, so still run the tests yourself when you change Snowflake batch exports.
+> It sets `POSTHOG_VENDOR_CREDENTIAL_TESTS=snowflake`, which keeps the tests marked `requires_vendor_credentials(vendor="snowflake")` and fails them, not skips them, when the credentials are missing.
 
 To enable testing for Snowflake batch exports, we require:
 
@@ -149,7 +151,7 @@ We currently support 2 types of authentication for Snowflake batch exports:
 For password authentication, you can run the tests from the root of the `posthog` repo with:
 
 ```bash
-DEBUG=1 SNOWFLAKE_WAREHOUSE='your-warehouse' SNOWFLAKE_USERNAME='your-username' SNOWFLAKE_PASSWORD='your-password' SNOWFLAKE_ACCOUNT='your-account' SNOWFLAKE_ROLE='your-role' pytest products/batch_exports/backend/tests/temporal/destinations/test_snowflake_batch_export_workflow.py
+DEBUG=1 SNOWFLAKE_WAREHOUSE='your-warehouse' SNOWFLAKE_USERNAME='your-username' SNOWFLAKE_PASSWORD='your-password' SNOWFLAKE_ACCOUNT='your-account' SNOWFLAKE_ROLE='your-role' pytest products/batch_exports/backend/tests/temporal/destinations/snowflake
 ```
 
 Replace the `SNOWFLAKE_*` environment variables with the values obtained from the setup steps.
@@ -161,7 +163,7 @@ For key pair authentication, you will first need to generate a key pair. You can
 Once you have generated the key pair, you can run the tests from the root of the `posthog` repo with:
 
 ```bash
-DEBUG=1 SNOWFLAKE_WAREHOUSE='your-warehouse' SNOWFLAKE_USERNAME='your-username' SNOWFLAKE_PRIVATE_KEY='your-private-key' SNOWFLAKE_PRIVATE_KEY_PASSPHRASE='your-passphrase' SNOWFLAKE_ACCOUNT='your-account' SNOWFLAKE_ROLE='your-role' pytest products/batch_exports/backend/tests/temporal/destinations/test_snowflake_batch_export_workflow.py
+DEBUG=1 SNOWFLAKE_WAREHOUSE='your-warehouse' SNOWFLAKE_USERNAME='your-username' SNOWFLAKE_PRIVATE_KEY='your-private-key' SNOWFLAKE_PRIVATE_KEY_PASSPHRASE='your-passphrase' SNOWFLAKE_ACCOUNT='your-account' SNOWFLAKE_ROLE='your-role' pytest products/batch_exports/backend/tests/temporal/destinations/snowflake
 ```
 
 Replace the `SNOWFLAKE_*` environment variables with the values obtained from the setup steps.

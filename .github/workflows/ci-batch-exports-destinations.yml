@@ -1,0 +1,406 @@
+# Runs the batch export destination tests against the real vendor, one matrix row per destination.
+# Today the only row is Snowflake. To add a destination, add a paths filter and a row in the `changes` job,
+# mark its tests `requires_vendor_credentials(vendor="<destination>")`, and create its environment.
+#
+# Each row reads its secrets only from the GitHub Environment `batch-exports-<destination>`.
+# `batch-exports-snowflake` must hold these secrets (key-pair auth only, no password):
+#   SNOWFLAKE_ACCOUNT, SNOWFLAKE_USERNAME, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_ROLE,
+#   SNOWFLAKE_PRIVATE_KEY_B64 (the encrypted PKCS8 PEM key, base64 on one line), SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
+#
+# This check is intentionally not required: a vendor outage must not block merges.
+# It runs on GitHub-hosted runners, so the secrets never reach a Depot runner and Depot needs no egress rule.
+name: Batch exports destinations CI
+
+on:
+    pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
+    schedule:
+        # Nightly on master. Also sweeps test databases that cancelled runs left behind.
+        - cron: '41 4 * * *'
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.head_ref || github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+    contents: read
+
+env:
+    SECRET_KEY: '6b01eee4f945ca25045b5aab440b953461faf08693a9abbf1166dc7c6b9772da' # unsafe - for testing only
+    DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/posthog'
+    REDIS_URL: 'redis://localhost'
+    CLICKHOUSE_HOST: 'localhost'
+    CLICKHOUSE_SECURE: 'False'
+    CLICKHOUSE_VERIFY: 'False'
+    TEST: 1
+    OBJECT_STORAGE_ENABLED: 'True'
+    OBJECT_STORAGE_ENDPOINT: 'http://localhost:19000'
+    OBJECT_STORAGE_ACCESS_KEY_ID: 'object_storage_root_user'
+    OBJECT_STORAGE_SECRET_ACCESS_KEY: 'object_storage_root_password'
+    OIDC_RSA_PRIVATE_KEY: ${{ vars.OIDC_RSA_FAKE_PRIVATE_KEY }}
+
+jobs:
+    # See .github/actions/paths-filter/README.md for filter semantics.
+    changes:
+        # Schedule and dispatch runs only belong in this repo. Mirrors run CI on their own PRs only.
+        if: github.repository == 'PostHog/posthog' || github.event_name == 'pull_request'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        name: Determine which destinations to test
+        permissions:
+            contents: read
+            pull-requests: read
+        outputs:
+            matrix: ${{ steps.matrix.outputs.matrix }}
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  clean: false
+                  sparse-checkout: .github/actions/paths-filter
+                  sparse-checkout-cone-mode: false
+
+            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              id: app-token
+              if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
+
+            # A schedule or dispatch has nothing to diff against, so it skips the filter and tests every destination.
+            - uses: ./.github/actions/paths-filter
+              id: filter
+              if: github.event_name == 'pull_request'
+              with:
+                  token: ${{ steps.app-token.outputs.token || github.token }}
+                  filters: |
+                      snowflake:
+                        - '.github/workflows/ci-batch-exports-destinations.yml'
+                        - '.github/scripts/drop_snowflake_test_databases.py'
+                        - '.github/scripts/snowflake-ci-credentials.sh'
+                        # The destination and the shared batch export modules it imports
+                        - 'products/batch_exports/backend/temporal/destinations/snowflake_batch_export.py'
+                        - 'products/batch_exports/backend/temporal/destinations/constants.py'
+                        - 'products/batch_exports/backend/temporal/destinations/utils.py'
+                        - 'products/batch_exports/backend/destination_tests/base.py'
+                        - 'products/batch_exports/backend/destination_tests/snowflake.py'
+                        - 'products/batch_exports/backend/temporal/pipeline/**'
+                        - 'products/batch_exports/backend/temporal/sql/**'
+                        - 'products/batch_exports/backend/temporal/batch_exports.py'
+                        - 'products/batch_exports/backend/temporal/clickhouse.py'
+                        - 'products/batch_exports/backend/temporal/errors.py'
+                        - 'products/batch_exports/backend/temporal/queue.py'
+                        - 'products/batch_exports/backend/temporal/record_batch_model.py'
+                        - 'products/batch_exports/backend/temporal/temporary_file.py'
+                        - 'products/batch_exports/backend/temporal/utils.py'
+                        - 'products/batch_exports/backend/service.py'
+                        - 'products/batch_exports/backend/models/batch_export.py'
+                        - 'posthog/models/integration.py'
+                        - 'posthog/temporal/common/**'
+                        # Its tests and their fixtures
+                        - 'products/batch_exports/backend/tests/conftest.py'
+                        - 'products/batch_exports/backend/tests/temporal/conftest.py'
+                        - 'products/batch_exports/backend/tests/temporal/utils/**'
+                        - 'products/batch_exports/backend/tests/temporal/destinations/snowflake/**'
+                        - 'products/batch_exports/backend/tests/destination_tests/conftest.py'
+                        - 'products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py'
+                        # Test gate and dependencies
+                        - 'posthog/conftest.py'
+                        - pytest.ini
+                        - pyproject.toml
+                        - uv.lock
+
+            - name: Build the destination matrix
+              id: matrix
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  CHANGED: ${{ steps.filter.outputs.changes || '[]' }}
+                  # `vendor` must match the `vendor` kwarg on the tests' requires_vendor_credentials marker.
+                  DESTINATIONS: >-
+                      [
+                        {
+                          "destination": "snowflake",
+                          "vendor": "snowflake",
+                          "test_paths": "products/batch_exports/backend/tests/temporal/destinations/snowflake products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py"
+                        }
+                      ]
+              run: |
+                  if [ "$EVENT_NAME" = "pull_request" ]; then
+                      selected="$CHANGED"
+                  else
+                      selected=$(jq -c 'map(.destination)' <<< "$DESTINATIONS")
+                  fi
+                  matrix=$(jq -c --argjson selected "$selected" \
+                      'map(select(.destination as $d | $selected | index($d)))' <<< "$DESTINATIONS")
+                  echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+                  echo "Destinations to test: $matrix"
+
+    destination-tests:
+        name: Destination tests (${{ matrix.destination }})
+        needs: changes
+        # Fork PRs get no secrets, so they skip. Drafts skip too, and so does the merge queue, whose PRs
+        # open as drafts: every run costs vendor credits.
+        if: >-
+            !cancelled()
+            && needs.changes.outputs.matrix != '[]'
+            && needs.changes.outputs.matrix != ''
+            && (github.event_name != 'pull_request'
+                || (github.event.pull_request.head.repo.full_name == github.repository
+                    && github.event.pull_request.draft != true
+                    && !startsWith(github.head_ref, 'trunk-merge/')))
+        runs-on: ubuntu-24.04
+        timeout-minutes: 45
+        permissions:
+            contents: read
+        strategy:
+            fail-fast: false
+            matrix:
+                include: ${{ fromJSON(needs.changes.outputs.matrix) }}
+        environment: batch-exports-${{ matrix.destination }}
+        env:
+            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+            DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  # Only PR schema keys need the merge base; other runs use HEAD.
+                  fetch-depth: ${{ github.event_name == 'pull_request' && 1000 || 1 }}
+                  filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
+                  clean: false
+
+            - name: Fetch base branch for merge-base computation
+              if: github.event_name == 'pull_request'
+              env:
+                  BASE_REF: ${{ github.event.pull_request.base.ref }}
+              run: git fetch --no-tags --depth=1000 --filter=blob:none origin "$BASE_REF:refs/remotes/origin/$BASE_REF"
+
+            - name: Compute schema cache keys
+              id: schema-key
+              # Copied from ci-agent-skills.yml: restores the schema dump ci-backend saves on master, so
+              # test_posthog only needs a top-up migrate. A miss falls through to a full migrate.
+              env:
+                  BASE_REF: ${{ github.event.pull_request.base.ref }}
+                  IS_PR: ${{ github.event_name == 'pull_request' }}
+                  # Keep SCHEMA_CACHE_EPOCH in sync with .depot/workflows/ci-backend.yml
+                  # so both workflows use the same schema cache keys.
+                  SCHEMA_CACHE_EPOCH: v2
+              run: |
+                  if [ "$IS_PR" != "true" ]; then
+                      REF=HEAD
+                  else
+                      # HEAD is the synthetic merge commit; HEAD^2 is the PR branch tip.
+                      MERGE_BASE=$(git merge-base HEAD^2 "origin/${BASE_REF}" 2>/dev/null || echo "")
+                      if [ -z "$MERGE_BASE" ]; then
+                          echo "key=" >> "$GITHUB_OUTPUT"
+                          echo "migrations_key=" >> "$GITHUB_OUTPUT"
+                          echo "::notice::merge-base not found (branch too stale?), so the schema cache is skipped"
+                          exit 0
+                      fi
+                      # Routing decides which app labels reach the dump, so an edited routing
+                      # config matches no master dump: drop both keys and migrate from scratch.
+                      DB_ROUTING_BASE=$(git ls-tree -r --format='%(objectname) %(path)' "$MERGE_BASE" -- products/db_routing.yaml posthog/product_db_config.py posthog/product_db_router.py)
+                      DB_ROUTING_HEAD=$(git ls-tree -r --format='%(objectname) %(path)' HEAD -- products/db_routing.yaml posthog/product_db_config.py posthog/product_db_router.py)
+                      if [ "$DB_ROUTING_BASE" != "$DB_ROUTING_HEAD" ]; then
+                          echo "key=" >> "$GITHUB_OUTPUT"
+                          echo "migrations_key=" >> "$GITHUB_OUTPUT"
+                          echo "::notice::db routing config or router differs from the merge base, so the schema cache is skipped"
+                          exit 0
+                      fi
+                      echo "key=posthog-schema-master-${MERGE_BASE}" >> "$GITHUB_OUTPUT"
+                      REF="$MERGE_BASE"
+                  fi
+                  # Last-resort restore prefix, gated on checkout age: a re-run of an old commit could
+                  # restore a dump newer than its code, which forward-only migrate cannot repair.
+                  HEAD_AGE_SECONDS=$(( $(date +%s) - $(git show -s --format=%ct HEAD) ))
+                  if [ "$HEAD_AGE_SECONDS" -lt 86400 ]; then
+                      echo "prefix_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-" >> "$GITHUB_OUTPUT"
+                  fi
+                  # Match the inputs and hashing in .depot/workflows/ci-backend.yml to find its schema dump.
+                  MIG_FILES=$(git ls-tree -r --format='%(objectname) %(path)' "$REF" \
+                      | grep -E '/migrations/[^/]+\.py$|^[0-9a-f]+ uv\.lock$' \
+                      | grep -vE '/(clickhouse|async_migrations)/migrations/' \
+                      | LC_ALL=C sort) || true
+                  DB_ROUTING=$(git ls-tree -r --format='%(objectname) %(path)' "$REF" -- products/db_routing.yaml posthog/product_db_config.py posthog/product_db_router.py)
+                  PG_IMAGE=$(git show "${REF}:docker-compose.base.yml" 2>/dev/null \
+                      | grep -m1 -E '^[[:space:]]*image:[[:space:]]*postgres:' | tr -d '[:space:]')
+                  if [ -z "$MIG_FILES" ]; then
+                      echo "migrations_key=" >> "$GITHUB_OUTPUT"
+                      echo "::notice::no migration files matched, so restore falls back to the SHA schema key"
+                  else
+                      MIG_HASH=$(printf '%s\n%s\n%s' "$MIG_FILES" "$PG_IMAGE" "$DB_ROUTING" | sha256sum | cut -c1-40)
+                      echo "migrations_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-${MIG_HASH}" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - name: Log in to Docker Hub
+              continue-on-error: true
+              if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
+              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              with:
+                  username: ${{ vars.DOCKERHUB_USER }}
+                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            - name: Start stack with Docker Compose
+              env:
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  COMPOSE_PROFILES: temporal
+                  WAIT_FOR_DOCKER_LAUNCH_RETRY_DELAY: 5
+              run: bin/ci-wait-for-docker launch --down
+
+            - name: Mint setup-action GitHub token
+              id: setup-gh-token
+              continue-on-error: true
+              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
+                  skip-token-revoke: true
+
+            - name: Set up Python
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              with:
+                  python-version-file: 'pyproject.toml'
+                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
+
+            - name: Install uv
+              id: setup-uv
+              uses: ./.github/actions/setup-uv
+
+            - name: Install SAML (python3-saml) dependencies
+              if: steps.setup-uv.outputs.cache-hit != 'true'
+              run: |
+                  sudo rm -f /etc/apt/sources.list.d/*twingate*
+                  sudo apt-get update
+                  sudo apt-get install libxml2-dev libxmlsec1-dev libxmlsec1-openssl
+
+            - name: Install python dependencies
+              id: install-python
+              run: UV_PROJECT_ENVIRONMENT=$pythonLocation uv sync --frozen --dev
+
+            # pytest's django_db_setup runs the persons sqlx migrations.
+            - name: Install sqlx-cli
+              uses: ./.github/actions/setup-sqlx-cli
+
+            - name: Restore Temporal test servers
+              uses: ./.github/actions/temporal-test-servers
+
+            - name: Add service hostnames to /etc/hosts
+              run: echo "127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage seaweedfs temporal" | sudo tee -a /etc/hosts
+
+            - name: Wait for Docker services
+              env:
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  COMPOSE_PROFILES: temporal
+              run: bin/ci-wait-for-docker wait
+
+            - name: Restore schema cache from master
+              if: steps.schema-key.outputs.migrations_key != '' || steps.schema-key.outputs.key != ''
+              timeout-minutes: 4
+              continue-on-error: true
+              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              with:
+                  path: schema.sql.gz
+                  key: ${{ steps.schema-key.outputs.migrations_key || steps.schema-key.outputs.key }}
+                  restore-keys: |
+                      ${{ steps.schema-key.outputs.key }}
+                      ${{ steps.schema-key.outputs.prefix_key }}
+
+            - name: Prime test_posthog from cached schema
+              # Treat cache problems as misses; the migrate step below rebuilds the DB
+              # whenever this one reports restored=false.
+              id: prime-schema
+              run: |
+                  echo "restored=false" >> "$GITHUB_OUTPUT"
+                  if [ ! -f schema.sql.gz ]; then
+                      echo "::notice::Schema cache miss; the migrate step will build test_posthog"
+                      exit 0
+                  fi
+                  mkdir -p .postgres-backups
+                  mv schema.sql.gz .postgres-backups/schema-latest.sql.gz
+                  if ./bin/hogli db:restore-test-db; then
+                      echo "restored=true" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "::warning::Schema restore failed (stale/incompatible cached dump?); the migrate step will build test_posthog"
+                  fi
+
+            - name: Migrate test_posthog from scratch
+              # pytest --reuse-db adopts this DB; any failure falls back to the in-pytest migrate.
+              if: steps.prime-schema.outputs.restored != 'true'
+              env:
+                  DATABASE_URL: postgres://posthog:posthog@localhost:5432/test_posthog
+              run: |
+                  admin_psql() { docker compose -f docker-compose.dev.yml exec -T db psql -U posthog postgres "$@"; }
+                  if ! admin_psql -c "DROP DATABASE IF EXISTS test_posthog;" -c "CREATE DATABASE test_posthog;"; then
+                      echo "::warning::Could not recreate test_posthog; pytest --reuse-db will run the full migrate itself"
+                      exit 0
+                  fi
+                  if ! python manage.py migrate --skip-checks; then
+                      echo "::warning::Out-of-process migrate failed; pytest --reuse-db will run the full migrate itself"
+                      admin_psql -c "DROP DATABASE IF EXISTS test_posthog;" || true
+                  fi
+
+            - name: Register Temporal search attributes
+              timeout-minutes: 10
+              run: |
+                  bin/wait-for-docker temporal
+                  timeout --signal=ABRT --kill-after=30s 3m python manage.py register_temporal_search_attributes
+
+            # Secrets stay in this step's env. GitHub masks secret values in logs, but not lines derived from them,
+            # so each line of the decoded key is masked before use. No artifact is uploaded: GitHub does not mask them.
+            # The tests also hold the key decrypted in memory, which no mask covers, so never add --showlocals here.
+            - name: Run ${{ matrix.destination }} destination tests
+              env:
+                  DESTINATION: ${{ matrix.destination }}
+                  POSTHOG_VENDOR_CREDENTIAL_TESTS: ${{ matrix.vendor }}
+                  TEST_PATHS: ${{ matrix.test_paths }}
+                  SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+                  SNOWFLAKE_USERNAME: ${{ secrets.SNOWFLAKE_USERNAME }}
+                  SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+                  SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
+                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_B64 }}
+                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+              run: |
+                  if [ "$DESTINATION" = "snowflake" ]; then
+                      source .github/scripts/snowflake-ci-credentials.sh
+                  fi
+                  read -r -a test_targets <<< "$TEST_PATHS"
+                  pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5
+
+            - name: Drop this run's ${{ matrix.destination }} test databases
+              # always() so a cancelled or failed test run still cleans up; it needs the Python install.
+              if: always() && matrix.destination == 'snowflake' && steps.install-python.outcome == 'success'
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+                  SNOWFLAKE_USERNAME: ${{ secrets.SNOWFLAKE_USERNAME }}
+                  SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE }}
+                  SNOWFLAKE_ROLE: ${{ secrets.SNOWFLAKE_ROLE }}
+                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_B64 }}
+                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+              run: |
+                  source .github/scripts/snowflake-ci-credentials.sh
+                  args=(--run-id "$GITHUB_RUN_ID")
+                  # Cancelled jobs skip teardown and can skip this step too, so the nightly run sweeps their leftovers.
+                  if [ "$EVENT_NAME" = "schedule" ]; then
+                      args+=(--older-than-hours 24)
+                  fi
+                  python .github/scripts/drop_snowflake_test_databases.py "${args[@]}"
+
+    # Collates the matrix into one check, so it can be made required later. It is not required today.
+    destination_tests_pass:
+        needs: [changes, destination-tests]
+        name: Batch exports destination tests pass
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        steps:
+            - name: Check matrix outcome
+              run: |
+                  if [[ "${{ needs.changes.result }}" != "success" && "${{ needs.changes.result }}" != "skipped" ]]; then
+                    echo "Change detection did not succeed (result: ${{ needs.changes.result }})."
+                    exit 1
+                  fi
+                  if [[ "${{ needs.destination-tests.result }}" != "success" && "${{ needs.destination-tests.result }}" != "skipped" ]]; then
+                    echo "One or more destination test jobs failed (result: ${{ needs.destination-tests.result }})."
+                    exit 1
+                  fi
+                  echo "All checks passed."
