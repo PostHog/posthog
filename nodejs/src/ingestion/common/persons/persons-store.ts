@@ -1,7 +1,5 @@
 import { DateTime } from 'luxon'
 
-import { PersonMessage } from '~/common/persons/person-message'
-import { CreatePersonResult } from '~/common/utils/db/db'
 import { BatchWritingStore } from '~/ingestion/common/stores/batch-writing-store'
 import { Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
@@ -9,11 +7,19 @@ import { InternalPerson } from '~/types'
 import { MergeMode } from './person-merge-types'
 import { EventOps } from './person-update'
 
-export type FlushResult = {
-    messages: PersonMessage[]
+export interface CreatePersonRequest {
     teamId: number
-    distinctId?: string
-    uuid?: string
+    distinctId: string
+    /** Written only when the person is created; a person found already there keeps its own. */
+    properties: Properties
+    createdAt: DateTime
+    isIdentified: boolean
+}
+
+export interface CreatePersonResult {
+    person: InternalPerson
+    /** False when the distinct id already had a person. */
+    created: boolean
 }
 
 /** One source distinct id to merge into the target, with the event that asked for it. */
@@ -123,80 +129,32 @@ export interface MergePersonsResult {
     foldAborted?: MergeFoldAbortReason
 }
 
-export interface PersonsStore extends BatchWritingStore<FlushResult> {
-    /** Existence-class read; replica-backed. */
+export interface PersonsStore extends BatchWritingStore<void> {
+    /** Existence-class read, answered by identity; its person may carry no properties. */
     fetchForChecking(teamId: number, distinctId: string, batchId: number): Promise<InternalPerson | null>
 
-    /** Update-class read from the authoritative side; its answer feeds writes. */
+    /** Update-class read from the leader; its answer feeds writes. */
     fetchForUpdate(teamId: number, distinctId: string, batchId: number): Promise<InternalPerson | null>
 
-    createPerson(
-        createdAt: DateTime,
-        properties: Properties,
-        teamId: number,
-        isUserId: number | null,
-        isIdentified: boolean,
-        uuid: string,
-        primaryDistinctId: { distinctId: string; version?: number },
-        extraDistinctIds: { distinctId: string; version?: number }[] | undefined,
-        batchId: number
-    ): Promise<CreatePersonResult>
+    /** Resolves the distinct id to its person, creating one when there is none. */
+    createPerson(request: CreatePersonRequest, batchId: number): Promise<CreatePersonResult>
 
     /**
      * Applies one event's extracted ops to a person, resolving what they
      * mean against this store's own state.
      */
-    applyEventOps(
-        person: InternalPerson,
-        ops: EventOps,
-        distinctId: string,
-        batchId: number
-    ): Promise<[InternalPerson, PersonMessage[]]>
-
-    /**
-     * Updates person for regular updates with specific properties to set and unset
-     */
-    updatePersonWithPropertiesDiffForUpdate(
-        person: InternalPerson,
-        propertiesToSet: Properties,
-        propertiesToUnset: string[],
-        otherUpdates: Partial<InternalPerson>,
-        distinctId: string,
-        batchId: number,
-        forceUpdate?: boolean
-    ): Promise<[InternalPerson, PersonMessage[], boolean]>
+    applyEventOps(person: InternalPerson, ops: EventOps, distinctId: string, batchId: number): Promise<InternalPerson>
 
     /**
      * Merge the sources into the target through the identity service's
      * saga. Settled verdicts come back as per-source outcomes; retryable
      * conflicts throw for the caller's retry loop.
      */
-    mergePersons(request: MergePersonsRequest, batchId: number): Promise<MergePersonsResult>
-
-    personPropertiesSize(personId: string, teamId: number): Promise<number>
-
-    /**
-     * Stop any background work (e.g., periodic metric emission) and flush
-     * remaining accumulated metrics. Called on graceful shutdown. Does NOT
-     * clear data caches.
-     */
-    shutdown(): Promise<void>
+    mergePersons(request: MergePersonsRequest): Promise<MergePersonsResult>
 
     /**
      * Best-effort cache warmer. Entries carry their own batchIds so one
      * fetch can serve concurrent batches' eviction tracking.
      */
     prefetchPersons(teamDistinctIds: { teamId: number; distinctId: string; batchId: number }[]): Promise<void>
-
-    /**
-     * Flushes the batch
-     */
-    flush(): Promise<FlushResult[]>
-
-    /**
-     * Releases cache entries associated with the given batch ID, using reference
-     * counting so entries shared across concurrent batches are only evicted when
-     * all referencing batches have completed.
-     */
-    releaseBatch(batchId: number): void
 }

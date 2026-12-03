@@ -10,20 +10,14 @@ import {
     KAFKA_PERSON_DISTINCT_ID,
     KAFKA_PERSON_MERGE_EVENTS,
 } from '~/common/config/kafka-topics'
-import {
-    ASYNC_OUTPUT,
-    INGESTION_WARNINGS_OUTPUT,
-    PERSONS_OUTPUT,
-    PERSON_DISTINCT_IDS_OUTPUT,
-    PERSON_MERGE_EVENTS_OUTPUT,
-} from '~/common/outputs'
+import { ASYNC_OUTPUT, INGESTION_WARNINGS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
 import { fetchDistinctIdValues } from '~/common/persons/repositories/test-helpers'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
-import { PersonContext, PersonOutputs } from '~/ingestion/common/persons/person-context'
+import { PersonContext } from '~/ingestion/common/persons/person-context'
 import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-processor'
 import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
 import {
@@ -62,7 +56,7 @@ describe('PersonState.processEvent()', () => {
     let stack: PersonhogTestStack
     let stores: PersonhogTestStores
     let infra: IngestionTestInfra
-    let personOutputs: PersonOutputs
+    let outputs: IngestionOutputs<IngestionWarningsOutput>
 
     let teamId: number
     let mainTeam: Team
@@ -107,14 +101,13 @@ describe('PersonState.processEvent()', () => {
         secondUserUuid = uuidFromDistinctId(teamId, secondUserDistinctId)
 
         stores = createPersonhogTestStores({ ...infra.config, ...stack.config })
-        // The context's type asks for the person outputs; under PersonHog only the warnings output is produced to.
-        const output = (name: string, topic: string): SingleIngestionOutput =>
-            new SingleIngestionOutput(name, topic, mockProducer, 'test')
-        personOutputs = new IngestionOutputs({
-            [PERSONS_OUTPUT]: output(PERSONS_OUTPUT, KAFKA_PERSON),
-            [PERSON_DISTINCT_IDS_OUTPUT]: output(PERSON_DISTINCT_IDS_OUTPUT, KAFKA_PERSON_DISTINCT_ID),
-            [INGESTION_WARNINGS_OUTPUT]: output(INGESTION_WARNINGS_OUTPUT, KAFKA_INGESTION_WARNINGS),
-            [PERSON_MERGE_EVENTS_OUTPUT]: output(PERSON_MERGE_EVENTS_OUTPUT, KAFKA_PERSON_MERGE_EVENTS),
+        outputs = new IngestionOutputs({
+            [INGESTION_WARNINGS_OUTPUT]: new SingleIngestionOutput(
+                INGESTION_WARNINGS_OUTPUT,
+                KAFKA_INGESTION_WARNINGS,
+                mockProducer,
+                'test'
+            ),
         })
     })
 
@@ -133,10 +126,8 @@ describe('PersonState.processEvent()', () => {
             team,
             event.distinct_id!,
             timestamp,
-            true,
-            personOutputs,
+            outputs,
             new BatchBoundPersonsStore(options.store ?? stores.openStore(), 0),
-            0,
             options.mergeMode ?? createDefaultSyncMergeMode(),
             false,
             false
@@ -177,23 +168,25 @@ describe('PersonState.processEvent()', () => {
 
     async function handleIdentifyOrAlias(
         event: Partial<PluginEvent>,
-        options?: ContextOptions
+        options: ContextOptions = {}
     ): Promise<{ person: InternalPerson | undefined; mergeService: PersonMergeService }> {
-        const mergeService = personMergeService(event, options)
+        const store = options.store ?? stores.openStore()
+        const mergeService = personMergeService(event, { ...options, store })
         const result = await mergeService.handleIdentifyOrAlias()
         const person = mergedPerson(result)
-        await mergeService.getContext().personStore.flush()
+        await store.flush()
         return { person, mergeService }
     }
 
     async function merge(
         sourceDistinctId: string,
         targetDistinctId: string,
-        options?: ContextOptions
+        options: ContextOptions = {}
     ): Promise<{ result: PersonMergeResult; mergeService: PersonMergeService }> {
-        const mergeService = personMergeService({}, options)
+        const store = options.store ?? stores.openStore()
+        const mergeService = personMergeService({}, { ...options, store })
         const result = await mergeService.merge(sourceDistinctId, targetDistinctId, teamId, timestamp)
-        await mergeService.getContext().personStore.flush()
+        await store.flush()
         return { result, mergeService }
     }
 
@@ -314,11 +307,11 @@ describe('PersonState.processEvent()', () => {
     describe('on person creation', () => {
         it('creates deterministic person uuids that are different between teams', async () => {
             const event = { event: '$pageview', distinct_id: newUserDistinctId, uuid: new UUIDT().toString() }
-            const [personPrimaryTeam] = await personPropertyService(event).updateProperties()
+            const personPrimaryTeam = await personPropertyService(event).updateProperties()
 
             const otherTeamId = await createTeam(infra.postgres, organizationId)
             const otherTeam = (await getTeam(infra.postgres, otherTeamId))!
-            const [personOtherTeam] = await personPropertyService(event, { team: otherTeam }).updateProperties()
+            const personOtherTeam = await personPropertyService(event, { team: otherTeam }).updateProperties()
 
             expect(personPrimaryTeam.uuid).toEqual(uuidFromDistinctId(teamId, newUserDistinctId))
             expect(personOtherTeam.uuid).toEqual(uuidFromDistinctId(otherTeamId, newUserDistinctId))
@@ -330,7 +323,7 @@ describe('PersonState.processEvent()', () => {
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const applyEventOps = jest.spyOn(store, 'applyEventOps')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -365,7 +358,7 @@ describe('PersonState.processEvent()', () => {
             // The lookup misses, as it does when another writer creates the person right after it.
             jest.spyOn(store, 'fetchForUpdate').mockResolvedValueOnce(null)
 
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 { event: '$pageview', distinct_id: newUserDistinctId },
                 { store }
             ).handleUpdate()
@@ -392,7 +385,7 @@ describe('PersonState.processEvent()', () => {
             const store = stores.openStore()
             jest.spyOn(store, 'fetchForUpdate').mockResolvedValueOnce(null)
 
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -426,7 +419,7 @@ describe('PersonState.processEvent()', () => {
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
             const applyEventOps = jest.spyOn(store, 'applyEventOps')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -461,7 +454,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -497,7 +490,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: event,
                     distinct_id: newUserDistinctId,
@@ -529,7 +522,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -567,7 +560,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -604,7 +597,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -642,7 +635,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -727,7 +720,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 {
                     event: '$pageview',
                     distinct_id: newUserDistinctId,
@@ -764,7 +757,7 @@ describe('PersonState.processEvent()', () => {
 
             const store = stores.openStore()
             const fetchForUpdate = jest.spyOn(store, 'fetchForUpdate')
-            const [person] = await personPropertyService(
+            const person = await personPropertyService(
                 { event: '$pageview', distinct_id: newUserDistinctId, properties: {} },
                 { store, updateIsIdentified: true }
             ).updateProperties()

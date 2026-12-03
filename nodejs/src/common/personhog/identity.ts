@@ -3,7 +3,6 @@ import { Client, Code, ConnectError } from '@connectrpc/connect'
 import { Counter } from 'prom-client'
 
 import {
-    GetDistinctIdsForPersonsRequestSchema,
     GetOrCreatePersonByDistinctIdRequestSchema,
     GetOrCreatePersonEntrySchema,
     GetOrCreatePersonsByDistinctIdsRequestSchema,
@@ -296,38 +295,6 @@ export class PersonhogIdentityOperations {
             out.push(...response.results)
         }
         return out
-    }
-
-    /**
-     * Person-id to distinct-ids expansion on the primary — the strong
-     * twin of the router RPC of the same name. Grouped per person id;
-     * with a limit, identified ids survive the cut.
-     */
-    async getDistinctIdsForPersons(
-        teamId: number,
-        personIds: string[],
-        limitPerPerson?: number,
-        callerTag?: string
-    ): Promise<Record<string, string[]>> {
-        if (personIds.length === 0) {
-            return {}
-        }
-        const byPerson: Record<string, string[]> = {}
-        for (let i = 0; i < personIds.length; i += IDENTITY_BATCH_SIZE) {
-            const chunk = personIds.slice(i, i + IDENTITY_BATCH_SIZE)
-            const response = await this.client.getDistinctIdsForPersons(
-                create(GetDistinctIdsForPersonsRequestSchema, {
-                    teamId: BigInt(teamId),
-                    personIds: chunk.map((id) => BigInt(id)),
-                    limitPerPerson: limitPerPerson != null ? BigInt(limitPerPerson) : undefined,
-                }),
-                callerTag ? { headers: { 'x-caller-tag': callerTag } } : undefined
-            )
-            for (const group of response.personDistinctIds) {
-                byPerson[String(group.personId)] = group.distinctIds.map((d) => d.distinctId)
-            }
-        }
-        return byPerson
     }
 
     /**

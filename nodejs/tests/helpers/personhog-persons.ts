@@ -1,6 +1,6 @@
 import { DateTime } from 'luxon'
 
-import { UUIDT } from '~/common/utils/utils'
+import { createIdentityClients } from '~/common/personhog/identity-clients'
 import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
 import { Properties } from '~/plugin-scaffold'
 import { createPersonhogPersonsStore } from '~/servers/analytics-ingestion'
@@ -20,7 +20,7 @@ export interface SeedPersonOptions {
 export interface PersonhogTestStores {
     /** A persons store built the way the ingestion server builds it. */
     openStore: () => PersonhogPersonsStore
-    /** Creates a person through a store of its own, so the store under test reads it from PersonHog and not from a cache. */
+    /** Creates a person through identity directly, so the store under test reads it from PersonHog and not from a cache. */
     seedPerson: (options: SeedPersonOptions) => Promise<InternalPerson>
     close: () => void
 }
@@ -32,25 +32,28 @@ export function createPersonhogTestStores(config: StoreConfig): PersonhogTestSto
         closers.push(...personhog.closers)
         return personhog.store
     }
+    const { identity, close: closeIdentity } = createIdentityClients({
+        addr: config.PERSONHOG_IDENTITY_ADDR,
+        useTls: config.PERSONHOG_TLS,
+        timeoutMs: config.PERSONHOG_IDENTITY_TIMEOUT_MS,
+        clientName: 'test-seed',
+    })
+    closers.push(closeIdentity)
     return {
         openStore,
         seedPerson: async ({ teamId, distinctId, extraDistinctIds, properties, isIdentified, createdAt }) => {
-            const store = openStore()
-            const result = await store.createPerson(
-                createdAt ?? DateTime.utc(),
-                properties ?? {},
+            const result = await identity.getOrCreatePersonByDistinctId({
                 teamId,
-                null,
-                isIdentified ?? false,
-                new UUIDT().toString(),
-                { distinctId },
-                extraDistinctIds?.map((extraDistinctId) => ({ distinctId: extraDistinctId })),
-                0
-            )
-            if (!result.success) {
-                throw new Error(`Failed to create person with distinct_id ${distinctId}`)
+                distinctId,
+                extraDistinctIds,
+                eventName: '$create_person',
+                setProperties: properties ?? {},
+                createdAtMs: (createdAt ?? DateTime.utc()).toMillis(),
+                isIdentified: isIdentified ?? false,
+            })
+            if (!result.created) {
+                throw new Error(`distinct_id ${distinctId} already has a person`)
             }
-            await store.flush()
             return result.person
         },
         close: () => closers.splice(0).forEach((close) => close()),

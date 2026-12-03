@@ -489,27 +489,14 @@ export interface DeadLetterQueueEvent {
 export type PropertiesLastUpdatedAt = Record<string, string>
 export type PropertiesLastOperation = Record<string, PropertyUpdateOperation>
 
-/** Properties shared by RawPerson and Person. */
-export interface BasePerson {
-    // NOTE: id is a bigint in the DB, which pg lib returns as a string
-    // We leave it as a string as dealing with the bigint type is tricky and we don't need any of its features
+export interface InternalPerson {
+    // A bigint, kept as a string because dealing with the bigint type is tricky and we don't need any of its features
     id: string
     team_id: number
     properties: Properties
     is_user_id: number | null
     is_identified: boolean
     uuid: string
-}
-
-/** Raw Person row from database. */
-export interface RawPerson extends BasePerson {
-    created_at: string
-    version: string | null
-    last_seen_at: string | null
-}
-
-/** Usable Person model. */
-export interface InternalPerson extends BasePerson {
     created_at: DateTime
     version: number
     last_seen_at: DateTime | null

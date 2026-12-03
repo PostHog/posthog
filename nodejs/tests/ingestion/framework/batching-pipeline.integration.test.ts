@@ -1,10 +1,11 @@
 import { Message } from 'node-rdkafka'
 
-import { DlqOutput, IngestionWarningsOutput } from '~/common/outputs'
+import { DlqOutput, GROUPS_OUTPUT, IngestionWarningsOutput } from '~/common/outputs'
 import { parseJSON } from '~/common/utils/json-parse'
 import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
-import { FlushResult, PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
+import { PersonsStore } from '~/ingestion/common/persons/persons-store'
 import {
     FlushBatchStoresOutputs,
     createFlushBatchStoresStep,
@@ -20,7 +21,6 @@ import { newBatchingPipeline } from '~/ingestion/framework/builders'
 import { createOkContext } from '~/ingestion/framework/helpers'
 import { OkResultWithContext } from '~/ingestion/framework/pipeline.interface'
 import { PipelineResult, drop, ok } from '~/ingestion/framework/results'
-import { PERSONS_OUTPUT } from '~/ingestion/pipelines/analytics/outputs'
 import { createMockIngestionOutputs } from '~/tests/helpers/mock-ingestion-outputs'
 
 /**
@@ -191,11 +191,11 @@ interface CacheEntry {
 /**
  * In-memory store implementing the real BatchWritingStore lifecycle: writes mark
  * entries dirty and reference the writing batch, flush() drains dirty entries into
- * Kafka-style FlushResults, releaseBatch() drops a batch's references and evicts
+ * group-style flush results, releaseBatch() drops a batch's references and evicts
  * entries that are clean and unreferenced — same refcounting contract as the
- * persons/group batch-writing stores, minus Postgres.
+ * persons/group batch-writing stores, minus the backends.
  */
-class FakeBatchWritingStore implements BatchWritingStore {
+class FakeBatchWritingStore implements BatchWritingStore<GroupFlushResult[]> {
     public cache = new Map<string, CacheEntry>()
 
     constructor(
@@ -232,9 +232,9 @@ class FakeBatchWritingStore implements BatchWritingStore {
         }
     }
 
-    flush(): Promise<FlushResult[]> {
+    flush(): Promise<GroupFlushResult[]> {
         const flushed: { key: string; lastSeq: number; lastWriterBatchId: number }[] = []
-        const results: FlushResult[] = []
+        const results: GroupFlushResult[] = []
         for (const [key, entry] of this.cache) {
             if (!entry.dirty) {
                 continue
@@ -243,9 +243,10 @@ class FakeBatchWritingStore implements BatchWritingStore {
             flushed.push({ key, lastSeq: entry.lastSeq, lastWriterBatchId: entry.lastWriterBatchId })
             results.push({
                 teamId: 1,
-                distinctId: key,
+                groupTypeIndex: 0,
+                groupKey: key,
                 messages: [
-                    { output: PERSONS_OUTPUT, value: Buffer.from(JSON.stringify({ key, lastSeq: entry.lastSeq })) },
+                    { output: GROUPS_OUTPUT, value: Buffer.from(JSON.stringify({ key, lastSeq: entry.lastSeq })) },
                 ],
             })
         }
@@ -278,7 +279,7 @@ class Harness {
     public log: LogEntry[] = []
     public personsStore = new FakeBatchWritingStore('persons', this.log)
     public groupStore = new FakeBatchWritingStore('groups', this.log)
-    public outputs = createMockIngestionOutputs<DlqOutput | IngestionWarningsOutput | typeof PERSONS_OUTPUT>()
+    public outputs = createMockIngestionOutputs<DlqOutput | IngestionWarningsOutput | typeof GROUPS_OUTPUT>()
     public scheduler = new PromiseScheduler()
     /** Accepted batches in batchId order: which events went into which batch. */
     public submissions: { batchId: number; specs: EventSpec[] }[] = []
@@ -340,6 +341,7 @@ class Harness {
                 throw new Error(`processing failed for ${event.key}:${event.seq}`)
             }
             event.storeForBatch.write(event.key, event.seq)
+            harness.groupStore.write(batchId, event.key, event.seq)
             harness.log.push({ type: 'end', key: event.key, seq: event.seq, batchId })
             return ok(event)
         }
@@ -780,9 +782,9 @@ describe('BatchingPipeline + groupBy integration (joined ingestion pipeline shap
                 ]),
             ])
 
-            // Flush results were produced as side effects through the outputs.
+            // The group store's flush results were produced as side effects through the outputs.
             await harness.scheduler.waitForAll()
-            expect(harness.outputs.produce).toHaveBeenCalledWith(PERSONS_OUTPUT, expect.objectContaining({ teamId: 1 }))
+            expect(harness.outputs.produce).toHaveBeenCalledWith(GROUPS_OUTPUT, expect.objectContaining({ teamId: 1 }))
         })
 
         it('refcounts store entries across concurrent batches and evicts only after all release', async () => {

@@ -1,12 +1,11 @@
-import { GroupsOutput } from '~/common/outputs'
+import { GroupsOutput, IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { MessageSizeTooLarge } from '~/common/utils/db/error'
 import { logger } from '~/common/utils/logger'
 import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
 import { GroupFlushResult } from '~/ingestion/common/groups/group-store.interface'
 import { emitIngestionWarning } from '~/ingestion/common/ingestion-warnings'
-import { PersonOutputs } from '~/ingestion/common/persons/person-context'
-import { FlushResult, PersonsStore } from '~/ingestion/common/persons/persons-store'
+import { PersonsStore } from '~/ingestion/common/persons/persons-store'
 import { BatchWritingStore } from '~/ingestion/common/stores/batch-writing-store'
 import {
     batchStoreFlushCacheEntriesHistogram,
@@ -21,7 +20,7 @@ import {
 import { AfterBatchStep } from '~/ingestion/framework/batching-pipeline'
 import { ok } from '~/ingestion/framework/results'
 
-export type FlushBatchStoresOutputs = PersonOutputs & IngestionOutputs<GroupsOutput>
+export type FlushBatchStoresOutputs = IngestionOutputs<GroupsOutput | IngestionWarningsOutput>
 
 export interface FlushBatchStoresStepConfig {
     personsStore: PersonsStore
@@ -32,14 +31,15 @@ export interface FlushBatchStoresStepConfig {
 type BatchStoreName = 'person' | 'group'
 
 /**
- * AfterBatch hook that flushes person and group stores and returns
- * Kafka produce promises as side effects.
+ * AfterBatch hook that flushes person and group stores and returns the
+ * Kafka produce promises for group updates as side effects. Person updates
+ * reach Kafka through PersonHog.
  *
  * Called once per batch after all events have been processed.
  *
  * The step:
- * 1. Flushes both person and group stores (blocking DB operations)
- * 2. Creates Kafka produce promises for all store updates
+ * 1. Flushes both person and group stores (blocking)
+ * 2. Creates Kafka produce promises for the group updates
  * 3. Returns those promises as side effects (non-blocking)
  *
  * This allows the pipeline to handle Kafka produces the same way it handles
@@ -49,7 +49,7 @@ type BatchStoreName = 'person' | 'group'
  * @param config - Configuration containing the stores and Kafka producer
  * @param config.personsStore - The person store (singleton per consumer)
  * @param config.groupStore - The group store (singleton per consumer)
- * @param config.outputs - Output producer for sending store updates
+ * @param config.outputs - Output producer for sending group updates
  *
  * @returns An afterBatch step that flushes both stores
  */
@@ -62,35 +62,26 @@ export function createFlushBatchStoresStep<TOutput, COutput, CBatch, R extends s
         batchStoreFlushTriggerBatchSizeHistogram.observe(input.elements.length)
 
         try {
-            // Flush both stores in parallel (DB operations, still blocking).
-            // Stores own their own metric-emission lifecycle (periodic timer
-            // started in their constructors, drained by shutdown()), so this
-            // step no longer touches reset/reportBatch — caches persist across
-            // batches by design under concurrentBatches > 1.
-            const [groupResults, personsStoreMessages] = await Promise.all([
+            // Flush both stores in parallel (still blocking).
+            // Their caches persist across batches by design under concurrentBatches > 1.
+            const [groupResults] = await Promise.all([
                 flushStore('group', groupStore),
                 flushStore('person', personsStore),
             ])
-
-            const personStoreKafkaMessageCount = countFlushResultMessages(personsStoreMessages)
+            batchStoreFlushResultRecordsHistogram.observe({ store: 'group' }, groupResults.length)
+            batchStoreFlushKafkaMessagesHistogram.observe(
+                { store: 'group' },
+                groupResults.reduce((count, record) => count + record.messages.length, 0)
+            )
 
             logger.info('🔄', 'flushBatchStoresStep: Flushed stores', {
                 batchSize: input.elements.length,
-                personStoreMessageCount: personsStoreMessages.length,
-                personStoreKafkaMessageCount,
                 groupStoreMessageCount: groupResults.length,
             })
 
-            // Create Kafka produce promises for all person/group store updates
-            const producePromises = [
-                ...createPersonProducePromises(personsStoreMessages, outputs),
-                ...createGroupProducePromises(groupResults, outputs),
-            ]
-
-            return ok(input, producePromises)
+            return ok(input, createGroupProducePromises(groupResults, outputs))
         } catch (error) {
-            // If flush fails, the error will bubble up and fail the entire batch
-            // This maintains the existing behavior where flush errors are fatal
+            // A failed flush fails the whole batch.
             logger.error('❌', 'flushBatchStoresStep: Failed to flush stores', {
                 error,
                 batchSize: input.elements.length,
@@ -104,10 +95,10 @@ export function createFlushBatchStoresStep<TOutput, COutput, CBatch, R extends s
     }
 }
 
-async function flushStore<TFlushResult extends { messages: unknown[] }>(
+async function flushStore<TFlushResult>(
     store: BatchStoreName,
     batchWritingStore: BatchWritingStore<TFlushResult>
-): Promise<TFlushResult[]> {
+): Promise<TFlushResult> {
     const flushStats = batchWritingStore.getFlushStats()
     batchStoreFlushDirtyEntriesHistogram.observe({ store }, flushStats.dirtyEntryCount)
     batchStoreFlushReferencedBatchesHistogram.observe({ store }, flushStats.referencedBatchCount)
@@ -115,13 +106,11 @@ async function flushStore<TFlushResult extends { messages: unknown[] }>(
 
     const flushStartTime = performance.now()
     try {
-        const flushResults = await batchWritingStore.flush()
+        const flushResult = await batchWritingStore.flush()
         const latencySeconds = (performance.now() - flushStartTime) / 1000
         batchStoreFlushLatencyHistogram.observe({ store, outcome: 'success' }, latencySeconds)
         batchStoreFlushOperationsCounter.inc({ store, outcome: 'success' })
-        batchStoreFlushResultRecordsHistogram.observe({ store }, flushResults.length)
-        batchStoreFlushKafkaMessagesHistogram.observe({ store }, countFlushResultMessages(flushResults))
-        return flushResults
+        return flushResult
     } catch (error) {
         const latencySeconds = (performance.now() - flushStartTime) / 1000
         batchStoreFlushLatencyHistogram.observe({ store, outcome: 'error' }, latencySeconds)
@@ -130,76 +119,10 @@ async function flushStore<TFlushResult extends { messages: unknown[] }>(
     }
 }
 
-function countFlushResultMessages(flushResults: { messages: unknown[] }[]): number {
-    return flushResults.reduce((count, record) => count + record.messages.length, 0)
-}
-
 /**
- * Creates Kafka produce promises for all person store flush results.
- * These promises handle errors appropriately:
- * - MessageSizeTooLarge: Emits ingestion warning (non-fatal)
- * - Other errors: Propagated to fail the side effect
- *
- * Exported so the ingestion API server's shutdown drain can produce a bare
- * `flush()` result the same way the batch step does.
- */
-export function createPersonProducePromises(
-    personsStoreMessages: FlushResult[],
-    outputs: PersonOutputs
-): Promise<unknown>[] {
-    const promises: Promise<unknown>[] = []
-
-    for (const record of personsStoreMessages) {
-        for (const message of record.messages) {
-            const promise = outputs
-                .produce(message.output, {
-                    key: null,
-                    value: message.value,
-                    teamId: record.teamId,
-                })
-                .catch((error) => {
-                    // Handle message size errors gracefully by capturing a warning
-                    if (error instanceof MessageSizeTooLarge) {
-                        logger.warn('🪣', 'flushBatchStoresStep: Message size too large', {
-                            output: message.output,
-                            teamId: record.teamId,
-                            distinctId: record.distinctId,
-                            uuid: record.uuid,
-                        })
-                        return emitIngestionWarning(outputs, record.teamId, {
-                            type: 'message_size_too_large',
-                            details: {
-                                // FlushResult.uuid is the person uuid, not the event uuid
-                                personId: record.uuid,
-                                distinctId: record.distinctId,
-                                step: 'flushBatchStoresStep',
-                            },
-                            pipelineStep: 'flush',
-                        })
-                    } else {
-                        // Other errors should fail the side effect
-                        logger.error('❌', 'flushBatchStoresStep: Failed to produce message', {
-                            error,
-                            output: message.output,
-                            teamId: record.teamId,
-                            distinctId: record.distinctId,
-                            uuid: record.uuid,
-                        })
-                        throw error
-                    }
-                })
-
-            promises.push(promise)
-        }
-    }
-
-    return promises
-}
-
-/**
- * Creates Kafka produce promises for all group store flush results, mirroring
- * the person handling: MessageSizeTooLarge emits a group-specific ingestion
- * warning (non-fatal), other errors fail the side effect.
+ * Creates Kafka produce promises for all group store flush results:
+ * MessageSizeTooLarge emits an ingestion warning (non-fatal), other errors
+ * fail the side effect.
  *
  * Exported so callers outside the batch pipeline (e.g. the ingestion API
  * server's shutdown cleanup) can produce a bare `groupStore.flush()` result

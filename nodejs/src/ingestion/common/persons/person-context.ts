@@ -1,13 +1,7 @@
 import { DateTime } from 'luxon'
 
-import {
-    IngestionWarningsOutput,
-    PersonDistinctIdsOutput,
-    PersonMergeEventsOutput,
-    PersonsOutput,
-} from '~/common/outputs'
+import { IngestionWarningsOutput } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
-import { PersonMessage } from '~/common/persons/person-message'
 import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { Team } from '~/types'
 
@@ -15,14 +9,7 @@ import type { MergeFoldPlan } from './person-merge-fold'
 import { MergeMode } from './person-merge-types'
 import { PersonsStoreForBatch } from './persons-store-for-batch'
 
-export type PersonOutputs = IngestionOutputs<
-    PersonsOutput | PersonDistinctIdsOutput | IngestionWarningsOutput | PersonMergeEventsOutput
->
-
-/**
- * Lightweight data holder containing all the context needed for person processing.
- * This replaces the previous PersonState class which mixed data and business logic.
- */
+/** Everything the person services need to know about one event. */
 export class PersonContext {
     public readonly eventProperties: Properties
     public updateIsIdentified: boolean = false
@@ -32,10 +19,8 @@ export class PersonContext {
         public readonly team: Team,
         public readonly distinctId: string,
         public readonly timestamp: DateTime,
-        public readonly processPerson: boolean, // $process_person_profile flag from the event
-        public readonly outputs: PersonOutputs,
+        public readonly outputs: IngestionOutputs<IngestionWarningsOutput>,
         public readonly personStore: PersonsStoreForBatch,
-        public readonly measurePersonJsonbSize: number = 0,
         public readonly mergeMode: MergeMode,
         public readonly updateAllProperties: boolean = false, // When true, all property changes trigger person updates
         public readonly shouldUpdateLastSeenAt: boolean = false,
@@ -47,13 +32,5 @@ export class PersonContext {
         public readonly mergeResendWaitMs: number = 0
     ) {
         this.eventProperties = event.properties!
-    }
-
-    async produceMessages(messages: PersonMessage[]): Promise<void> {
-        await Promise.all(
-            messages.map((msg) =>
-                this.outputs.produce(msg.output, { value: msg.value, key: null, teamId: this.team.id })
-            )
-        )
     }
 }

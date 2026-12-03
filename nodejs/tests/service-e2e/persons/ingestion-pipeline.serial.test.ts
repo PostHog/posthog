@@ -1358,7 +1358,7 @@ describe('analytics ingestion pipeline', () => {
 
             tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'flush')).mockImplementation(() => {
                 callOrder.push('personsFlush')
-                return Promise.resolve([])
+                return Promise.resolve()
             })
             tracked(jest.spyOn(BatchWritingGroupStore.prototype, 'flush')).mockImplementation(() => {
                 callOrder.push('groupFlush')

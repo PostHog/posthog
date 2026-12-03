@@ -17,7 +17,7 @@ export type GroupFlushResult = {
     groupKey: string
 }
 
-export interface GroupStore extends BatchWritingStore<GroupFlushResult> {
+export interface GroupStore extends BatchWritingStore<GroupFlushResult[]> {
     /**
      * Stop any background work (e.g., periodic metric emission) and flush
      * remaining accumulated metrics. Called on graceful shutdown. Does NOT

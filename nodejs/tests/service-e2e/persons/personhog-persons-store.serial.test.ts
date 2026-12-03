@@ -46,22 +46,18 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
     const create = async (
         distinctId: string,
         properties: Record<string, unknown> = {},
-        options: { extraDistinctIds?: string[]; isIdentified?: boolean; through?: PersonhogPersonsStore } = {}
+        options: { isIdentified?: boolean; through?: PersonhogPersonsStore } = {}
     ): Promise<InternalPerson> => {
         const result = await (options.through ?? store).createPerson(
-            DateTime.utc(),
-            properties,
-            teamId,
-            null,
-            options.isIdentified ?? false,
-            uuidFromDistinctId(teamId, distinctId),
-            { distinctId },
-            options.extraDistinctIds?.map((extra) => ({ distinctId: extra })),
+            {
+                teamId,
+                distinctId,
+                properties,
+                createdAt: DateTime.utc(),
+                isIdentified: options.isIdentified ?? false,
+            },
             batchId
         )
-        if (!result.success) {
-            throw new Error('creation failed')
-        }
         return result.person
     }
 
@@ -77,22 +73,19 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         } = {}
     ): Promise<{ result: MergePersonsResult; mergeOps: ReturnType<typeof ops> }> => {
         const mergeOps = ops({ $set: opts.set ?? {} }, '$identify')
-        const result = await store.mergePersons(
-            {
-                teamId,
-                targetDistinctId,
-                sources: sourceDistinctIds.map((distinctId, i) => ({
-                    distinctId,
-                    eventUuid: opts.sourceEventUuids?.[i] ?? new UUIDT().toString(),
-                })),
-                eventOps: mergeOps,
-                eventUuid: opts.eventUuid ?? new UUIDT().toString(),
-                allowIdentifiedSources: opts.allowIdentifiedSources ?? false,
-                mergeMode: opts.mergeMode ?? createDefaultSyncMergeMode(),
-                createdAtMs: Date.now(),
-            },
-            batchId
-        )
+        const result = await store.mergePersons({
+            teamId,
+            targetDistinctId,
+            sources: sourceDistinctIds.map((distinctId, i) => ({
+                distinctId,
+                eventUuid: opts.sourceEventUuids?.[i] ?? new UUIDT().toString(),
+            })),
+            eventOps: mergeOps,
+            eventUuid: opts.eventUuid ?? new UUIDT().toString(),
+            allowIdentifiedSources: opts.allowIdentifiedSources ?? false,
+            mergeMode: opts.mergeMode ?? createDefaultSyncMergeMode(),
+            createdAtMs: Date.now(),
+        })
         await result.kafkaAck
         return { result, mergeOps }
     }
@@ -211,19 +204,9 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
             operation: '$set' | '$set_once' = '$set'
         ): Promise<boolean> => {
             const result = await store.createPerson(
-                DateTime.utc(),
-                set,
-                teamId,
-                null,
-                false,
-                uuidFromDistinctId(teamId, distinctId),
-                { distinctId },
-                undefined,
+                { teamId, distinctId, properties: set, createdAt: DateTime.utc(), isIdentified: false },
                 batchId
             )
-            if (!result.success) {
-                throw new Error('creation failed')
-            }
             if (!result.created) {
                 await store.applyEventOps(result.person, ops({ [operation]: set }), distinctId, batchId)
             }
@@ -276,7 +259,7 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         await create(distinctId, { plan: 'free', level: 1 })
         const person = await store.fetchForUpdate(teamId, distinctId, batchId)
         expect(person).not.toBeNull()
-        const [afterSet] = await store.applyEventOps(
+        const afterSet = await store.applyEventOps(
             person!,
             ops({ $set: { plan: 'pro', level: 3 } }),
             distinctId,
@@ -342,7 +325,7 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
     })
 
     it('a merge of two ids already on one person answers noop', async () => {
-        await create('same-target', {}, { extraDistinctIds: ['same-source'] })
+        await stores.seedPerson({ teamId, distinctId: 'same-target', extraDistinctIds: ['same-source'] })
 
         const { result } = await runMerge('same-target', ['same-source'])
 
@@ -418,7 +401,7 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
 
     it('an over-limit source skips the merge in LIMIT mode', async () => {
         await create('limit-target')
-        await create('limit-source', {}, { extraDistinctIds: ['limit-source-extra'] })
+        await stores.seedPerson({ teamId, distinctId: 'limit-source', extraDistinctIds: ['limit-source-extra'] })
 
         const { result } = await runMerge('limit-target', ['limit-source'], { mergeMode: { type: 'LIMIT', limit: 1 } })
 
