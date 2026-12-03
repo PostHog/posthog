@@ -70,6 +70,7 @@ describe('ABTestHandler', () => {
                     $workflow_id: invocation.hogFlow.id,
                     $workflow_run_id: invocation.id,
                     $workflow_action_id: 'ab_test',
+                    $hog_function_execution_count: 1,
                 },
             }),
         ])
@@ -92,12 +93,22 @@ describe('ABTestHandler', () => {
     })
 
     it.each([
-        ['a variant added in the flag editor', 'third', false, 'control_step'],
-        ['a run its own assignment event triggered', 'test', true, 'test_step'],
-    ])('records no assignment for %s', async (_name, variant, ownAssignment, step) => {
-        if (ownAssignment) {
+        ['a variant added in the flag editor', 'third', null, 'control_step'],
+        ['a run its own assignment event triggered', 'test', { $workflow_id: 'own' }, 'test_step'],
+        [
+            'the tenth hop of workflows triggering on each other',
+            'test',
+            { $workflow_id: 'other-workflow', $hog_function_execution_count: 10 },
+            'test_step',
+        ],
+    ])('records no assignment for %s', async (_name, variant, triggerProperties, step) => {
+        if (triggerProperties) {
             invocation.state.event.event = '$workflows_ab_test_assigned'
-            invocation.state.event.properties = { $workflow_id: invocation.hogFlow.id }
+            invocation.state.event.properties = {
+                ...triggerProperties,
+                $workflow_id:
+                    triggerProperties.$workflow_id === 'own' ? invocation.hogFlow.id : triggerProperties.$workflow_id,
+            }
         }
         const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant }))
 

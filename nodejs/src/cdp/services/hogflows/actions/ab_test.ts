@@ -10,6 +10,8 @@ import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './acti
 export const AB_TEST_ASSIGNMENT_RETRY_DELAYS_SECONDS = [10, 60]
 
 const ASSIGNED_EVENT = '$workflows_ab_test_assigned'
+// Workflows that trigger on each other's assignment events stop after this many hops, as postHogCapture does.
+const MAX_CAPTURE_CHAIN = 10
 const CONTROL_INDEX = 0
 const TEST_INDEX = 1
 
@@ -54,9 +56,15 @@ export class ABTestHandler implements ActionHandler {
         const event = invocation.state.event
         // A trigger that matches the assignment event would otherwise enroll the person again, forever.
         const ownAssignment = event.event === ASSIGNED_EVENT && event.properties?.$workflow_id === invocation.hogFlow.id
+        const givenCount = event.properties?.$hog_function_execution_count
+        const captureChain = typeof givenCount === 'number' ? givenCount : 0
         // Only the two wired arms are in the test: no variant means the flag is off for this person,
         // and a variant added in the flag editor runs control.
-        if ((assignment.variant === 'control' || assignment.variant === 'test') && !ownAssignment) {
+        if (
+            (assignment.variant === 'control' || assignment.variant === 'test') &&
+            !ownAssignment &&
+            captureChain < MAX_CAPTURE_CHAIN
+        ) {
             result.capturedPostHogEvents.push({
                 team_id: invocation.teamId,
                 event: ASSIGNED_EVENT,
@@ -67,6 +75,7 @@ export class ABTestHandler implements ActionHandler {
                     $workflow_id: invocation.hogFlow.id,
                     $workflow_run_id: invocation.id,
                     $workflow_action_id: action.id,
+                    $hog_function_execution_count: captureChain + 1,
                 },
             })
         }
