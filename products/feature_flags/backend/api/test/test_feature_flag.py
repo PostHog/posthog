@@ -5404,6 +5404,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 200,
             ),
             ("resend_without_display_keys", "resend_without_display_keys", True, 200),
+            ("resend_with_explicit_in_operator", "resend_with_explicit_in_operator", True, 200),
             ("add_condition_to_every_group", "add_condition_to_every_group", True, 200),
             ("edit_cohort_group", "edit_cohort_group", True, 200),
             ("edit_cohort_group_rollout", "edit_cohort_group_rollout", True, 200),
@@ -5479,6 +5480,9 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
             # The error names the cohort that the save adds.
             cohort = other_hidden
+        elif save == "resend_with_explicit_in_operator":
+            filters = with_cohort_condition({**cohort_condition, "operator": "in"})
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "retarget_to_viewable":
             filters = with_cohort_condition({**cohort_condition, "value": viewable.pk})
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
@@ -5654,16 +5658,22 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         self.assertEqual(flag.filters["groups"][0]["properties"][0]["value"], cohort.pk)
 
-    def test_deleted_cohort_error_hides_name_of_cohort_the_member_cannot_view(self) -> None:
+    @parameterized.expand([("filters", {}), ("restore", {"deleted": True}), ("enable", {"active": False})])
+    def test_deleted_cohort_error_hides_name_of_cohort_the_member_cannot_view(
+        self, save: str, stored_state: dict[str, Any]
+    ) -> None:
         cohort = self._cohort_of_another_member(deleted=True)
         filters = self._cohort_condition_filters(cohort.pk)
-        flag = FeatureFlag.objects.create(team=self.team, created_by=self.user, key="cohort-flag", filters=filters)
-
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
-            {"name": "Renamed", "filters": filters},
-            format="json",
+        flag = FeatureFlag.objects.create(
+            team=self.team, created_by=self.user, key="cohort-flag", filters=filters, **stored_state
         )
+        payload = {"filters": filters, "name": "Renamed"}
+        if save == "restore":
+            payload = {"deleted": False}
+        elif save == "enable":
+            payload = {"active": True}
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/feature_flags/{flag.id}/", payload, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
         self.assertEqual(
