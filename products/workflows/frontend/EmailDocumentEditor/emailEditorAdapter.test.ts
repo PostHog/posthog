@@ -30,6 +30,17 @@ describe('emailEditorAdapter', () => {
             { type: 'emailMenu', attrs: { items: [{ text: 'Home', url: 'https://example.com' }] } },
             4,
         ],
+        [
+            'with a menu and social icons takes the newer version, so an editor without menus skips it',
+            {
+                type: 'emailSection',
+                content: [
+                    { type: 'emailSocial', attrs: { icons: [] } },
+                    { type: 'emailMenu', attrs: { items: [] } },
+                ],
+            },
+            4,
+        ],
     ])('a document %s', (_, block, version) => {
         const doc = { type: 'doc', content: [{ type: 'horizontalRule' }, block] }
         const design = designForDocument(doc, '<p>a</p>')
