@@ -670,7 +670,8 @@ class ProposedMetricSerializer(serializers.Serializer):
 
 class SuggestedMetricSerializer(serializers.Serializer):
     key = serializers.CharField(
-        help_text="Stable ID of the row: the measure fingerprint, or 'proposal-' and the proposal name."
+        help_text="Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash "
+        "of its definition."
     )
     name = serializers.CharField(
         allow_null=True, help_text="Drafted metric name, or null when the measure has no draft."

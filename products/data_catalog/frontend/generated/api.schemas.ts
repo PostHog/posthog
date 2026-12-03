@@ -1128,7 +1128,7 @@ export interface UsageSnapshotApi {
 }
 
 export interface SuggestedMetricApi {
-    /** Stable ID of the row: the measure fingerprint, or 'proposal-' and the proposal name. */
+    /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
     key: string
     /**
      * Drafted metric name, or null when the measure has no draft.

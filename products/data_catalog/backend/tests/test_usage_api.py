@@ -52,7 +52,11 @@ from products.data_catalog.backend.logic.usage_snapshots import (
     payload_to_json,
     visible_payload,
 )
-from products.data_catalog.backend.logic.usage_suggested_metrics import build_suggested_metrics, write_suggested_metrics
+from products.data_catalog.backend.logic.usage_suggested_metrics import (
+    build_suggested_metrics,
+    suggested_metrics_page,
+    write_suggested_metrics,
+)
 from products.data_catalog.backend.models import Metric, UsageSnapshot
 
 _SNAPSHOTS = "products.data_catalog.backend.logic.usage_snapshots"
@@ -402,6 +406,7 @@ class TestUsageSnapshotAPI(APIBaseTest):
                 ),
             )
             first = self.client.get(url, {"limit": "1"})
+            second = self.client.get(url, {"limit": "1", "offset": "1"})
             searched = self.client.get(url, {"limit": "1", "search": "SIGNUP"})
 
         assert first.status_code == status.HTTP_200_OK, first.json()
@@ -409,8 +414,27 @@ class TestUsageSnapshotAPI(APIBaseTest):
         assert [
             (row["name"], row["measure"], row["charts"], row["other_charts"]) for row in first.json()["results"]
         ] == [("revenue", None, [], 0)]
+        assert (second.json()["count"], [row["key"] for row in second.json()["results"]]) == (3, [pageview])
         assert searched.json()["count"] == 1
         assert [row["key"] for row in searched.json()["results"]] == [signup_started]
+
+    def test_suggested_metrics_search_does_not_count_the_rows_that_it_hides_from_the_reader(self) -> None:
+        snapshot = self._snapshot()
+        write_suggested_metrics(
+            self.team.id,
+            snapshot.id,
+            build_suggested_metrics(
+                [_group("select sum(amount) from billing"), _group("select count() from events")], []
+            ),
+        )
+
+        def count(denied_tables: frozenset[str]) -> int:
+            reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied_tables)
+            page = suggested_metrics_page(self.team.id, reader, limit=5, offset=0, search="billing")
+            assert page is not None
+            return page.count
+
+        assert (count(frozenset()), count(frozenset({"billing"}))) == (1, 0)
 
     def test_suggested_metrics_names_the_failed_step_that_builds_the_list(self) -> None:
         self._snapshot(
