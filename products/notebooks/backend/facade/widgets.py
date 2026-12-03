@@ -19,7 +19,7 @@ from products.notebooks.backend.reusable_widgets import (
     update_reusable_widget_demo_data,
 )
 from products.notebooks.backend.widget_models import (
-    DEFAULT_WIDGET_MODEL,
+    DEFAULT_WIDGET_MODEL as _DEFAULT_WIDGET_MODEL,
     MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH,
     MAX_WIDGET_PROMPT_LENGTH,
     LifecycleStatus,
@@ -40,6 +40,8 @@ from products.notebooks.backend.widgets import (
     set_widget_instance_version,
     start_widget_generation,
 )
+
+DEFAULT_WIDGET_MODEL: str = _DEFAULT_WIDGET_MODEL
 
 __all__ = [
     "DEFAULT_WIDGET_MODEL",

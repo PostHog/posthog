@@ -1,7 +1,5 @@
 import { coerceNotebookVariableValue, type NotebookVariableValue } from 'scenes/notebooks/Notebook/notebookVariables'
 
-import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
-
 import { acceptsNotebookInputValue, allowedByInput } from '../notebookInputValue'
 import type { NotebookCanvasSession } from './widgetFrameSession'
 
@@ -26,12 +24,12 @@ type ArtifactMessage = {
     message?: unknown
 }
 
-export async function readWidgetFrame(
+export async function readWidgetFrame<T>(
     allowedFrames: string[],
-    loadFrame: (name: string, offset: number, limit: number, signal: AbortSignal) => Promise<WidgetFrameApi>,
+    loadFrame: (name: string, offset: number, limit: number, signal: AbortSignal) => Promise<T>,
     payload: unknown,
     signal: AbortSignal
-): Promise<WidgetFrameApi> {
+): Promise<T> {
     const key =
         typeof payload === 'object' && payload !== null && typeof (payload as { key?: unknown }).key === 'string'
             ? (payload as { key: string }).key
@@ -51,6 +49,7 @@ export async function readWidgetFrame(
 }
 
 export type WidgetHostCallbacks = {
+    onDataReady?: (payload: unknown, signal: AbortSignal) => Promise<void>
     onDataRequest: (method: string, payload: unknown, signal: AbortSignal) => Promise<unknown> | unknown
     live?: boolean
     onCanvasCommand?: (payload: unknown) => { value: NotebookVariableValue } | void
@@ -252,6 +251,26 @@ export function createWidgetHostMessageRouter(
         const name = requestKey.slice(CANVAS_INPUT_KEY_PREFIX.length)
         const value = (message.payload as { value?: unknown }).value
         try {
+            const ready = callbacks().onDataReady
+            if (message.method === 'stateGet' && ready) {
+                await Promise.race([
+                    ready(message.payload, controller.signal),
+                    cancellation,
+                    new Promise<never>((_, reject) => {
+                        timeoutId = setTimeout(
+                            () => {
+                                controller.abort()
+                                reject(new Error('Widget source did not finish updating'))
+                            },
+                            5 * 60 * 1000
+                        )
+                        activeTimeouts.add(timeoutId)
+                    }),
+                ])
+                clearTimeout(timeoutId)
+                activeTimeouts.delete(timeoutId!)
+                timeoutId = undefined
+            }
             if (message.method === 'stateSet' && !onCanvasCommand) {
                 if (!requestKey.startsWith(CANVAS_INPUT_KEY_PREFIX)) {
                     throw new Error('This notebook input is unavailable.')

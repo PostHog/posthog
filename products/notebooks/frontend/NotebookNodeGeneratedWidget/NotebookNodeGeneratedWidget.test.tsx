@@ -546,9 +546,9 @@ describe('NotebookNodeGeneratedWidget', () => {
             start: jest.fn(),
             close: jest.fn(),
         }
-        const withRevision = (revision: string): JSX.Element => (
+        const withRevision = (revision: string, queryState?: { loading: boolean; error?: string }): JSX.Element => (
             <WidgetFrameSessionContext.Provider
-                value={() => ({ revision, read: (_name, offset, limit, load) => load(offset, limit) })}
+                value={() => ({ revision, queryState, read: (_name, offset, limit, load) => load(offset, limit) })}
             >
                 <BindLogic logic={notebookLogic} props={logicProps}>
                     <MarkdownNotebookV2 />
@@ -597,6 +597,12 @@ describe('NotebookNodeGeneratedWidget', () => {
         rerender(withRevision('new filters'))
         await waitFor(() => expect(screen.queryByText('Previous widget failed')).toBeNull())
         expect(await screen.findByTitle('Widget')).not.toBe(iframe)
+        rerender(withRevision('new filters', { loading: true }))
+        expect(screen.getByText('Updating widget data…')).toBeTruthy()
+        rerender(withRevision('new filters', { loading: false, error: 'This source failed to refresh.' }))
+        expect(screen.queryByText('Updating widget data…')).toBeNull()
+        expect(screen.getByText('This source failed to refresh.')).toBeTruthy()
+        expect(screen.getByTitle('Widget')).toBeTruthy()
     })
 
     it.each([

@@ -78,7 +78,7 @@ export function PublishedNotebookAppControls({
     const { layout } = release
     const { canEditNotebook, isTemplate } = useValues(notebookLogic({ shortId }))
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, results, resultsLoading: busy, auto, dirty } = useValues(logic)
+    const { variables, results, resultsLoading: busy, auto, dirty, refreshFailed } = useValues(logic)
     const { setAuto, refresh } = useActions(logic)
     const viewPath = (): string => notebookAppViewPath(viewer.project, shortId, activeTab, variables)
     const hasRefreshableOutput = cells.some(
@@ -133,8 +133,13 @@ export function PublishedNotebookAppControls({
                 <LemonCheckbox label="Auto-update results" checked={auto} onChange={setAuto} />
             )}
             {mode !== 'navigation' && (hasRefreshableOutput || variables.length > 0) && (
-                <LemonButton type="secondary" size="small" loading={busy} onClick={() => refresh(!dirty)}>
-                    {dirty ? 'Apply filters' : 'Refresh results'}
+                <LemonButton
+                    type="secondary"
+                    size="small"
+                    loading={busy}
+                    onClick={() => refresh(!dirty && !refreshFailed)}
+                >
+                    {dirty ? 'Apply filters' : refreshFailed ? 'Retry failed sources' : 'Refresh results'}
                 </LemonButton>
             )}
             {!mode && dirty && <span role="status">Filters pending</span>}

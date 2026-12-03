@@ -315,6 +315,16 @@ function ExpandedWidget({
         return (
             <>
                 <div className="flex h-full min-h-0 w-full flex-col">
+                    {frameSession.queryState?.loading && (
+                        <div className="flex items-center gap-2 p-2 text-secondary" role="status">
+                            <Spinner /> Updating widget data…
+                        </div>
+                    )}
+                    {frameSession.queryState?.error && (
+                        <LemonBanner type="error" className="m-2">
+                            {frameSession.queryState.error}
+                        </LemonBanner>
+                    )}
                     <NotebookWidgetDashboardModal {...dashboardProps} />
                     {isWorking && workingStatus && !componentPanelState?.showEditPanel ? (
                         <div className="flex flex-wrap items-center gap-2 border-b p-2 text-sm">

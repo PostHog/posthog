@@ -16,10 +16,13 @@ import { foregroundStreamLogic, toolStreamEventsLogic } from 'products/posthog_a
 import type { ToolStreamEvent } from 'products/posthog_ai/frontend/api/types'
 
 import * as widgetApi from '../generated/api'
+import type { WidgetStatusApi } from '../generated/api.schemas'
+import { WidgetFrameSessionContext } from '../NotebookNodeGeneratedWidget/widgetFrameSession'
 import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppAgentIntegration } from './NotebookAppAgentIntegration'
 import { emptyAppLayout } from './notebookAppLayout'
 import { getOrCreateAppDraft, notebookAppLogic } from './notebookAppLogic'
+import { NotebookAppWidget } from './NotebookAppWidget'
 import { notebookAppWidgetLogic } from './notebookAppWidgetLogic'
 import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
 
@@ -58,6 +61,38 @@ describe('app builder AI updates', () => {
         logic.unmount()
         jest.restoreAllMocks()
     })
+
+    it.each([undefined, 'pinned'])(
+        'refreshes bindings only after an unpinned version changes (%s)',
+        async (versionId) => {
+            const status = {
+                current_version_id: 'first',
+                frame_names: [],
+                input_bindings: {},
+                lifecycle_status: 'ready',
+            } as unknown as WidgetStatusApi
+            jest.spyOn(widgetApi, 'notebooksWidgetStatus').mockResolvedValue(status)
+            const props = { project: '1', shortId, nodeId: 'canvas', versionId }
+            const refreshVersionBindings = jest.fn()
+            render(
+                <WidgetFrameSessionContext.Provider
+                    value={() => ({
+                        revision: '',
+                        refreshVersionBindings,
+                        read: (_name, offset, limit, load) => load(offset, limit),
+                    })}
+                >
+                    <NotebookAppWidget {...props} />
+                </WidgetFrameSessionContext.Provider>
+            )
+            await waitFor(() => expect(notebookAppWidgetLogic(props).values.status?.current_version_id).toBe('first'))
+            expect(refreshVersionBindings).not.toHaveBeenCalled()
+            await act(async () => {
+                notebookAppWidgetLogic(props).actions.loadStatusSuccess({ ...status, current_version_id: 'second' })
+            })
+            expect(refreshVersionBindings).toHaveBeenCalledTimes(versionId ? 0 : 1)
+        }
+    )
 
     it('opens the winning draft if an agent creates it while the builder is opening', async () => {
         await waitFor(() => expect(logic.values.layout.title).toBe('Original app'))

@@ -9,7 +9,7 @@ import type {
 import { dropdownOptions, queryChoices, sqlChoiceSource } from './notebookAppChoices'
 import { appSourceCells } from './notebookAppLayout'
 import { type PublishedRunResult, savedQueryResult } from './notebookAppPublishedResults'
-import type { ViewerOutput } from './notebookAppViewerLogic'
+import type { ViewerOutput, ViewerQueryState } from './notebookAppViewerLogic'
 
 export function viewerCanvasInputs(
     variables: NotebookVariable[],
@@ -47,19 +47,54 @@ export function viewerWidgetSession(
     widgetId: string,
     versionId: string | null,
     canvasExports?: NotebookAppBlockApi['canvas_exports'],
-    controls?: Omit<NotebookCanvasSession, 'frames'>
+    controls?: Omit<NotebookCanvasSession, 'frames'>,
+    states: Record<string, ViewerQueryState> = {}
 ): WidgetFrameSession {
     const frames = viewerWidgetFrames(outputs, widgetId, versionId)
-    const revisions = Object.fromEntries(
-        Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
-            name,
-            JSON.stringify([sourceNodeId, runId, output.generation]),
-        ])
+    const sourceStates = Object.entries(states)
+        .filter(([nodeId, state]) =>
+            (state.widgetSlots ?? outputs[nodeId]?.widgetSlots)?.some(
+                (slot) => slot.node_id === widgetId && slot.version_id === versionId
+            )
+        )
+        .map(([, state]) => state)
+    const revisions = Object.assign(
+        Object.create(null) as Record<string, string>,
+        Object.fromEntries(
+            Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
+                name,
+                JSON.stringify([sourceNodeId, runId, output.generation]),
+            ])
+        )
     )
+    for (const entry of canvasExports ?? []) {
+        if (states[entry.source_node_id]?.error) {
+            revisions[entry.slot] = 'error'
+        }
+    }
     return {
         revision: JSON.stringify(revisions),
-        canvas: canvasExports && controls ? { ...controls, frames: revisions, exports: canvasExports } : undefined,
+        queryState: {
+            loading: sourceStates.some((state) => state.loading),
+            error: sourceStates.some((state) => state.error)
+                ? 'Could not refresh data for this widget. Any displayed results are from an earlier run.'
+                : undefined,
+        },
+        canvas:
+            canvasExports && controls
+                ? {
+                      ...controls,
+                      frames: revisions,
+                      exports: canvasExports,
+                      availableFrames: Array.from(frames.keys()),
+                      pendingFrames: canvasExports
+                          .filter((entry) => states[entry.source_node_id]?.loading)
+                          .map((entry) => entry.slot),
+                  }
+                : undefined,
         read: async (slot, offset, limit, load) => {
+            const source = canvasExports?.find((entry) => entry.slot === slot)
+            const state = source && states[source.source_node_id]
             const viewer = frames.get(slot)
             if (
                 canvasExports &&
@@ -67,6 +102,13 @@ export function viewerWidgetSession(
                     !canvasExports.some((entry) => entry.slot === slot && entry.source_node_id === viewer.sourceNodeId))
             ) {
                 throw new Error('This dataframe is unavailable for this canvas release.')
+            }
+            if (!viewer && (state?.error || state?.loading)) {
+                throw new Error(
+                    state.loading
+                        ? 'This source is updating. Wait for it to finish.'
+                        : 'This source could not be refreshed.'
+                )
             }
             if (!viewer) {
                 return await load(offset, limit)

@@ -50,7 +50,7 @@ export function WidgetArtifactFrame({
 }: WidgetArtifactFrameProps): JSX.Element {
     const inputs = canvas?.inputs ?? notebookInputs
     const frameUpdates = canvas?.frames ?? notebookFrames
-    const pendingFrames = canvas ? undefined : notebookPending
+    const pendingFrames = canvas ? canvas.pendingFrames : notebookPending
     const { isDarkModeOn } = useValues(themeLogic)
     const theme = isDarkModeOn ? 'dark' : 'light'
     const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -115,12 +115,45 @@ export function WidgetArtifactFrame({
         const runIds = new Map<string, { revision: number | string; runId: string }>()
         const initialFrames = new Map<string, Promise<WidgetFrameApi>>()
         const pageRequests = new Map<string, Promise<WidgetFrameApi>>()
+        const waitingForFrames = new Set<() => void>()
+        const waitForFrame = (name: string, signal: AbortSignal): Promise<void> => {
+            if (
+                !latest.current.pendingFrames?.includes(name) ||
+                latest.current.canvas?.availableFrames?.includes(name)
+            ) {
+                return Promise.resolve()
+            }
+            return new Promise((resolve, reject) => {
+                const settle = (): void => {
+                    if (
+                        signal.aborted ||
+                        !latest.current.pendingFrames?.includes(name) ||
+                        latest.current.canvas?.availableFrames?.includes(name)
+                    ) {
+                        waitingForFrames.delete(settle)
+                        signal.removeEventListener('abort', settle)
+                        if (signal.aborted) {
+                            reject(new DOMException('Aborted', 'AbortError'))
+                        } else {
+                            resolve()
+                        }
+                    }
+                }
+                waitingForFrames.add(settle)
+                signal.addEventListener('abort', settle, { once: true })
+                settle()
+            })
+        }
+        const waitForFrameReady = (name: string, _offset: number, _limit: number, signal: AbortSignal): Promise<void> =>
+            waitForFrame(name, signal)
         let lastUpdates = latest.current.frameUpdates
         let sentPending = '[]'
+        let sentAvailable: string | undefined
         let sentInputs: string | undefined
         let sentRefresh: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
         updatePort.current = () => {
+            waitingForFrames.forEach((settle) => settle())
             const { inputs, frameUpdates } = latest.current
             const frames = latest.current.allowedFrames.filter((name) => frameUpdates?.[name] !== lastUpdates?.[name])
             lastUpdates = frameUpdates
@@ -129,12 +162,16 @@ export function WidgetArtifactFrame({
             const pending = latest.current.pendingFrames ?? []
             const nextPending = JSON.stringify(pending)
             const sendPending = nextPending !== sentPending
+            const available = latest.current.canvas?.availableFrames ?? []
+            const nextAvailable = JSON.stringify(available)
+            const sendAvailable = nextAvailable !== sentAvailable
             const refreshState = latest.current.canvas?.refreshState
             const nextRefresh = JSON.stringify(refreshState)
             const sendRefresh = nextRefresh !== sentRefresh
-            if (frames.length || sendInputs || sendPending || sendRefresh) {
+            if (frames.length || sendInputs || sendPending || sendAvailable || sendRefresh) {
                 sentRefresh = nextRefresh
                 sentPending = nextPending
+                sentAvailable = nextAvailable
                 sentInputs = serialized
                 port.postMessage({
                     channel: 'posthog-canvas',
@@ -142,6 +179,7 @@ export function WidgetArtifactFrame({
                     frames,
                     ...(sendRefresh ? { refreshState } : {}),
                     ...(sendPending ? { pending } : {}),
+                    ...(sendAvailable ? { available } : {}),
                     ...(sendInputs ? { inputs: inputs ?? [] } : {}),
                 })
             }
@@ -166,6 +204,10 @@ export function WidgetArtifactFrame({
                         streaming(true)
                     }
                 },
+                onDataReady: latest.current.canvas
+                    ? (payload, signal) =>
+                          readWidgetFrame(latest.current.allowedFrames, waitForFrameReady, payload, signal)
+                    : undefined,
                 onDataRequest: async (_method, payload, signal) =>
                     await readWidgetFrame(
                         latest.current.allowedFrames,

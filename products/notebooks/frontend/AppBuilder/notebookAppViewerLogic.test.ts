@@ -239,7 +239,140 @@ describe('published viewer refreshes', () => {
         }
     })
 
-    it('bounds simultaneous queries, commits their results together, and cancels only the superseded viewer queries', async () => {
+    it.each(['slow', '__proto__'])('keeps partial results and retries a failed %s source', async (slowId) => {
+        const viewer = notebookAppViewerLogic({
+            project: '1',
+            shortId: 'partial',
+            sessionId: 'partial',
+            draft: {
+                revision: 1,
+                title: 'Partial results',
+                markdown: '',
+                layout: emptyAppLayout(),
+                variables: [],
+                has_previous: false,
+                results_as_of: null,
+                published_at: null,
+            },
+        })
+        jest.spyOn(notebookApi, 'notebooksAppDraftQueriesCreate').mockResolvedValue([
+            { node_id: 'fast', query: 'SELECT 1', matches_defaults: false },
+            { node_id: slowId, query: 'SELECT 2', matches_defaults: false },
+        ])
+        const slow = promiseResolveReject<HogQLQueryResponse>()
+        const query = jest
+            .spyOn(queryRunner, 'performQuery')
+            .mockImplementation((request) =>
+                isHogQLQuery(request) && request.query === 'SELECT 2'
+                    ? slow.promise
+                    : Promise.resolve({ columns: ['value'], results: [[1]] })
+            )
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.release).toBeTruthy())
+            viewer.actions.refresh()
+            await waitFor(() => expect(viewer.values.results?.outputs.fast.result.results).toEqual([[1]]))
+            expect(viewer.values.resultsLoading).toBe(true)
+            slow.reject(new Error('Source unavailable'))
+            await waitFor(() => expect(viewer.values.resultsLoading).toBe(false))
+            expect(viewer.values.queryStates[slowId]).toMatchObject({ loading: false, error: 'Source unavailable' })
+            expect(viewer.values.refreshFailed).toBe(true)
+            expect(viewer.values.results?.outputs.fast.result.results).toEqual([[1]])
+            query.mockResolvedValue({ columns: ['value'], results: [[2]] })
+            viewer.actions.refresh()
+            await waitFor(() => expect(viewer.values.results?.outputs[slowId].result.results).toEqual([[2]]))
+            expect(viewer.values.results?.outputs.fast.result.results).toEqual([[1]])
+            expect(viewer.values.refreshFailed).toBe(false)
+        } finally {
+            unmount()
+        }
+    })
+
+    it('reruns a cached failed source when a retry is superseded', async () => {
+        const viewer = notebookAppViewerLogic({
+            project: '1',
+            shortId: 'retry',
+            sessionId: 'retry',
+            draft: {
+                revision: 1,
+                title: 'Retry',
+                markdown: '',
+                layout: emptyAppLayout(),
+                variables: [],
+                has_previous: false,
+                results_as_of: null,
+                published_at: null,
+            },
+        })
+        jest.spyOn(notebookApi, 'notebooksAppDraftQueriesCreate').mockResolvedValue([
+            { node_id: 'total', query: 'SELECT 1', matches_defaults: false },
+        ])
+        const result = (value: number): HogQLQueryResponse => ({ columns: ['value'], results: [[value]] })
+        const query = jest.spyOn(queryRunner, 'performQuery').mockResolvedValue(result(1))
+        const held = promiseResolveReject<HogQLQueryResponse>()
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.release).toBeTruthy())
+            viewer.actions.refresh()
+            await waitFor(() => expect(viewer.values.results?.outputs.total.result.results).toEqual([[1]]))
+            await waitFor(() => expect(viewer.values.resultsLoading).toBe(false))
+            query.mockRejectedValueOnce(new Error('Source unavailable'))
+            viewer.actions.refresh(true)
+            await waitFor(() => expect(viewer.values.refreshFailed).toBe(true))
+            await waitFor(() => expect(viewer.values.resultsLoading).toBe(false))
+            query.mockImplementationOnce(() => held.promise)
+            viewer.actions.refresh()
+            await waitFor(() => expect(query).toHaveBeenCalledTimes(3))
+            query.mockResolvedValue(result(2))
+            viewer.actions.refresh()
+            await waitFor(() => expect(viewer.values.results?.outputs.total.result.results).toEqual([[2]]))
+            expect(viewer.values.refreshFailed).toBe(false)
+        } finally {
+            held.resolve(result(3))
+            unmount()
+        }
+    })
+
+    it('ignores a superseded query even if the request completes after cancellation', async () => {
+        const viewer = notebookAppViewerLogic({
+            project: '1',
+            shortId: 'race',
+            sessionId: 'race',
+            draft: {
+                revision: 1,
+                title: 'Latest results',
+                markdown: '',
+                layout: emptyAppLayout(),
+                variables: [],
+                has_previous: false,
+                results_as_of: null,
+                published_at: null,
+            },
+        })
+        jest.spyOn(notebookApi, 'notebooksAppDraftQueriesCreate').mockResolvedValue([
+            { node_id: 'value', query: 'SELECT 1', matches_defaults: false },
+        ])
+        jest.spyOn(api, 'cancelQuery').mockResolvedValue(undefined)
+        const old = promiseResolveReject<HogQLQueryResponse>()
+        jest.spyOn(queryRunner, 'performQuery')
+            .mockReturnValueOnce(old.promise)
+            .mockResolvedValue({ columns: ['value'], results: [[2]] })
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.release).toBeTruthy())
+            viewer.actions.refresh(true)
+            await waitFor(() => expect(viewer.values.queryStates.value?.loading).toBe(true))
+            viewer.actions.refresh(true)
+            await waitFor(() => expect(viewer.values.results?.outputs.value.result.results).toEqual([[2]]))
+            old.resolve({ columns: ['value'], results: [[1]] })
+            await old.promise
+            expect(viewer.values.results?.outputs.value.result.results).toEqual([[2]])
+        } finally {
+            unmount()
+        }
+    })
+
+    it('bounds simultaneous queries, delivers each result, and cancels only the superseded viewer queries', async () => {
         const plans = Array.from({ length: 6 }, (_, i) => ({
             node_id: String(i),
             query: 'SELECT ' + i,
@@ -251,8 +384,11 @@ describe('published viewer refreshes', () => {
             revision: 1,
             title: 'Viewer test',
             markdown: '',
-            layout: emptyAppLayout(),
-            variables: [],
+            layout: {
+                ...emptyAppLayout(),
+                blocks: [{ id: 'weeks', kind: 'input', tab_id: 'overview', variable: 'weeks', width: 3 }],
+            },
+            variables: [{ name: 'weeks', type: 'number', value: 6 }],
             has_previous: false,
             results_as_of: null,
             published_at: null,
@@ -290,7 +426,11 @@ describe('published viewer refreshes', () => {
             const firstDone = Array.from(pending.keys())[0]
             pending.get(firstDone)!.finish()
             await waitFor(() => expect(pending.size).toBe(5))
-            expect(first.values.results).toBeNull()
+            expect(first.values.results?.outputs['0'].result.results).toEqual([[1]])
+            expect(first.values.queryStates['0']).toMatchObject({ loading: false })
+            expect(first.values.queryStates['1']).toMatchObject({ loading: true, widgetSlots: plans[1].widget_slots })
+            expect(first.values.resultsLoading).toBe(true)
+            expect(first.values.dirty).toBe(false)
             expect(first.values.nativeOutputIds).toEqual(plans.map((plan) => plan.node_id))
             const firstRunning = Array.from(pending.keys()).slice(1)
             second.actions.refresh(true)
@@ -306,7 +446,8 @@ describe('published viewer refreshes', () => {
             const secondRequests = (): { signal: AbortSignal; finish: () => void }[] =>
                 Array.from(pending.values()).filter((request) => request.signal === secondSignal)
             await waitFor(() => expect(secondRequests()).toHaveLength(6))
-            expect(second.values.results).toBeNull()
+            expect(Object.keys(second.values.results?.outputs ?? {})).toHaveLength(4)
+            expect(second.values.resultsLoading).toBe(true)
             for (const request of secondRequests().slice(4)) {
                 request.finish()
             }
