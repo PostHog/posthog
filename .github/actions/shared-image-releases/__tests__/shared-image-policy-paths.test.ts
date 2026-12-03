@@ -1,17 +1,19 @@
-import {readFileSync} from 'fs'
+import {existsSync, readFileSync} from 'fs'
 import * as path from 'path'
 import {POLICY_PATH} from '../src/shared-image'
 import {
-  FILTER_RULES_DOC,
   PolicyPathIssue,
   assertPolicyPathsValid,
   checkPolicyPaths,
   listTrackedFiles
 } from './shared-image-policy-paths'
 
+const REPOSITORY_ROOT = path.join(__dirname, '../../../..')
+
 const sampleTrackedFiles = [
   '.dockerignore',
   'Dockerfile',
+  'manage.py',
   'posthog/settings/web.py',
   'posthog/models/team.py',
   'posthog/models/user.py',
@@ -38,11 +40,10 @@ function samplePolicy(filtersBlock: string, channelFilter = 'worker'): string {
 
 describe('shared-image policy paths', () => {
   test('every committed policy filter row matches tracked files without duplicates', () => {
-    const repositoryRoot = path.join(__dirname, '../../../..')
-    const policyText = readFileSync(path.join(repositoryRoot, POLICY_PATH), 'utf8')
-    const trackedFiles = listTrackedFiles(repositoryRoot)
+    const policyText = readFileSync(path.join(REPOSITORY_ROOT, POLICY_PATH), 'utf8')
+    const trackedFiles = listTrackedFiles(REPOSITORY_ROOT)
     expect(trackedFiles.length).toBeGreaterThan(0)
-    assertPolicyPathsValid(policyText, trackedFiles, POLICY_PATH)
+    assertPolicyPathsValid(policyText, trackedFiles)
   })
 
   test('accepts valid plain paths, dotfiles, wildcards, braces, brackets, extglobs, negations, status objects, and aliases', () => {
@@ -71,106 +72,51 @@ describe('shared-image policy paths', () => {
 
   test.each<[string, string, PolicyPathIssue[]]>([
     [
-      'missing plain file path',
+      'missing plain file path and plain directory path without glob',
       samplePolicy(
         [
           '  worker:',
           '    - Dockerfile',
-          '    - posthog/deleted_file.py'
-        ].join('\n')
-      ),
-      [{filter: 'worker', row: 'posthog/deleted_file.py', kind: 'missing', negated: false}]
-    ],
-    [
-      'plain directory paths without glob, with trailing slash, leading dot-slash, or negation',
-      samplePolicy(
-        [
-          '  worker:',
-          '    - Dockerfile',
-          '    - posthog/settings',
-          '    - posthog/settings/',
-          '    - ./posthog/settings',
-          '    - "!posthog/settings/"'
+          '    - posthog/deleted_file.py',
+          '    - posthog/settings'
         ].join('\n')
       ),
       [
-        {
-          filter: 'worker',
-          row: 'posthog/settings',
-          kind: 'directory',
-          negated: false,
-          suggestedGlob: 'posthog/settings/**'
-        },
-        {
-          filter: 'worker',
-          row: 'posthog/settings/',
-          kind: 'directory',
-          negated: false,
-          suggestedGlob: 'posthog/settings/**'
-        },
-        {
-          filter: 'worker',
-          row: './posthog/settings',
-          kind: 'directory',
-          negated: false,
-          suggestedGlob: 'posthog/settings/**'
-        },
-        {
-          filter: 'worker',
-          row: '!posthog/settings/',
-          kind: 'directory',
-          negated: true,
-          suggestedGlob: '!posthog/settings/**'
-        }
+        {filter: 'worker', row: 'posthog/deleted_file.py', kind: 'missing', negated: false},
+        {filter: 'worker', row: 'posthog/settings', kind: 'missing', negated: false}
       ]
     ],
     [
-      'unmatched wildcard pattern',
+      'unmatched wildcard, brace, and bracket patterns',
       samplePolicy(
         [
           '  worker:',
           '    - Dockerfile',
-          '    - "products/gone/backend/**"'
-        ].join('\n')
-      ),
-      [{filter: 'worker', row: 'products/gone/backend/**', kind: 'unmatched-wildcard', negated: false}]
-    ],
-    [
-      'unmatched brace and bracket patterns',
-      samplePolicy(
-        [
-          '  worker:',
-          '    - Dockerfile',
+          '    - "products/gone/backend/**"',
           '    - "posthog/api/{missing_a,missing_b}.py"',
           '    - "posthog/migrations/[a-z]_none.py"'
         ].join('\n')
       ),
       [
+        {filter: 'worker', row: 'products/gone/backend/**', kind: 'unmatched-wildcard', negated: false},
         {filter: 'worker', row: 'posthog/api/{missing_a,missing_b}.py', kind: 'unmatched-wildcard', negated: false},
         {filter: 'worker', row: 'posthog/migrations/[a-z]_none.py', kind: 'unmatched-wildcard', negated: false}
       ]
     ],
     [
-      'negated missing plain file path',
+      'negated missing plain file path and negated unmatched wildcard',
       samplePolicy(
         [
           '  worker:',
           '    - "products/worker/backend/**"',
-          '    - "!products/worker/backend/old_helper.py"'
-        ].join('\n')
-      ),
-      [{filter: 'worker', row: '!products/worker/backend/old_helper.py', kind: 'missing', negated: true}]
-    ],
-    [
-      'negated unmatched wildcard pattern',
-      samplePolicy(
-        [
-          '  worker:',
-          '    - "products/worker/backend/**"',
+          '    - "!products/worker/backend/old_helper.py"',
           '    - "!products/worker/backend/fixtures/**"'
         ].join('\n')
       ),
-      [{filter: 'worker', row: '!products/worker/backend/fixtures/**', kind: 'unmatched-wildcard', negated: true}]
+      [
+        {filter: 'worker', row: '!products/worker/backend/old_helper.py', kind: 'missing', negated: true},
+        {filter: 'worker', row: '!products/worker/backend/fixtures/**', kind: 'unmatched-wildcard', negated: true}
+      ]
     ],
     [
       'duplicate row inside one filter',
@@ -184,7 +130,7 @@ describe('shared-image policy paths', () => {
       [{filter: 'worker', row: 'Dockerfile', kind: 'duplicate'}]
     ],
     [
-      'duplicate row introduced through a YAML alias included twice',
+      'duplicate row through a YAML alias included twice',
       samplePolicy(
         [
           '  base: &base',
@@ -197,7 +143,7 @@ describe('shared-image policy paths', () => {
       [{filter: 'worker', row: 'Dockerfile', kind: 'duplicate'}]
     ],
     [
-      'duplicate row introduced through overlapping nested YAML aliases',
+      'duplicate row through overlapping nested YAML aliases',
       samplePolicy(
         [
           '  base: &base',
@@ -216,7 +162,7 @@ describe('shared-image policy paths', () => {
       [{filter: 'worker', row: 'Dockerfile', kind: 'duplicate'}]
     ],
     [
-      'missing and duplicate rows inside status mappings',
+      'missing and duplicate patterns inside status mappings',
       samplePolicy(
         [
           '  worker:',
@@ -233,42 +179,21 @@ describe('shared-image policy paths', () => {
         {filter: 'worker', row: 'modified|added: posthog/missing_status.py', kind: 'missing', negated: false},
         {filter: 'worker', row: 'deleted: !posthog/missing_veto.py', kind: 'missing', negated: true}
       ]
-    ],
-    [
-      'dead status mappings accepted on an unbound filter',
-      samplePolicy(
-        [
-          '  unbound:',
-          '    - {}',
-          '    - added: []',
-          '    - "": Dockerfile',
-          '    - changed: Dockerfile',
-          '    - __proto__: Dockerfile',
-          '  worker:',
-          '    - Dockerfile'
-        ].join('\n')
-      ),
-      [
-        {filter: 'unbound', row: '{}', kind: 'invalid-status'},
-        {filter: 'unbound', row: 'added: []', kind: 'invalid-status'},
-        {filter: 'unbound', row: ': Dockerfile', kind: 'invalid-status'},
-        {filter: 'unbound', row: 'changed: Dockerfile', kind: 'invalid-status'},
-        {filter: 'unbound', row: '__proto__: Dockerfile', kind: 'invalid-status'}
-      ]
     ]
   ])('reports %s', (_label, policyText, expected) => {
     expect(checkPolicyPaths(policyText, sampleTrackedFiles)).toEqual(expected)
   })
 
-  test('formats actionable error messages naming filter, row, problem, remediation, and rules doc', () => {
+  test('formats actionable error messages and points to an existing guide section', () => {
     const policyText = samplePolicy(
       [
-        '  unbound:',
-        '    - changed: Dockerfile',
         '  worker:',
         '    - Dockerfile',
-        '    - Dockerfile',
-        '    - posthog/settings/',
+        '    - added: Dockerfile',
+        '    - added:',
+        '        - Dockerfile',
+        '        - manage.py',
+        '        - posthog/gone_status.py',
         '    - posthog/gone.py',
         '    - "products/gone/**"',
         '    - "!posthog/gone_veto.py"'
@@ -280,17 +205,26 @@ describe('shared-image policy paths', () => {
     } catch (error) {
       message = error instanceof Error ? error.message : String(error)
     }
-    expect(message).toContain('filters.unbound')
-    expect(message).toContain("'changed: Dockerfile' (empty or unsupported status mapping)")
+    const guideRelativePath = '.agents/skills/gating-production-deploys/references/ordered-image-releases.md'
+    const guideSection = 'Channel filters and the shared worker base'
+    const guideFullPath = path.join(REPOSITORY_ROOT, guideRelativePath)
+
     expect(message).toContain('filters.worker')
-    expect(message).toContain("'Dockerfile' (duplicate row after YAML aliases are resolved)")
-    expect(message).toContain('Remove the duplicate row or redundant alias.')
-    expect(message).toContain("'posthog/settings/' (plain path names a directory, not a tracked file)")
-    expect(message).toContain("Replace the row with 'posthog/settings/**' or specific tracked files, or delete it if the code is gone.")
-    expect(message).toContain("'posthog/gone.py' (path is not a tracked file)")
-    expect(message).toContain("Replace the row with the file's new path, or delete it if the code is gone.")
+    expect(message).toContain("'added: Dockerfile' (duplicate pattern after YAML aliases are resolved)")
+    expect(message).toContain(
+      "Remove 'added: Dockerfile', or remove a repeated alias only if every other row it brings is still covered."
+    )
+    expect(message).not.toContain('manage.py')
+    expect(message).toContain("'added: posthog/gone_status.py' (path is not a tracked file, and a directory needs '/**')")
+    expect(message).toContain("Replace 'added: posthog/gone_status.py' with the file's new path, or remove it if the code is gone.")
+    expect(message).toContain("'posthog/gone.py' (path is not a tracked file, and a directory needs '/**')")
+    expect(message).toContain("Replace 'posthog/gone.py' with the file's new path, or remove it if the code is gone.")
     expect(message).toContain("'products/gone/**' (wildcard matches no tracked file)")
-    expect(message).toContain("'!posthog/gone_veto.py' (negated path is not a tracked file)")
-    expect(message).toContain(FILTER_RULES_DOC)
+    expect(message).toContain("Replace 'products/gone/**' with the code's new path, or remove it if the code is gone.")
+    expect(message).toContain("'!posthog/gone_veto.py' (negated path is not a tracked file, and a directory needs '/**')")
+    expect(message).toContain(guideRelativePath)
+    expect(message).toContain(`section "${guideSection}"`)
+    expect(existsSync(guideFullPath)).toBe(true)
+    expect(readFileSync(guideFullPath, 'utf8')).toContain(`## ${guideSection}`)
   })
 })

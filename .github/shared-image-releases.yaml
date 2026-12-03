@@ -374,6 +374,7 @@ filters:
         - posthog/queryset_paging.py
         - posthog/sync.py
         - 'common/hogvm/**'
+    # alertsPlatformRegistrar reuses alertsPlatformEvaluation, so a path added here must also be covered there.
     alertsPlatformSharedOrchestration:
         - *sharedWorkerBase
         - 'products/alerts_platform/backend/**'
