@@ -15,8 +15,10 @@ Results are cached per process for `CACHE_TTL_SECONDS`, so a change to a flag, o
 team, can take that long to show in `dual_write_kinds` and `dual_write_kinds_for_teams`.
 """
 
+import os
 import json
 import time
+import weakref
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -101,6 +103,7 @@ class _ExpiringCache[T]:
         self._clock = clock
         self._entries: dict[int, tuple[float, T]] = {}
         self._lock = threading.Lock()
+        _caches.add(self)
 
     def get(self, team_id: int) -> T | None:
         now = self._clock()
@@ -126,8 +129,24 @@ class _ExpiringCache[T]:
         with self._lock:
             self._entries.clear()
 
+    def _replace_lock(self) -> None:
+        self._lock = threading.Lock()
+
 
 _ExpiringKinds = _ExpiringCache[frozenset[str]]
+
+_caches: weakref.WeakSet[_ExpiringCache[Any]] = weakref.WeakSet()
+
+
+def _reset_cache_locks_after_fork() -> None:
+    # A thread of the parent can hold a lock at the fork. That thread does not exist in the child, so the
+    # child would wait for the lock for ever. A change that the fork cut off loses at most one entry,
+    # which reads as a cache miss.
+    for cache in list(_caches):
+        cache._replace_lock()
+
+
+os.register_at_fork(after_in_child=_reset_cache_locks_after_fork)
 
 
 class _FlagRollout[T]:

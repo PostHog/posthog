@@ -1,3 +1,5 @@
+import threading
+from collections.abc import Callable
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -9,6 +11,7 @@ from parameterized import parameterized
 from posthoganalytics import FeatureFlagResult
 from prometheus_client import REGISTRY
 
+from posthog.dataclasses import frozen
 from posthog.integrations import rollout
 from posthog.integrations.rollout import (
     ALL_KINDS,
@@ -53,6 +56,58 @@ class _FakeClock:
 
     def __call__(self) -> float:
         return self.now
+
+
+@frozen
+class _Evaluation:
+    flag: str
+    distinct_id: str
+    groups: dict[str, str]
+    person_properties: dict[str, str]
+
+
+# Each flag's outcome is a result, None, an exception to raise, or a list with one outcome per call.
+class _FakeFlagsSdk:
+    def __init__(self, outcomes: dict[str, Any], definitions: list[dict[str, Any]] | None) -> None:
+        self.outcomes = outcomes
+        self.definitions = definitions
+        self.definitions_error: Exception | None = None
+        self.disabled = False
+        self.calls: list[str] = []
+        self.evaluations: list[_Evaluation] = []
+
+    def setup(self) -> "_FakeFlagsSdk":
+        self.calls.append("setup")
+        return self
+
+    def get_feature_flag_result(
+        self,
+        flag: str,
+        distinct_id: str,
+        *,
+        groups: dict[str, str],
+        person_properties: dict[str, str],
+        **_kwargs: Any,
+    ) -> FeatureFlagResult | None:
+        self.calls.append("get_feature_flag_result")
+        self.evaluations.append(
+            _Evaluation(flag=flag, distinct_id=distinct_id, groups=groups, person_properties=person_properties)
+        )
+        outcome = self.outcomes[flag]
+        if isinstance(outcome, list):
+            outcome = outcome.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def feature_flag_definitions(self) -> list[dict[str, Any]] | None:
+        self.calls.append("feature_flag_definitions")
+        if self.definitions_error is not None:
+            raise self.definitions_error
+        return self.definitions
+
+    def evaluated_flags(self) -> list[str]:
+        return [evaluation.flag for evaluation in self.evaluations]
 
 
 class TestDualWriteRollout(BaseTest):
@@ -334,30 +389,15 @@ class TestShadowReadRollout(BaseTest):
         shadow_read: Any = None,
         dual_write: Any = None,
         definitions: list[dict[str, Any]] | None = None,
-    ) -> MagicMock:
-        outcomes = {SHADOW_READ_FLAG: shadow_read, DUAL_WRITE_FLAG: dual_write}
-
-        def evaluate(flag: str, _distinct_id: str, **_kwargs: Any) -> FeatureFlagResult | None:
-            outcome = outcomes[flag]
-            if isinstance(outcome, list):
-                outcome = outcome.pop(0)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return outcome
-
-        mock = MagicMock(side_effect=evaluate)
-        for name, value in (
-            ("setup", MagicMock(return_value=MagicMock(disabled=False))),
-            ("get_feature_flag_result", mock),
-            ("feature_flag_definitions", MagicMock(return_value=definitions)),
-        ):
-            patcher = patch.object(rollout.posthoganalytics, name, value)
+    ) -> _FakeFlagsSdk:
+        sdk = _FakeFlagsSdk(
+            outcomes={SHADOW_READ_FLAG: shadow_read, DUAL_WRITE_FLAG: dual_write}, definitions=definitions
+        )
+        for name in ("setup", "get_feature_flag_result", "feature_flag_definitions"):
+            patcher = patch.object(rollout.posthoganalytics, name, getattr(sdk, name))
             patcher.start()
             self.addCleanup(patcher.stop)
-        return mock
-
-    def _shadow_flag_calls(self, evaluate: MagicMock) -> int:
-        return sum(1 for call in evaluate.call_args_list if call.args[0] == SHADOW_READ_FLAG)
+        return sdk
 
     @parameterized.expand(
         [
@@ -456,18 +496,17 @@ class TestShadowReadRollout(BaseTest):
         assert shadow_read_enabled(self.team.id, "slack") is False
 
     def test_cached_settings_read_only_the_cache(self) -> None:
-        evaluate = self._flags(
+        sdk = self._flags(
             shadow_read=_flag_result({"kinds": ["slack"], "sample_percent": 10}),
             dual_write=_flag_result({"kinds": ["slack"]}),
         )
-        evaluate.side_effect = AssertionError("cached_shadow_read_settings must not call the SDK")
 
         with self.assertNumQueries(0):
             assert cached_shadow_read_settings(self.team.id) is None
-        evaluate.assert_not_called()
+        assert sdk.calls == []
 
     def test_cached_settings_return_a_warm_value(self) -> None:
-        evaluate = self._flags(
+        sdk = self._flags(
             shadow_read=_flag_result({"kinds": ["slack"], "sample_percent": 10}),
             dual_write=_flag_result({"kinds": ["github"]}),
         )
@@ -476,11 +515,12 @@ class TestShadowReadRollout(BaseTest):
 
         expected = ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=10)
         assert shadow_read_settings(self.team.id) == expected
-        evaluate.side_effect = AssertionError("cached_shadow_read_settings must not call the SDK")
+        calls_after_warm_up = list(sdk.calls)
 
         with self.assertNumQueries(0):
             assert cached_shadow_read_settings(self.team.id) == expected
             assert shadow_read_settings(self.team.id) == expected
+        assert sdk.calls == calls_after_warm_up
 
     @parameterized.expand(
         [
@@ -492,7 +532,7 @@ class TestShadowReadRollout(BaseTest):
     def test_failed_evaluation_reads_off_and_is_not_cached(
         self, _name: str, failure: Exception | None, definitions: list[dict[str, Any]] | None
     ) -> None:
-        evaluate = self._flags(
+        sdk = self._flags(
             shadow_read=[failure, _flag_result({"kinds": ["slack"]})],
             definitions=definitions,
         )
@@ -506,7 +546,7 @@ class TestShadowReadRollout(BaseTest):
         assert cached_shadow_read_settings(self.team.id) is None
 
         assert shadow_read_settings(self.team.id) == ShadowReadSettings(kinds=frozenset({"slack"}))
-        assert self._shadow_flag_calls(evaluate) == 2
+        assert sdk.evaluated_flags() == [SHADOW_READ_FLAG, SHADOW_READ_FLAG]
 
     @parameterized.expand(
         [
@@ -517,13 +557,13 @@ class TestShadowReadRollout(BaseTest):
         ]
     )
     def test_undefined_flag_reads_off_and_is_cached(self, _name: str, definitions: list[dict[str, Any]]) -> None:
-        evaluate = self._flags(shadow_read=[None, _flag_result({"kinds": ["slack"]})], definitions=definitions)
+        sdk = self._flags(shadow_read=[None, _flag_result({"kinds": ["slack"]})], definitions=definitions)
         errors_before = _flag_errors()
 
         with self.assertNoLogs(level="WARNING"):
             assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
         assert cached_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
-        assert self._shadow_flag_calls(evaluate) == 1
+        assert sdk.evaluated_flags() == [SHADOW_READ_FLAG]
         assert _flag_errors() == errors_before
 
     def test_disabled_sdk_reads_off_and_is_cached(self) -> None:
@@ -534,11 +574,11 @@ class TestShadowReadRollout(BaseTest):
         assert cached_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
 
     def test_missing_team_reads_off(self) -> None:
-        evaluate = self._flags(shadow_read=_flag_result({"kinds": ["*"]}), dual_write=_flag_result({"kinds": ["*"]}))
+        sdk = self._flags(shadow_read=_flag_result({"kinds": ["*"]}), dual_write=_flag_result({"kinds": ["*"]}))
 
         assert shadow_read_settings(MISSING_TEAM_ID) == SHADOW_READ_OFF
         assert shadow_read_enabled(MISSING_TEAM_ID, "slack") is False
-        evaluate.assert_not_called()
+        assert sdk.evaluations == []
 
     @parameterized.expand(
         [
@@ -558,18 +598,18 @@ class TestShadowReadRollout(BaseTest):
     def test_off_everywhere_reads_the_local_definitions(
         self, _name: str, definitions: list[dict[str, Any]] | None, expected: bool
     ) -> None:
-        evaluate = self._flags(definitions=definitions)
+        sdk = self._flags(definitions=definitions)
 
         with self.assertNumQueries(0):
             assert shadow_read_off_everywhere() is expected
-        evaluate.assert_not_called()
+        assert sdk.evaluations == []
 
     def test_off_everywhere_is_false_when_the_definitions_fail(self) -> None:
-        self._flags()
+        sdk = self._flags()
+        sdk.definitions_error = RuntimeError("boom")
 
-        with patch.object(rollout.posthoganalytics, "feature_flag_definitions", side_effect=RuntimeError("boom")):
-            with self.assertLogs(level="WARNING"):
-                assert shadow_read_off_everywhere() is False
+        with self.assertLogs(level="WARNING"):
+            assert shadow_read_off_everywhere() is False
 
     @parameterized.expand(
         [
@@ -661,9 +701,7 @@ class TestShadowReadRollout(BaseTest):
         ]
     )
     def test_evaluation_carries_the_region(self, flag: str, region: str | None, expected_region: str | None) -> None:
-        evaluate = self._flags(
-            shadow_read=_flag_result({"kinds": ["slack"]}), dual_write=_flag_result({"kinds": ["slack"]})
-        )
+        sdk = self._flags(shadow_read=_flag_result({"kinds": ["slack"]}), dual_write=_flag_result({"kinds": ["slack"]}))
 
         with override_settings(CLOUD_DEPLOYMENT=region):
             if flag == DUAL_WRITE_FLAG:
@@ -671,26 +709,27 @@ class TestShadowReadRollout(BaseTest):
             else:
                 shadow_read_settings(self.team.id)
 
-        evaluate.assert_called_once()
         expected_properties = {"team_id": str(self.team.id)}
         if expected_region is not None:
             expected_properties["region"] = expected_region
-        assert evaluate.call_args.args == (flag, str(self.team.uuid))
-        assert evaluate.call_args.kwargs["person_properties"] == expected_properties
-        assert evaluate.call_args.kwargs["groups"] == {
-            "organization": str(self.team.organization_id),
-            "project": str(self.team.id),
-        }
+        assert sdk.evaluations == [
+            _Evaluation(
+                flag=flag,
+                distinct_id=str(self.team.uuid),
+                groups={"organization": str(self.team.organization_id), "project": str(self.team.id)},
+                person_properties=expected_properties,
+            )
+        ]
 
     def test_flags_have_separate_caches(self) -> None:
-        evaluate = self._flags(
+        sdk = self._flags(
             shadow_read=_flag_result({"kinds": ["github"]}), dual_write=_flag_result({"kinds": ["slack"]})
         )
 
         assert dual_write_kinds(self.team.id) == frozenset({"slack"})
         assert shadow_read_settings(self.team.id) == ShadowReadSettings(kinds=frozenset({"github"}))
         assert dual_write_kinds(self.team.id) == frozenset({"slack"})
-        assert evaluate.call_count == 2
+        assert sdk.evaluated_flags() == [DUAL_WRITE_FLAG, SHADOW_READ_FLAG]
 
     def test_reset_caches_clears_both_flags(self) -> None:
         self._flags(shadow_read=_flag_result({"kinds": ["slack"]}), dual_write=_flag_result({"kinds": ["slack"]}))
@@ -732,3 +771,31 @@ class TestExpiringKinds(SimpleTestCase):
         assert cache.get(1) == frozenset({"hubspot"})
         assert cache.get(2) is None
         assert cache.get(3) == frozenset({"linear"})
+
+    @parameterized.expand(
+        [
+            ("dual_write_cache", lambda: rollout._cache),
+            ("shadow_read_cache", lambda: rollout._shadow_read_cache),
+            ("new_cache", lambda: rollout._ExpiringKinds(clock=_FakeClock())),
+        ]
+    )
+    def test_fork_child_does_not_wait_for_a_lock_held_at_the_fork(
+        self, _name: str, cache_factory: Callable[[], Any]
+    ) -> None:
+        cache = cache_factory()
+        held_lock = cache._lock
+        held_lock.acquire()
+        self.addCleanup(held_lock.release)
+
+        rollout._reset_cache_locks_after_fork()
+
+        done = threading.Event()
+
+        def read_and_write() -> None:
+            cache.put(MISSING_TEAM_ID, frozenset({"slack"}))
+            cache.get(MISSING_TEAM_ID)
+            cache.clear()
+            done.set()
+
+        threading.Thread(target=read_and_write, daemon=True).start()
+        assert done.wait(timeout=5)

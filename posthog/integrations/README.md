@@ -415,6 +415,8 @@ The job runs on the worker thread:
 Kinds:
 
 - A read that names its kinds uses those kinds. A read of every kind uses the kinds of its Django rows. A read of every kind with no Django row is not shadowed.
+- `find`, `list`, `exists` and `count` that include source rows (`with_source_rows()`) are not shadowed. The service lists source rows mixed with other rows only for a token that names no kind, and every shadow token names the enrolled kinds.
+- A refused kind (`forbidden_kind`) counts as `forbidden`, also when Django found no row, because a row of another kind and a missing policy entry give the same answer.
 - `get_many` and `list` compare each enrolled kind on its own and remove the rows of other kinds on both sides.
 - `exists`, `count` and a not-found answer cannot be split by kind. They are shadowed only when the read names its kinds and every one of them is enrolled. The outcome counts once for each kind.
 - A warehouse source row counts with its real kind.

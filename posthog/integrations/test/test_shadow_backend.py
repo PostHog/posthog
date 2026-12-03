@@ -24,7 +24,14 @@ from posthog.integrations.backend import (
     use_backend,
 )
 from posthog.integrations.backend.fake_backend import FakeBackend
-from posthog.integrations.backend.protocol import KindScope, NewIntegration, RowFilter, RowScope, StorageBackend
+from posthog.integrations.backend.protocol import (
+    KindScope,
+    NewIntegration,
+    RowFilter,
+    RowScope,
+    SourceRows,
+    StorageBackend,
+)
 from posthog.integrations.backend.service_backend import ServiceBackend
 from posthog.integrations.backend.shadow_backend import MAX_TEAM_ROWS, shadow_service_backend
 from posthog.integrations.contracts import (
@@ -408,6 +415,22 @@ class TestShadowReadBackend(_ShadowTestBase):
 
         assert len(self.shadow.calls) == shadow_calls
 
+    @parameterized.expand(
+        [
+            ("list", lambda b, t: b.list(RowScope(kinds=None, source_rows=SourceRows.INCLUDE), RowFilter(team_id=t))),
+            ("find", lambda b, t: b.find(RowScope(kinds=None, source_rows=SourceRows.INCLUDE), RowFilter(team_id=t))),
+        ]
+    )
+    def test_a_query_that_includes_source_rows_is_not_shadowed(
+        self, _name: str, read: Callable[[ShadowReadBackend, int], object]
+    ) -> None:
+        self._mirror(self.fake, self._row("T1"))
+
+        read(self.backend, self.team.id)
+        self.worker.drain()
+
+        assert self.shadow.calls == []
+
     def test_a_lossy_number_counts_excluded_lossy_number_without_a_service_call(self) -> None:
         row = self._row("T1", config={"big": 2**53 + 1})
         self._mirror(self.fake, row)
@@ -623,18 +646,19 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
 
         assert (_sample("slack", "match") - before, self._resolved_refs()) == (1, [[str(row.id)]])
 
-    def test_a_get_of_a_row_of_another_kind_matches_without_decrypting_it(self) -> None:
+    def test_a_get_of_a_row_of_another_kind_counts_forbidden_without_decrypting_it(self) -> None:
         github = self._row("G1", kind="github")
         self._mirror(self.fake, github)
-        before = _sample("slack", "match")
+        before = _sample("slack", "forbidden")
 
         with self.assertRaises(IntegrationNotFound):
             self._backend().get(SLACK, team_id=self.team.id, id=github.id)
         self.worker.drain()
 
-        # The token names only slack, so the service refuses the github row before it decrypts it.
+        # The token names only slack, so the service refuses the github row before it decrypts it. A
+        # refusal never counts as `match`, because a missing policy entry gives the same answer.
         resolve_kinds = [claims.get("kinds") for _m, path, claims, _h in self.stub.calls if path == "/resolve"]
-        assert (_sample("slack", "match") - before, resolve_kinds) == (1, [["slack"]])
+        assert (_sample("slack", "forbidden") - before, resolve_kinds) == (1, [["slack"]])
 
     def test_a_service_list_above_the_row_limit_resolves_nothing(self) -> None:
         self._mirror(self.fake, self._row("T1"))
