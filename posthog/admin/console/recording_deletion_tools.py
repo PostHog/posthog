@@ -43,7 +43,6 @@ REPLAY = Owner(name="Replay", crest="replay")
 TOOL_KEY = "recording-deletions"
 CERTIFICATE_JSON = "certificate"
 CERTIFICATE_HTML = "certificate-html"
-TOOL_URL = f"/admin/console/tools/{TOOL_KEY}/"
 PANEL_KEY = "recordings"
 REFRESH_SECONDS_WHILE_RUNNING = 5
 REFRESH_SECONDS_WHILE_TEMPORAL_IS_AWAY = 30
@@ -79,8 +78,8 @@ class ConfirmTeamIdForm(DeletionForm):
     # These deletions cover more than staff can check by eye, so a real run needs the team ID typed out.
     confirm_team_id = forms.CharField(
         required=False,
-        label="Team ID",
-        help_text="Type the ID of this team, shown above, to delete for real. A dry run does not need it.",
+        label="Project ID",
+        help_text="Type the ID of this project, shown above, to delete for real. A dry run does not need it.",
     )
     field_order = ["dry_run", "confirm_team_id", "reason"]
 
@@ -214,7 +213,8 @@ def _form_nonce(request: HttpRequest) -> uuid.UUID:
 
 
 def recording_deletions_url(team: Team, **params: str) -> str:
-    return f"{TOOL_URL}?{urlencode({'team': team.pk, **params})}"
+    url = RecordingDeletionsTool.url_for(team)
+    return f"{url}?{urlencode(params)}" if params else url
 
 
 def _deletion_request(request: HttpRequest, team: Team, form: forms.Form, kind: str, scope: str) -> DeletionRequest:
@@ -233,7 +233,7 @@ def _typed_team_id_matches(team: Team, form: forms.Form) -> bool:
 
 
 class StartDeletion:
-    """Runs one kind of deletion, then sends staff to the team's runs, where the new run shows up."""
+    """Runs one kind of deletion, then sends staff to the project's runs, where the new run shows up."""
 
     def __init__(self, kind: str) -> None:
         self.kind = kind
@@ -241,7 +241,7 @@ class StartDeletion:
     def __call__(self, request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
         assert isinstance(obj, Team) and form is not None
         if "confirm_team_id" in form.fields and not _typed_team_id_matches(obj, form):
-            messages.error(request, f"Type {obj.pk}, the ID of this team, to delete its recordings.")
+            messages.error(request, f"Type {obj.pk}, the ID of this project, to delete its recordings.")
             return HttpResponse(status=400)
         try:
             if self.kind == "person":
@@ -287,7 +287,7 @@ class PreviewDeletion:
     def __call__(self, request: HttpRequest, obj: Model, form: forms.Form) -> Page:
         assert isinstance(obj, Team)
         if "confirm_team_id" in form.fields and not _typed_team_id_matches(obj, form):
-            form.add_error("confirm_team_id", f"Type {obj.pk}, the ID of this team, to delete for real.")
+            form.add_error("confirm_team_id", f"Type {obj.pk}, the ID of this project, to delete for real.")
         dry_run = form.cleaned_data["dry_run"]
         notice = (
             "Dry run: nothing is deleted. The run counts the recordings that match, and its certificate says it was a dry run."
@@ -295,7 +295,7 @@ class PreviewDeletion:
             else f"This permanently deletes the recordings below from {obj.name} ({obj.pk}). It cannot be undone."
         )
         rows = [
-            Row(cells=(Cell(text="Team"), Cell(text=f"{obj.name} ({obj.pk})"))),
+            Row(cells=(Cell(text="Project"), Cell(text=f"{obj.name} ({obj.pk})"))),
             *self._scope_rows(obj, form),
             Row(
                 cells=(
@@ -315,7 +315,9 @@ class PreviewDeletion:
                 Row(cells=(Cell(text="Distinct IDs"), Cell(text=_sample(distinct_ids), mono=True))),
             ]
         if self.kind == "team":
-            return [Row(cells=(Cell(text="Recordings"), Cell(text="Every recording of this team", tone=Tone.WARNING)))]
+            return [
+                Row(cells=(Cell(text="Recordings"), Cell(text="Every recording of this project", tone=Tone.WARNING)))
+            ]
         if self.kind == "filters":
             assert isinstance(form, FilterDeletionForm)
             return [Row(cells=(Cell(text="Recordings matching"), Cell(text=describe_query(form.filters().query()))))]
@@ -385,7 +387,7 @@ class SessionRecordingsPanel(Panel):
                 "team",
                 "delete-all",
                 "Delete all recordings",
-                "Deletes every recording of this team.",
+                "Deletes every recording of this project.",
                 ConfirmTeamIdForm,
             ),
         ]
@@ -415,8 +417,8 @@ def _seconds_since(started_at: str) -> float | None:
         return None
 
 
-def _download_url(download_key: str) -> str:
-    return reverse("admin_console_tool_download", kwargs={"tool_key": TOOL_KEY, "download_key": download_key})
+def _download_url(team: Team, download_key: str, workflow_id: str) -> str:
+    return f"{RecordingDeletionsTool.url_for(team)}download/{download_key}/?{urlencode({'certificate': workflow_id})}"
 
 
 def _certificate_html(team: Team, workflow_id: str, certificate: dict[str, Any]) -> str:
@@ -443,14 +445,13 @@ def _certificate_html(team: Team, workflow_id: str, certificate: dict[str, Any])
 def _run_row(team: Team, run: DeletionRun) -> Row:
     temporal_url = _temporal_url(run.workflow_id, run.run_id)
     completed = run.status == "COMPLETED"
-    query = urlencode({"team": team.pk, "certificate": run.workflow_id})
     certificate = (
-        Cell(text="HTML", href=f"{_download_url(CERTIFICATE_HTML)}?{query}")
+        Cell(text="HTML", href=_download_url(team, CERTIFICATE_HTML, run.workflow_id))
         if completed
         else Cell(text="-", muted=True)
     )
     download = (
-        Cell(text="JSON", href=f"{_download_url(CERTIFICATE_JSON)}?{query}")
+        Cell(text="JSON", href=_download_url(team, CERTIFICATE_JSON, run.workflow_id))
         if completed
         else Cell(text="-", muted=True)
     )
@@ -473,13 +474,13 @@ class RecordingDeletionsTool(ConsoleTool):
     title = "Recording deletions"
     owner = REPLAY
     group = "Data deletion"
-    description = "The recording deletions of one team, followed in Temporal, and their deletion certificates."
+    description = "The recording deletions of one project, followed in Temporal, and their deletion certificates."
+
+    subject = "team"
 
     def _team(self, request: HttpRequest) -> Team | None:
-        team_id = request.GET.get("team", "").strip()
-        if not (team_id.isascii() and team_id.isdigit()):
-            return None
-        return Team.objects.select_related("organization").filter(pk=int(team_id)).first()
+        team = self.subject_of(request)
+        return team if isinstance(team, Team) else None
 
     def page(self, request: HttpRequest) -> Page:
         team = self._team(request)
@@ -487,8 +488,8 @@ class RecordingDeletionsTool(ConsoleTool):
             return Page(
                 blocks=(
                     Notice(
-                        text="Open this page from the Session recordings panel on a team page.",
-                        link_text="Find a team",
+                        text="Open this page from the Session recordings panel on a project page.",
+                        link_text="Find a project",
                         href="/admin/console/",
                     ),
                 )
@@ -500,7 +501,7 @@ class RecordingDeletionsTool(ConsoleTool):
             blocks=(
                 Notice(
                     text=f"Deletions of {team.name} ({team.pk}).",
-                    link_text="Back to the team",
+                    link_text="Back to the project",
                     href=f"{team_url}#panel-{PANEL_KEY}",
                 ),
                 runs,
@@ -534,7 +535,7 @@ class RecordingDeletionsTool(ConsoleTool):
             block=Table(
                 columns=("Workflow", "Type", "Status", "Started", "Finished", "Certificate", "Download"),
                 rows=tuple(rows),
-                empty_text="No deletions have run for this team yet.",
+                empty_text="No deletions have run for this project yet.",
             ),
             refresh_seconds=REFRESH_SECONDS_WHILE_RUNNING if running or waiting_for_new_run else None,
         )
@@ -567,15 +568,15 @@ console.register_moved_action(
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/workflows/",
     title="Recording deletion runs",
-    url="/admin/console/tools/recording-deletions/?team={pk}",
+    url=f"/admin/console/projects/{{pk}}/tools/{TOOL_KEY}/",
 )
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/",
     title="Deletion certificate",
-    url="/admin/console/tools/recording-deletions/download/certificate-html/?team={pk}&certificate={workflow_id}",
+    url=f"/admin/console/projects/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_HTML}/?certificate={{workflow_id}}",
 )
 console.register_moved_page(
     old_path="admin/posthog/team/<int:pk>/delete-recordings/certificate/<str:workflow_id>/download/",
     title="Deletion certificate download",
-    url="/admin/console/tools/recording-deletions/download/certificate/?team={pk}&certificate={workflow_id}",
+    url=f"/admin/console/projects/{{pk}}/tools/{TOOL_KEY}/download/{CERTIFICATE_JSON}/?certificate={{workflow_id}}",
 )

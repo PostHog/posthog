@@ -233,6 +233,118 @@ The default of a kind is stored data. Do not change the default of a kind that h
 Warehouse source kinds are not in the catalogue. The warehouse product registers them at startup with `register_source_kinds`, and callers reach their rows through `IntegrationManager.source(kind)`.
 A warehouse source row has `config["warehouse_source_type"]`. Every other accessor skips these rows unless you call `with_source_rows()`, and `IntegrationManager.source(kind)` reads only these rows.
 
+## Mirror to the credentials service
+
+`mirror/` copies `posthog_integration` rows to the credentials service (`PUT /v1/integrations/mirror`) while Django stays the source of truth.
+
+- `mirror/snapshot.py` reads the row from the primary database by its id. A row that is gone gives a delete. The delete keeps no tombstone when the team is gone. The snapshot checks the team in the database, because a task argument is not proof. A row is refused when it belongs to another team, or when its id was never given out, because a tombstone for a future id would refuse the real row later. A `sensitive_config` key with ciphertext under it goes to `legacy_unreadable_keys`, not to the service. A `sensitive_config` that is not a JSON object sends `{}` and `["__all__"]`. A row with an integer that a JSON number cannot carry exactly (above 2^53) is refused, because the service would round it.
+- `mirror/client.py` sends rows of one team, at most 100 rows and about 512 KB in one request. A row larger than the 1 MiB service body limit is not sent and gets the outcome `oversized`. The worker deployment signs the token, and the token owner is the team.
+- `mirror/tasks.py` holds `mirror_integration_row` on the `integrations` Celery queue. The broker carries ids only. It retries an unavailable service, a failed primary database connection and a lost race (`conflict` with code `concurrent_write`), up to 8 times. On a key conflict with another mirrored row, it mirrors that row first and then tries once more. A key conflict that is still there retries the task later, because the task of the other row may not have run yet. A refused or oversized row does not retry, because a retry sends the same row. It does nothing when `CREDENTIALS_SERVICE_URL` is empty.
+- `mirror/signal_handlers.py` holds the `post_save` and `post_delete` receivers on `Integration`. They are the one exception to the rule against model signal receivers, because the mirror must see every write, also a team delete and the writers that do not use the SDK. `DjangoBackend.update_by_external_id` writes with a `bulk_update`, which sends no signal, so it schedules each changed row itself.
+- `mirror/schedule.py` enqueues the task with ids only, after the transaction commits. A rollback enqueues nothing. It skips a save that writes only the GitHub repository cache columns. Before it enqueues an upsert, it checks the rollout flag for the team and kind. `update_by_external_id` checks the flag one time for all of its teams. The task checks the flag again for the current kind of the row before it sends, and counts an upsert with the flag off as `dual_write_off`. A delete skips the flag, so a removed credential does not stay in the service. A failure to enqueue is counted and logged, and never reaches the writer.
+- Some writes send no signal, so the hooks do not see them: a queryset `update()` outside the SDK, and the `SET_NULL` of `created_by_id` when a user is deleted. The reconcile repairs these rows.
+- `mirror/backfill.py` and the command `backfill_integrations_to_service --kind <kind>` copy the existing rows of the teams enrolled for the kind. The command runs without a signing key, so it only pages the ids in id order, keeps the enrolled teams, and enqueues `mirror_integration_rows_batch` tasks of at most 100 ids of one team, at `--rows-per-second` (default 50, a finite number), saving up at most one second of quota while it scans. It enqueues the ids of each page before it reads the next and prints the last id of each page; `--after-id <id>` resumes after it. When the flag evaluation fails for a team, the command does not enqueue its rows, reports them as not checked, and exits with an error, so a rerun picks them up. The task evaluates the rollout flag again with `fresh_dual_write_enabled`, past the 60-second cache. The SDK can still use flag definitions up to its poll interval old. When the flag is off, the task counts the rows as `dual_write_off` and sends nothing. When the evaluation fails, it counts them as `flag_unavailable` and retries. Otherwise it sends the rows in one request with origin `backfill`. When the service refuses the request as invalid, it sends each row alone and drops only the invalid rows, counted as `failed`. It retries only the rows that are still pending, and counts each give-up by its reason with `operation="backfill"`. A second run gets `unchanged`. `--dry-run` only counts. `--unreadable-csv <path>` writes the team id, the legacy id, the kind and the names (never the values) of the unreadable `sensitive_config` keys of the enrolled rows.
+
+| Metric                                                             | Answers                                                                                                     |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `integrations_mirror_rows_total{kind, outcome}`                    | What the service did with each mirrored row                                                                 |
+| `integrations_mirror_task_retries_total{reason}`                   | How often the task retries (`unavailable`, `database`, `concurrent_write`, `key_conflict`)                  |
+| `integrations_mirror_task_give_ups_total{reason, kind, operation}` | How many rows the task stopped retrying. An `operation="delete"` give-up is not sent again by a later write |
+| `integrations_mirror_lag_seconds`                                  | Time from the Django commit to the mirror answer                                                            |
+| `integrations_mirror_enqueue_failures_total{kind}`                 | How many committed writes did not get a mirror task                                                         |
+
+`outcome` is a service outcome, `oversized`, `dual_write_off`, a refusal (`team_mismatch`, `lossy_number`, `unallocated_id`), `unavailable`, `database`, or `failed` (the task or the service failed in another way).
+
+### Reconcile
+
+`mirror/reconcile.py` compares the Django rows of one kind with the copies in the service.
+It pages `POST /v1/integrations/mirror/digests` with a new random 32-byte salt for each request, and computes the same salted digest of each Django row.
+No config, secret or digest leaves either store, and the logs carry ids and categories only.
+A mismatch counts only when a second read, `--settle-seconds` later (default 90), still shows it.
+The second read runs in its own Celery task with a countdown, so no worker waits out the delay.
+A run confirms at most 10,000 mismatches.
+It counts the rest under their first category, unconfirmed.
+Use the backfill for a kind with more missing rows.
+
+| Category             | Meaning                                                                         | Repair                                 |
+| -------------------- | ------------------------------------------------------------------------------- | -------------------------------------- |
+| `match`              | Same version and content, or deleted in both stores                             |                                        |
+| `missing_in_service` | The Django row has no copy                                                      | Mirror the row                         |
+| `service_behind`     | The copy has an older version                                                   | Mirror the row                         |
+| `orphan_in_service`  | The copy is live, and the Django row is gone                                    | Mirror the delete                      |
+| `content`            | Same version, different digest                                                  | Mirror with `force`, only on `--force` |
+| `metadata`           | The team or the deleted flag differ, or the creator differs at the same version | None                                   |
+| `service_ahead`      | The copy has a newer version than Django                                        | None. Alert, never repair              |
+| `digest_error`       | The service cannot read the secret, or Django cannot digest it                  | None                                   |
+| `not_enrolled`       | The team does not dual write the kind                                           | Ignored                                |
+
+A repair enqueues `mirror_integration_row` with origin `repair`.
+A retried repair keeps origin `repair`; only a write becomes `retry`.
+An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile for each kind that a payload of the rollout flag names, 30 seconds apart.
+Without loaded flag definitions, it takes the kinds that at least one team with a Django row of that kind dual writes.
+It removes the pushed counts of the kinds it no longer reconciles.
+To repair, run `python manage.py reconcile_integrations_with_service --kind <kind> --repair [--force]`.
+The command only enqueues the Celery task, because toolbox pods cannot sign service requests.
+Each run pushes `integrations_mirror_reconcile_rows{kind, category}` to the Pushgateway, and repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
+
+## Roll out and roll back the mirror
+
+Roll out one kind at a time, in each region (US and EU).
+The `integrations-service-dual-write` flag selects the teams, and its payload selects the kinds (see `rollout.py`).
+
+1. Add the kind to the flag payload for one test team.
+   From then on, each committed write of that team copies the row to the service.
+2. Copy the existing rows of the team with `backfill_integrations_to_service`.
+3. Compare the two stores with `reconcile_integrations_with_service`.
+   The hourly reconcile does the same comparison for every team in the rollout.
+4. Watch the mirror metrics:
+   - `integrations_mirror_rows_total{kind, outcome}`: `conflict`, `owner_mismatch`, `rejected`, `oversized`, `failed` and the refusals must stay near 0.
+   - `integrations_mirror_task_give_ups_total{reason, kind, operation}`: must stay at 0. A lost delete (`operation="delete"`) does not come back with a later write.
+   - `integrations_mirror_task_retries_total{reason}`: a sustained rise means that the service or the database fails.
+   - `integrations_mirror_lag_seconds`: the time from the Django commit to the mirror answer.
+5. Widen the flag to more teams, then to all teams. Do steps 2 to 4 again after each step.
+
+The kind is done when the reconcile finds 0 confirmed mismatches over 24 hours, in each region.
+
+To roll back a kind:
+
+1. Remove the kind from the flag payload. Wait at least 60 seconds, so that each process reads the new flag value.
+2. Run `python manage.py purge_integration_mirror --kind <kind> --dry-run`.
+   It shows the Django rows of the kind by team, and the teams for which the flag still enables the kind. It enqueues nothing.
+3. Run `python manage.py purge_integration_mirror --kind <kind>`.
+   The command enqueues the `purge_integration_mirror` task on the `integrations` Celery queue, because only the worker deployment can sign a purge.
+   The task deletes the copies page by page through `POST /v1/integrations/mirror/purge`.
+4. Watch `integrations_mirror_purge_runs_total{kind, result}` and `integrations_mirror_purge_rows_total{kind}`.
+5. Wait 30 minutes after step 1, then run step 3 again.
+   A mirror task that was queued or waiting for a retry before step 1 can still send a row, and the service then stores a new copy or tombstone.
+   The retries of one mirror task end within about 21 minutes (8 retries, at most 10 minutes apart).
+   The second run must purge 0 copies: `integrations_mirror_purge_rows_total{kind}` must not rise, and the task log `integration_mirror_purge_finished` must show `purged=0`.
+   If it purged copies, wait 30 minutes and run it again.
+
+The selected teams:
+
+- Without `--team`, the task purges the copies of the kind in every team, delete tombstones included.
+  The flag check covers every team that has a Django row of the kind.
+- With `--team <id>` (repeat it for more teams), the task purges the copies of those teams only, and the flag check covers those teams only.
+
+The command and the task refuse to purge when the flag still enables the kind for a selected team.
+They also refuse when the flag cannot be evaluated for a selected team, for example during a flags outage or when the PostHog SDK is disabled in that process.
+This check reads the flag without the 60-second cache.
+`--force` skips that check. Use it only when you know that the flag value is wrong.
+A team with only tombstones in the service is not in the flag check without `--team`.
+
+| `result`       | Meaning                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `complete`     | The service answered its last page                                                                                       |
+| `page_limit`   | The task stopped after 2000 pages (1M copies). Run the command again to continue                                         |
+| `refused`      | The flag enabled the kind again before the task ran, or could not be evaluated. Fix the flag, then run the command again |
+| `retry`        | The service or the database was unavailable. The task starts again from the first page later                             |
+| `gave_up`      | The service or the database stayed unavailable after 3 retries. Run the command again later                              |
+| `failed`       | The service refused the request, or answered a page that the task does not understand                                    |
+| `unconfigured` | `CREDENTIALS_SERVICE_URL` is empty on the worker, so the task did nothing                                                |
+
+A purge is idempotent, so you can run it again at any time.
+
 ## Metrics
 
 `observability.py` records Prometheus metrics for every operation.
@@ -269,6 +381,7 @@ The product sets `IntegrationUsage.type` (for example `warehouse_source`, `workf
 ## Run work on delete and write
 
 Do not add a foreign key to `Integration` or a model signal receiver on it. They stop working when the rows leave the Django database.
+The mirror receivers in `mirror/signal_handlers.py` are the only exception, and they go away with the Django rows.
 Put the work in a hook. A product defines its hooks in `products/<product>/backend/integration_hooks.py`:
 
 ```python

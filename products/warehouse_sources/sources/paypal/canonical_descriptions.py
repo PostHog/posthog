@@ -1,0 +1,87 @@
+from products.warehouse_sources.sources.sdk import CanonicalDescriptions
+
+CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
+    "transactions": {
+        "description": "Money movement on the PayPal account from the Transaction Search API: payments, refunds, fees, reversals and denied payments. Covers up to three years of history.",
+        "docs_url": "https://developer.paypal.com/docs/api/transaction-search/v1/",
+        "columns": {
+            "transaction_id": "PayPal-generated identifier for the transaction.",
+            "transaction_event_code": "Event code of the transaction type, such as T0006 for a checkout payment or T1107 for a refund.",
+            "transaction_initiation_date": "Date and time the transaction was initiated.",
+            "transaction_updated_date": "Date and time the transaction was last changed.",
+            "transaction_amount": "Gross amount of the transaction, with its currency code. Negative for money leaving the account.",
+            "fee_amount": "Fee PayPal charged for the transaction, with its currency code.",
+            "transaction_status": "Status code: D (denied), P (pending), S (successful) or V (reversed).",
+            "paypal_reference_id": "Id of a related transaction, such as the original payment of a refund.",
+            "payer_info": "The counterparty: account id, email address, name and country code.",
+            "shipping_info": "Recipient name and shipping address.",
+            "cart_info": "Line items, each with an item name, quantity, unit price and tax amount.",
+            "store_info": "Store and terminal identifiers for in-store transactions.",
+            "auction_info": "Auction site, buyer id and closing date for auction transactions.",
+            "incentive_info": "Incentives, such as coupons or gift certificates, applied to the transaction.",
+        },
+    },
+    "balances": {
+        "description": "Balance held on the PayPal account, one row per currency, at the time of the sync.",
+        "docs_url": "https://developer.paypal.com/docs/api/transaction-search/v1/#balances",
+        "columns": {
+            "account_id": "PayPal payer id of the account.",
+            "as_of_time": "Date and time of the balance snapshot.",
+            "currency": "Three-character ISO-4217 currency code.",
+            "primary": "Whether this is the account's primary currency.",
+            "total_balance": "Total funds held in this currency, available plus withheld.",
+            "available_balance": "Funds in this currency that can be spent or withdrawn now.",
+            "withheld_balance": "Funds in this currency that PayPal holds and that are not available yet.",
+        },
+    },
+    "disputes": {
+        "description": "Customer disputes, chargebacks and claims raised against the account.",
+        "docs_url": "https://developer.paypal.com/docs/api/customer-disputes/v1/",
+        "columns": {
+            "dispute_id": "PayPal-generated identifier for the dispute.",
+            "create_time": "Date and time the dispute was created.",
+            "update_time": "Date and time the dispute was last updated.",
+            "status": "Current state of the dispute, such as OPEN, WAITING_FOR_BUYER_RESPONSE or RESOLVED.",
+            "reason": "Why the dispute was raised, such as MERCHANDISE_OR_SERVICE_NOT_RECEIVED or UNAUTHORISED.",
+            "dispute_state": "Stage the dispute has reached, such as REQUIRED_ACTION or UNDER_PAYPAL_REVIEW.",
+            "dispute_amount": "Currency and value in dispute.",
+            "dispute_life_cycle_stage": "Lifecycle stage: INQUIRY, CHARGEBACK, PRE_ARBITRATION or ARBITRATION.",
+            "dispute_channel": "How the dispute was raised: INTERNAL or EXTERNAL.",
+        },
+    },
+    "invoices": {
+        "description": "Invoices created on the account with PayPal Invoicing.",
+        "docs_url": "https://developer.paypal.com/docs/api/invoicing/v2/",
+        "columns": {
+            "id": "PayPal-generated invoice id.",
+            "status": "Invoice status, such as DRAFT, SENT, PAID, MARKED_AS_PAID or CANCELLED.",
+            "detail": "Invoice metadata: invoice number, invoice date, currency code, note and payment terms.",
+            "invoicer": "Business details of the merchant that issued the invoice.",
+            "primary_recipients": "Billing and shipping details of the recipients.",
+            "amount": "Invoice total, broken down into item total, tax, discount and shipping.",
+            "due_amount": "Amount still outstanding on the invoice.",
+        },
+    },
+    "plans": {
+        "description": "Billing plans that set the pricing and billing cycles of subscriptions.",
+        "docs_url": "https://developer.paypal.com/docs/api/subscriptions/v1/#plans",
+        "columns": {
+            "id": "PayPal-generated billing plan id.",
+            "product_id": "Id of the catalog product the plan bills for.",
+            "name": "Plan name.",
+            "status": "Plan status: CREATED, ACTIVE or INACTIVE.",
+            "usage_type": "Whether the plan is LICENSED (fixed quantity) or METERED (usage based).",
+            "create_time": "Date and time the plan was created.",
+        },
+    },
+    "products": {
+        "description": "Catalog products: the goods or services that billing plans and subscriptions reference.",
+        "docs_url": "https://developer.paypal.com/docs/api/catalog-products/v1/",
+        "columns": {
+            "id": "PayPal-generated product id.",
+            "name": "Product name.",
+            "description": "Product description.",
+            "create_time": "Date and time the product was created.",
+        },
+    },
+}

@@ -1,5 +1,6 @@
 import json
 from typing import cast
+from urllib.parse import urlencode
 from uuid import UUID
 
 from django import forms
@@ -9,8 +10,9 @@ from django.http import HttpRequest, HttpResponse, QueryDict
 from django.urls import reverse
 
 from posthog.admin.console.panels import Owner, Tone
+from posthog.admin.console.records import RecordLink
 from posthog.admin.console.registry import console
-from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation
+from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation, ToolPlace
 from posthog.models.user import User
 
 from products.data_modeling.backend.facade.api import (
@@ -52,7 +54,7 @@ class ClearNodeSuspensionsForm(forms.Form):
         widget=forms.Textarea(attrs={"rows": 3}),
         help_text="Case-sensitive. Enter one error text per line to match any of them.",
     )
-    team_id = forms.IntegerField(label="Team ID", required=False, min_value=1)
+    team_id = forms.IntegerField(label="Project ID", required=False, min_value=1)
     node_ids = forms.CharField(label="Node IDs", required=False, help_text="Comma-separated UUIDs.")
     saved_query_ids = forms.CharField(label="Saved query IDs", required=False, help_text="Comma-separated UUIDs.")
     suspended_from = forms.DateTimeField(
@@ -157,7 +159,7 @@ def preview_suspensions(request: HttpRequest, form: forms.Form) -> Page:
                 )
             ),
             Table(
-                columns=("Team", "Node", "Node ID", "Saved query", "Engine", "Suspended at", "Error"),
+                columns=("Project", "Node", "Node ID", "Saved query", "Engine", "Suspended at", "Error"),
                 rows=tuple(
                     Row(
                         cells=(
@@ -331,9 +333,9 @@ def dag_tiers_page(report: DagTierReport) -> Page:
     interval = report.sync_frequency_interval or "—"
     blocks: list = [
         Notice(
-            text=f"DAG {report.dag_name} ({report.dag_id}), team {report.team_name} ({report.team_id}). "
+            text=f"DAG {report.dag_name} ({report.dag_id}), project {report.team_name} ({report.team_id}). "
             f"DAG interval {interval}.",
-            link_text="Open the team",
+            link_text="Open the project",
             href=_team_url(report.team_id),
         ),
         _tier_summary(report),
@@ -375,9 +377,22 @@ class DagTiersTool(ConsoleTool):
     group = "Data warehouse"
     description = "What each cadence tier of a data modeling DAG holds, and what its last run did."
 
-    def page(self, request: HttpRequest) -> Page:
+    @classmethod
+    def report(cls, request: HttpRequest) -> DagTierReport | None:
         dag_id = DagIdParam.parse(request)
-        report = get_dag_tier_report(dag_id) if dag_id is not None else None
+        if dag_id is None:
+            return None
+        return cls.once_per_request(request, ("dag", str(dag_id)), lambda: get_dag_tier_report(dag_id))
+
+    def place(self, request: HttpRequest) -> ToolPlace | None:
+        report = self.report(request)
+        if report is None:
+            return None
+        dag_url = f"{reverse('admin_console_tool', kwargs={'tool_key': self.key})}?{urlencode({'dag': report.dag_id})}"
+        return ToolPlace.under("team", report.team_id, (RecordLink(label=report.dag_name, href=dag_url),))
+
+    def page(self, request: HttpRequest) -> Page:
+        report = self.report(request)
         if report is None:
             return Page(
                 blocks=(

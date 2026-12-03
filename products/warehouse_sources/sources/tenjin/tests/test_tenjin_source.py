@@ -2,7 +2,9 @@ import pytest
 from unittest import mock
 
 import requests
+from parameterized import parameterized
 
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, always, scripted_network
 from products.warehouse_sources.sources.tenjin._config import TenjinSourceConfig
 from products.warehouse_sources.sources.tenjin.source import TenjinSource
 from products.warehouse_sources.sources.tenjin.tenjin import TenjinCredentialsError, TenjinRetryableError
@@ -63,3 +65,38 @@ class TestTenjinSource:
 
         # A full refresh must not inherit a stale watermark and silently skip history.
         assert mock_source.call_args.kwargs["db_incremental_field_last_value"] is None
+
+    @parameterized.expand(
+        [
+            ("missing_permission", 403, "Campaign Management API permission"),
+            ("granted", 200, None),
+            # A throttle is not a missing permission, so the table must stay selectable.
+            ("throttled", 429, None),
+        ]
+    )
+    def test_endpoint_permissions_probe_campaigns_only(self, _name: str, status: int, reason: str | None) -> None:
+        with scripted_network(always(ScriptedResponse(status=status, json={"data": []}))) as network:
+            permissions = self.source.get_endpoint_permissions(self.config, self.team_id, ["app_report", "campaigns"])
+
+        assert permissions["app_report"] is None
+        if reason is None:
+            assert permissions["campaigns"] is None
+        else:
+            assert reason in (permissions["campaigns"] or "")
+        assert {request.path for request in network.requests_log} == {"/v2/campaigns"}
+
+    def test_endpoint_permissions_skip_the_probe_without_campaigns(self) -> None:
+        with scripted_network(always(ScriptedResponse(status=403, json={}))) as network:
+            permissions = self.source.get_endpoint_permissions(self.config, self.team_id, ["app_report"])
+
+        assert permissions == {"app_report": None}
+        assert network.requests_log == []
+
+    def test_campaigns_schema_check_probes_the_campaigns_permission(self) -> None:
+        with scripted_network([ScriptedResponse(status=403, json={"error": "Forbidden"})]) as network:
+            is_valid, message = self.source.validate_credentials(self.config, self.team_id, schema_name="campaigns")
+
+        assert is_valid is False
+        assert message is not None
+        assert "Campaign Management API permission" in message
+        assert network.requests_log[0].path == "/v2/campaigns"

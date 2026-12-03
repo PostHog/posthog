@@ -155,6 +155,7 @@ export type RecommendationsEntryPoint = 'button' | 'intro'
 
 export type RecommendationsAction =
     | 'connect_google_ads'
+    | 'connect_search_console'
     | 'manage_source'
     | 'view_instructions'
     | 'open_step_link'

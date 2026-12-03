@@ -19,8 +19,8 @@ import { withTimeout } from 'lib/utils/async'
 import { isObject } from 'lib/utils/guards'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { teamLogic } from 'scenes/teamLogic'
-import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { fileSystemFrequentList } from '~/generated/core/api'
@@ -284,8 +284,14 @@ export interface todayLogicActions {
         report: SignalReport | undefined
         source: TodayAskSource
     }
-    askAiFinished: () => {
-        value: true
+    askAiFinished: (
+        prompt: string,
+        reportId: string | null,
+        opened: boolean
+    ) => {
+        opened: boolean
+        prompt: string
+        reportId: string | null
     }
     exploreOpened: (
         product: string,
@@ -524,7 +530,7 @@ export const todayLogic = kea<todayLogicType>([
     actions({
         // `report` is the report the person reads. Without it, the context is the report list.
         askAi: (prompt: string, source: TodayAskSource, report?: SignalReport) => ({ prompt, source, report }),
-        askAiFinished: true,
+        askAiFinished: (prompt: string, reportId: string | null, opened: boolean) => ({ prompt, reportId, opened }),
         reportOpened: (report: SignalReport, source: TodayReportOpenSource) => ({ report, source }),
         toggleReportRow: (rowKey: string, reportId: string) => ({ rowKey, reportId }),
         exploreOpened: (product: string, position: number) => ({ product, position }),
@@ -1007,6 +1013,7 @@ export const todayLogic = kea<todayLogicType>([
                 }
             },
             askAi: async ({ prompt, source, report }, breakpoint) => {
+                const disposables = cache.disposables
                 let context: TodayAskContext
                 // Sample reports have ids that do not exist, so PostHog AI gets no context to look up. A real
                 // report can still open while sample mode is on, so a report decides by its own id.
@@ -1018,8 +1025,14 @@ export const todayLogic = kea<todayLogicType>([
                 } else {
                     context = values.useSampleData ? { kind: 'none' } : { kind: 'reports', reports: values.reports }
                 }
-                actions.askAiFinished()
-                router.actions.push(urls.ai(undefined, todayAskPrompt(prompt, context)))
+                const opened = await openAiPrompt(todayAskPrompt(prompt, context), {
+                    target: 'scene',
+                    isCancelled: () => disposables.isDisposed,
+                })
+                actions.askAiFinished(prompt, report?.id ?? null, opened)
+                if (!opened) {
+                    return
+                }
                 // pinned: analytics event name and properties. Renaming them breaks dashboards.
                 posthog.capture('today ai asked', {
                     source,

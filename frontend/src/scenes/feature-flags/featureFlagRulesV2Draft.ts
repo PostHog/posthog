@@ -10,6 +10,8 @@ import {
     FeatureFlagRulesV2ReturnType,
     FeatureFlagRulesV2Variant,
     JsonType,
+    PropertyFilterBaseValue,
+    PropertyFilterValue,
     PropertyOperator,
 } from '~/types'
 
@@ -31,10 +33,7 @@ export function insertedAfter<T>(items: T[], index: number, item: T): T[] {
     return [...items.slice(0, index + 1), item, ...items.slice(index + 1)]
 }
 
-/**
- * A condition with no value: the server accepts it, but it never matches. Set and not-set conditions take no value,
- * so they are complete.
- */
+/** A condition with no value, which the server rejects. Set and not-set conditions take no value, so they are complete. */
 export function isIncompleteRulesV2Condition(property: AnyPropertyFilter): boolean {
     return (
         isEmptyProperty(property) &&
@@ -43,6 +42,33 @@ export function isIncompleteRulesV2Condition(property: AnyPropertyFilter): boole
             [PropertyOperator.IsSet, PropertyOperator.IsNotSet].includes(property.operator)
         )
     )
+}
+
+// Only these operators compare numbers. Every other operator reads its value as text: the flags service compares
+// `exact`, `is_not` and the string operators as the text of the value or list item, so a number would match by how it is
+// spelled (`7` matches "7", `7.0` does not), and the semver and date operators read a string. A config version 2
+// document stores that text as a string.
+const NUMBER_OPERATORS = new Set<string>([
+    PropertyOperator.GreaterThan,
+    PropertyOperator.GreaterThanOrEqual,
+    PropertyOperator.LessThan,
+    PropertyOperator.LessThanOrEqual,
+])
+const MULTI_OPERATORS = new Set<string>([PropertyOperator.IContainsMulti, PropertyOperator.NotIContainsMulti])
+
+/** The condition with a picked number, and any boolean in a list that takes only strings, sent as its text. */
+export function withTextConditionValues(property: AnyPropertyFilter): AnyPropertyFilter {
+    const operator = ('operator' in property && property.operator) || PropertyOperator.Exact
+    const value = property.value as PropertyFilterValue | undefined
+    if (NUMBER_OPERATORS.has(operator) || value === null || value === undefined) {
+        return property
+    }
+    const stringsOnly = MULTI_OPERATORS.has(operator)
+    const asText = (item: PropertyFilterBaseValue): PropertyFilterBaseValue =>
+        typeof item === 'number' || typeof item === 'bigint' || (stringsOnly && typeof item === 'boolean')
+            ? String(item)
+            : item
+    return { ...property, value: Array.isArray(value) ? value.map(asText) : asText(value) } as AnyPropertyFilter
 }
 
 /** The value a new rule starts with. A string or number has no sensible default, so the user must enter one. */

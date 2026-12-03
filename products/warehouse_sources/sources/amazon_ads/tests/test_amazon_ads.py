@@ -43,9 +43,11 @@ from products.warehouse_sources.sources.sdk.testing import (
     Script,
     ScriptedResponse,
     SourceDriver,
+    activate_safe_point,
     always,
     error_message_matches,
     scripted_network,
+    source_inputs,
 )
 
 _REPORT_URL = "https://offline-report-storage.s3.amazonaws.com/report.json.gz"
@@ -565,6 +567,164 @@ class TestAccountAndBillingRows:
         assert result.requests[1].headers["accept"] == config.media_type
         assert result.requests[1].json() == {"maxResults": 100}
         assert result.requests[2].json() == {"maxResults": 100, "nextToken": "tok"}
+
+    def test_account_users_fan_out_per_reachable_account_with_the_account_header(self) -> None:
+        accounts_type = AMAZON_ADS_ENDPOINTS["ads_accounts"].media_type
+        users_type = AMAZON_ADS_ENDPOINTS["account_users"].media_type
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list" and "nextToken" not in request.json():
+                return ScriptedResponse(
+                    json={
+                        "adsAccounts": [
+                            {"adsAccountId": "amzn1.ads-account.g.one", "status": "CREATED"},
+                            {"adsAccountId": "amzn1.ads-account.g.gone", "status": "DISABLED"},
+                            {"adsAccountId": "amzn1.ads-account.g.new", "status": "PENDING"},
+                            {"accountName": "no id"},
+                        ],
+                        "nextToken": "acc-tok",
+                    }
+                )
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(
+                    json={"adsAccounts": [{"adsAccountId": "amzn1.ads-account.g.two", "status": "PARTIALLY_CREATED"}]}
+                )
+            account = request.headers["amazon-ads-accountid"]
+            if account == "amzn1.ads-account.g.one" and "nextToken" not in request.json():
+                return ScriptedResponse(json={"users": [{"userId": "u1"}], "nextToken": "user-tok"})
+            if account == "amzn1.ads-account.g.one":
+                return ScriptedResponse(json={"users": [{"userId": "u2"}]})
+            return ScriptedResponse(json={"users": [{"userId": "u1"}]})
+
+        result = _driver().run("account_users", respond)
+        assert result.raised is None
+        assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == [
+            ("amzn1.ads-account.g.one", "u1"),
+            ("amzn1.ads-account.g.one", "u2"),
+            ("amzn1.ads-account.g.two", "u1"),
+        ]
+        account_requests = [request for request in result.requests if request.path == "/adsAccounts/list"]
+        assert [
+            (request.headers["content-type"], request.headers["accept"], request.json()) for request in account_requests
+        ] == [
+            (accounts_type, accounts_type, {"maxResults": 100}),
+            (accounts_type, accounts_type, {"maxResults": 100, "nextToken": "acc-tok"}),
+        ]
+        user_requests = [request for request in result.requests if request.path == "/users/list"]
+        assert [
+            (request.headers["amazon-ads-accountid"], request.headers["content-type"], request.json())
+            for request in user_requests
+        ] == [
+            ("amzn1.ads-account.g.one", users_type, {"maxResults": 100}),
+            ("amzn1.ads-account.g.one", users_type, {"maxResults": 100, "nextToken": "user-tok"}),
+            ("amzn1.ads-account.g.two", users_type, {"maxResults": 100}),
+        ]
+        assert all("amazon-advertising-api-scope" not in request.headers for request in result.requests)
+
+    @pytest.mark.parametrize(
+        "status, open_account_status, open_second_page_status, expected_rows, expected_error",
+        [
+            (403, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
+            (404, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
+            (400, 200, 200, [], "400 Client Error"),
+            # Every account refuses, so the credentials lack the access and the run fails.
+            (403, 403, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
+            (404, 404, 200, [], "Amazon Ads refused account_users for every adsAccountId"),
+            # A refusal after the first page would cut the account's users short, also when
+            # another account answers.
+            (200, 200, 403, [("acc-open", "u1")], "403 Client Error"),
+        ],
+    )
+    def test_account_users_skip_only_an_account_that_denies_the_users_call(
+        self,
+        status: int,
+        open_account_status: int,
+        open_second_page_status: int,
+        expected_rows: list[tuple[str, str]],
+        expected_error: str | None,
+    ) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(
+                    json={"adsAccounts": [{"adsAccountId": "acc-denied"}, {"adsAccountId": "acc-open"}]}
+                )
+            if request.headers["amazon-ads-accountid"] == "acc-denied":
+                return ScriptedResponse(status=status) if status != 200 else ScriptedResponse(json={"users": []})
+            if open_account_status != 200:
+                return ScriptedResponse(status=open_account_status)
+            if "nextToken" not in request.json():
+                return ScriptedResponse(json={"users": [{"userId": "u1"}], "nextToken": "tok"})
+            if open_second_page_status != 200:
+                return ScriptedResponse(status=open_second_page_status)
+            return ScriptedResponse(json={"users": [{"userId": "u2"}]})
+
+        result = _driver().run("account_users", respond)
+        assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == expected_rows
+        if expected_error is None:
+            assert result.raised is None
+        else:
+            assert result.raised is not None
+            assert expected_error in str(result.raised)
+
+    @pytest.mark.parametrize("status", [403, 404])
+    def test_account_users_refused_everywhere_names_the_missing_role(self, status: int) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(json={"adsAccounts": [{"adsAccountId": "acc-1"}, {"adsAccountId": "acc-2"}]})
+            return ScriptedResponse(status=status)
+
+        result = _driver().run("account_users", respond)
+        errors = AmazonAdsSource().get_non_retryable_errors()
+        matched = [message for pattern, message in errors.items() if pattern.lower() in str(result.raised).lower()]
+        assert len(matched) == 1
+        assert matched[0] is not None and "role that can view account users" in matched[0]
+
+    def test_account_users_reach_a_safe_point_for_each_account_that_yields_nothing(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list":
+                page = int(request.json().get("nextToken") or 0)
+                accounts: list[dict[str, Any]] = [
+                    {"adsAccountId": f"acc-{page}-disabled", "status": "DISABLED"},
+                    {"adsAccountId": f"acc-{page}-pending", "status": "PENDING"},
+                    {"accountName": "no id"},
+                ]
+                if page == 5:
+                    accounts += [
+                        {"adsAccountId": "acc-denied", "status": "CREATED"},
+                        {"adsAccountId": "acc-empty", "status": "CREATED"},
+                    ]
+                return ScriptedResponse(
+                    json={"adsAccounts": accounts, **({"nextToken": str(page + 1)} if page < 5 else {})}
+                )
+            if request.headers["amazon-ads-accountid"] == "acc-denied":
+                return ScriptedResponse(status=403)
+            return ScriptedResponse(json={"users": []})
+
+        source = AmazonAdsSource()
+        inputs = source_inputs("account_users")
+        manager = source.get_resumable_source_manager(inputs)
+        config = AmazonAdsSourceConfig(region="na", client_id="cid", client_secret="sec", refresh_token="rt")
+        with (
+            scripted_network(respond) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            items = source.source_for_pipeline(config, manager, inputs).items()
+            assert isinstance(items, Iterator)
+            assert list(items) == []
+            assert [request.path for request in network.requests_log[1:]] == [
+                *["/adsAccounts/list"] * 6,
+                "/users/list",
+                "/users/list",
+            ]
+            assert network.longest_run_without_progress <= 3
 
     @pytest.mark.parametrize("wrapped", [False, True])
     def test_invoices_page_with_a_query_cursor(self, wrapped: bool) -> None:

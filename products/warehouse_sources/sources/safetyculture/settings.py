@@ -18,6 +18,17 @@ def _modified_at_incremental_fields() -> list[IncrementalField]:
     ]
 
 
+def _event_at_incremental_fields() -> list[IncrementalField]:
+    return [
+        {
+            "label": "event_at",
+            "type": IncrementalFieldType.DateTime,
+            "field": "event_at",
+            "field_type": IncrementalFieldType.DateTime,
+        },
+    ]
+
+
 def _due_time_incremental_fields() -> list[IncrementalField]:
     return [
         {
@@ -211,6 +222,85 @@ SAFETYCULTURE_ENDPOINTS: dict[str, SafetyCultureEndpointConfig] = {
         params={"completionStatus": "COMPLETION_STATUS_ALL"},
         partition_key=None,
         primary_keys=["courseId", "userId"],
+    ),
+    # Org-wide audit events. `triggered_after` filters on `event_at`, the capture time.
+    "activity_log_events": SafetyCultureEndpointConfig(
+        name="activity_log_events",
+        path="/feed/activity_log_events",
+        supports_incremental=True,
+        partition_key="event_at",
+        incremental_fields=_event_at_incremental_fields(),
+        incremental_param="triggered_after",
+        # A client that was offline can upload an event after the watermark passed its capture time.
+        incremental_rewind=timedelta(days=3),
+        # The feed documents no row order.
+        sort_mode=None,
+    ),
+    # Incidents feeds. None documents a time filter, so they all sync full refresh.
+    "investigations": SafetyCultureEndpointConfig(
+        name="investigations",
+        path="/incidents/v1/feed/investigations",
+        supports_incremental=False,
+        primary_keys=["investigation_id"],
+    ),
+    "investigation_fields": SafetyCultureEndpointConfig(
+        name="investigation_fields",
+        path="/incidents/v1/feed/investigation_fields",
+        supports_incremental=False,
+        primary_keys=["investigation_id", "field_instance_id"],
+    ),
+    "investigation_detail_fields": SafetyCultureEndpointConfig(
+        name="investigation_detail_fields",
+        path="/incidents/v1/feed/investigation_detail_fields",
+        supports_incremental=False,
+        primary_keys=["investigation_id", "detail_field_instance_id"],
+    ),
+    "investigation_relationships": SafetyCultureEndpointConfig(
+        name="investigation_relationships",
+        path="/incidents/v1/feed/investigation_relationships",
+        supports_incremental=False,
+        partition_key="linked_at",
+        primary_keys=["investigation_id", "resource_type", "resource_id"],
+    ),
+    # Asset maintenance feeds. No time filter and no `created_at`, so full refresh with no partitions.
+    "assets_maintenance": SafetyCultureEndpointConfig(
+        name="assets_maintenance",
+        path="/assets/v1/feed/assets_maintenance",
+        supports_incremental=False,
+        partition_key=None,
+        # One row per asset and maintenance plan.
+        primary_keys=["asset_id", "plan_id"],
+        blank_when_missing=("plan_id",),
+    ),
+    "maintenance_plans": SafetyCultureEndpointConfig(
+        name="maintenance_plans",
+        path="/assets/v1/feed/maintenance_plans",
+        supports_incremental=False,
+        partition_key=None,
+    ),
+    "maintenance_programs": SafetyCultureEndpointConfig(
+        name="maintenance_programs",
+        path="/assets/v1/feed/maintenance_programs",
+        supports_incremental=False,
+        partition_key=None,
+    ),
+    "contractor_companies": SafetyCultureEndpointConfig(
+        name="contractor_companies",
+        path="/companies/v1/feed/companies",
+        supports_incremental=True,
+        primary_keys=["company_id"],
+        incremental_fields=_modified_at_incremental_fields(),
+        # The feed documents no row order.
+        sort_mode=None,
+    ),
+    # Membership join feed with no time filter, so a full refresh is the only way to drop a removed
+    # membership.
+    "contractor_company_members": SafetyCultureEndpointConfig(
+        name="contractor_company_members",
+        path="/companies/v1/feed/companies/members",
+        supports_incremental=False,
+        partition_key=None,
+        primary_keys=["company_id", "user_id"],
     ),
 }
 

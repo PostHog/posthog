@@ -32,11 +32,83 @@ export interface SlackAppReactionChoicesApi {
     polite?: SlackAppReactionChoiceApi
 }
 
+/**
+ * * `channel` - Post in the channel
+ * * `inviter` - Only the person who added the app
+ * * `off` - No greeting
+ */
+export type SlackChannelWelcomeModeEnumApi =
+    (typeof SlackChannelWelcomeModeEnumApi)[keyof typeof SlackChannelWelcomeModeEnumApi]
+
+export const SlackChannelWelcomeModeEnumApi = {
+    Channel: 'channel',
+    Inviter: 'inviter',
+    Off: 'off',
+} as const
+
+/**
+ * * `auto` - Answer automatically
+ * * `ask` - Ask first
+ * * `never` - Never answer
+ */
+export type SlackUntaggedModeEnumApi = (typeof SlackUntaggedModeEnumApi)[keyof typeof SlackUntaggedModeEnumApi]
+
+export const SlackUntaggedModeEnumApi = {
+    Auto: 'auto',
+    Ask: 'ask',
+    Never: 'never',
+} as const
+
+/**
+ * * `never` - Ignore others
+ * * `ask_per_person` - Ask for each person
+ * * `ask_per_thread` - Ask once for each thread
+ * * `allow` - Allow anyone
+ */
+export type SlackThreadJoinModeEnumApi = (typeof SlackThreadJoinModeEnumApi)[keyof typeof SlackThreadJoinModeEnumApi]
+
+export const SlackThreadJoinModeEnumApi = {
+    Never: 'never',
+    AskPerPerson: 'ask_per_person',
+    AskPerThread: 'ask_per_thread',
+    Allow: 'allow',
+} as const
+
 export interface SlackAppWorkspaceSettingsApi {
     /** The workspace's reaction choices. Null fields use PostHog's defaults. */
     reactions: SlackAppReactionChoicesApi
     /** Whether PostHog works in Slack channels shared with other organizations. */
     external_channels_enabled: boolean
+    /**
+     * ID of the Slack integration of the workspace's default project. Null when there is none: PostHog then uses the only connected project, or asks.
+     * @nullable
+     */
+    default_integration_id: number | null
+    /** Where PostHog sends its greeting when someone adds the app to a channel.
+     *
+     * * `channel` - Post in the channel
+     * * `inviter` - Only the person who added the app
+     * * `off` - No greeting */
+    channel_welcome_mode: SlackChannelWelcomeModeEnumApi
+    /** The default for untagged replies in a person's threads, for people who never picked. Null uses PostHog's default, ask first.
+     *
+     * * `auto` - Answer automatically
+     * * `ask` - Ask first
+     * * `never` - Never answer */
+    untagged_followup_mode: SlackUntaggedModeEnumApi | null
+    /** The default for a person's untagged channel questions, for people who never picked. Null uses PostHog's default, ask first.
+     *
+     * * `auto` - Answer automatically
+     * * `ask` - Ask first
+     * * `never` - Never answer */
+    untagged_question_mode: SlackUntaggedModeEnumApi | null
+    /** The default for others tagging PostHog in a person's thread, for people who never picked. Null uses PostHog's default, allow anyone.
+     *
+     * * `never` - Ignore others
+     * * `ask_per_person` - Ask for each person
+     * * `ask_per_thread` - Ask once for each thread
+     * * `allow` - Allow anyone */
+    thread_join_mode: SlackThreadJoinModeEnumApi | null
 }
 
 export interface SlackAppResolvedReactionApi {
@@ -67,31 +139,29 @@ export interface SlackAppProjectOptionApi {
 }
 
 /**
- * * `auto` - Answer automatically
- * * `ask` - Ask first
- * * `never` - Never answer
+ * * `untagged_followup_mode` - Untagged replies in a person's threads
+ * * `untagged_question_mode` - Untagged questions in channels
+ * * `thread_join_mode` - Others in a person's threads
  */
-export type SlackUntaggedModeEnumApi = (typeof SlackUntaggedModeEnumApi)[keyof typeof SlackUntaggedModeEnumApi]
+export type SlackReplyDefaultEnumApi = (typeof SlackReplyDefaultEnumApi)[keyof typeof SlackReplyDefaultEnumApi]
 
-export const SlackUntaggedModeEnumApi = {
-    Auto: 'auto',
-    Ask: 'ask',
-    Never: 'never',
+export const SlackReplyDefaultEnumApi = {
+    UntaggedFollowupMode: 'untagged_followup_mode',
+    UntaggedQuestionMode: 'untagged_question_mode',
+    ThreadJoinMode: 'thread_join_mode',
 } as const
 
 /**
- * * `never` - Ignore others
- * * `ask_per_person` - Ask for each person
- * * `ask_per_thread` - Ask once for each thread
- * * `allow` - Allow anyone
+ * * `off` - Apps off
+ * * `until_join` - Apps on until someone else joins
+ * * `always` - Apps always on
  */
-export type SlackThreadJoinModeEnumApi = (typeof SlackThreadJoinModeEnumApi)[keyof typeof SlackThreadJoinModeEnumApi]
+export type SlackChatGPTAppsModeEnumApi = (typeof SlackChatGPTAppsModeEnumApi)[keyof typeof SlackChatGPTAppsModeEnumApi]
 
-export const SlackThreadJoinModeEnumApi = {
-    Never: 'never',
-    AskPerPerson: 'ask_per_person',
-    AskPerThread: 'ask_per_thread',
-    Allow: 'allow',
+export const SlackChatGPTAppsModeEnumApi = {
+    Off: 'off',
+    UntilJoin: 'until_join',
+    Always: 'always',
 } as const
 
 export interface SlackAppPersonalSettingsApi {
@@ -130,15 +200,18 @@ export interface SlackAppPersonalSettingsApi {
      * * `ask_per_thread` - Ask once for each thread
      * * `allow` - Allow anyone */
     thread_join_mode: SlackThreadJoinModeEnumApi
+    /** The reply settings this person never picked, so their value comes from the workspace default or PostHog's default. */
+    inherited_settings: SlackReplyDefaultEnumApi[]
     /** Whether PostHog picks the model for each task this person starts from Slack. */
     auto_model_choice: boolean
     /** Whether PostHog sends this person short tips about Slack app features. */
     feature_tips_enabled: boolean
-    /**
-     * Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Null when this person has no ChatGPT plan that Slack tasks can use.
-     * @nullable
-     */
-    chatgpt_apps_enabled: boolean | null
+    /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Null when this person has no ChatGPT plan that Slack tasks can use.
+     *
+     * * `off` - Apps off
+     * * `until_join` - Apps on until someone else joins
+     * * `always` - Apps always on */
+    chatgpt_apps_mode: SlackChatGPTAppsModeEnumApi | null
 }
 
 export interface SlackAppSettingsApi {
@@ -149,7 +222,7 @@ export interface SlackAppSettingsApi {
      * @nullable
      */
     slack_workspace_name: string | null
-    /** Whether this person can change workspace settings: the person who installed Slack, or a project admin. */
+    /** Whether this person can change workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin. */
     can_edit_workspace: boolean
     /** Settings for everyone in the Slack workspace. */
     workspace: SlackAppWorkspaceSettingsApi
@@ -158,6 +231,7 @@ export interface SlackAppSettingsApi {
 }
 
 /**
+ * * `auto` - Answers automatically
  * * `ask` - Asks before answering
  * * `never` - Only answers @-mentions
  */
@@ -165,6 +239,7 @@ export type SlackChannelQuestionModeEnumApi =
     (typeof SlackChannelQuestionModeEnumApi)[keyof typeof SlackChannelQuestionModeEnumApi]
 
 export const SlackChannelQuestionModeEnumApi = {
+    Auto: 'auto',
     Ask: 'ask',
     Never: 'never',
 } as const
@@ -182,8 +257,9 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
@@ -197,6 +273,16 @@ export interface SlackAppChannelSettingsApi {
      * @nullable
      */
     updated_at: string | null
+    /**
+     * When someone in this channel approved PostHog to answer in it. Only externally shared channels need approval. Null when nobody approved it.
+     * @nullable
+     */
+    approved_at: string | null
+    /**
+     * First name of the person who approved PostHog in this channel. Null when nobody approved it or the name is unknown.
+     * @nullable
+     */
+    approved_by_name: string | null
 }
 
 export interface SlackAppChannelSettingsListApi {
@@ -216,8 +302,9 @@ export interface SlackAppChannelSettingsUpdateApi {
      * @nullable
      */
     default_repository: string | null
-    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. A channel only makes it stricter.
+    /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
      *
+     * * `auto` - Answers automatically
      * * `ask` - Asks before answering
      * * `never` - Only answers @-mentions */
     untagged_question_mode: SlackChannelQuestionModeEnumApi | null
@@ -231,31 +318,35 @@ export interface PatchedSlackAppPersonalSettingsUpdateApi {
      * @nullable
      */
     default_integration_id?: number | null
-    /** What PostHog does with untagged replies in threads this person started.
+    /** What PostHog does with untagged replies in threads this person started. Null uses the workspace default.
      *
      * * `auto` - Answer automatically
      * * `ask` - Ask first
      * * `never` - Never answer */
-    untagged_followup_mode?: SlackUntaggedModeEnumApi
-    /** What PostHog does with this person's top-level channel questions that do not tag it.
+    untagged_followup_mode?: SlackUntaggedModeEnumApi | null
+    /** What PostHog does with this person's top-level channel questions that do not tag it. Null uses the workspace default.
      *
      * * `auto` - Answer automatically
      * * `ask` - Ask first
      * * `never` - Never answer */
-    untagged_question_mode?: SlackUntaggedModeEnumApi
-    /** What PostHog does when someone else tags it in a thread this person started.
+    untagged_question_mode?: SlackUntaggedModeEnumApi | null
+    /** What PostHog does when someone else tags it in a thread this person started. Null uses the workspace default.
      *
      * * `never` - Ignore others
      * * `ask_per_person` - Ask for each person
      * * `ask_per_thread` - Ask once for each thread
      * * `allow` - Allow anyone */
-    thread_join_mode?: SlackThreadJoinModeEnumApi
+    thread_join_mode?: SlackThreadJoinModeEnumApi | null
     /** Whether PostHog picks the model for each task this person starts from Slack. */
     auto_model_choice?: boolean
     /** Whether PostHog sends this person short tips about Slack app features. */
     feature_tips_enabled?: boolean
-    /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Applies to tasks started after the change. */
-    chatgpt_apps_enabled?: boolean
+    /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Applies to tasks started after the change.
+     *
+     * * `off` - Apps off
+     * * `until_join` - Apps on until someone else joins
+     * * `always` - Apps always on */
+    chatgpt_apps_mode?: SlackChatGPTAppsModeEnumApi
 }
 
 export interface SlackAppRepositoryOptionsApi {
@@ -270,6 +361,36 @@ export interface PatchedSlackAppWorkspaceSettingsUpdateApi {
     reactions?: SlackAppReactionChoicesApi
     /** Whether PostHog works in Slack channels shared with other organizations. */
     external_channels_enabled?: boolean
+    /**
+     * ID of the Slack integration of the workspace's default project. Null removes the default.
+     * @nullable
+     */
+    default_integration_id?: number | null
+    /** Where PostHog sends its greeting when someone adds the app to a channel. Null restores posting in the channel.
+     *
+     * * `channel` - Post in the channel
+     * * `inviter` - Only the person who added the app
+     * * `off` - No greeting */
+    channel_welcome_mode?: SlackChannelWelcomeModeEnumApi | null
+    /** The default for untagged replies in a person's threads. Null uses PostHog's default.
+     *
+     * * `auto` - Answer automatically
+     * * `ask` - Ask first
+     * * `never` - Never answer */
+    untagged_followup_mode?: SlackUntaggedModeEnumApi | null
+    /** The default for a person's untagged channel questions. Null uses PostHog's default.
+     *
+     * * `auto` - Answer automatically
+     * * `ask` - Ask first
+     * * `never` - Never answer */
+    untagged_question_mode?: SlackUntaggedModeEnumApi | null
+    /** The default for others tagging PostHog in a person's thread. Null uses PostHog's default.
+     *
+     * * `never` - Ignore others
+     * * `ask_per_person` - Ask for each person
+     * * `ask_per_thread` - Ask once for each thread
+     * * `allow` - Allow anyone */
+    thread_join_mode?: SlackThreadJoinModeEnumApi | null
 }
 
 /**

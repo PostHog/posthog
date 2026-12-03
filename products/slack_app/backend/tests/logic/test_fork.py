@@ -197,6 +197,17 @@ class TestForkThreadPayload(TestCase):
                 "&lt;!channel&gt; deploy is broken, see &lt;@U_BOB&gt;",
                 "<!channel> deploy is broken, see <@U_BOB>",
             ),
+            (
+                "attachment_title_link_reduced_to_its_label",
+                {
+                    "ts": "111.1",
+                    "attachments": [
+                        {"title": "Build 3 failed", "title_link": "https://example.com/ci/" + "x" * 150 + "?run=3"}
+                    ],
+                },
+                "Build 3 failed",
+                "Build 3 failed",
+            ),
             ("no_text", {"ts": "111.1"}, "Slack thread", "Slack thread"),
             ("unreadable", None, "Slack thread", "Slack thread"),
         ]

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 from posthog.models.integration import SlackIntegration
 from posthog.models.repo_routing_rule import RepoRoutingRule
 
+from products.slack_app.backend.analytics import capture_setting_changed
 from products.slack_app.backend.services.slack_messages import app_home_url, post_slack_ephemeral
 from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
@@ -524,6 +525,14 @@ def _handle_welcome_set(
         return
 
     set_channel_welcome_mode(slack_workspace_id, mode)
+    capture_setting_changed(
+        integration,
+        slack_user_id=slack_user_id,
+        scope="workspace",
+        setting="channel_welcome",
+        source="command",
+        value=mode.value,
+    )
     post_slack_ephemeral(
         slack.client,
         channel=channel,

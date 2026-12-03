@@ -67,6 +67,11 @@ MAX_TURNS = 20
 # sanitizer) and is re-exported here so existing importers keep working.
 
 
+def _proven_path(path: str) -> str:
+    escaped = path.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("`", "'")
+    return _sanitize_untrusted(escaped, max_len=200)
+
+
 def _plural(n: int, noun: str) -> str:
     """Render `n noun` with a naive plural 's' when n != 1."""
     return f"{n} {noun}{'s' if n != 1 else ''}"
@@ -278,7 +283,8 @@ _AUDIT_HEAD = textwrap.dedent(
       diff's behavior enters, each with the file and one sentence of evidence.
       Judge from behavior, not from file paths or keywords. When you cannot
       tell whether a change is risky or reversible, list it (the policy's
-      when-in-doubt rule). Empty list if none.
+      when-in-doubt rule). Leave out a category that the Proven by CI block
+      lists, for the files listed with it. Empty list if none.
     - reviews_on_current_head: reviews (human or agent reviewer) on the current
       head that are APPROVED or COMMENTED with no unresolved concerns over the
       risky part. List reviewer and state. Approvals on older commits,
@@ -716,7 +722,7 @@ class Reviewer:
         pr_reactions = "\n".join(f"  - {_reaction_token(r)}" for r in drop_abandoned_bot_eyes(pr.pr_reactions))
 
         ownership = self._format_ownership(cl)
-        assurance_block = self._format_assurance(cl)
+        assurance_block = self._format_assurance(cl) + self._format_proven_by_ci(cl)
         familiarity_block = self._format_familiarity(cl)
         invocation_block = self._format_invocation(cl)
         self_driving_block = self._format_self_driving(cl) + self._format_admitted_bot(cl)
@@ -861,6 +867,27 @@ class Reviewer:
         if not parts:
             return "Assurance: no reviews or comments yet"
         return "Assurance: " + "; ".join(parts)
+
+    def _format_proven_by_ci(self, cl: dict) -> str:
+        """The TRUSTED block of deny categories that a pinned CI check proved, or "" when no check lifted one.
+
+        The engine builds it from verified check runs. The category and check names come from the
+        trusted policy. The file paths come from the diff, so each one is escaped onto one quoted line.
+        """
+        proven = cl.get("proven_by_ci") or []
+        if not proven:
+            return ""
+        lines = ["\nProven by CI (a check that the repo policy names verified these files):"]
+        for entry in proven:
+            # Every file is listed: the guidance exempts only the files named here.
+            shown = ", ".join(f"`{_proven_path(path)}`" for path in entry["files"])
+            line = f"  - {entry['category']}, proven by the `{entry['check']}` check: {shown}"
+            companions = entry.get("companions") or []
+            if companions:
+                listed = ", ".join(f"`{_proven_path(path)}`" for path in companions)
+                line += f"; companion files lifted with them but not proven: {listed}"
+            lines.append(line)
+        return "\n".join(lines)
 
     def _format_reactions(self, reactions: list[dict] | None) -> str:
         """Render a compact reaction annotation like `  {👍 @greptile-apps}`."""

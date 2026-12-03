@@ -147,6 +147,7 @@ describe('health finding reporting', () => {
                     values: {},
                     rule: null,
                     rows: [],
+                    as_of: '2026-11-03T10:00:00Z',
                 },
             ],
         })
@@ -279,6 +280,60 @@ describe('health finding reporting', () => {
             expect(findingEvents()).toEqual([[`experiment health finding ${step}`, code, kind]])
         }
     )
+
+    it('reports each answer to "Did we get this right?", a switched answer and the note to a thumbs down, per finding', async () => {
+        renderHealth(UNEVEN_EXPOSURES)
+        await pickFromList('The experiment is paused')
+        captureSpy.mockClear()
+
+        await userEvent.click(screen.getByLabelText('No, this is wrong'))
+        await userEvent.type(
+            screen.getByPlaceholderText('What did we get wrong? (optional)'),
+            ' The flag is on {Enter}'
+        )
+        await userEvent.click(screen.getByLabelText('Yes, this is right'))
+        await pickFromList('Users are not split across variants as configured')
+        await userEvent.click(screen.getByLabelText('Yes, this is right'))
+
+        const finding = (code: string, subcode: string | null): Record<string, unknown> => ({
+            experiment_id: EXPERIMENT_ID,
+            finding_code: code,
+            finding_subcode: subcode,
+            finding_severity: 'warning',
+            finding_reason: null,
+            health_ui: 'panel',
+        })
+        expect(
+            captureSpy.mock.calls
+                .filter(([event]) =>
+                    ['experiment health finding rated', 'experiment health finding note sent'].includes(String(event))
+                )
+                .map(([event, properties]) => [event, properties])
+        ).toEqual([
+            [
+                'experiment health finding rated',
+                expect.objectContaining({
+                    ...finding('flag_off_while_running', 'running_but_flag_disabled'),
+                    rating: 'down',
+                }),
+            ],
+            [
+                'experiment health finding note sent',
+                expect.objectContaining({
+                    ...finding('flag_off_while_running', 'running_but_flag_disabled'),
+                    note: 'The flag is on',
+                }),
+            ],
+            [
+                'experiment health finding rated',
+                expect.objectContaining({
+                    ...finding('flag_off_while_running', 'running_but_flag_disabled'),
+                    rating: 'up',
+                }),
+            ],
+            ['experiment health finding rated', expect.objectContaining({ ...finding('srm', null), rating: 'up' })],
+        ])
+    })
 
     it.each([
         {
