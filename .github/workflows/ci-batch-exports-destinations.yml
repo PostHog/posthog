@@ -1,13 +1,14 @@
 # Runs the batch export destination tests against the real vendor, one matrix row per destination.
 # Today the only row is Snowflake. To add a destination, add a paths filter and a row in the `changes` job,
 # mark its tests `requires_vendor_credentials(vendor="<destination>")`, and add a test step and a cleanup step
-# for it that map its own secrets by name.
+# for it that map its own secrets by name. Its secrets use the same prefix, for example WAREHOUSE_DESTINATIONS_BIGQUERY_*.
 #
 # The Snowflake steps read these org-level Actions secrets, shared with PostHog/posthog only
 # (key-pair auth only, no password):
-#   BATCH_EXPORTS_CI_SNOWFLAKE_ACCOUNT, BATCH_EXPORTS_CI_SNOWFLAKE_USERNAME, BATCH_EXPORTS_CI_SNOWFLAKE_WAREHOUSE,
-#   BATCH_EXPORTS_CI_SNOWFLAKE_ROLE, BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_B64 (the encrypted PKCS8 PEM key,
-#   base64 on one line), BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
+#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT, WAREHOUSE_DESTINATIONS_SNOWFLAKE_USERNAME,
+#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE, WAREHOUSE_DESTINATIONS_SNOWFLAKE_ROLE,
+#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 (the encrypted PKCS8 PEM key, base64 on one line),
+#   WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE
 # Every workflow in this repo can read org secrets, so only the two Snowflake steps below name them.
 #
 # This check is intentionally not required: a vendor outage must not block merges.
@@ -355,12 +356,12 @@ jobs:
               env:
                   POSTHOG_VENDOR_CREDENTIAL_TESTS: ${{ matrix.vendor }}
                   TEST_PATHS: ${{ matrix.test_paths }}
-                  SNOWFLAKE_ACCOUNT: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ACCOUNT }}
-                  SNOWFLAKE_USERNAME: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_USERNAME }}
-                  SNOWFLAKE_WAREHOUSE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_WAREHOUSE }}
-                  SNOWFLAKE_ROLE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ROLE }}
-                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_B64 }}
-                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+                  SNOWFLAKE_ACCOUNT: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT }}
+                  SNOWFLAKE_USERNAME: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_USERNAME }}
+                  SNOWFLAKE_WAREHOUSE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE }}
+                  SNOWFLAKE_ROLE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ROLE }}
+                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 }}
+                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
                   source .github/scripts/snowflake-ci-credentials.sh
                   read -r -a test_targets <<< "$TEST_PATHS"
@@ -371,12 +372,12 @@ jobs:
               if: always() && matrix.destination == 'snowflake' && steps.install-python.outcome == 'success'
               env:
                   EVENT_NAME: ${{ github.event_name }}
-                  SNOWFLAKE_ACCOUNT: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ACCOUNT }}
-                  SNOWFLAKE_USERNAME: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_USERNAME }}
-                  SNOWFLAKE_WAREHOUSE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_WAREHOUSE }}
-                  SNOWFLAKE_ROLE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_ROLE }}
-                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_B64 }}
-                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.BATCH_EXPORTS_CI_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
+                  SNOWFLAKE_ACCOUNT: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT }}
+                  SNOWFLAKE_USERNAME: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_USERNAME }}
+                  SNOWFLAKE_WAREHOUSE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_WAREHOUSE }}
+                  SNOWFLAKE_ROLE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ROLE }}
+                  SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 }}
+                  SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
                   source .github/scripts/snowflake-ci-credentials.sh
                   args=(--run-id "$GITHUB_RUN_ID")
