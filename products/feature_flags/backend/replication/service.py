@@ -130,9 +130,10 @@ def apply_source_save(flag_id: int, plan: SourceSavePlan, *, user: User | None) 
         enqueue_sync(flag_id, replica_ids=rows)
 
 
-def check_can_sync(flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
+def check_can_sync(team_id: int, flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
     """Raise PermissionDenied unless the user can write every attached replica of the flag."""
-    _sources.check_can_sync(FeatureFlag.objects.get(pk=flag_id), user=user, reachable_project_ids=reachable_project_ids)
+    flag = FeatureFlag.objects.get(team_id=team_id, pk=flag_id)
+    _sources.check_can_sync(flag, user=user, reachable_project_ids=reachable_project_ids)
 
 
 def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
