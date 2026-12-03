@@ -112,6 +112,8 @@ export interface PersonReadRepository {
 }
 
 export interface ConsistentPersonReader {
+    /** Whether an answer shows every write the leader has applied, so a property it lacks is absent. */
+    readonly readsLeader: boolean
     /** `personId` is the bigint row id, not the uuid. */
     fetchPersonById(teamId: TeamId, personId: string, callerTag?: string): Promise<InternalPerson | null>
 }

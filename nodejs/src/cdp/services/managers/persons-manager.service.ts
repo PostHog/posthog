@@ -166,9 +166,12 @@ export class PersonsManagerService {
                 // `person` is the cached entry, so a later lookup does not go back to older properties.
                 person.properties = consistent.properties
             }
-            for (const key of options?.requiredProperties ?? []) {
-                if (!(key in person.properties)) {
-                    ;(person.absent_on_leader ??= new Set()).add(key)
+            // A follower can be behind the leader, so a property it lacks is asked for again.
+            if (this.consistentPersonReader.readsLeader) {
+                for (const key of options?.requiredProperties ?? []) {
+                    if (!(key in person.properties)) {
+                        ;(person.absent_on_leader ??= new Set()).add(key)
+                    }
                 }
             }
         } catch (error) {

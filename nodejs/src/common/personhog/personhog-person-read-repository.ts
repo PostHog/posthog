@@ -25,6 +25,10 @@ export class PersonHogPersonReadRepository implements PersonReadRepository, Cons
         private personByIdConsistency: 'strong' | 'eventual' = 'strong'
     ) {}
 
+    get readsLeader(): boolean {
+        return this.personByIdConsistency === 'strong'
+    }
+
     async fetchPerson(teamId: number, distinctId: string, callerTag?: string): Promise<InternalPerson | undefined> {
         const method = 'fetchPerson'
         const results = await withRetry(
