@@ -35,6 +35,7 @@ const VERIFIED_SENDER = { id: 3, kind: 'email', display_name: 'team@example.com'
 const TEST_EVENTS = ['workflows sandbox test sent', 'workflows test email sent']
 const SAVED_DRAFT = { id: 'broadcast-1', status: 'draft', actions: [] }
 const NEW_SENDER_ID = 42
+const SENDER_EMAIL = 'hello@mail.acme.com'
 
 const element = (attr: string): HTMLElement => {
     const found = document.querySelector<HTMLElement>(`[data-attr="${attr}"]`)
@@ -283,29 +284,61 @@ describe('BroadcastContentStep', () => {
             }
         )
 
-        it('sets up a domain in place after a sent test and sends the draft from it', async () => {
+        it.each([
+            { case: 'no sender', seeded: false },
+            { case: 'an unverified sender on the draft', seeded: true },
+        ])('sets up the domain in place after a sent test with $case, keeping the draft', async ({ seeded }) => {
             const domains = new FakeEmailDomainBackend()
             domains.hostDnsAt('acme.com', 'cloudflare')
+            const existing = seeded ? domains.addSender({ email: SENDER_EMAIL }) : null
+            const listed = (): [number, object] => [
+                200,
+                { results: [NEW_SENDER_ID, NEW_SENDER_ID + 1].map((id) => domains.sender(id)).filter(Boolean) },
+            ]
             useMocks(domains.mocks())
             useMocks(boundary())
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/integrations': listed,
+                    '/api/projects/:team_id/integrations': listed,
+                },
+            })
             await openDraftFrom('survey_respondents')
+            if (existing) {
+                broadcastWizardLogic({ id: 'new' }).actions.setEmail({ ...EMAIL, from: { integrationId: existing.id } })
+            }
             await userEvent.click(await screen.findByText('Send me a test'))
-
             await waitFor(() => element('broadcast-sandbox-test-set-up-domain'))
             fireEvent.click(element('broadcast-sandbox-test-set-up-domain'))
-            await waitFor(() => element('email-domain-use-custom-domain'))
-            fireEvent.change(document.getElementById('email-domain-another-domain') as HTMLInputElement, {
-                target: { value: 'acme.com' },
-            })
-            fireEvent.click(element('email-domain-use-custom-domain'))
-            fireEvent.click(element('email-domain-continue'))
-            await waitFor(() => expect(domains.requestsTo('integration_create')).toHaveLength(1))
+
+            const dnsRecordsShown = (): void => {
+                expect(
+                    document.querySelector(
+                        '[data-attr="email-domain-records-added"], [data-attr="email-domain-auto-configure"]'
+                    )
+                ).toBeTruthy()
+            }
+            if (existing) {
+                await waitFor(dnsRecordsShown)
+            } else {
+                await waitFor(() => element('email-domain-use-custom-domain'))
+                fireEvent.change(document.getElementById('email-domain-another-domain') as HTMLInputElement, {
+                    target: { value: 'acme.com' },
+                })
+                fireEvent.click(element('email-domain-use-custom-domain'))
+                fireEvent.click(element('email-domain-continue'))
+                await waitFor(dnsRecordsShown)
+            }
             fireEvent.click(screen.getByLabelText('close'))
 
-            const wizard = broadcastWizardLogic({ id: 'new' })
-            await waitFor(() => expect(wizard.values.email.from.integrationId).toBe(NEW_SENDER_ID))
-            expect(domains.sender(NEW_SENDER_ID)?.config).toMatchObject({ domain: 'mail.acme.com' })
-            expect(wizard.values.email).toMatchObject({ subject: EMAIL.subject, html: EMAIL.html })
+            expect(
+                await screen.findByText(`${SENDER_EMAIL} is not verified yet.`, { exact: false })
+            ).toBeInTheDocument()
+            expect(domains.requestsTo('integration_create')).toHaveLength(existing ? 0 : 1)
+            expect(broadcastWizardLogic({ id: 'new' }).values.email).toMatchObject({
+                subject: EMAIL.subject,
+                html: EMAIL.html,
+            })
         })
 
         it('reads no test sender status with a verified sender', async () => {
