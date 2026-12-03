@@ -18,6 +18,9 @@ const OBSERVATION_STATUS_VALUES: readonly ObservationStatusValue[] = Object.valu
 const OBSERVATION_TRIGGERED_BY_VALUES: readonly ObservationTriggeredByValue[] = Object.values(ObservationTriggerEnumApi)
 const OBSERVATION_VERDICT_VALUES: readonly ObservationVerdictValue[] = ['yes', 'no', 'inconclusive']
 
+/** The highlight filter params under their names from before the rename. */
+export const RETIRED_FILTER_PARAM_NAMES = ['watch_group', 'watch_category'] as const
+
 /** Newest first: the sort the table falls back to, and the one the URL leaves out. */
 export const DEFAULT_OBSERVATIONS_SORT: ObservationsSorting = { columnKey: 'created_at', order: -1 }
 
@@ -28,8 +31,8 @@ interface ObservationListParams {
     triggered_by?: string
     backfill_id?: string
     variant?: string
-    watch_group?: string
-    watch_category?: string
+    highlight_group?: string
+    highlight_category?: string
     verdict?: string
     tags?: string
     min_score?: number
@@ -73,8 +76,8 @@ export interface ObservationTableFilters {
     dateTo: string | null
     backfillId: string | null
     variant: string | null
-    watchGroup: string | null
-    watchCategory: string | null
+    highlightGroup: string | null
+    highlightCategory: string | null
 }
 
 export const DEFAULT_OBSERVATION_TABLE_FILTERS: ObservationTableFilters = {
@@ -89,8 +92,8 @@ export const DEFAULT_OBSERVATION_TABLE_FILTERS: ObservationTableFilters = {
     dateTo: null,
     backfillId: null,
     variant: null,
-    watchGroup: null,
-    watchCategory: null,
+    highlightGroup: null,
+    highlightCategory: null,
 }
 
 export interface ObservationTableState {
@@ -119,8 +122,8 @@ type ObservationFilterParamKeys =
     | 'date_to'
     | 'backfill_id'
     | 'variant'
-    | 'watch_group'
-    | 'watch_category'
+    | 'highlight_group'
+    | 'highlight_category'
 
 type ObservationFilterParams = Pick<ObservationListParams, ObservationFilterParamKeys>
 
@@ -160,11 +163,11 @@ export function observationFilterParams(filters: ObservationTableFilters): Obser
     if (filters.variant) {
         params.variant = filters.variant
     }
-    if (filters.watchGroup) {
-        params.watch_group = filters.watchGroup
+    if (filters.highlightGroup) {
+        params.highlight_group = filters.highlightGroup
     }
-    if (filters.watchCategory) {
-        params.watch_category = filters.watchCategory
+    if (filters.highlightCategory) {
+        params.highlight_category = filters.highlightCategory
     }
     return params
 }
@@ -190,13 +193,33 @@ export function observationListUrlParams({
     return params
 }
 
+/** Reads old `watch_*` params as their highlight names, since links shared before the rename carry them and URL params are frozen. */
+export function withHighlightAliases<T extends Record<string, unknown>>(searchParams: T): T {
+    return {
+        ...searchParams,
+        highlight_group: searchParams.highlight_group ?? searchParams.watch_group,
+        highlight_category: searchParams.highlight_category ?? searchParams.watch_category,
+    }
+}
+
+/** A backend from before the rename ignores the highlight names and returns unfiltered rows, so requests also send the old names. */
+export function withRetiredFilterParams<T extends { highlight_group?: string; highlight_category?: string }>(
+    params: T
+): T & { watch_group?: string; watch_category?: string } {
+    return {
+        ...params,
+        ...(params.highlight_group ? { watch_group: params.highlight_group } : {}),
+        ...(params.highlight_category ? { watch_category: params.highlight_category } : {}),
+    }
+}
+
 /** Translate kea filter + sort state into the query params accepted by the list and stats endpoints. */
 export function buildObservationListParams(
     { filters, sort, scanner }: Pick<ObservationTableState, 'filters' | 'sort'> & { scanner: ReplayScanner | null },
     limit?: number,
     offset?: number
 ): ObservationListParams {
-    const params: ObservationListParams = { ...observationFilterParams(filters) }
+    const params: ObservationListParams = withRetiredFilterParams(observationFilterParams(filters))
     if (limit !== undefined) {
         params.limit = limit
     }
@@ -237,9 +260,10 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
     // filter only runs on a saved scanner's page. String() so a numeric key survives the router.
     const variantRaw = searchParams.variant
     const variant = typeof variantRaw === 'string' || typeof variantRaw === 'number' ? String(variantRaw) || null : null
-    const watchGroup = typeof searchParams.watch_group === 'string' ? searchParams.watch_group : null
-    const watchCategory =
-        watchGroup && typeof searchParams.watch_category === 'string' ? searchParams.watch_category : null
+    const { highlight_group: highlightGroupRaw, highlight_category: highlightCategoryRaw } =
+        withHighlightAliases(searchParams)
+    const highlightGroup = typeof highlightGroupRaw === 'string' ? highlightGroupRaw : null
+    const highlightCategory = highlightGroup && typeof highlightCategoryRaw === 'string' ? highlightCategoryRaw : null
     return {
         page,
         sort,
@@ -255,8 +279,8 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
             dateTo,
             backfillId,
             variant,
-            watchGroup,
-            watchCategory,
+            highlightGroup,
+            highlightCategory,
         },
     }
 }

@@ -676,6 +676,12 @@ WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS = get_list(
     )
 )
 
+# Scoped JWT keys for the plugin server's Liquid validation route. Empty outside dev skips the check, and
+# tests leave it empty so a save makes no network call. The dev value must match the plugin server's default.
+CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
+    get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(

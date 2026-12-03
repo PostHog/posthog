@@ -3158,6 +3158,9 @@ export const signalsScoutConfigUpdateBodyReportActionsMax = 2
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigUpdateBodySpendLimitUsdMin = 0.01
+export const signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax = 100000000
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3388,6 +3391,23 @@ export const SignalsScoutConfigUpdateBody = () => zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        spend_limit_usd: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
+            .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
+            .nullish()
+            .describe(
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+            ),
+        spend_limit_window: zod
+            .union([
+                zod.enum(['day', 'week', 'month']).describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
             ),
         precheck_query: zod
             .string()
