@@ -123,8 +123,14 @@ def repository_discovery_scope(
     if monitoring:
         sources.update(monitoring.repositories)
     previous = persisted_repo_selection(report_id)
+    provisional = checkout.lower() if checkout else None
+    if previous and previous.repository == checkout and previous.discovery_scope:
+        provisional = previous.discovery_scope.provisional_repository
+        if provisional:
+            sources.add(provisional)
     return RepositoryDiscoveryScope(
         source_repositories=sorted(sources),
+        provisional_repository=provisional,
         require_private_destination=bool(monitoring and monitoring.require_private_destination)
         or bool(previous and previous.discovery_scope and previous.discovery_scope.require_private_destination),
     )
@@ -163,6 +169,24 @@ def discovery_targets(team_id: int, scope: RepositoryDiscoveryScope) -> Discover
 
 def discovery_candidates(team_id: int, scope: RepositoryDiscoveryScope) -> list[str]:
     return discovery_targets(team_id, scope).candidates
+
+
+def implementation_context_repository(team_id: int, report_id: str, repository: str) -> str | None:
+    selection = SignalReportArtefact.latest_content(team_id=team_id, report_id=report_id, model=RepoSelectionResult)
+    if selection is None or selection.repository != repository or selection.discovery_scope is None:
+        return None
+    scope = selection.discovery_scope
+    provisional = scope.provisional_repository
+    if not provisional or provisional == repository:
+        return None
+    candidates = discovery_candidates(team_id, scope)
+    if (
+        repository in candidates
+        and provisional in candidates
+        and monitoring_repository_allowed(team_id, report_id, repository)
+    ):
+        return provisional
+    return None
 
 
 async def select_repository_for_team(
