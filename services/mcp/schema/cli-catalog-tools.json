@@ -3090,8 +3090,18 @@
                     "csv": false
                 },
                 {
+                    "param": "brand",
+                    "key": "brand",
+                    "csv": false
+                },
+                {
                     "param": "branded",
                     "key": "branded",
+                    "csv": false
+                },
+                {
+                    "param": "coverage",
+                    "key": "coverage",
                     "csv": false
                 },
                 {
@@ -3110,8 +3120,18 @@
                     "csv": false
                 },
                 {
+                    "param": "exclude_own_brand",
+                    "key": "exclude_own_brand",
+                    "csv": false
+                },
+                {
                     "param": "include_archived",
                     "key": "include_archived",
+                    "csv": false
+                },
+                {
+                    "param": "include_brand_coverage",
+                    "key": "include_brand_coverage",
                     "csv": false
                 },
                 {
