@@ -1790,7 +1790,7 @@ describe('CI workflow run plans', () => {
             plan.jobs['calculate-running-time']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
         ).toBe(runs)
         const cleanup = plan.jobs['calculate-running-time']?.steps.find(
-            (step) => step.name === 'Clear stale backend coverage warning'
+            (step) => step.name === 'Clear stale backend coverage and test time warnings'
         )
         expect(cleanup?.runs ?? false).toBe(runs)
     })
