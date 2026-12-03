@@ -9206,6 +9206,13 @@ def _create_task_template() -> dict:
         },
         {"key": "skills", "type": "task_skills", "label": "Skills", "secret": False, "required": False},
         {
+            "key": "sandbox_environment",
+            "type": "task_sandbox_environment",
+            "label": "Network access",
+            "secret": False,
+            "required": False,
+        },
+        {
             "key": "max_parallel_tasks",
             "type": "number",
             "label": "Maximum parallel tasks",
@@ -9443,6 +9450,14 @@ class TestCreateTaskActionValidation(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == "actions__1__inputs__connectors"
+        assert not HogFlow.objects.filter(team=self.team).exists()
+
+    @parameterized.expand([("not_shared", str(uuid4())), ("malformed_id", "not-a-uuid"), ("not_a_string", 123)])
+    def test_rejects_a_cloud_environment_not_shared_with_the_project(self, _name, value):
+        response = self._post_flow({"sandbox_environment": {"value": value}})
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["attr"].startswith("actions__1__inputs__sandbox_environment"), response.json()
         assert not HogFlow.objects.filter(team=self.team).exists()
 
     def test_accepts_a_connector_the_workflow_owner_can_mount(self):

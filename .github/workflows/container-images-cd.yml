@@ -600,19 +600,6 @@ jobs:
                         - bin/temporal-django-worker
                         - 'posthog/clickhouse/migrations/**'
 
-                      # Narrowed to intent_clustering only — backfill_sessions and
-                      # summarize_session_intents run on GENERAL_PURPOSE_TASK_QUEUE, not
-                      # MCPA_TASK_QUEUE, so changes there don't need to redeploy this worker.
-                      mcpAnalytics:
-                        - 'posthog/temporal/mcp_analytics/intent_clustering/**'
-                        - 'products/mcp_analytics/backend/**'
-                        - 'posthog/temporal/common/**'
-                        - 'posthog/management/commands/start_temporal_worker.py'
-                        - 'products/*/backend/facade/temporal.py'
-                        - 'posthog/clickhouse/migrations/**'
-                        - pyproject.toml
-                        - bin/temporal-django-worker
-
             - name: Trigger PostHog Cloud deployment from Charts
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
               with:
@@ -677,27 +664,6 @@ jobs:
 
             # NOTE: temporal-worker-llm-analytics rollout moved to cd-llm-analytics-image.yml
             # which builds and deploys a separate Docker image with ML dependencies.
-
-            - name: Trigger MCP Analytics Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.mcpAnalytics == 'true'
-              uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
-              with:
-                  token: ${{ steps.deployer.outputs.token }}
-                  repository: PostHog/charts
-                  event-type: commit_state_update
-                  client-payload: |
-                      {
-                        "values": {
-                          "image": {
-                            "sha": "${{ github.sha }}@${{ steps.image.outputs.digest }}"
-                          }
-                        },
-                        "release": "temporal-worker-mcp-analytics",
-                        "commit": ${{ toJson(github.event.head_commit) }},
-                        "repository": "PostHog/posthog",
-                        "labels": ${{ steps.labels.outputs.labels }},
-                        "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
-                      }
 
             - name: Trigger Dagster Code Location Reload
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
