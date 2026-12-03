@@ -62,14 +62,9 @@ def list_access(
         creator_exempt=True,
     )
     if not result.complete:
-        # The SDK caps a list only when the caller passes a limit. The current rules never cap one and always keep
-        # the creator's records, so a capped answer keeps only the viewer's own records.
-        return ListAccess(
-            viewer_id=authorization.principal_user_id(subject=subject),
-            only_allowed=True,
-            allowed_ids=frozenset(),
-            blocked_ids=frozenset(),
-        )
+        # An incomplete answer allows no record, the viewer's own included, as `ObjectIds.allows` and the SDK's
+        # QuerySet filter treat it.
+        return ListAccess(viewer_id=None, only_allowed=True, allowed_ids=frozenset(), blocked_ids=frozenset())
     if result.excluded and not result.ids:
         return None
     viewer_id = result.creator_user_id if result.creator_exempt else None
