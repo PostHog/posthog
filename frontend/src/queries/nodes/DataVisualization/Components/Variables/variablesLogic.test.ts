@@ -124,6 +124,34 @@ describe('variablesLogic', () => {
         parent.unmount()
     })
 
+    it('keeps the selected variables state when props change but the query variables do not', () => {
+        const query: VisualizationNode = {
+            kind: NodeKind.DataVisualizationNode,
+            source: {
+                kind: NodeKind.HogQLQuery,
+                query: 'SELECT {variables.region}',
+                variables: { 'region-id': { variableId: 'region-id', code_name: 'region', value: 'South' } },
+            },
+        }
+        const parent = dataVisualizationLogic({
+            key: 'stable-variables',
+            dataNodeCollectionId: 'stable-variables',
+            query,
+            cachedResults: { columns: [], types: [], results: [] },
+        })
+        parent.mount()
+        const props = { key: 'stable-variables', readOnly: true, sourceQuery: query }
+        const logic = variablesLogic({ ...props, setQuery: () => {} })
+        logic.mount()
+        variablesLogic({ ...props, setQuery: () => {} })
+        const selected = logic.values.internalSelectedVariables
+        expect(selected).toEqual([{ variableId: 'region-id', code_name: 'region', value: 'South' }])
+        variablesLogic({ ...props, setQuery: () => {} })
+        expect(logic.values.internalSelectedVariables).toBe(selected)
+        logic.unmount()
+        parent.unmount()
+    })
+
     it.each([false, true])(
         'retains local values across saving and discarding edits with definitions loaded: %s',
         async (definitionsLoaded) => {

@@ -252,6 +252,9 @@ export const variablesLogic = kea<variablesLogicType>([
                     return [...state, { ...variable }]
                 },
                 _addVariable: (state, { variable }) => {
+                    if (state.some((selected) => objectsEqual(selected, variable))) {
+                        return state
+                    }
                     if (state.some((selected) => selected.variableId === variable.variableId)) {
                         return state.map((selected) =>
                             selected.variableId === variable.variableId ? { ...variable } : selected
