@@ -1,7 +1,5 @@
 from django.apps import AppConfig
 
-from . import task_profiles
-
 
 class ContextLayerAppConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
@@ -10,4 +8,6 @@ class ContextLayerAppConfig(AppConfig):
     verbose_name = "Context layer"
 
     def ready(self) -> None:
+        from products.context_layer.backend import task_profiles  # noqa: PLC0415
+
         task_profiles.register()

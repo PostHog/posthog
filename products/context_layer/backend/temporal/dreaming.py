@@ -59,6 +59,16 @@ DREAM_EXCLUDED_TOOLS = (
     "event-definitions-list",
     "properties-list",
     "property-definitions",
+    # Write tools that need only read scopes; a dream has no use for them.
+    "alert-simulate",
+    "data-quality-check-create",
+    "data-quality-check-delete",
+    "data-quality-check-run",
+    "data-quality-check-schedule",
+    "data-quality-check-update",
+    "data-quality-run",
+    "llma-evaluation-test-hog",
+    "surveys-summarize-responses-create",
 )
 
 

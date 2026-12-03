@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models.oauth import OAuthAccessToken
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE
 
 from products.context_layer.backend.admin import ContextLayerConfigAdmin
@@ -66,7 +66,7 @@ class TestDreamPrompt(SimpleTestCase):
         assert "channel-list" in prompt
         assert "channel-instructions-retrieve" not in prompt
         assert "A queued, running, test, demo, fixture, or abandoned task is not evidence" in prompt
-        assert "never edit, delete, move, or replace them" in prompt
+        assert "never stage changes to them" in prompt
         assert "The server scaffolds every public Space and regenerates its indexes" in prompt
         assert "include every public Space page with no substantive content in the activity scan" in prompt
         assert "at most 100 newest activity items across all channel-scoped sources for each Space" in prompt
@@ -211,9 +211,20 @@ class TestDreamingLane(BaseTest):
         )
         run = apps.get_model("tasks", "TaskRun").objects.create(task=task, team=self.team)
 
-        raw = create_task_run_oauth_access_token(
-            team_id=self.team.id, task_run_id=run.id, user_id=self.user.id, scopes=DREAM.mcp_scopes
+        application = OAuthApplication.objects.create(
+            name="Synthetic sandbox app",
+            client_type=OAuthApplication.CLIENT_PUBLIC,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="http://localhost:8237/callback",
+            algorithm="RS256",
         )
+        with (
+            patch("posthog.temporal.oauth.get_sandbox_oauth_app", return_value=application),
+            patch("products.tasks.backend.temporal.oauth.is_builtin_agent_enforcement_enabled", return_value=False),
+        ):
+            raw = create_task_run_oauth_access_token(
+                team_id=self.team.id, task_run_id=run.id, user_id=self.user.id, scopes=DREAM.mcp_scopes
+            )
 
         scopes = set(OAuthAccessToken.objects.get(token=raw).scope.split())
         assert not scopes & {"task:write", "inbox:write"}
