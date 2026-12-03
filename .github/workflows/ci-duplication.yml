@@ -34,7 +34,7 @@ jobs:
         timeout-minutes: 10
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       /.nvmrc
@@ -61,7 +61,7 @@ jobs:
                   done
                   git merge-base "origin/$BASE_REF" HEAD || echo "merge-base unresolved at depth $depth; the lint falls back to the base tip"
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-node@v6.2.0
+            - uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: .nvmrc
             - name: Lint for new duplication

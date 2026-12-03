@@ -16,7 +16,16 @@ SOURCE_LABELS = {
     "endpoints": "Endpoints",
     "posthog": "PostHog",
     "unknown": "Unknown",
+    # The control plane reports its billing class for a query that carries no source tag.
+    "standard": "No source recorded",
+    "trino-cli": "Trino CLI",
+    "trino-jdbc": "Trino JDBC driver",
+    "trino-python-client": "Trino Python client",
+    "trino-go-client": "Trino Go client",
 }
+
+# The principal PostHog uses to list a warehouse's tables for the SQL editor, followed by the project id.
+SCHEMA_DISCOVERY_PRINCIPAL_PREFIX = "posthog:sql-editor-schema-discovery:"
 
 # Longest prefixes first: the first match wins.
 _PRINCIPAL_PREFIX_LABELS = (
@@ -43,7 +52,13 @@ _KIND_SOURCES = {
 
 
 def source_label(source: str) -> str:
-    return SOURCE_LABELS.get(source, source)
+    if source in SOURCE_LABELS:
+        return SOURCE_LABELS[source]
+    if not source.strip():
+        return "Unknown"
+    if source.startswith("posthog-"):
+        return "PostHog " + re.sub(r"[-_]", " ", source.removeprefix("posthog-"))
+    return source
 
 
 def sql_editor_user_ids(principals: Iterable[str]) -> set[int]:

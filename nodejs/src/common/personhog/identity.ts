@@ -13,6 +13,7 @@ import {
     MergeSourceOutcome,
     PersonHogIdentity,
 } from '~/common/generated/personhog/personhog/identity/v1/identity_pb'
+import type { Person as ProtoPerson } from '~/common/generated/personhog/personhog/types/v1/person_pb'
 import { PersonPropertiesSizeViolationError } from '~/common/persons/repositories/person-repository'
 import { Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
@@ -111,9 +112,14 @@ export type MergeSagaSourceOutcome =
     | 'error'
     | 'unknown'
 
+/** Identity holds no properties, so its own record arrives without property bytes. */
+function mergeSurvivor(person: ProtoPerson): InternalPerson | PersonIdentity {
+    return person.properties.length > 0 ? protoPersonToDomain(person) : protoPersonToIdentity(person)
+}
+
 export interface MergeSagaResult {
     /** The surviving person; null only when the target no longer resolves. */
-    survivor: InternalPerson | null
+    survivor: InternalPerson | PersonIdentity | null
     results: {
         sourceDistinctId: string
         outcome: MergeSagaSourceOutcome
@@ -417,7 +423,7 @@ export class PersonhogIdentityOperations {
             }
         )
         return {
-            survivor: response.survivor ? protoPersonToDomain(response.survivor) : null,
+            survivor: response.survivor ? mergeSurvivor(response.survivor) : null,
             results: response.results.map((result) => ({
                 sourceDistinctId: result.sourceDistinctId,
                 outcome: namedOutcome(result.outcome),

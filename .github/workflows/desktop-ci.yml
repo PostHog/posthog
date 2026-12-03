@@ -45,7 +45,7 @@ jobs:
             test_e2e: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.packages == 'true' || steps.filter.outputs.test == 'true' }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               if: github.event_name == 'pull_request'
               with:
                   persist-credentials: false
@@ -54,7 +54,7 @@ jobs:
 
             # Own rate-limit bucket; the shared GITHUB_TOKEN goes hot at merge peaks.
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               # forks can't read org secrets, so fall back to github.token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -173,12 +173,12 @@ jobs:
         steps:
             - name: Checkout gate scripts
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: .github/scripts/desktop
                   persist-credentials: false
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               # forks can't read org secrets; fall back to github.token
               if: github.repository == 'PostHog/posthog' && github.event.pull_request.head.repo.full_name == github.repository
