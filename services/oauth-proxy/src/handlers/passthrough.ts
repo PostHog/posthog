@@ -1,5 +1,6 @@
 import { POSTHOG_EU_BASE_URL, POSTHOG_US_BASE_URL, type Region } from '@/lib/constants'
 import { type SigningKeyEnv, proxyJwks } from '@/lib/idtoken'
+import { proxyToIssuingRegion, refreshTokenRegion } from '@/lib/issuing-region'
 import { getClientMapping, getRegionSelection } from '@/lib/kv'
 import { proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
 import { errorResponse } from '@/lib/validation'
@@ -14,10 +15,53 @@ const JWKS_CACHE_TTL_MS = 600 * 1000
 let cachedJwks: { body: string; cachedUntil: number } | null = null
 
 /**
- * Revoke token — route to the correct region based on client_id, fallback to try-both.
+ * Revoke token — route to the region that issued a refresh token when its tag or record names one,
+ * otherwise by client_id, with a fallback to try-both.
  */
 export async function handleRevoke(request: Request, kv: KVNamespace): Promise<Response> {
-    return routeByClientId(request, kv, '/oauth/revoke/')
+    const body = await request.text()
+
+    const contentType = request.headers.get('content-type') || ''
+    let clientId: string | null = null
+    let token: string | null = null
+
+    if (contentType.includes('application/json')) {
+        try {
+            const json = JSON.parse(body) as Record<string, unknown>
+            clientId = (json.client_id as string) || null
+            token = typeof json.token === 'string' ? json.token : null
+        } catch {
+            return errorResponse({ error: 'invalid_request', error_description: 'Malformed JSON body' })
+        }
+    } else {
+        const params = new URLSearchParams(body)
+        clientId = params.get('client_id')
+        token = params.get('token')
+    }
+
+    const rebuild = (): Request =>
+        new Request(request.url, {
+            method: request.method,
+            headers: request.headers,
+            body,
+        })
+
+    const issuing = token ? await refreshTokenRegion(kv, token) : null
+    if (issuing) {
+        const response = await proxyToIssuingRegion(rebuild(), kv, clientId, issuing.region, '/oauth/revoke/')
+        console.info(
+            JSON.stringify({
+                handler: 'revoke',
+                client_id_prefix: clientId?.slice(0, 8) ?? 'none',
+                region_source: issuing.source,
+                region: issuing.region,
+                status: response.status,
+            })
+        )
+        return response
+    }
+
+    return routeByClientId(rebuild, kv, clientId, '/oauth/revoke/')
 }
 
 /**
@@ -148,31 +192,12 @@ function jwksResponse(body: string, complete = true): Response {
     })
 }
 
-async function routeByClientId(request: Request, kv: KVNamespace, path: string): Promise<Response> {
-    const body = await request.text()
-
-    const contentType = request.headers.get('content-type') || ''
-    let clientId: string | null = null
-
-    if (contentType.includes('application/json')) {
-        try {
-            const json = JSON.parse(body) as Record<string, unknown>
-            clientId = (json.client_id as string) || null
-        } catch {
-            return errorResponse({ error: 'invalid_request', error_description: 'Malformed JSON body' })
-        }
-    } else {
-        const params = new URLSearchParams(body)
-        clientId = params.get('client_id')
-    }
-
-    const rebuild = (): Request =>
-        new Request(request.url, {
-            method: request.method,
-            headers: request.headers,
-            body,
-        })
-
+async function routeByClientId(
+    rebuild: () => Request,
+    kv: KVNamespace,
+    clientId: string | null,
+    path: string
+): Promise<Response> {
     if (clientId) {
         const region = await getRegionSelection(kv, clientId)
         if (region) {

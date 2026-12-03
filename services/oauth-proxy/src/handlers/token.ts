@@ -1,25 +1,18 @@
 import { rewriteEmaSetupEndpointInResponse } from '@/handlers/ema'
-import {
-    OAUTH_REFRESH_TOKEN_PREFIX,
-    type Region,
-    clientCallbackUrl,
-    isRegion,
-    proxyOrigin,
-    regionTag,
-} from '@/lib/constants'
+import { OAUTH_REFRESH_TOKEN_PREFIX, type Region, isRegion, proxyOrigin, regionTag } from '@/lib/constants'
 import { type SigningKeyEnv } from '@/lib/idtoken'
+import { type IssuingRegion, proxyToIssuingRegion, proxyWithRewrite, refreshTokenRegion } from '@/lib/issuing-region'
 import {
     type ClientMapping,
     getCallbackRedirectUri,
     getClientMapping,
     getCodeRoute,
-    getRefreshRoute,
     getRegionSelection,
     putRefreshRoute,
     putRegionSelection,
     resolveMappingRewrite,
 } from '@/lib/kv'
-import { preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
+import { preferClientError, proxyPostWithClientId, tryBothRegions } from '@/lib/proxy'
 import { reissueIdTokenInResponse } from '@/lib/token-response'
 import { duplicateParamError, errorResponse, findDuplicateParam } from '@/lib/validation'
 
@@ -152,60 +145,13 @@ async function recordRefreshRoute(kv: KVNamespace, response: Response): Promise<
     await putRefreshRoute(kv, refreshToken, region)
 }
 
-interface IssuingRegion {
-    region: Region
-    source: 'tag' | 'refresh_token'
-}
-
 async function issuingRegion(kv: KVNamespace, params: TokenParams): Promise<IssuingRegion | null> {
     const { grantType, code, refreshToken } = params
     if (grantType === 'authorization_code') {
         const tagged = regionTag(code)
         return tagged ? { region: tagged, source: 'tag' } : null
     }
-    if (grantType !== 'refresh_token' || !refreshToken) {
-        return null
-    }
-    const tagged = regionTag(refreshToken, OAUTH_REFRESH_TOKEN_PREFIX)
-    if (tagged) {
-        return { region: tagged, source: 'tag' }
-    }
-    const recorded = await getRefreshRoute(kv, refreshToken)
-    return recorded ? { region: recorded, source: 'refresh_token' } : null
-}
-
-async function proxyToIssuingRegion(
-    request: Request,
-    kv: KVNamespace,
-    clientId: string | null,
-    issuing: IssuingRegion,
-    log: { grantType: string | null; clientIdPrefix: string }
-): Promise<Response> {
-    const mapping = clientId ? await getClientMapping(kv, clientId) : null
-    const rewrite = mapping ? resolveMappingRewrite(mapping, issuing.region) : null
-    let response: Response
-    if (!clientId || !mapping) {
-        response = await proxyToRegion(request, issuing.region, '/oauth/token/')
-    } else if (rewrite) {
-        const interceptedRedirectUri = await getCallbackRedirectUri(kv, clientId)
-        response = await proxyWithRewrite(request, issuing.region, clientId, rewrite, interceptedRedirectUri)
-    } else {
-        response = new Response(
-            JSON.stringify({ error: 'invalid_grant', error_description: 'This grant was not issued to this client' }),
-            { status: 400, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
-        )
-    }
-    console.info(
-        JSON.stringify({
-            handler: 'token',
-            grant_type: log.grantType,
-            client_id_prefix: log.clientIdPrefix,
-            region_source: issuing.source,
-            region: issuing.region,
-            status: response.status,
-        })
-    )
-    return response
+    return grantType === 'refresh_token' && refreshToken ? refreshTokenRegion(kv, refreshToken) : null
 }
 
 async function routeToken(request: Request, kv: KVNamespace, body: string, params: TokenParams): Promise<Response> {
@@ -273,7 +219,18 @@ async function routeToken(request: Request, kv: KVNamespace, body: string, param
 
     const issuing = await issuingRegion(kv, params)
     if (issuing) {
-        return proxyToIssuingRegion(rebuild(), kv, clientId, issuing, { grantType, clientIdPrefix })
+        const response = await proxyToIssuingRegion(rebuild(), kv, clientId, issuing.region, '/oauth/token/')
+        console.info(
+            JSON.stringify({
+                handler: 'token',
+                grant_type: grantType,
+                client_id_prefix: clientIdPrefix,
+                region_source: issuing.source,
+                region: issuing.region,
+                status: response.status,
+            })
+        )
+        return response
     }
 
     // Look up region by client_id (stored during the authorize step)
@@ -399,34 +356,13 @@ async function proxyWithMapping(
         const mapping = await getClientMapping(kv, proxyClientId)
         const rewrite = mapping ? resolveMappingRewrite(mapping, region) : null
         if (rewrite) {
-            return proxyWithRewrite(request, region, proxyClientId, rewrite, interceptedRedirectUri)
+            return proxyWithRewrite(request, region, '/oauth/token/', proxyClientId, rewrite, interceptedRedirectUri)
         }
     }
 
     // No mapping found — proxy directly (client_id may already be regional)
     const { response } = await tryBothRegions(request, '/oauth/token/')
     return response
-}
-
-function proxyWithRewrite(
-    request: Request,
-    region: Region,
-    proxyClientId: string,
-    rewrite: NonNullable<ReturnType<typeof resolveMappingRewrite>>,
-    interceptedRedirectUri: string | null
-): Promise<Response> {
-    const redirectUriRewrite = interceptedRedirectUri
-        ? { from: interceptedRedirectUri, to: clientCallbackUrl(proxyOrigin(request), rewrite.regionalClientId) }
-        : undefined
-    return proxyPostWithClientId(
-        request,
-        region,
-        '/oauth/token/',
-        proxyClientId,
-        rewrite.regionalClientId,
-        redirectUriRewrite,
-        rewrite.clientSecretRewrite
-    )
 }
 
 async function tryMappedRegions(

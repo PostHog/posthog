@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { handleAuthorize } from '@/handlers/authorize'
 import { handleCallback } from '@/handlers/callback'
+import { handleRevoke } from '@/handlers/passthrough'
 import { handleToken } from '@/handlers/token'
 import { hashKey, putPendingCallback } from '@/lib/kv'
 
@@ -28,7 +29,7 @@ function stubRegions(issued: Record<string, Region>): ReturnType<typeof vi.fn> {
         const url = new URL(String(input instanceof Request ? input.url : input))
         const region: Region = url.hostname.startsWith('eu.') ? 'eu' : 'us'
         const body = new URLSearchParams(String(init?.body ?? (input instanceof Request ? await input.text() : '')))
-        const credential = body.get('code') ?? body.get('refresh_token') ?? ''
+        const credential = body.get('code') ?? body.get('refresh_token') ?? body.get('token') ?? ''
         const expectedClient = region === 'eu' ? MAPPING.eu_client_id : MAPPING.us_client_id
         if (issued[credential] === region && body.get('client_id') === expectedClient) {
             return new Response(
@@ -80,6 +81,21 @@ async function token(kv: KVNamespace, params: Record<string, string>): Promise<R
         }),
         kv,
         {}
+    )
+}
+
+async function revoke(kv: KVNamespace, revokedToken: string): Promise<Response> {
+    return handleRevoke(
+        new Request('https://oauth.posthog.com/oauth/revoke/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+                client_id: PROXY_CLIENT_ID,
+                client_secret: 'us_secret',
+                token: revokedToken,
+            }).toString(),
+        }),
+        kv
     )
 }
 
@@ -144,17 +160,28 @@ describe('a client shared by users in both regions', () => {
         expect(await kv.get(`region:${await hashKey(PROXY_CLIENT_ID)}`)).toBe('eu')
     })
 
-    it("refreshes a tagged token only in its region, with that region's client_id", async () => {
-        const refreshToken = `phr_eu${base57(44)}`
-        const fetchMock = stubRegions({ [refreshToken]: 'eu' })
-        await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, 'us')
+    it.each<{ endpoint: string; send: (refreshToken: string) => Promise<Response> }>([
+        {
+            endpoint: 'token',
+            send: (refreshToken) => token(kv, { grant_type: 'refresh_token', refresh_token: refreshToken }),
+        },
+        { endpoint: 'revoke', send: (refreshToken) => revoke(kv, refreshToken) },
+    ])(
+        "sends a tagged refresh token to the $endpoint endpoint only in its region, as that region's client",
+        async ({ send }) => {
+            const refreshToken = `phr_eu${base57(44)}`
+            const fetchMock = stubRegions({ [refreshToken]: 'eu' })
+            await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, 'us')
 
-        const response = await token(kv, { grant_type: 'refresh_token', refresh_token: refreshToken })
+            const response = await send(refreshToken)
 
-        expect(response.status).toBe(200)
-        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
-        expect(new URLSearchParams(String(fetchMock.mock.calls[0]![1]!.body)).get('client_id')).toBe('shared_eu_client')
-    })
+            expect(response.status).toBe(200)
+            expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+            const forwarded = new URLSearchParams(String(fetchMock.mock.calls[0]![1]!.body))
+            expect(forwarded.get('client_id')).toBe('shared_eu_client')
+            expect(forwarded.get('client_secret')).toBe('eu_secret')
+        }
+    )
 
     it('does not try the other region when the selected region accepts the refresh', async () => {
         const fetchMock = stubRegions({ rt_us: 'us' })

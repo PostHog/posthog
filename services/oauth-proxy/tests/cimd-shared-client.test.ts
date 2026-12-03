@@ -32,6 +32,7 @@ interface IssuedCode {
 
 class RegionalServers {
     readonly tokenCalls: { region: Region; credential: string | null }[] = []
+    readonly revokeCalls: { region: Region; token: string | null }[] = []
     readonly unreachable = new Set<Region>()
     tagsCredentials = true
     private readonly codes: Record<Region, Map<string, IssuedCode>> = { us: new Map(), eu: new Map() }
@@ -64,7 +65,6 @@ class RegionalServers {
     fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const url = new URL(input instanceof Request ? input.url : String(input))
         const region: Region = url.hostname === 'eu.posthog.com' ? 'eu' : 'us'
-        expect(url.pathname).toBe('/oauth/token/')
         const text = input instanceof Request ? await input.text() : await new Response(init?.body).text()
         const headers = new Headers(input instanceof Request ? input.headers : init?.headers)
         const body = new URLSearchParams(
@@ -72,6 +72,10 @@ class RegionalServers {
                 ? (JSON.parse(text) as Record<string, string>)
                 : text
         )
+        if (url.pathname === '/oauth/revoke/') {
+            return this.revoke(region, body.get('token'))
+        }
+        expect(url.pathname).toBe('/oauth/token/')
         const grantType = body.get('grant_type')
         const credential = body.get(grantType === 'refresh_token' ? 'refresh_token' : 'code')
         this.tokenCalls.push({ region, credential })
@@ -94,6 +98,13 @@ class RegionalServers {
             token_type: 'Bearer',
             posthog_region: region,
         })
+    }
+
+    // RFC 7009 answers 200 whether or not the region knew the token.
+    private revoke(region: Region, token: string | null): Response {
+        this.revokeCalls.push({ region, token })
+        this.refreshTokens[region].delete(token ?? '')
+        return new Response(null, { status: 200 })
     }
 
     private async redeemCode(region: Region, body: URLSearchParams): Promise<boolean> {
@@ -183,6 +194,17 @@ function refresh(refreshToken: string, format: BodyFormat = 'form'): Promise<Res
     return tokenRequest({ grant_type: 'refresh_token', refresh_token: refreshToken }, format)
 }
 
+function revoke(token: string): Promise<Response> {
+    return worker.fetch(
+        new Request('https://oauth.posthog.com/oauth/revoke/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ client_id: CLIENT_ID, token }).toString(),
+        }),
+        env
+    )
+}
+
 async function refreshTokenIssuedBy(response: Response, region: Region): Promise<string> {
     expect(response.status).toBe(200)
     const payload = (await response.json()) as Record<string, string>
@@ -265,6 +287,25 @@ describe('a CIMD client shared by users in both regions', () => {
         await refreshTokenIssuedBy(await refresh(refreshToken), 'eu')
 
         expect(regions.regionsThatSaw(refreshToken)).toEqual(['eu'])
+    })
+
+    it.each<{ scenario: string; issue: () => Promise<string> }>([
+        { scenario: 'a tagged token', issue: async () => regions.issueRefreshToken('eu') },
+        {
+            scenario: 'an untagged token with a recorded region',
+            issue: async () => {
+                const refreshToken = regions.issueRefreshToken('eu', `phr_${base57(44)}`)
+                await refreshTokenIssuedBy(await refresh(refreshToken), 'eu')
+                return refreshToken
+            },
+        },
+    ])('revokes a refresh token only in the region that issued it: $scenario', async ({ issue }) => {
+        const refreshToken = await issue()
+
+        expect((await revoke(refreshToken)).status).toBe(200)
+
+        expect(regions.revokeCalls).toEqual([{ region: 'eu', token: refreshToken }])
+        expect((await refresh(refreshToken)).status).toBe(400)
     })
 
     it('reads no region from a refresh token that starts like a tag but has the untagged length', async () => {
