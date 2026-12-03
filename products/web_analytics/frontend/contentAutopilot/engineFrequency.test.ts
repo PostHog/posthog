@@ -11,27 +11,18 @@ const setting = (
 describe('engineCadence', () => {
     it.each([
         [
-            'one shared frequency',
-            [setting('claude-web-search', 'daily'), setting('openai-web-search', 'daily')],
-            'Daily',
+            'engines that are off',
+            [setting('claude-web-search', 'weekly'), setting('openai-web-search', 'daily', { enabled: false })],
+            [{ engine: 'claude-web-search', label: 'Weekly' }],
         ],
         [
-            'frequencies that differ',
-            [setting('claude-web-search', 'daily'), setting('openai-web-search', 'weekly')],
-            'Varies',
+            'engines this deployment cannot run',
+            [setting('claude-web-search', 'daily'), setting('gemini-web-search', 'daily', { available: false })],
+            [{ engine: 'claude-web-search', label: 'Daily' }],
         ],
-        [
-            'only the engines that run',
-            [
-                setting('claude-web-search', 'weekly'),
-                setting('openai-web-search', 'daily', { enabled: false }),
-                setting('gemini-web-search', 'daily', { available: false }),
-            ],
-            'Weekly',
-        ],
-        ['no engine running', [setting('claude-web-search', 'daily', { enabled: false })], null],
-    ])('summarizes %s', (_name, settings, summary) => {
-        expect(engineCadence(settings).summary).toEqual(summary)
+        ['no engine running', [setting('claude-web-search', 'daily', { enabled: false })], []],
+    ])('leaves out %s', (_name, settings, engines) => {
+        expect(engineCadence(settings).engines).toEqual(engines)
     })
 
     it('lists each running engine with its own frequency', () => {
