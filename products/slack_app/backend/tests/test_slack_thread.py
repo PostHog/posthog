@@ -20,6 +20,7 @@ from products.slack_app.backend.slack_thread import (
     SlackThreadContext,
     SlackThreadHandler,
     _format_task_error,
+    _split_fix_steps,
 )
 
 
@@ -56,10 +57,47 @@ class TestSlackThreadHandler(SimpleTestCase):
             ),
             ("overloaded", "Internal error: API Error: 529 overloaded_error", UPSTREAM_PROVIDER_FAILURE_MESSAGE),
             ("server_error", "Internal error: API Error: 500 internal_error", UPSTREAM_PROVIDER_FAILURE_MESSAGE),
+            (
+                "error_type_prefix",
+                "agent_error: Your ChatGPT login stopped working.",
+                "Your ChatGPT login stopped working.",
+            ),
+            ("snake_case_word_without_colon", "agent_error happened", "agent_error happened"),
         ]
     )
     def test_format_task_error(self, _name: str, error: str, expected: str) -> None:
         assert _format_task_error(error) == expected
+
+    @parameterized.expand(
+        [
+            (
+                "comma_then_start_again",
+                "Your ChatGPT login stopped working. Open Desktop, go to Settings > Harness, log in to ChatGPT again, then start the task again.",
+                "Your ChatGPT login stopped working.",
+                "Open Desktop, go to Settings > Harness, log in to ChatGPT again.",
+            ),
+            (
+                "then_start_again_sentence",
+                "The Claude token did not arrive. Open Desktop and check your token in Settings > Harness. Then start the task again.",
+                "The Claude token did not arrive.",
+                "Open Desktop and check your token in Settings > Harness.",
+            ),
+            (
+                "start_again_is_the_only_step",
+                "This run could not get a new ChatGPT token. Start the task again.",
+                "This run could not get a new ChatGPT token.",
+                None,
+            ),
+            (
+                "no_start_again",
+                "The model response could not be completed. Please retry the task.",
+                "The model response could not be completed. Please retry the task.",
+                None,
+            ),
+        ]
+    )
+    def test_split_fix_steps(self, _name: str, error: str, summary: str, fix_steps: str | None) -> None:
+        assert _split_fix_steps(error) == (summary, fix_steps)
 
     @patch.object(SlackThreadHandler, "_get_client")
     def test_stop_status_stream_posts_labeled_mention_as_bare(self, mock_get_client):
@@ -444,6 +482,28 @@ class TestSlackThreadHandler(SimpleTestCase):
 
         blocks = mock_client.chat_postMessage.call_args.kwargs["blocks"]
         assert blocks[2]["text"]["text"] == "Connect GitHub, then reply here."
+
+    @patch.object(SlackThreadHandler, "_find_progress_message_ts", return_value=None)
+    @patch.object(SlackThreadHandler, "_get_client")
+    def test_post_error_puts_fix_steps_between_error_and_recovery_hint(self, mock_get_client, _mock_find_progress):
+        mock_client = MagicMock()
+        mock_get_client.return_value = mock_client
+        handler = SlackThreadHandler(
+            SlackThreadContext(team_id=1, integration_id=1, channel="C001", thread_ts="1234.5678")
+        )
+
+        handler.post_error(
+            "agent_error: Your ChatGPT login stopped working. Log in to ChatGPT again, then start the task again.",
+            task_url=None,
+            recovery_hint="Reply `retry` here.",
+        )
+
+        blocks = mock_client.chat_postMessage.call_args.kwargs["blocks"]
+        assert [block["text"]["text"] for block in blocks[1:4]] == [
+            "Your ChatGPT login stopped working.",
+            "*To fix it:* Log in to ChatGPT again.",
+            "Reply `retry` here.",
+        ]
 
 
 def _action_blocks(call_kwargs: dict) -> list[dict]:
