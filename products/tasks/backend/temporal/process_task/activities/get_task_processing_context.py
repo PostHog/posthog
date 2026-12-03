@@ -153,6 +153,7 @@ class TaskProcessingContext:
     modal_domain_allowlist: list[str] | None = None
     agentsh_domain_allowlist: list[str] | None = None
     network_policy_fingerprint: str | None = None
+    shared_infrastructure_egress: bool = True
     json_schema: dict | None = None
     ci_prompt: str | None = None
     # Captured at workflow start so snapshot creation is deterministic across
@@ -961,12 +962,14 @@ def _profile_allowed_domains(network: NetworkPolicy) -> list[str] | None:
     )
 
 
-def _compile_effective_network_policy(allowed_domains: list[str]) -> EffectiveNetworkPolicy:
+def _compile_effective_network_policy(
+    allowed_domains: list[str], *, shared_infrastructure: bool
+) -> EffectiveNetworkPolicy:
     debug_domains = _get_debug_only_domains() if settings.DEBUG else []
     debug_ports = _get_debug_only_ports() if settings.DEBUG else []
     return compile_network_policy(
         allowed_domains,
-        infrastructure_domains=enforced_egress_domains(),
+        infrastructure_domains=enforced_egress_domains(shared_infrastructure=shared_infrastructure),
         debug_domains=debug_domains,
         debug_ports=debug_ports,
     )
@@ -1324,17 +1327,19 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             and context_layer_facade.is_context_layer_enabled(organization_id=organization_id, distinct_id=distinct_id)
         )
 
-    if codex_model_access == "own-subscription" and allowed_domains is not None:
+    shared_infrastructure_egress = profile is None or profile.network.shared_infrastructure
+    if codex_model_access == "own-subscription" and allowed_domains is not None and shared_infrastructure_egress:
         allowed_domains = [
             *allowed_domains,
             *(domain for domain in CODEX_SUBSCRIPTION_EGRESS_DOMAINS if domain not in allowed_domains),
         ]
-
     effective_network_policy: EffectiveNetworkPolicy | None = None
     if allowed_domains is not None:
         try:
             with StepTimer("network_policy"):
-                effective_network_policy = _compile_effective_network_policy(allowed_domains)
+                effective_network_policy = _compile_effective_network_policy(
+                    allowed_domains, shared_infrastructure=shared_infrastructure_egress
+                )
         except NetworkPolicyValidationError as error:
             log_with_activity_context(
                 "sandbox_network_policy_invalid",
@@ -1556,6 +1561,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         agentsh_domain_allowlist=(
             list(effective_network_policy.agentsh_domains) if effective_network_policy is not None else None
         ),
+        shared_infrastructure_egress=shared_infrastructure_egress,
         network_policy_fingerprint=(
             effective_network_policy.fingerprint if effective_network_policy is not None else None
         ),

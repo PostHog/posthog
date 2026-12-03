@@ -28,7 +28,7 @@ from posthog.credentials_service.callers import CredentialsCaller
 from posthog.credentials_service.settings_fallback import get_or_settings
 from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
-from posthog.helpers.email_utils import EmailLookupHandler
+from posthog.helpers.email_utils import EmailLookupHandler, EmailNormalizer
 from posthog.models.activity_logging.personal_api_key_utils import OrganizationAdminKeyActionContext
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken, lock_oauth_connection
 from posthog.models.organization import Organization, OrganizationMembership
@@ -281,6 +281,7 @@ def resolve_team_for_existing_user(user: User, requested_team_id: int | None = N
 def handle_existing_user(
     request_id: str,
     user: User,
+    email: str,
     scopes: list[str],
     partner_account_id: str,
     region: str,
@@ -293,8 +294,17 @@ def handle_existing_user(
 
     The refusals run before team resolution because resolving a team can create a project.
     """
-    if kyc_email_verified is False:
-        capture_provisioning_event("account_request", "email_not_verified", region=region, kyc_email_verified=False)
+    # The email lookup folds case with Postgres LOWER, which maps İ (U+0130) to i, so the account it found can
+    # have a different address than the one Stripe verified.
+    if EmailNormalizer.normalize(email) != EmailNormalizer.normalize(user.email):
+        capture_provisioning_event(
+            "account_request", "email_mismatch", region=region, kyc_email_verified=kyc_email_verified
+        )
+        raise SpecError("forbidden", ACCOUNT_NOT_LINKABLE_MESSAGE, request_id=request_id, status=403)
+    if kyc_email_verified is not True:
+        capture_provisioning_event(
+            "account_request", "email_not_verified", region=region, kyc_email_verified=kyc_email_verified
+        )
         raise SpecError("requires_kyc", EMAIL_NOT_VERIFIED_MESSAGE, request_id=request_id, status=403)
     if not user.is_active:
         capture_provisioning_event(
@@ -381,6 +391,7 @@ def handle_new_user(
             return handle_existing_user(
                 request_id,
                 existing,
+                email,
                 scopes,
                 partner_account_id,
                 region,

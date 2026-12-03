@@ -147,7 +147,7 @@ jobs:
     agent_proxy_ci:
         needs: [changes, agent-proxy]
         name: Agent Proxy CI Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # !cancelled(): a superseded run records cancelled (which branch protection
         # does not treat as a pass) instead of running on to report failure. A cancelled
