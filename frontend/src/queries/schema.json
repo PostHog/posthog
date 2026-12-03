@@ -63588,8 +63588,7 @@
                     "description": "Render only annotations with this scope. Unset renders every scope."
                 },
                 "annotationsStyle": {
-                    "default": "markers",
-                    "description": "How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered.",
+                    "description": "How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. Unset draws badges on the x-axis only.",
                     "enum": ["markers", "lines", "hover"],
                     "type": "string"
                 },

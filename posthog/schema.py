@@ -9154,10 +9154,11 @@ class TrendsFilter(BaseModel):
         description=("Render only annotations with this scope. Unset renders every scope."),
     )
     annotationsStyle: AnnotationsStyle | None = Field(
-        default=AnnotationsStyle.MARKERS,
+        default=None,
         description=(
             "How annotations are drawn: badges on the x-axis only, badges with a dashed"
-            " line through the plot, or a line only for the badge being hovered."
+            " line through the plot, or a line only for the badge being hovered. Unset"
+            " draws badges on the x-axis only."
         ),
     )
     breakdown_histogram_bin_count: float | None = None
