@@ -785,9 +785,12 @@ def _published_image_for_checkout(registry_image: str) -> str | None:
         return None
     try:
         reference, revision = _published_master_image(registry_image)
-        _git("diff", "--quiet", revision, "--", "products/tasks/backend/sandbox/images")
+        diff = _git("diff", "--unified=0", revision, "--", "products/tasks/backend/sandbox/images")
     except Exception as error:
-        logger.info(f"Building {registry_image} locally: inputs differ from {registry_image}:master ({error})")
+        logger.info(f"Building {registry_image} locally: no published image for this checkout ({error})")
+        return None
+    if not _diff_changes_only_agent_pin(diff):
+        logger.info(f"Building {registry_image} locally: inputs differ from {revision[:12]}")
         return None
     logger.info(f"Pulling {reference}, built from {revision[:12]}")
     return reference
@@ -817,6 +820,24 @@ def _published_master_image(image: str) -> tuple[str, str]:
     config_response.raise_for_status()
     revision = config_response.json()["config"]["Labels"]["org.opencontainers.image.revision"]
     return f"{image}@{index_response.headers['Docker-Content-Digest']}", revision
+
+
+_AGENT_PIN_ARGS = ("ARG AGENT_VERSION=", "ARG AGENT_TARBALL_SHA256=")
+
+
+def _diff_changes_only_agent_pin(diff: str) -> bool:
+    in_header = False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            in_header = True
+        elif line.startswith("@@"):
+            in_header = False
+        elif in_header:
+            if not line.startswith(("index ", "--- ", "+++ ")):
+                return False
+        elif not line.startswith(("+", "-")) or not line[1:].startswith(_AGENT_PIN_ARGS):
+            return False
+    return True
 
 
 def _git(*args: str) -> str:
