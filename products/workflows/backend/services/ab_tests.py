@@ -1,4 +1,3 @@
-from collections import Counter
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -82,44 +81,6 @@ def validate_ab_test_step(data: dict[str, Any], *, unchanged: bool, enabled: Cal
     if not config.is_valid():
         raise serializers.ValidationError({"config": config.errors})
     data["config"] = config.validated_data
-
-
-def ab_test_trigger_has_person(trigger: dict[str, Any]) -> bool:
-    """Whether every run of this trigger has a person, which a sticky arm is keyed on."""
-    if trigger.get("type") == "batch":
-        return (trigger.get("filters") or {}).get("audience_type") in (None, "persons")
-    return trigger.get("type") in ("event", "cohort")
-
-
-def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, Any]], trigger: dict[str, Any]) -> None:
-    """Refuse a workflow whose ab_test steps can't split people: a missing arm edge, or runs with no person."""
-    steps = [action for action in actions if action.get("type") == AB_TEST_ACTION_TYPE]
-    if not steps:
-        return
-    step_ids = {action.get("id") for action in actions}
-    branches = [edge for edge in edges if edge.get("type") == "branch"]
-    wired = Counter((edge.get("from"), edge.get("index")) for edge in branches)
-    dangling = {(edge.get("from"), edge.get("index")) for edge in branches if edge.get("to") not in step_ids}
-    for step in steps:
-        arms = [(step.get("id"), index) for index in range(AB_TEST_ARM_COUNT)]
-        missing = [str(arm[1]) for arm in arms if wired[arm] != 1 or arm in dangling]
-        # The handler routes only arms 0 and 1, so a third branch edge would never run.
-        missing += [
-            str(index) for step_id, index in wired if step_id == step.get("id") and (step_id, index) not in arms
-        ]
-        if missing:
-            raise serializers.ValidationError(
-                {
-                    "edges": f"A/B test '{step.get('id')}' needs one 'branch' edge per arm, to a step: fix index {', '.join(missing)}."
-                }
-            )
-    if not ab_test_trigger_has_person(trigger):
-        raise serializers.ValidationError(
-            {
-                "actions": "An A/B test step needs a trigger whose runs always have a person: "
-                "an event, a cohort, or a batch of persons."
-            }
-        )
 
 
 def refuse_ab_test_go_live(actions: list[dict[str, Any]]) -> None:

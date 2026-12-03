@@ -6,9 +6,6 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
-from posthog.models.personal_api_key import PersonalAPIKey
-from posthog.models.utils import generate_random_token_personal, hash_key_value
-
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
@@ -84,24 +81,6 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: c.update(metric="conversion", goal="invalid")),
                 "Expected a dictionary",
             ),
-            ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "fix index 1"),
-            (
-                "second_control_edge",
-                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0})),
-                "one 'branch' edge per arm",
-            ),
-            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "fix index 1"),
-            (
-                "arm_edge_to_missing_step_beside_a_valid_one",
-                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "gone", "type": "branch", "index": 1})),
-                "fix index 1",
-            ),
-            (
-                "a_third_arm_edge",
-                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 2})),
-                "fix index 2",
-            ),
-            ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
     )
     def test_saving_refuses_a_step_that_could_not_split_people(self, _name: str, graph: dict, error: str | None):
@@ -120,37 +99,6 @@ class TestABTestSteps(APIBaseTest):
             response = self._create(graph)
 
         assert response.status_code == 201, response.json()
-
-    @parameterized.expand([("a_rename", False), ("a_rename_resending_the_same_edges", True)])
-    def test_a_save_that_leaves_the_graph_alone_keeps_its_stored_arm_edges(self, _name: str, resend_edges: bool):
-        with _flag(True):
-            flow_id = self._create(_graph()).json()["id"]
-            flow = HogFlow.objects.get(id=flow_id)
-            flow.edges = [*flow.edges, {"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0}]
-            flow.save(update_fields=["edges"])
-
-            if resend_edges:
-                # An API key client, which may resend the graph and gets strict checks.
-                key = generate_random_token_personal()
-                PersonalAPIKey.objects.create(
-                    label="workflows", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
-                )
-                self.client.logout()
-                response = self.client.patch(
-                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
-                    {"name": "Renamed", "edges": flow.edges},
-                    format="json",
-                    HTTP_AUTHORIZATION=f"Bearer {key}",
-                )
-            else:
-                response = self.client.patch(
-                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
-                    {"name": "Renamed"},
-                    format="json",
-                    HTTP_X_POSTHOG_CLIENT="mcp",
-                )
-
-        assert response.status_code == 200, response.json()
 
     def test_the_web_builder_saves_a_conversion_test_before_its_goal_is_picked(self):
         with _flag(True):

@@ -170,7 +170,6 @@ from products.workflows.backend.facade.ab_tests import (
     ab_tests_enabled,
     refuse_ab_test_go_live,
     refuse_empty_conversion_goal,
-    validate_ab_test_flow,
     validate_ab_test_step,
 )
 from products.workflows.backend.facade.activity import (
@@ -4738,15 +4737,6 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError({"actions": "Exactly one trigger action is required"})
 
         data["trigger"] = trigger_actions[0]["config"]
-
-        # A save that leaves the graph alone keeps its stored wiring, which earlier rules accepted.
-        # Only a save that changes the graph is checked, so a resume keeps wiring an earlier rule accepted.
-        graph_changed = instance is None or any(
-            sent is not None and sent != stored_value
-            for sent, stored_value in ((submitted_actions, instance.actions), (data.get("edges"), instance.edges))
-        )
-        if _should_validate_strictly(self.context, is_draft) and graph_changed:
-            validate_ab_test_flow(actions, data.get("edges", instance.edges if instance else []), data["trigger"])
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has

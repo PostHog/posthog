@@ -6,7 +6,6 @@ from products.workflows.backend.services.ab_tests import (
     ab_tests_enabled,
     refuse_ab_test_go_live,
     refuse_empty_conversion_goal,
-    validate_ab_test_flow,
     validate_ab_test_step,
 )
 
@@ -18,6 +17,5 @@ __all__ = [
     "ab_tests_enabled",
     "refuse_ab_test_go_live",
     "refuse_empty_conversion_goal",
-    "validate_ab_test_flow",
     "validate_ab_test_step",
 ]
