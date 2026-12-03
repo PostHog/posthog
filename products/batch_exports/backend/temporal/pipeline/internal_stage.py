@@ -15,7 +15,6 @@ from django.conf import settings
 import aioboto3
 from aiobotocore.config import AioConfig
 from aiobotocore.httpsession import AIOHTTPSession as BaseAIOHTTPSession
-from botocore.exceptions import NoCredentialsError
 from opentelemetry import trace
 from temporalio import activity
 
@@ -292,12 +291,6 @@ async def _open_s3_client(loop: asyncio.AbstractEventLoop) -> collections.abc.As
                 proxies={},
             ),
         ) as s3_client:
-            # Without keys, the client resolves credentials once from the provider chain, which returns
-            # none when a source such as the instance metadata service is briefly unavailable. The client
-            # then fails every request, so it must not be shared. A second lookup could find credentials
-            # that the client does not have, so read the credentials of the client's signer.
-            if s3_client._get_credentials() is None:  # type: ignore[attr-defined]
-                raise NoCredentialsError()
             yield s3_client
     finally:
         _CLIENTS.pop(loop, None)
