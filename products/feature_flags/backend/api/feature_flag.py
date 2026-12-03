@@ -1695,13 +1695,14 @@ def _replicates_to_projects(flag: FeatureFlag) -> bool:
 def _attach_replication(flags: Sequence[FeatureFlag]) -> None:
     """Load the replication targets and replica sources that the serializer lists, one query each for the page."""
     sources = [flag for flag in flags if _replicates_to_projects(flag)]
-    replicas = [flag for flag in flags if flag.replica_of_id is not None]
+    replica_of_ids = [flag.replica_of_id for flag in flags if flag.replica_of_id is not None]
     targets = replication_targets_by_flag([flag.pk for flag in sources]) if sources else {}
-    replica_sources = replica_sources_by_id([flag.replica_of_id for flag in replicas]) if replicas else {}
+    replica_sources = replica_sources_by_id(replica_of_ids) if replica_of_ids else {}
     for flag in sources:
         flag._replication_targets = targets.get(flag.pk, [])
-    for flag in replicas:
-        flag._replica_source = replica_sources.get(flag.replica_of_id)
+    for flag in flags:
+        if flag.replica_of_id is not None:
+            flag._replica_source = replica_sources.get(flag.replica_of_id)
 
 
 def _live_experiments(flag: FeatureFlag) -> tuple[LinkedExperiment, ...]:
@@ -5198,6 +5199,7 @@ class FeatureFlagViewSet(
         targets = replication_targets(flag.pk)
         # The sync writes every target as this user, so a target they can't write would fail where it works now.
         check_can_sync(
+            flag.team_id,
             flag.pk,
             user=user,
             reachable_project_ids=reachable_project_ids(
