@@ -310,6 +310,10 @@ export const NewAppSettings: Story = {
         await waitFor(() => expect(body.queryByRole('dialog')).not.toBeInTheDocument())
         expect(router.values.searchParams.template).toBeUndefined()
         expect(await canvas.findByText('Describe your app above to generate its first version.')).toBeVisible()
+        expect(canvas.getByRole('textbox', { name: 'Build an app with AI' })).toHaveAttribute(
+            'placeholder',
+            'Describe the app you want to build…'
+        )
         const appType = within(canvas.getByRole('group', { name: 'App type' }))
         await userEvent.click(appType.getByRole('button', { name: 'Notebook grid' }))
         await userEvent.click(within(await body.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
@@ -317,8 +321,13 @@ export const NewAppSettings: Story = {
         await userEvent.click(appType.getByRole('button', { name: 'Notebook grid' }))
         await userEvent.click(within(await body.findByRole('dialog')).getByRole('button', { name: 'Switch to grid' }))
         expect(await canvas.findByLabelText('App components')).toBeVisible()
+        expect(canvas.getByRole('textbox', { name: 'Ask AI to change this app' })).toHaveAttribute(
+            'placeholder',
+            'What would you like to change?'
+        )
         await userEvent.click(appType.getByRole('button', { name: 'Interactive canvas' }))
         expect(await canvas.findByText('Save the draft to start building your canvas.')).toBeVisible()
+        await userEvent.type(canvas.getByRole('textbox', { name: 'Build an app with AI' }), 'Build an example app')
         expect(canvas.getByRole('button', { name: /^Preview$/ })).toHaveAttribute('aria-disabled', 'true')
         await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
         await userEvent.click(await body.findByText('App settings', { exact: true }))
@@ -328,6 +337,7 @@ export const NewAppSettings: Story = {
         await userEvent.click(settings.getByRole('button', { name: 'Done' }))
         await userEvent.click(canvas.getByRole('button', { name: 'Save draft' }))
         await waitFor(() => expect(launchNotebook?.app_draft?.title).toBe('My first app'))
+        expect(canvas.getByRole('textbox', { name: 'Build an app with AI' })).toHaveValue('Build an example app')
         expect(await canvas.findByText('Describe your app above to generate its first version.')).toBeVisible()
         await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
         await userEvent.click(await body.findByText('App settings', { exact: true }))

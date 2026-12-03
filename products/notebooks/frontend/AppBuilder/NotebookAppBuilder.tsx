@@ -179,7 +179,12 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
         <NotebookCanvasPrompt
             key={JSON.stringify([shortId, canvas?.node_id])}
             requestRevision={JSON.stringify([savedNotebook.app_revision, savedNotebook.version])}
-            hasLayout={!emptyApp}
+            hasApp={!canvasPresentation}
+            widget={
+                canvas?.node_id && currentTeamId && !canvasNeedsSave
+                    ? { project: String(currentTeamId), shortId, nodeId: canvas.node_id }
+                    : undefined
+            }
             improveWidget={
                 canvas && currentTeamId
                     ? (prompt, generationId) =>

@@ -109,7 +109,7 @@ describe('app builder AI updates', () => {
                 }
                 return true
             })
-        render(<NotebookCanvasPrompt hasLayout openAgent={jest.fn()} />)
+        render(<NotebookCanvasPrompt hasApp openAgent={jest.fn()} />)
         const field = screen.getByRole<HTMLTextAreaElement>('textbox')
         fireEvent.change(field, { target: { value: 'Compare signups by channel' } })
         const send = screen.getByRole<HTMLButtonElement>('button', { name: 'Send to AI' })
@@ -146,7 +146,7 @@ describe('app builder AI updates', () => {
             '<SQLV2 nodeId="summary" returnVariable="visits" />\n\n<SQLV2 nodeId="private" returnVariable="details" />'
         const promptEditor = (requestRevision: string): JSX.Element => (
             <NotebookCanvasPrompt
-                hasLayout
+                hasApp
                 requestRevision={requestRevision}
                 openAgent={openAgent}
                 improveWidget={(prompt, id) =>

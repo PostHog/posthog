@@ -1,3 +1,4 @@
+import { useValues } from 'kea'
 import { useId, useRef, useState } from 'react'
 
 import { IconSparkles } from '@posthog/icons'
@@ -10,16 +11,30 @@ import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { widgetRequestErrorMessage } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
 import { NOTEBOOK_APP_MODEL } from '../NotebookNodeGeneratedWidget/widgetModels'
 import type { NotebookCanvasGenerationAttempt } from './improveNotebookCanvas'
+import { notebookAppWidgetLogic, type NotebookAppWidgetLogicProps } from './notebookAppWidgetLogic'
+
+function CanvasPromptStatus({
+    widget,
+    children,
+}: {
+    widget: NotebookAppWidgetLogicProps
+    children: (hasApp: boolean) => JSX.Element
+}): JSX.Element {
+    const { status } = useValues(notebookAppWidgetLogic(widget))
+    return children(!!status?.current_version_id)
+}
 
 export function NotebookCanvasPrompt({
-    hasLayout,
+    hasApp,
+    widget,
     improveWidget,
     agentDisabledReason,
     disabledReason,
     openAgent,
     requestRevision,
 }: {
-    hasLayout: boolean
+    hasApp: boolean
+    widget?: NotebookAppWidgetLogicProps
     improveWidget?: (prompt: string, attempt: NotebookCanvasGenerationAttempt) => Promise<void>
     agentDisabledReason?: string
     disabledReason?: string
@@ -58,14 +73,14 @@ export function NotebookCanvasPrompt({
             setSending(null)
         }
     }
-    return (
+    const renderPrompt = (hasApp: boolean): JSX.Element => (
         <section className="mb-4 border rounded p-3" aria-label="Canvas instructions">
-            <LemonLabel htmlFor={id}>{hasLayout ? 'Ask AI to change this app' : 'Build an app with AI'}</LemonLabel>
+            <LemonLabel htmlFor={id}>{hasApp ? 'Ask AI to change this app' : 'Build an app with AI'}</LemonLabel>
             <div className="flex flex-col gap-2 mt-1">
                 <LemonTextArea
                     id={id}
                     className="w-full ph-no-capture"
-                    placeholder={hasLayout ? 'What would you like to change?' : 'Describe the app you want to build…'}
+                    placeholder={hasApp ? 'What would you like to change?' : 'Describe the app you want to build…'}
                     value={prompt}
                     onChange={setPrompt}
                     onPressCmdEnter={() => void submit(improveWidget ? 'widget' : 'agent')}
@@ -117,4 +132,5 @@ export function NotebookCanvasPrompt({
             )}
         </section>
     )
+    return widget ? <CanvasPromptStatus widget={widget}>{renderPrompt}</CanvasPromptStatus> : renderPrompt(hasApp)
 }
