@@ -63,6 +63,7 @@ from products.signals.backend.quota import (
     self_driving_limit_name,
     self_driving_quota_gate,
 )
+from products.signals.backend.recurrence import recurrence_rejects_repository
 from products.signals.backend.report_assignments import release_claim
 from products.signals.backend.report_claims import get_active_claim
 from products.signals.backend.report_content_gates import team_may_be_in_research_reviewer_selection
@@ -120,7 +121,7 @@ from products.signals.backend.typed_report_links import (
 )
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import SourceKind, TaskRunOptions, TaskSource
-from products.tasks.backend.facade.repo_selection_types import RepositoryDiscoveryScope
+from products.tasks.backend.facade.repo_selection_types import PROVISIONAL_CHECKOUT_PATH, RepositoryDiscoveryScope
 from products.tasks.backend.facade.usage import task_run_usage_limited
 
 logger = structlog.get_logger(__name__)
@@ -840,6 +841,15 @@ def _create_implementation_task_if_absent(
     head_branch = _generate_self_driving_head_branch(title)
     # Read at creation, so a settings change applies to the next task and never to a running one.
     access_repositories = implementation_access_repositories(team_id, repository)
+    if (
+        discovery_scope
+        and discovery_scope.provisional_repository
+        and discovery_scope.provisional_repository != repository
+    ):
+        description += (
+            f"\n\nImplement and open the pull request in `{repository}`. If present, "
+            f"`{PROVISIONAL_CHECKOUT_PATH}` contains the initial repository selection for read-only reference."
+        )
     description = (
         description
         + _head_branch_instruction(head_branch)
@@ -1150,6 +1160,7 @@ def start_requested_implementation(
             user_id=request.user_id,
             repository=repo_selection.repository,
             base_branch=team_config.base_branch_for(repo_selection.repository) if team_config else None,
+            discovery_scope=repo_selection.discovery_scope,
             steering=steering,
             free_trial_enabled=self_driving_free_trial_enabled(team, admitted_report_id=request.report_id),
             requested_after_run_count=request.after_run_count,
@@ -1578,7 +1589,9 @@ async def maybe_autostart_implementation_task(
         )
         return AutostartOutcome(status="blocked", reason="Autostart is disabled")
     team_default_priority = Priority(effective_autostart_priority(team_config))
-    reconsider_target = can_run_repository_selector and discovery_scope is not None
+    reconsider_target = (
+        can_run_repository_selector and discovery_scope is not None and not discovery_scope.target_verified_by_research
+    )
     if repository and not reconsider_target:
         repository_reachable = await database_sync_to_async(
             ResearchAccessPolicy.repository_available, thread_sensitive=False
@@ -1595,9 +1608,13 @@ async def maybe_autostart_implementation_task(
                 status="blocked", reason="The selected repository does not satisfy source privacy requirements"
             )
 
-        if discovery_scope is not None and repository not in await database_sync_to_async(
-            discovery_candidates, thread_sensitive=False
-        )(team_id, discovery_scope):
+        if discovery_scope is not None and (
+            repository
+            not in await database_sync_to_async(discovery_candidates, thread_sensitive=False)(team_id, discovery_scope)
+            or await database_sync_to_async(recurrence_rejects_repository, thread_sensitive=False)(
+                team_id=team_id, report_id=report_id, repository=repository
+            )
+        ):
             return AutostartOutcome(status="blocked", reason="The implementation target is no longer eligible")
     elif discovery_scope is None:
         return AutostartOutcome(status="blocked", reason="No repository selected")

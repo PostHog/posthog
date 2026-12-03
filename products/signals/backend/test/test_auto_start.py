@@ -107,10 +107,17 @@ def reachable_implementation_repository():
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "enabled,initial", [(False, None), (True, None), (False, "example/old"), (True, "example/old")]
+    "enabled,initial,verified",
+    [
+        (False, None, False),
+        (True, None, False),
+        (False, "example/old", False),
+        (True, "example/old", False),
+        (True, "example/app", True),
+    ],
 )
 def test_settled_report_can_choose_an_implementation_target(
-    team, organization, enabled, initial, reachable_implementation_repository
+    team, organization, enabled, initial, verified, reachable_implementation_repository
 ):
     enabler = _create_org_member_with_github("enabler@example.com", organization, "example-enabler")
     SignalSourceConfig.objects.create(
@@ -120,7 +127,12 @@ def test_settled_report_can_choose_an_implementation_target(
     report = SignalReport.objects.create(
         team=team, status=SignalReport.Status.READY, title="Example", summary="The renderer drops an event."
     )
-    scope = RepositoryDiscoveryScope(source_repositories=[], require_private_destination=False)
+    scope = RepositoryDiscoveryScope(
+        source_repositories=[],
+        require_private_destination=False,
+        provisional_repository="example/old" if verified else initial,
+        target_verified_by_research=verified,
+    )
     for kind, content in (
         ("repo_selection", RepoSelectionResult(repository=initial, reason="First lookup", discovery_scope=scope)),
         ("priority_judgment", PriorityAssessment(priority=Priority.P2, explanation="Affects sessions")),
@@ -159,10 +171,12 @@ def test_settled_report_can_choose_an_implementation_target(
         outcome = async_to_sync(maybe_autostart_from_report_artefacts)(
             team_id=team.id, report_id=str(report.id), can_run_repository_selector=True
         )
-    assert select.await_count == int(enabled)
+    assert select.await_count == int(enabled and not verified)
     if enabled:
         assert outcome.status == "started"
         assert launch.call_args.kwargs["repository"] == target
+        assert ("/tmp/posthog-self-driving-provisional" in launch.call_args.kwargs["description"]) == bool(initial)
+        assert "example/old" not in (launch.call_args.kwargs.get("github_access_repositories") or [])
     else:
         assert outcome.status == "blocked"
         launch.assert_not_called()
@@ -491,6 +505,7 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("in_trial", [False, True], ids=["outside_trial", "in_trial"])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 def test_reviewer_selection_trial_never_runs_as_an_unlabeled_scout_pick(organization, team, in_trial):
     picked = _create_org_member_with_github("picked@example.com", organization, "pickedcat")
     fallback = _create_org_member_with_github("fallback@example.com", organization, "fallback")

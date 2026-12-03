@@ -104,6 +104,9 @@ def _layer_judgment(judgment: StatusArtefactContent, layer: ReportLayer) -> Stat
     return judgment.model_copy(
         update={
             "repository": layer.repository,
+            "discovery_scope": judgment.discovery_scope.model_copy(
+                update={"target_verified_by_research": bool(layer.repository)}
+            ),
             "reason": layer.scope if layer.repository else "Research could not verify a repository for this layer.",
             "research_context": ReportResearchContext(mode="code", repository_status="available")
             if layer.repository

@@ -12,4 +12,6 @@ from products.tasks.backend.logic.repo_selection.types import (
     RepositoryDiscoveryScope,
 )
 
-__all__ = ["RepoSelectionResult", "ReportResearchContext", "RepositoryDiscoveryScope"]
+PROVISIONAL_CHECKOUT_PATH = "/tmp/posthog-self-driving-provisional"
+
+__all__ = ["PROVISIONAL_CHECKOUT_PATH", "RepoSelectionResult", "ReportResearchContext", "RepositoryDiscoveryScope"]

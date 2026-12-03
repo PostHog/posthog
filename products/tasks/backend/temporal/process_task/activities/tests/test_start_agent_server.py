@@ -769,7 +769,7 @@ def test_prepare_launch_retries_task_read_and_keeps_db_drop_identity(mocker) -> 
     ]
 
     with pytest.raises(OperationalError):
-        _prepare_launch(_context(), mocker.Mock(), "sandbox-id")
+        _prepare_launch(_context(), mocker.Mock(), "sandbox-id", mocker.Mock())
 
     assert task_get.call_count == 2
 
@@ -796,7 +796,7 @@ def test_prepare_launch_relabels_only_non_transient_token_errors(mocker, raised,
     )
 
     with pytest.raises(expected):
-        _prepare_launch(_context(), mocker.Mock(), "sandbox-id")
+        _prepare_launch(_context(), mocker.Mock(), "sandbox-id", mocker.Mock())
 
 
 @pytest.mark.parametrize(
@@ -876,7 +876,7 @@ def test_prepare_launch_releases_boot_milestone_claims(mocker) -> None:
     )
     release = mocker.patch(f"{prefix}.release_task_run_milestone_claims")
 
-    _prepare_launch(_context(), "read_only", "sandbox-id")
+    _prepare_launch(_context(), "read_only", "sandbox-id", mocker.Mock())
 
     release.assert_called_once_with("run-id", True)
 
@@ -900,13 +900,14 @@ def test_prepare_launch_resolves_the_run_policy_from_the_task_and_its_run(
         stored_profile=None,
         runtime="claude",
         origin_product=origin_product,
+        signal_report_source_id=None,
         mcp_builtin_agent_key=None,
         mcp_credential_owner_id=None,
         mcp_gateway_server_allowlist=None,
     )
     mocker.patch(f"{prefix}.TaskRun.objects.filter").return_value.first.return_value = mocker.Mock(state=run_state)
 
-    params = _prepare_launch(_context(), "read_only", "sandbox-id")
+    params = _prepare_launch(_context(), "read_only", "sandbox-id", mocker.Mock())
 
     policy = json.loads(params.run_policy)
     assert (policy["finish_tool"], policy["finish_report_required"], policy["billing_product"]) == expected
@@ -953,7 +954,7 @@ def test_prepare_launch_resolves_protected_base_branch_alongside_preparation(
         threading.Timer(1.0, release.set).start()
     context = _context(github_integration_id=42, repository="PostHog/posthog", branch="posthog-code/fix")
 
-    params = _prepare_launch(context, "read_only", "sandbox-id")
+    params = _prepare_launch(context, "read_only", "sandbox-id", mocker.Mock())
     for thread in threading.enumerate():
         if thread.name.startswith("protected-base-branch-"):
             thread.join(5)

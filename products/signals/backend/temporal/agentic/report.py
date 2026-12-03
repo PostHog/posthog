@@ -1364,7 +1364,7 @@ def _discovered_repositories(
         selection = RepoSelectionResult(
             repository=repo,
             reason=recommendation.reason,
-            discovery_scope=targets.scope,
+            discovery_scope=targets.scope.model_copy(update={"target_verified_by_research": True}),
             task_id=result.research_task_id,
             research_context=ReportResearchContext(mode="code", repository_status="available"),
             autostart_eligible=input.repo_selection.autostart_eligible,
