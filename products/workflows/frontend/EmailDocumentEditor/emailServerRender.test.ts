@@ -12,6 +12,7 @@ import { buildEmailExtensions } from './emailExtensions'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
+jest.mock('./components/EmailSocialBlockView', () => ({ EmailSocialBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
 /** Every node type the schema lets this type hold, anywhere in its content. */

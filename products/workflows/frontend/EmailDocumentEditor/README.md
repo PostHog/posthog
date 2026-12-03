@@ -55,7 +55,7 @@ An email that is only one HTML block holding a whole document, or html from outs
 
 Line heights are multiples, so larger text in a block gets its own share instead of the height of the text around it.
 
-Social icons link to images under `/static/email/social/<style>/<network>.png`, served from `frontend/public/email/social/`. `scripts/generateSocialIcons.mjs` writes them; run it again after changing a network or a style in `emailSocialIcons.ts`.
+Social icons link to images under `/static/email/social/<style>/<network>.png`, served from `frontend/public/email/social/`. `scripts/generateSocialIcons.mjs` writes them; run it again after changing a network or a style in `emailSocialIcons.ts` (in `@posthog/email-document`). The editor uses the page's origin for them; a server render uses the `siteUrl` it is given.
 
 ## Number limits
 

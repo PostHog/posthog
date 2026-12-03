@@ -94,12 +94,19 @@ export function safeSocialAttrs(attrs: Record<string, any> | undefined): EmailSo
     }
 }
 
+let iconOrigin: string | null = null
+
+/** A server has no page to take the origin from, so it passes the instance's own address. */
+export function setSocialIconOrigin(origin: string): void {
+    iconOrigin = origin.replace(/\/+$/, '')
+}
+
 /**
  * Where an icon is served from. Emails are read away from PostHog, so the address is absolute, on the instance that
  * sent it, and the files never move: changing one changes every email already sent.
  */
 export function socialIconUrl(network: string, style: EmailSocialStyle): string {
-    const origin = typeof window !== 'undefined' ? window.location.origin : ''
+    const origin = iconOrigin ?? (typeof window !== 'undefined' ? window.location.origin : '')
     return `${origin}/static/email/social/${style}/${network}.png`
 }
 
