@@ -715,6 +715,78 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
+    def test_ad_assets_counts_enabled_sitelinks_and_callouts_of_the_campaign_and_account(self) -> None:
+        campaigns = self._table(
+            "campaign",
+            CAMPAIGN_COLUMNS,
+            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n2,Covered,SEARCH,100000000,0\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n"
+            "1,2026-01-15,1000000000,10\n2,2026-01-15,1000000000,10\n",
+        )
+        customer_columns = {
+            "asset_id": "Int64",
+            "customer_asset_field_type": "String",
+            "customer_asset_status": "String",
+            "customer_asset_primary_status": "String",
+        }
+        customer_assets = self._table(
+            "customer_asset",
+            customer_columns,
+            ",".join(customer_columns)
+            + "\n"
+            + "".join(f"{i},CALLOUT,ENABLED,ELIGIBLE\n" for i in range(1, 5))
+            # Removed account sitelinks do not cover any campaign.
+            + "".join(f"{i},SITELINK,REMOVED,REMOVED\n" for i in range(5, 9)),
+        )
+        campaign_columns = {
+            "asset_id": "Int64",
+            "campaign_id": "Int64",
+            "campaign_asset_field_type": "String",
+            "campaign_asset_status": "String",
+            "campaign_asset_primary_status": "String",
+        }
+        campaign_assets = self._table(
+            "campaign_asset",
+            campaign_columns,
+            ",".join(campaign_columns)
+            + "\n"
+            + "".join(f"{i},1,SITELINK,ENABLED,ELIGIBLE\n" for i in range(10, 13))
+            + "13,1,SITELINK,REMOVED,REMOVED\n"
+            # A disapproved sitelink is still linked but never shows.
+            + "14,1,SITELINK,ENABLED,NOT_ELIGIBLE\n"
+            + "".join(f"{i},2,SITELINK,ENABLED,ELIGIBLE\n" for i in range(20, 24)),
+        )
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds",
+                        campaignTable=campaigns,
+                        campaignStatsTable=stats,
+                        customerAssetTable=customer_assets,
+                        campaignAssetTable=campaign_assets,
+                    )
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [
+            (rec.subject, rec.action, rec.reason.split(". ")[0]) for rec in response.results if rec.rule == "ad_assets"
+        ] == [("Search", "Add sitelinks", "It has 3 sitelinks at the campaign or account level")]
+
     def test_auto_apply_reads_active_recommendation_subscriptions(self) -> None:
         campaigns = self._table(
             "campaign",
