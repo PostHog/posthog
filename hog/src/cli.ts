@@ -602,10 +602,18 @@ function stackFrames(error: unknown): Record<string, unknown>[] {
         .reverse()
 }
 
+function httpStatus(error: HogError): number | undefined {
+    if (error instanceof ApiError) {
+        return error.status
+    }
+    const status = error.details?.http_status
+    return typeof status === 'number' ? status : undefined
+}
+
 // Messages and hints can hold paths, setting values and API response text, so like posthog-cli the
 // event carries only the error code, its HTTP details and, for a bug, the stack.
 function captureFailure(telemetry: Telemetry, command: string | undefined, error: HogError, cause: unknown): void {
-    const status = error instanceof ApiError ? error.status : undefined
+    const status = httpStatus(error)
     const bug = !(cause instanceof HogError)
     telemetry.capture('$exception', {
         $exception_list: [
