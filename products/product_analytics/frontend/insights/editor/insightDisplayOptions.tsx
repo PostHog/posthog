@@ -86,7 +86,6 @@ interface InsightDisplayContext
     isTimeToConvertFunnel: boolean
     funnelBinCount: number | undefined
     todayRailNav: boolean
-    annotationReferenceLines: boolean
     isMetric: boolean
     isBoxPlot: boolean
     isPie: boolean
@@ -156,7 +155,6 @@ function useInsightDisplayContext(): InsightDisplayContext {
     } = useValues(funnelDataLogic(insightProps))
     const isTrendsFunnel = !!trendsFunnel
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    const annotationReferenceLines = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
     const {
         showValuesOnSeries,
         mightContainFractionalNumbers,
@@ -222,7 +220,6 @@ function useInsightDisplayContext(): InsightDisplayContext {
         isTimeToConvertFunnel: !!isTimeToConvertFunnel,
         funnelBinCount: typeof funnelsFilter?.binCount === 'number' ? funnelsFilter.binCount : undefined,
         todayRailNav,
-        annotationReferenceLines,
         isMetric,
         isBoxPlot,
         isPie,
@@ -463,11 +460,7 @@ const INSIGHT_BINDINGS: DisplayOptionBindings<InsightDisplayContext> = {
     },
     annotationsStyle: {
         showCondition: (c) =>
-            c.annotationReferenceLines &&
-            c.isTrends &&
-            !c.hideContinuousChartOptions &&
-            !c.isBoxPlot &&
-            c.showAnnotations !== false,
+            c.isTrends && !c.hideContinuousChartOptions && !c.isBoxPlot && c.showAnnotations !== false,
         value: (c) => c.trendsFilter?.annotationsStyle ?? 'markers',
         onChange: (annotationsStyle, c) =>
             updateTrendsFilter(c, { annotationsStyle: annotationsStyle === 'markers' ? undefined : annotationsStyle }),

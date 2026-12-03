@@ -121,7 +121,6 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
     annotationsStyle,
 }: AnnotationsOverlayProps): JSX.Element {
     const { insightProps } = useValues(insightLogic)
-    const referenceLinesEnabled = useFeatureFlag('PRODUCT_ANALYTICS_ANNOTATION_REFERENCE_LINES')
     const { tickIntervalPx, firstTickLeftPx, getDataPointX } = useAnnotationsPositioning(geometry)
 
     // Memoize ticks by value to prevent unnecessary kea selector cascades.
@@ -236,15 +235,14 @@ export const AnnotationsOverlay = React.memo(function AnnotationsOverlay({
                 }
                 ref={overlayRef}
             >
-                {referenceLinesEnabled &&
-                    referenceLineClusters.map((cluster) => (
-                        <div
-                            key={`line-${cluster.date.toISOString()}`}
-                            className="AnnotationsReferenceLine"
-                            // eslint-disable-next-line react/forbid-dom-props
-                            style={{ marginLeft: cluster.leftPx }}
-                        />
-                    ))}
+                {referenceLineClusters.map((cluster) => (
+                    <div
+                        key={`line-${cluster.date.toISOString()}`}
+                        className="AnnotationsReferenceLine"
+                        // eslint-disable-next-line react/forbid-dom-props
+                        style={{ marginLeft: cluster.leftPx }}
+                    />
+                ))}
                 {/* Tick badges are only targets for adding an annotation. */}
                 {(readOnly ? [] : tickDates).map((date, index) => {
                     const leftPx = index * tickIntervalPx + firstTickLeftPx - chartAreaLeft
