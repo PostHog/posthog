@@ -460,7 +460,12 @@ export class TransactionalSends {
             (quotaLimited): BatchChecks => checksOf(lookups, quotaLimited, requests.length)
         )
         if (checks.refusal) {
-            await this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal)
+            void this.recordRefusedBatch(team.id, hogFlow, requests, checks.refusal).catch((error) =>
+                logger.warn('⚠️', 'Transactional email batch refusal rows failed', {
+                    error: error instanceof Error ? error.message : String(error),
+                    team_id: team.id,
+                })
+            )
             return { refused: checks.refusal }
         }
 

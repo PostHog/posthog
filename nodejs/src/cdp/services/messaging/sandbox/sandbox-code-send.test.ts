@@ -514,6 +514,7 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                     { status: 'failed', reason: 'sandbox_recipient_not_member' },
                 ])
                 expect(rows.map(({ message_id }) => message_id)).not.toContain(res.body.results[0].body.invocation_id)
+                expect(new Set(rows.map(({ message_id }) => message_id)).size).toEqual(1)
             })
         })
 
