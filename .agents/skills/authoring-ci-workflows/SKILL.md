@@ -499,23 +499,9 @@ The empty commit works because both labels are in `reuse-blocking-labels`.
 Without a blocking label, an empty commit changes no file, so a workflow that reuses results skips its suite and keeps the previous verdict.
 To make every suite that reuses results run again, add the `ci-no-reuse` label and push, or re-run the workflow: a re-run never reuses.
 
-Each label buys one full run, not one per push.
-The first run that carries the label and runs the labeled suite removes it, and events GitHub creates after that select tests again.
-Frontend CI removes `run-ci-frontend` in its `changes` job.
-Backend CI removes `run-ci-backend` in the `remove-full-run-label` job, which starts when `changes` finishes and checks out no pull request code, because it holds the PostHog tests App token.
-Before the DELETE, the removal reads the PR and its label history, and it keeps the label when a newer push is the PR's head or when someone added the label in the same second as the run's event or later.
-The label then stays until a later run that runs the labeled suite removes it.
-A push that lands before the removal carries the label too, so each labeled suite it runs is also full.
-The run that removes the label still runs the full matrix, because every job reads labels from the event payload, not from the live PR.
-`ci-storybook.yml` reads the same payload for the same event, so when that event renders stories, it renders every story.
-Only `ci-frontend.yml` removes `run-ci-frontend`, and only in a run that runs the `jest` matrix, not only `jest-replay-shared`.
-The removal step uses the same conditions as the `jest` job, the `frontend_code` filter and the Node workspace exclusion, and falls back to a full run when the filter step fails.
-A push that skips the `jest` matrix keeps the label, also when Storybook renders every story for it.
-A push that runs the `jest` matrix but renders no stories removes the label, so a later story change needs the label again.
-One workflow removes each label, so two runs for one push cannot both delete it.
-A re-run never removes a label, because its payload can predate a label someone added again.
-The removal runs right after `changes`, not in the gate, because a push that supersedes a run cancels its later jobs, and a label left in place forces the full matrix on every following push.
-A run that removed the label and is then superseded, or cancels itself on a deterministic failure, has still used it.
+`run-ci-backend` and `run-ci-frontend` each buy one full run, not one per push.
+Frontend CI removes `run-ci-frontend` in `changes` when the `jest` matrix runs, and Backend CI removes `run-ci-backend` in `remove-full-run-label` right after `changes`.
+That run still runs the full matrix, because jobs read labels from the event payload, and a re-run never removes a label.
 Add the label again for another full run.
 A `labeled` event is not a usable one-shot signal here, for the reasons below.
 
