@@ -716,6 +716,38 @@ def set_default_slack_notification_channel(team_id: int, value: str | None, *, i
     )
 
 
+def request_slack_member_sync(team_id: int) -> bool:
+    """Enqueue a background Slack member sync for the workspace this project notifies through.
+
+    Returns True when a sync was enqueued, False when automatic DMs are off for the organization or
+    the project has no Slack workspace connected.
+    """
+    from posthog.models import Team  # noqa: PLC0415 — avoids importing model layer at facade import time
+
+    from products.signals.backend.models import (  # noqa: PLC0415 — avoids importing model layer at facade import time
+        SignalTeamConfig,
+    )
+    from products.signals.backend.slack_inbox_notifications import (  # noqa: PLC0415 — avoids importing notification layer at facade import time
+        _team_notification_integration,
+    )
+    from products.signals.backend.slack_member_tasks import (  # noqa: PLC0415 — keeps celery task graph off facade import time
+        launch_slack_member_sync_task,
+    )
+    from products.signals.backend.temporal.slack_member_sync import (  # noqa: PLC0415 — keeps temporal graph off facade import time
+        automatic_direct_messages_enabled_for_sync,
+    )
+
+    team = Team.objects.select_related("organization").filter(id=team_id).first()
+    if team is None or not automatic_direct_messages_enabled_for_sync(team):
+        return False
+    config = SignalTeamConfig.objects.filter(team_id=team_id).only("default_slack_notification_integration_id").first()
+    integration = _team_notification_integration(team_id, config)
+    if integration is None:
+        return False
+    launch_slack_member_sync_task.delay(team_id=team_id, integration_id=integration.id, trigger="connect")
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Slack onboarding: the signal sources offered in the inbox onboarding flow.
 # One catalog drives the list, the toggles, and the "connected" checks.
