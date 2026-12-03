@@ -51,8 +51,11 @@ def has_broadcast_shape(
     exits = [step for step in steps if step.get("type") == "exit"]
     if len(steps) != 3 or len(triggers) != 1 or len(messages) != 1 or len(exits) != 1:
         return False
-    config = triggers[0].get("config") or {}
-    if config.get("type") != BROADCAST_TRIGGER_TYPE or (config.get("filters") or {}).get("audience_type") == "accounts":
+    config = triggers[0].get("config")
+    config = config if isinstance(config, dict) else {}
+    filters = config.get("filters")
+    filters = filters if isinstance(filters, dict) else {}
+    if config.get("type") != BROADCAST_TRIGGER_TYPE or filters.get("audience_type") == "accounts":
         return False
     return joins_in_order(edges, triggers[0].get("id"), messages[0].get("id"), exits[0].get("id"))
 
@@ -77,6 +80,8 @@ def _enforced_for(team_id: int) -> bool:
         str(team.uuid),
         groups={"organization": organization_id, "project": str(team_id)},
         group_properties={"organization": {"id": organization_id}, "project": {"id": str(team_id)}},
+        # Callers hold the workflow's row lock, so a remote flag fetch must never run here.
+        only_evaluate_locally=True,
         send_feature_flag_events=False,
     )
 

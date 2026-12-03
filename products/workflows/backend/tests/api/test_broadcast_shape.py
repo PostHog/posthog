@@ -193,6 +193,15 @@ class TestBroadcastShapeAPI(APIBaseTest):
         flow.refresh_from_db()
         assert (flow.name, flow.status, flow.actions[2]["name"]) == ("Renamed", "archived", "Last call")
 
+    @parameterized.expand([("list", [{"key": "email"}]), ("string", "all")])
+    def test_a_broadcast_with_odd_trigger_filters_still_saves(self, _name: str, filters: Any, _flag: MagicMock) -> None:
+        trigger = {**TRIGGER, "config": {"type": "batch", "filters": filters}}
+        flow = self._stored_broadcast([trigger, EMAIL, EXIT], EDGES)
+
+        response = self.client.patch(self._url(flow.id), {"name": "Renamed"}, format="json")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
     def test_a_broadcast_saved_before_the_rule_only_changes_steps_into_the_broadcast_shape(
         self, _flag: MagicMock
     ) -> None:
