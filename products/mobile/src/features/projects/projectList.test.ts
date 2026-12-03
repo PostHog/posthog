@@ -1,6 +1,7 @@
+import { recentProjects } from '@/auth/account'
 import type { AuthProject } from '@/auth/authStore'
 
-import { filterProjects, groupByOrganization, orderSettingsProjects } from './projectList'
+import { filterProjects } from './projectList'
 
 const web: AuthProject = { id: 1, name: 'Web app', organizationId: 'org-a', organizationName: 'Example Co' }
 const api: AuthProject = { id: 2, name: 'Public API', organizationId: 'org-a', organizationName: 'Example Co' }
@@ -12,27 +13,15 @@ describe('projectList', () => {
         ['an empty query returns every project', '', projects],
         ['a whitespace query returns every project', '   ', projects],
         ['matches by project name', 'api', [api]],
-        ['ignores the organization name', 'sample', []],
+        ['matches by organization name', 'example', [web, api]],
         ['ignores case and surrounding spaces', '  WEB ', [web]],
         ['returns nothing when no project matches', 'mobile', []],
     ])('filterProjects: %s', (_name, query, expected) => {
         expect(filterProjects(projects, query)).toEqual(expected)
     })
 
-    test('groupByOrganization keeps store order and starts a group at each organization change', () => {
-        expect(groupByOrganization(projects)).toEqual([
-            { id: 'org-a', name: 'Example Co', projects: [web, api] },
-            { id: 'org-b', name: 'Sample Labs', projects: [docs] },
-        ])
-    })
-
-    test.each<[number | null, AuthProject[]]>([
-        [web.id, [web, api, docs]],
-        [docs.id, [docs, api, web]],
-        [null, [api, web, docs]],
-        [999, [api, web, docs]],
-    ])('settings orders projects for selection %s without changing store order', (projectId, expected) => {
-        expect(orderSettingsProjects(projects, projectId)).toEqual(expected)
-        expect(projects).toEqual([web, api, docs])
+    test('recents keep the last four distinct accessible projects in visit order', () => {
+        const all = [...projects, { ...web, id: 4 }, { ...web, id: 5 }]
+        expect(recentProjects(all, [null, 99, 2, 1, 2, 4, 3, 5]).map((project) => project.id)).toEqual([2, 1, 4, 3])
     })
 })

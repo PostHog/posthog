@@ -2347,6 +2347,107 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
+            (
+                "server_changed_contexts_user_renamed",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"name": "User name", "evaluation_contexts": ["production"]},
+                ["production"],
+                200,
+                "User name",
+                {"production", "staging"},
+            ),
+            (
+                "both_changed_contexts_differently",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"evaluation_contexts": ["production", "docs"]},
+                ["production"],
+                409,
+                "original name",
+                {"production", "staging"},
+            ),
+            (
+                "both_changed_contexts_alike",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"evaluation_contexts": ["Staging", "production"]},
+                ["production"],
+                200,
+                "original name",
+                {"production", "staging"},
+            ),
+            (
+                "server_renamed_user_changed_contexts",
+                {"name": "Updated name"},
+                {"evaluation_contexts": ["production", "docs"]},
+                ["production"],
+                200,
+                "Updated name",
+                {"production", "docs"},
+            ),
+            (
+                "original_flag_contexts_hold_non_strings",
+                {"name": "Updated name"},
+                {"evaluation_contexts": ["production", "docs"]},
+                ["production", None, 1],
+                200,
+                "Updated name",
+                {"production", "docs"},
+            ),
+        ]
+    )
+    @patch("posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key == "flag-evaluation-tags")
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_compares_evaluation_contexts_with_the_stored_contexts(
+        self,
+        _name,
+        server_change,
+        user_change,
+        original_contexts,
+        expected_status,
+        expected_name,
+        expected_contexts,
+        mock_report_user_action,
+        _mock_feature_enabled,
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-contexts", "evaluation_contexts": ["production"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**server_change, "version": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {
+                **user_change,
+                "version": 1,
+                "original_flag": {
+                    "name": "original name",
+                    "key": "stale-contexts",
+                    "evaluation_contexts": original_contexts,
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 200:
+            self.assertEqual(set(response.json()["evaluation_contexts"]), expected_contexts)
+        flag = FeatureFlag.objects.get(id=flag_id)
+        self.assertEqual(flag.name, expected_name)
+        self.assertEqual(
+            set(flag.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True)), expected_contexts
+        )
+
+    @parameterized.expand(
+        [
             ("server_renamed_user_linked", "rename", 200),
             ("both_linked_different_dashboards", "link", 409),
         ]
@@ -2429,6 +2530,111 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         self.assertEqual(set(response.json()["tags"]), {"alpha", "gamma"})
+
+    @parameterized.expand(
+        [
+            (
+                "rename_then_disable",
+                {"name": "Renamed by another user"},
+                {"active": False},
+                {"name": "Renamed by another user", "active": False, "deleted": False},
+                "stale-whole-flag",
+            ),
+            (
+                "key_change_then_delete",
+                {"key": "renamed-by-another-user"},
+                {"deleted": True},
+                {"name": "original name", "active": True, "deleted": True},
+                "renamed-by-another-user:deleted:{flag_id}",
+            ),
+            (
+                "delete_then_disable",
+                {"deleted": True},
+                {"active": False, "deleted": False},
+                {"name": "original name", "active": False, "deleted": True},
+                "stale-whole-flag:deleted:{flag_id}",
+            ),
+            (
+                "delete_then_delete",
+                {"deleted": True},
+                {"deleted": True},
+                {"name": "original name", "active": True, "deleted": True},
+                "stale-whole-flag:deleted:{flag_id}",
+            ),
+        ]
+    )
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_with_the_whole_flag_as_original_merges_after_another_user_edits(
+        self, _name, other_user_change, user_change, expected_fields, expected_key, mock_report_user_action
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-whole-flag"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+        create_experiment(
+            team_id=self.team.id, feature_flag_id=flag_id, created_by_id=self.user.id, name="Draft experiment"
+        )
+        original_flag = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag_id}").json()
+
+        other_user = User.objects.create_and_join(self.organization, "other_editor@posthog.com", None)
+        self.client.force_login(other_user)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**other_user_change, "version": original_flag["version"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.client.force_login(self.user)
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**user_change, "version": original_flag["version"], "original_flag": original_flag},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        flag = FeatureFlag.objects_including_soft_deleted.get(id=flag_id)
+        self.assertEqual({field: getattr(flag, field) for field in expected_fields}, expected_fields)
+        self.assertEqual(flag.key, expected_key.format(flag_id=flag_id))
+        self.assertEqual(flag.last_modified_by, self.user)
+
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_delete_tombstones_the_key_another_writer_saved_after_the_flag_was_read(
+        self, mock_report_user_action
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-delete-race"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+        create_experiment(
+            team_id=self.team.id, feature_flag_id=flag_id, created_by_id=self.user.id, name="Draft experiment"
+        )
+        original_flag = self.client.get(f"/api/projects/{self.team.id}/feature_flags/{flag_id}").json()
+
+        read_flag = FeatureFlagViewSet.get_object
+
+        def read_flag_then_another_writer_renames(viewset):
+            flag = read_flag(viewset)
+            FeatureFlag.objects.filter(pk=flag_id).update(key="renamed-after-read", version=2)
+            return flag
+
+        with patch.object(FeatureFlagViewSet, "get_object", read_flag_then_another_writer_renames):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+                {"deleted": True, "version": original_flag["version"], "original_flag": original_flag},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        flag = FeatureFlag.objects_including_soft_deleted.get(id=flag_id)
+        self.assertTrue(flag.deleted)
+        self.assertEqual(flag.key, f"renamed-after-read:deleted:{flag_id}")
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_updating_feature_flag_does_not_fail_when_version_not_in_request(self, mock_report_user_action):
@@ -12851,7 +13057,10 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-        from products.feature_flags.backend.models.evaluation_context import FeatureFlagEvaluationContext
+        from products.feature_flags.backend.models.evaluation_context import (
+            EvaluationContext,
+            FeatureFlagEvaluationContext,
+        )
 
         eval_contexts = FeatureFlagEvaluationContext.objects.filter(feature_flag=flag)
         self.assertEqual(eval_contexts.count(), 1)
@@ -12863,7 +13072,7 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
             f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
             {
                 "tags": ["app", "marketing", "docs"],
-                "evaluation_contexts": ["marketing", "docs"],
+                "evaluation_contexts": ["marketing", "   ", "docs"],
             },
             format="json",
         )
@@ -12873,6 +13082,7 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
         self.assertEqual(eval_contexts.count(), 2)
         eval_context_names = sorted([ctx.evaluation_context.name for ctx in list(eval_contexts)])
         self.assertEqual(eval_context_names, ["docs", "marketing"])
+        self.assertFalse(EvaluationContext.objects.filter(team=self.team, name="").exists())
 
     @pytest.mark.ee
     def test_remove_all_evaluation_contexts(self):
