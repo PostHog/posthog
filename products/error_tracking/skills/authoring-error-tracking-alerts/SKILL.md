@@ -3,15 +3,18 @@ name: authoring-error-tracking-alerts
 metadata:
   audience: customer
 description: >
-  Author platform-backed or legacy Error tracking notifications. Use when the user asks to create,
-  enable, or pause error alerts, notify on issue creation, reopening, or assignment, or configure legacy
-  spike notifications. Covers choosing the alert system, deduplication, destinations, and verification.
+  Author error tracking alerts that fire when an issue is created, reopened, or starts spiking. Use when
+  the user asks to set up error notifications, route exceptions to Slack/webhook/Linear, or evaluate which
+  error events are worth alerting on. Covers trigger-event selection, integration choice, dedup against
+  existing alerts, and shipping with the canonical message body shape.
 ---
 
 # Authoring error tracking alerts
 
-Choose the issue changes, scope, and destination the user needs.
-Check existing alerts before creating another, and keep platform-backed configurations separate from legacy HogFunction notifications.
+Authoring an error tracking alert is a _routing_ problem, not a measurement problem. The trigger events
+already exist and fire on real conditions in the ingestion pipeline — your job is to pick the right
+trigger for the user's intent, dedupe against what's already configured, and wire a destination they can
+actually act on.
 
 ## When to use this skill
 
@@ -30,41 +33,7 @@ Check existing alerts before creating another, and keep platform-backed configur
 - Configuring volume-threshold alerts (count of `$exception` events over a window). That's a logs-style
   alert and is not in scope here — error tracking alerts ride the lifecycle events instead.
 
-## Choose the alert system
-
-Discover the `posthog:error-tracking-platform-alerts-*` tools before configuring a new alert.
-Prefer them when available and the requested triggers and destinations are supported.
-They require the Error tracking alert rollout and both alert and Error tracking API scopes.
-If the user requests platform alerts but the tools are unavailable, explain the access requirement instead of creating a legacy notification.
-Keep existing HogFunctions on the legacy tools unless the user explicitly requests a migration.
-
-## Platform-backed alert workflow
-
-1. Confirm which issue changes to announce: `issue_created`, `issue_reopened`, and/or `issue_assigned`.
-   Do not substitute legacy event names or a spiking trigger.
-   Supported destinations are Slack, Microsoft Teams, Discord, and HTTPS webhooks; editable Slack templates, email, in-app, and incident-manager destinations are not exposed here.
-2. Call `posthog:error-tracking-platform-alerts-list` and follow every page.
-   Check matching triggers and filters; use `posthog:error-tracking-platform-alerts-destinations-list` for their destinations.
-   A redacted webhook host does not prove that two endpoints are the same. Ask the user when a possible duplicate is ambiguous.
-3. Confirm the destination with the user and resolve Slack workspace/channel IDs using the integration tools below.
-   Create with `posthog:error-tracking-platform-alerts-create`, supplying a name and `source_config.condition.triggers`.
-   Put property filters under `source_config.filters.properties`; issue description and fingerprint filters are unsupported.
-   The tool keeps grouping per issue. Do not copy the legacy `filters.events` or message-body payload.
-4. Add the destination with `posthog:error-tracking-platform-alerts-destinations-create`, passing the returned configuration ID as `id`.
-   If this fails, retain that ID and fix the destination; do not create another configuration.
-   If the create outcome is uncertain, list and reconcile before retrying it.
-5. Verify the configuration with `posthog:error-tracking-platform-alerts-retrieve` and list its destinations.
-   Report enabled state, selected changes, filters, and destination label or webhook host, without credentials.
-   Successful configuration is not proof that a notification was delivered.
-
-To pause or enable an existing configuration, use `posthog:error-tracking-platform-alerts-partial-update` with its ID and `enabled: false` or `true`.
-When changing `source_config`, read first and send the complete triggers and filters to retain.
-Remove selected destinations with `posthog:error-tracking-platform-alerts-destinations-delete`.
-Use `posthog:error-tracking-platform-alerts-delete` only after confirming permanent configuration deletion.
-
-The remaining instructions apply to legacy HogFunction notifications.
-
-## Legacy tools
+## Tools
 
 | Tool                                           | Job                                                              | Where it fits                |
 | ---------------------------------------------- | ---------------------------------------------------------------- | ---------------------------- |
@@ -75,7 +44,7 @@ The remaining instructions apply to legacy HogFunction notifications.
 | `posthog:error-tracking-alerts-partial-update` | Toggle, rename, or modify an existing alert.                     | When tuning, not authoring.  |
 | `posthog:error-tracking-alerts-delete`         | Soft-delete an alert.                                            | When the user says "remove". |
 
-## Legacy trigger events
+## Trigger events — pick exactly one per alert
 
 There are three lifecycle events. Each has a different "noise vs urgency" trade-off — picking the wrong
 one is the most common cause of alert fatigue here.
@@ -89,7 +58,7 @@ one is the most common cause of alert fatigue here.
 If the user is vague ("alert me on errors"), default to `_spiking`. It's the most signal-dense trigger
 and the least likely to cause alert fatigue. Confirm explicitly before proceeding.
 
-## Legacy workflow
+## Workflow
 
 ### 1. Confirm intent
 
