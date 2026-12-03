@@ -236,16 +236,19 @@ _PICKED_ROW_MARKER = "1"
 _PICKED_ROW_ARGUMENT = "__hogql_picked_row"
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class _CarriedDocument:
     """A native events document that a value-picking aggregation carries as a tuple of its stored columns.
 
     `columns` is set when the printer prints the aggregation argument, so the document can be rebuilt from the tuple.
+    With `as_marker` the argument prints as the picked-row marker instead. `printed` limits either to one field.
     """
 
     field_type: ast.FieldType
     field: StringJSONDatabaseField
     columns: list[str] | None = None
+    as_marker: bool = False
+    printed: bool = False
 
 
 def _group_type_index_of_blob(column_name: str) -> int | None:
@@ -783,7 +786,10 @@ class ClickHousePrinter(BasePrinter):
                 if name == "$session_id_uuid":
                     field_sql = f"toUInt128(toUUIDOrNull({field_sql}))"
         carried = self._carried_document
-        if carried is not None and carried.field_type is type and carried.columns is None:
+        if carried is not None and carried.field_type is type and not carried.printed:
+            carried.printed = True
+            if carried.as_marker:
+                return f"'{_PICKED_ROW_MARKER}'"
             carried.columns = self._events_json_document_columns(type, carried.field, field_sql)
             return f"tuple({', '.join(carried.columns)})"
         serialized = self._serialize_events_json_field(type, field_sql)
@@ -846,6 +852,9 @@ class ClickHousePrinter(BasePrinter):
         resolved_field = self._events_json_document_field(value.type)
         if resolved_field is None:
             return None
+        # ClickHouse types the aggregation over a literal NULL as Nullable(Nothing), which has no tuple to read.
+        if any(isinstance(arg, ast.Constant) and arg.value is None for arg in node.args[1:]):
+            return None
         return _CarriedDocument(field_type=value.type, field=resolved_field)
 
     def _print_value_picking_aggregation(self, node: ast.Call, document: _CarriedDocument) -> str:
@@ -853,18 +862,15 @@ class ClickHousePrinter(BasePrinter):
         self._carried_document = document
         try:
             columns_sql = super().visit_call(node)
-        finally:
-            self._carried_document = previous
-        if document.columns is None:
-            raise ImpossibleASTError(f"The argument of {node.name} was not printed as the document's columns")
-        # The same aggregation over a constant string returns that string when it picks a row. With no picked row it
-        # returns '' or NULL, as the aggregation over the document text does, and that value is the result.
-        value = node.args[0]
-        node.args[0] = ast.Constant(value=_PICKED_ROW_MARKER)
-        try:
+            if document.columns is None:
+                raise ImpossibleASTError(f"The argument of {node.name} was not printed as the document's columns")
+            # The same aggregation over a constant string returns that string when it picks a row. With no picked row
+            # it returns '' or NULL, as the aggregation over the document text does, and that value is the result.
+            document.as_marker = True
+            document.printed = False
             marker_sql = super().visit_call(node)
         finally:
-            node.args[0] = value
+            self._carried_document = previous
         picked_marker = f"tupleElement({_PICKED_ROW_ARGUMENT}, 1)"
         picked_columns = [
             f"tupleElement(tupleElement({_PICKED_ROW_ARGUMENT}, 2), {position})"

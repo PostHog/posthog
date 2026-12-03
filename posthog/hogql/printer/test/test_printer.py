@@ -1534,6 +1534,7 @@ class TestPrinter(BaseTest):
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
         printed = self._expr(expression, context)
         self.assertNotIn("toJSONString(events.properties)", printed)
+        self.assertEqual(printed.count("tuple(events.properties, "), 1)
         rows = [
             (json.dumps({"step": "first", "$feature_flags": {"beta": "true"}}), "2026-01-01 00:00:00", "first_step"),
             (json.dumps({"step": "last"}), "2026-01-02 00:00:00", "last_step"),
