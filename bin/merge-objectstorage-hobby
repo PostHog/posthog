@@ -31,7 +31,7 @@ stop_source() {
 }
 
 if [ ! -f .env ]; then
-    echo "❌ No .env here. Run this from the directory that holds your docker-compose.yml."
+    echo "❌ No .env here. Run this from the directory that holds your docker-compose.yml." >&2
     exit 1
 fi
 
@@ -42,13 +42,13 @@ fi
 KEY=$(read_env_value OBJECT_STORAGE_ACCESS_KEY_ID || true)
 SECRET=$(read_env_value OBJECT_STORAGE_SECRET_ACCESS_KEY || true)
 if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
-    echo "❌ Could not read OBJECT_STORAGE_ACCESS_KEY_ID and OBJECT_STORAGE_SECRET_ACCESS_KEY from .env."
+    echo "❌ Could not read OBJECT_STORAGE_ACCESS_KEY_ID and OBJECT_STORAGE_SECRET_ACCESS_KEY from .env." >&2
     exit 1
 fi
 
 TARGET=$("${COMPOSE[@]}" ps -q objectstorage 2>/dev/null | head -1)
 if [ -z "$TARGET" ]; then
-    echo "❌ The objectstorage service is not running. Start the stack, then run this again."
+    echo "❌ The objectstorage service is not running. Start the stack, then run this again." >&2
     exit 1
 fi
 
@@ -58,9 +58,11 @@ NETWORK=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}
 IMAGE=$(docker inspect -f '{{.Config.Image}}' "$TARGET")
 VOLUME="${PROJECT}_objectstorage-data"
 
-if ! docker volume inspect "$VOLUME" >/dev/null 2>&1; then
+# A failed docker call stops the script here instead of looking like a missing volume.
+VOLUMES=$(docker volume ls -q)
+if ! grep -Fxq "$VOLUME" <<<"$VOLUMES"; then
     # A new install never had a second store.
-    echo "$MARKER=done" >> .env
+    printf '\n%s=done\n' "$MARKER" >> .env
     exit 0
 fi
 
@@ -72,7 +74,7 @@ for _ in $(seq 1 60); do
     sleep 5
 done
 if [ "$(docker inspect -f '{{.State.Health.Status}}' "$TARGET")" != "healthy" ]; then
-    echo "❌ objectstorage did not become healthy. Run this again once it is."
+    echo "❌ objectstorage did not become healthy. Run this again once it is." >&2
     exit 1
 fi
 
@@ -98,7 +100,7 @@ for _ in $(seq 1 60); do
     sleep 2
 done
 if [ "$ready" != true ]; then
-    echo "❌ The old objectstorage volume did not start. Nothing was copied."
+    echo "❌ The old objectstorage volume did not start. Nothing was copied." >&2
     exit 1
 fi
 
@@ -123,13 +125,13 @@ for service in general-storage ai-blobs; do
         -e SESSION_RECORDING_V2_S3_ACCESS_KEY_ID \
         -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
         plugins \
-        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate
+        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --conflict skip
 done
 
 stop_source
 trap - EXIT
 
-echo "$MARKER=done" >> .env
+printf '\n%s=done\n' "$MARKER" >> .env
 echo ""
 echo "✅ Object storage now runs on one server."
 echo "The old copy is still on disk. Once your exports, media and source maps look right in"

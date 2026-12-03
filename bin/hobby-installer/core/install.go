@@ -210,7 +210,7 @@ func GetInstallSteps() []InstallStep {
 				// so a failure here must not fail an upgrade that already started the stack.
 				if err := MergeObjectStorage(); err != nil {
 					GetLogger().WriteString(fmt.Sprintf("Warning: could not merge object storage: %v\n", err))
-					return InstallResult{Detail: "retry with ./posthog/bin/merge-objectstorage-hobby"}
+					return InstallResult{Detail: "merge failed, see the install log, then retry with ./posthog/bin/merge-objectstorage-hobby"}
 				}
 				return InstallResult{Detail: "done"}
 			},

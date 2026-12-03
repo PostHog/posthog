@@ -763,8 +763,8 @@ services:
         # `seaweedfs` volume. So this service mounts that volume, and bin/merge-objectstorage-hobby
         # copies the smaller objectstorage-data volume into it. SeaweedFS does not lock its data
         # directory, so two servers on one volume corrupt it. The container name is the one the
-        # removed seaweedfs service used: Compose refuses to start this service while a container
-        # with that name exists, and --remove-orphans removes that container first.
+        # removed seaweedfs service used: Compose fails to create or rename this service's container
+        # while one with that name exists, and --remove-orphans removes that container first.
         container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
         volumes:
             - seaweedfs:/data
