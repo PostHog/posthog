@@ -8,6 +8,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.core import mail
+from django.core.mail import EmailMultiAlternatives
 from django.test import override_settings
 from django.utils import timezone
 
@@ -72,7 +73,8 @@ class TestMessagingFailureDigest(BaseTest):
         return [
             html.unescape(str(message.alternatives[0][0]))
             for message in mail.outbox
-            if any(address.startswith(f"{local_part}@") for address in message.to)
+            if isinstance(message, EmailMultiAlternatives)
+            and any(address.startswith(f"{local_part}@") for address in message.to)
         ]
 
     def test_one_email_a_day_bundles_the_failures_reported_before_the_cutoff(self) -> None:

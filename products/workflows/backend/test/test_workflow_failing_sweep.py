@@ -14,6 +14,7 @@ from parameterized import parameterized
 from posthog.models import OrganizationMembership, Team, User
 from posthog.test.fixtures import create_app_metric2
 
+from products.notifications.backend.facade.api import create_notification
 from products.notifications.backend.facade.contracts import NotificationData
 from products.notifications.backend.facade.testing import stored_notifications_for_team
 from products.workflows.backend.facade.api import report_messaging_failure
@@ -217,12 +218,11 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         MessagingNoticeEpisode.objects.for_team(self.team.id).create(
             team_id=self.team.id, kind=MessagingFailureKind.WORKFLOW_FAILING, resource_id=str(recovered.id)
         )
-        create = messaging_failure_notices.create_notification
 
         def fail_for_broken(data: NotificationData) -> object:
             if data.resource_id == str(broken.id):
                 raise RuntimeError("notification store unavailable")
-            return create(data)
+            return create_notification(data)
 
         with (
             patch.object(messaging_failure_notices, "create_notification", side_effect=fail_for_broken),
