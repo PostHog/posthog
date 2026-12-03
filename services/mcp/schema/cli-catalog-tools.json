@@ -27986,6 +27986,10 @@
                     "key": "slack_notification_min_priority"
                 },
                 {
+                    "param": "slack_automatic_direct_messages",
+                    "key": "slack_automatic_direct_messages"
+                },
+                {
                     "param": "github_assign_on_pull_request",
                     "key": "github_assign_on_pull_request"
                 },

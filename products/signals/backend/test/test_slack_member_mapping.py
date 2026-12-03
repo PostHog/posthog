@@ -6,6 +6,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.test import override_settings
+from django.utils import timezone
 
 from temporalio import activity, workflow
 from temporalio.exceptions import WorkflowAlreadyStartedError
@@ -15,9 +16,11 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 from posthog.models.integration import Integration
 
 from products.signals.backend.facade.api import request_slack_member_sync
-from products.signals.backend.models import SignalTeamConfig
+from products.signals.backend.models import SignalReport, SignalTeamConfig
 from products.signals.backend.slack_member_tasks import launch_slack_member_sync_task
+from products.signals.backend.temporal.inbox_notification import SignalReportInboxNotificationWorkflow
 from products.signals.backend.temporal.slack_member_sync import (
+    ResendReportsAfterConnectInputs,
     SignalsSlackMemberSyncInputs,
     SignalsSlackMemberSyncWorkflow,
     SweepSlackMemberLinksBatchInputs,
@@ -27,6 +30,7 @@ from products.signals.backend.temporal.slack_member_sync import (
     SweepSlackMemberLinksWorkflow,
     _find_stale_sync_targets_batch,
     a_start_signals_slack_member_sync,
+    resend_unnotified_reports_after_slack_connect,
 )
 from products.slack_app.backend.facade.temporal import (
     SYNC_WEAK_MEMBER_LINKS_WORKFLOW_NAME,
@@ -49,7 +53,7 @@ class TestSignalsSlackMemberSync(BaseTest):
         )
 
     def test_request_slack_member_sync_gates_on_automatic_dms_and_finds_stale_targets(self) -> None:
-        SignalTeamConfig.objects.create(
+        config = SignalTeamConfig.objects.create(
             team=self.team,
             default_slack_notification_channel="C123|#posthog-inbox",
             default_slack_notification_integration_id=self.integration.id,
@@ -58,13 +62,10 @@ class TestSignalsSlackMemberSync(BaseTest):
             assert request_slack_member_sync(self.team.id) is False
             delay.assert_not_called()
 
-        with (
-            patch(
-                "products.signals.backend.temporal.slack_member_sync.automatic_direct_messages_enabled_for_sync",
-                return_value=True,
-            ),
-            patch("products.signals.backend.slack_member_tasks.launch_slack_member_sync_task.delay") as delay,
-        ):
+        config.onboarding = {"slack_dm_variant": "test"}
+        config.save(update_fields=["onboarding"])
+
+        with patch("products.signals.backend.slack_member_tasks.launch_slack_member_sync_task.delay") as delay:
             assert request_slack_member_sync(self.team.id) is True
             delay.assert_called_once_with(
                 team_id=self.team.id,
@@ -88,6 +89,51 @@ class TestSignalsSlackMemberSync(BaseTest):
             integration_id=self.integration.id,
             trigger="connect",
         )
+
+    def test_first_sync_resends_up_to_five_recent_unnotified_ready_reports(self) -> None:
+        now = timezone.now()
+        eligible_reports = []
+        for index in range(6):
+            report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY)
+            SignalReport.objects.filter(pk=report.pk).update(created_at=now - timedelta(hours=index + 1))
+            eligible_reports.append(report)
+        old_report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY)
+        SignalReport.objects.filter(pk=old_report.pk).update(created_at=now - timedelta(days=8))
+        SignalReport.objects.create(
+            team=self.team,
+            status=SignalReport.Status.READY,
+            inbox_notified_at=now,
+        )
+        SignalReport.objects.create(team=self.team, status=SignalReport.Status.POTENTIAL)
+
+        already_running_id = SignalReportInboxNotificationWorkflow.workflow_id_for(
+            self.team.id, str(eligible_reports[1].id)
+        )
+        started_ids: list[str] = []
+
+        async def fake_start_workflow(*_args: object, **kwargs: object) -> None:
+            workflow_id = str(kwargs["id"])
+            if workflow_id == already_running_id:
+                raise WorkflowAlreadyStartedError(workflow_id, "signal-report-inbox-notification")
+            started_ids.append(workflow_id)
+
+        fake_client = MagicMock()
+        fake_client.start_workflow = AsyncMock(side_effect=fake_start_workflow)
+
+        with patch("products.signals.backend.temporal.slack_member_sync.sync_connect", return_value=fake_client):
+            started = resend_unnotified_reports_after_slack_connect(self.team.id)
+
+        assert started == 4
+        expected_ids = [
+            SignalReportInboxNotificationWorkflow.workflow_id_for(self.team.id, str(report.id))
+            for report in [
+                eligible_reports[0],
+                eligible_reports[2],
+                eligible_reports[3],
+                eligible_reports[4],
+            ]
+        ]
+        assert started_ids == expected_ids
 
 
 @pytest.mark.asyncio
@@ -118,10 +164,18 @@ class _RecordingWeakSyncWorkflow:
 
 
 @pytest.mark.asyncio
-async def test_signals_sync_workflow_delegates_to_slack_app_workflow(caplog: pytest.LogCaptureFixture) -> None:
+async def test_signals_sync_workflow_delegates_and_resends_after_first_sync(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     caplog.set_level(logging.INFO, logger="temporalio.workflow")
     caplog.set_level(logging.INFO, logger="temporalio.activity")
     _RECORDED_WEAK_SYNC_CALLS.clear()
+    resend_calls: list[ResendReportsAfterConnectInputs] = []
+
+    @activity.defn(name="resend_unnotified_reports_after_slack_connect_activity")
+    async def fake_resend(inputs: ResendReportsAfterConnectInputs) -> int:
+        resend_calls.append(inputs)
+        return 2
 
     with override_settings(TASKS_TASK_QUEUE="test-tasks-queue"):
         async with await WorkflowEnvironment.start_time_skipping() as env:
@@ -130,7 +184,7 @@ async def test_signals_sync_workflow_delegates_to_slack_app_workflow(caplog: pyt
                     env.client,
                     task_queue="test-self-driving-queue",
                     workflows=[SignalsSlackMemberSyncWorkflow],
-                    activities=[],
+                    activities=[fake_resend],
                     workflow_runner=UnsandboxedWorkflowRunner(),
                 ),
                 Worker(
@@ -141,24 +195,28 @@ async def test_signals_sync_workflow_delegates_to_slack_app_workflow(caplog: pyt
                     workflow_runner=UnsandboxedWorkflowRunner(),
                 ),
             ):
-                result = await env.client.execute_workflow(
+                first_result = await env.client.execute_workflow(
                     SignalsSlackMemberSyncWorkflow.run,
                     SignalsSlackMemberSyncInputs(team_id=7, integration_id=11, trigger="connect"),
                     id=SignalsSlackMemberSyncWorkflow.workflow_id_for(7, 11),
                     task_queue="test-self-driving-queue",
                     execution_timeout=timedelta(minutes=5),
                 )
+                weekly_result = await env.client.execute_workflow(
+                    SignalsSlackMemberSyncWorkflow.run,
+                    SignalsSlackMemberSyncInputs(team_id=7, integration_id=11, trigger="weekly"),
+                    id=f"{SignalsSlackMemberSyncWorkflow.workflow_id_for(7, 11)}:weekly",
+                    task_queue="test-self-driving-queue",
+                    execution_timeout=timedelta(minutes=5),
+                )
 
     assert _RECORDED_WEAK_SYNC_CALLS == [
-        SyncWeakSlackMemberLinksInputs(team_id=7, integration_id=11, trigger="connect")
+        SyncWeakSlackMemberLinksInputs(team_id=7, integration_id=11, trigger="connect"),
+        SyncWeakSlackMemberLinksInputs(team_id=7, integration_id=11, trigger="weekly"),
     ]
-    assert result == SyncWeakSlackMemberLinksResult(
-        status="completed",
-        candidates=4,
-        matched=3,
-        processed=4,
-        is_first_sync=True,
-    )
+    assert first_result.is_first_sync is True
+    assert weekly_result.is_first_sync is False
+    assert resend_calls == [ResendReportsAfterConnectInputs(team_id=7)]
 
 
 @pytest.mark.asyncio

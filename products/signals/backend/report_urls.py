@@ -17,6 +17,7 @@ class ReportLinkSource(StrEnum):
     FIRST_REPORT_EMAIL = "first_report_email"
     MCP = "mcp"
     SLACK = "slack"
+    SLACK_AUTOMATIC_DM = "slack_automatic_dm"
     SLACK_SCOUT = "slack_scout"
     SCOUT = "scout"
     GITHUB_COMMENT = "github_comment"
@@ -53,3 +54,7 @@ def build_report_url(
 def build_bare_report_url(team_id: int, report_id: str | UUID) -> str:
     """The report's URL without a `link_source`, for payloads that leave PostHog to a system we do not know."""
     return absolute_uri(_bare_report_path(team_id, report_id))
+
+
+def build_notifications_settings_url(team_id: int) -> str:
+    return absolute_uri(f"/project/{team_id}/settings/environment-self-driving#self-driving-notifications")

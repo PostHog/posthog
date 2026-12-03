@@ -149,6 +149,7 @@ from products.signals.backend.temporal.slack_member_sync import (
     SignalsSlackMemberSyncWorkflow,
     SweepSlackMemberLinksWorkflow,
     find_stale_slack_member_sync_targets_activity,
+    resend_unnotified_reports_after_slack_connect_activity,
 )
 from products.signals.backend.temporal.spend import (
     UpdateSignalSpendWorkflow,
@@ -321,5 +322,6 @@ SELF_DRIVING_ACTIVITIES: list[ActivityDefinition] = [
     score_anomaly_insight_activity,
     capture_anomaly_scoring_tick_activity,
     refresh_anomaly_scoring_due_list_activity,
+    resend_unnotified_reports_after_slack_connect_activity,
     find_stale_slack_member_sync_targets_activity,
 ]

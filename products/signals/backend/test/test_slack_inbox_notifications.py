@@ -34,9 +34,12 @@ from products.signals.backend.models import (
 from products.signals.backend.report_generation.research import ActionabilityChoice
 from products.signals.backend.slack_inbox_notifications import (
     _build_message_blocks,
+    _Destination,
     _meets_min_priority,
     _offers_implementation,
+    _OwnTarget,
     _resolve_reviewer_mentions,
+    _reviewer_destination,
     _summary_excerpt,
     dispatch_inbox_item_notifications,
     dispatch_reviewer_added_notifications,
@@ -69,6 +72,160 @@ from products.signals.backend.tasks import send_reviewer_added_slack_notificatio
 )
 def test_meets_min_priority(report_priority: str | None, min_priority: str | None, expected: bool) -> None:
     assert _meets_min_priority(report_priority, min_priority) is expected
+
+
+@pytest.mark.parametrize(
+    (
+        "has_own",
+        "own_min_priority",
+        "priority",
+        "has_team_channel",
+        "auto_enabled",
+        "can_read",
+        "member_id",
+        "opted_out",
+        "expected_channel",
+        "expected_routing",
+    ),
+    [
+        (
+            "own target wins over automatic",
+            None,
+            AutonomyPriority.P1,
+            True,
+            True,
+            True,
+            "U_AUTO",
+            False,
+            "C_OWN",
+            "own_target",
+        ),
+        (
+            "own target priority drop does not fall through",
+            AutonomyPriority.P0,
+            AutonomyPriority.P1,
+            True,
+            True,
+            True,
+            "U_AUTO",
+            False,
+            None,
+            None,
+        ),
+        ("automatic dm for P0", None, AutonomyPriority.P0, True, True, True, "U_AUTO", False, "U_AUTO", "automatic"),
+        ("automatic dm for P2", None, AutonomyPriority.P2, True, True, True, "U_AUTO", False, "U_AUTO", "automatic"),
+        (
+            "P3 falls back to team default",
+            None,
+            AutonomyPriority.P3,
+            True,
+            True,
+            True,
+            "U_AUTO",
+            False,
+            "C_TEAM",
+            "team_default",
+        ),
+        (
+            "no priority falls back to team default",
+            None,
+            None,
+            True,
+            True,
+            True,
+            "U_AUTO",
+            False,
+            "C_TEAM",
+            "team_default",
+        ),
+        (
+            "opted out falls back to team default",
+            None,
+            AutonomyPriority.P1,
+            True,
+            True,
+            True,
+            "U_AUTO",
+            True,
+            "C_TEAM",
+            "team_default",
+        ),
+        (
+            "cannot read reports falls back to team default",
+            None,
+            AutonomyPriority.P1,
+            True,
+            True,
+            False,
+            "U_AUTO",
+            False,
+            "C_TEAM",
+            "team_default",
+        ),
+        (
+            "unmatched falls back to team default",
+            None,
+            AutonomyPriority.P1,
+            True,
+            True,
+            True,
+            None,
+            False,
+            "C_TEAM",
+            "team_default",
+        ),
+        (
+            "disabled falls back to team default",
+            None,
+            AutonomyPriority.P1,
+            True,
+            False,
+            True,
+            "U_AUTO",
+            False,
+            "C_TEAM",
+            "team_default",
+        ),
+        ("no team channel yields nothing", None, AutonomyPriority.P1, False, True, True, "U_AUTO", False, None, None),
+    ],
+)
+def test_reviewer_destination_routing(
+    has_own: str,
+    own_min_priority: str | None,
+    priority: str | None,
+    has_team_channel: bool,
+    auto_enabled: bool,
+    can_read: bool,
+    member_id: str | None,
+    opted_out: bool,
+    expected_channel: str | None,
+    expected_routing: str | None,
+) -> None:
+    integration = MagicMock(id=7)
+    own_config = (
+        _OwnTarget(integration=integration, channel="C_OWN", min_priority=own_min_priority)
+        if has_own.startswith("own target")
+        else None
+    )
+    destination = _reviewer_destination(
+        own_config=own_config,
+        priority=priority,
+        team_integration=integration if has_team_channel else None,
+        team_channel="C_TEAM" if has_team_channel else None,
+        automatic_dm_enabled=auto_enabled,
+        can_read_reports=can_read,
+        automatic_dm_member_id=member_id,
+        automatic_dm_opted_out=opted_out,
+    )
+    if expected_channel is None:
+        assert destination is None
+    else:
+        assert destination == _Destination(
+            integration=integration,
+            channel=expected_channel,
+            is_team_channel=expected_routing == "team_default",
+            routing=expected_routing,  # type: ignore[arg-type]
+        )
 
 
 @pytest.mark.parametrize(
@@ -511,6 +668,107 @@ def test_dispatch_sends_to_configured_reviewer(
     assert json.loads(implement["value"]) == {"integration_id": integration.id}
     assert "url" not in implement
     assert review["url"] == report_url
+
+
+@pytest.mark.django_db
+def test_dispatch_sends_automatic_dm_and_names_owner_without_mention_in_team_channel(org_and_team):
+    org, team = org_and_team
+    reviewer = _make_reviewer_user(org, "auto-dm@example.com", "auto-dm-bot")
+    reviewer.first_name = "Sam"
+    reviewer.last_name = "Dev"
+    reviewer.save(update_fields=["first_name", "last_name"])
+    integration = _make_slack_integration(team, reviewer)
+    _set_team_channel(team, "CTEAM|#posthog-inbox", integration=integration)
+    SignalTeamConfig.objects.filter(team=team).update(onboarding={"slack_dm_variant": "test"})
+    p1_report = _make_ready_report(team, priority=AutonomyPriority.P1, suggested_logins=["auto-dm-bot"])
+    p3_report = _make_ready_report(team, priority=AutonomyPriority.P3, suggested_logins=["auto-dm-bot"])
+
+    fake_client = MagicMock()
+    captured_events: list[dict] = []
+
+    def fake_capture(**kwargs: object) -> None:
+        if kwargs.get("event") == "signals_inbox_notification_delivered":
+            captured_events.append(dict(kwargs["properties"]))  # type: ignore[arg-type]
+
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.resolve_weak_slack_member_id",
+            return_value="U0123AUTOSAM",
+        ),
+        patch(
+            "products.signals.backend.slack_inbox_notifications.lookup_slack_user_id_by_email",
+            return_value="U0123AUTOSAM",
+        ),
+        patch(
+            "products.signals.backend.slack_inbox_notifications.organization_inbox_slack_state_buttons_enabled",
+            return_value=False,
+        ),
+        patch("products.signals.backend.slack_inbox_notifications.ph_scoped_capture") as ph_scope,
+    ):
+        slack_cls.return_value.client = fake_client
+        slack_cls.return_value.get_user_by_id.return_value = {"id": "U0123AUTOSAM"}
+        ph_scope.return_value.__enter__.return_value = fake_capture
+        sent_p1 = dispatch_inbox_item_notifications(str(p1_report.id), team.id)
+        sent_p3 = dispatch_inbox_item_notifications(str(p3_report.id), team.id)
+
+    assert sent_p1 == 2
+    assert sent_p3 == 1
+    p1_calls = {call.kwargs["channel"]: call.kwargs for call in fake_client.chat_postMessage.call_args_list[:2]}
+    assert set(p1_calls.keys()) == {"U0123AUTOSAM", "CTEAM"}
+
+    dm_blocks = p1_calls["U0123AUTOSAM"]["blocks"]
+    dm_actions = next(block for block in dm_blocks if block["type"] == "actions")
+    dm_review = next(el for el in dm_actions["elements"] if el["text"]["text"] == "Review in PostHog")
+    assert dm_review["url"].endswith("?link_source=slack_automatic_dm")
+    dm_contexts = [block["elements"][0]["text"] for block in dm_blocks if block["type"] == "context"]
+    assert any(
+        "self-driving-notifications" in text and "Turn off automatic direct messages" in text for text in dm_contexts
+    )
+
+    team_blocks = p1_calls["CTEAM"]["blocks"]
+    team_contexts = [block["elements"][0]["text"] for block in team_blocks if block["type"] == "context"]
+    assert any("Sam Dev" in text and "<@U0123AUTOSAM>" not in text for text in team_contexts)
+
+    p3_call = fake_client.chat_postMessage.call_args_list[2].kwargs
+    assert p3_call["channel"] == "CTEAM"
+    assert [(ev["routing"], ev["destination"], ev["target_kind"]) for ev in captured_events] == [
+        ("automatic", "user", "direct_message"),
+        ("team_default", "team", "channel"),
+        ("team_default", "team", "channel"),
+    ]
+
+
+@pytest.mark.django_db
+def test_dispatch_reviewer_added_sends_automatic_dm_only_for_recognised_p0_to_p2(org_and_team):
+    org, team = org_and_team
+    reviewer = _make_reviewer_user(org, "added-auto@example.com", "added-auto-bot")
+    integration = _make_slack_integration(team, reviewer)
+    _set_team_channel(team, "CTEAM|#posthog-inbox", integration=integration)
+    SignalTeamConfig.objects.filter(team=team).update(onboarding={"slack_dm_variant": "test"})
+    p2_report = _make_ready_report(team, priority=AutonomyPriority.P2)
+    unprioritized_report = _make_ready_report(team, priority=None)
+
+    fake_client = MagicMock()
+    with (
+        patch("products.signals.backend.slack_inbox_notifications.SlackIntegration") as slack_cls,
+        patch(
+            "products.signals.backend.slack_inbox_notifications.resolve_weak_slack_member_id",
+            return_value="U0123ADDED",
+        ),
+        patch(
+            "products.signals.backend.slack_inbox_notifications.organization_inbox_slack_state_buttons_enabled",
+            return_value=False,
+        ),
+    ):
+        slack_cls.return_value.client = fake_client
+        slack_cls.return_value.get_user_by_id.return_value = {"id": "U0123ADDED"}
+        sent_p2 = dispatch_reviewer_added_notifications(str(p2_report.id), team.id, ["added-auto-bot"])
+        sent_none = dispatch_reviewer_added_notifications(str(unprioritized_report.id), team.id, ["added-auto-bot"])
+
+    assert sent_p2 == 1
+    assert sent_none == 0
+    assert fake_client.chat_postMessage.call_args.kwargs["channel"] == "U0123ADDED"
 
 
 @pytest.mark.django_db

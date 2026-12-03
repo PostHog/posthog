@@ -3,6 +3,7 @@ from datetime import timedelta
 from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.test import override_settings
 from django.utils import timezone
 
 from celery.exceptions import Retry
@@ -26,6 +27,7 @@ from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalFirstReportNotification,
+    SignalReport,
     SignalScoutConfig,
     SignalScoutSuggestionSet,
     SignalSourceConfig,
@@ -35,6 +37,12 @@ from products.signals.backend.onboarding_activation import InboxOnboardingActiva
 from products.signals.backend.onboarding_completion import InboxOnboardingReconciler
 from products.signals.backend.scout_harness.config_registry import register_missing_configs
 from products.signals.backend.scout_harness.lazy_seed import seed_canonical_skills
+from products.signals.backend.slack_dm_experiment import (
+    SLACK_DM_EXPERIMENT_FLAG,
+    SLACK_DM_ROLLOUT_FLAG,
+    SLACK_DM_VARIANT_KEY,
+    automatic_direct_messages_enabled,
+)
 from products.signals.backend.tasks import launch_inbox_onboarding_job
 
 
@@ -740,6 +748,78 @@ class TestInboxOnboarding(APIBaseTest):
         assert response.status_code == 200, response.content
         assert response.json()["setup_default_skills"] == expected
 
+    @parameterized.expand(
+        [
+            ("app_test", "app", False, False, "test", "test", True),
+            ("app_control", "app", False, False, "control", "control", True),
+            ("agent_origin_skipped", "agent", False, False, "test", None, False),
+            ("second_project_skipped", "app", True, False, "test", None, False),
+            ("org_with_report_skipped", "app", False, True, "test", None, False),
+        ]
+    )
+    def test_slack_dm_experiment_enrollment_on_onboarding_complete(
+        self,
+        _name: str,
+        origin: str,
+        other_project_completed: bool,
+        org_has_report: bool,
+        flag_variant: str,
+        expected_variant: str | None,
+        expects_exposure: bool,
+    ) -> None:
+        config = SignalTeamConfig.objects.get(team=self.team)
+        config.onboarding = {"onboarding_origin": origin}
+        config.save()
+        if other_project_completed:
+            other_team = Team.objects.create(organization=self.organization, name="Other project")
+            SignalTeamConfig.objects.create(
+                team=other_team,
+                onboarding={"completed_at": timezone.now().isoformat()},
+            )
+        if org_has_report:
+            SignalReport.objects.create(team=self.team, status=SignalReport.Status.READY)
+
+        captured_exposures: list[dict] = []
+
+        def fake_capture(**kwargs: object) -> None:
+            captured_exposures.append(dict(kwargs))
+
+        def fake_get_feature_flag(key: str, *_args: object, **_kwargs: object) -> str | bool:
+            return flag_variant if key == SLACK_DM_EXPERIMENT_FLAG else False
+
+        with (
+            patch.object(InboxOnboardingReconciler, "has_repository", return_value=True),
+            patch("products.signals.backend.tasks.launch_inbox_onboarding_job.delay"),
+            patch(
+                "products.signals.backend.slack_dm_experiment.posthoganalytics.get_feature_flag",
+                side_effect=fake_get_feature_flag,
+            ) as eval_flag,
+            patch("products.signals.backend.slack_dm_experiment.ph_scoped_capture") as ph_scope,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            ph_scope.return_value.__enter__.return_value = fake_capture
+            response = self.client.post(f"{self.url}complete/", self.draft, format="json")
+
+        assert response.status_code == 200, response.json()
+        config.refresh_from_db()
+        assert config.onboarding is not None
+        assert config.onboarding.get(SLACK_DM_VARIANT_KEY) == expected_variant
+        slack_dm_calls = [
+            call for call in eval_flag.call_args_list if call.args and call.args[0] == SLACK_DM_EXPERIMENT_FLAG
+        ]
+        if expects_exposure:
+            assert len(slack_dm_calls) == 1
+            assert slack_dm_calls[0].args[:2] == (SLACK_DM_EXPERIMENT_FLAG, str(self.organization.id))
+            assert len(captured_exposures) == 1
+            assert captured_exposures[0]["event"] == "$experiment_exposure"
+            assert captured_exposures[0]["distinct_id"] == str(self.organization.id)
+            assert captured_exposures[0]["groups"] == {"organization": str(self.organization.id)}
+            assert captured_exposures[0]["properties"]["$feature_flag"] == SLACK_DM_EXPERIMENT_FLAG
+            assert captured_exposures[0]["properties"]["$feature_flag_response"] == expected_variant
+        else:
+            assert slack_dm_calls == []
+            assert captured_exposures == []
+
 
 class TestInboxOnboardingActivation(BaseTest):
     @parameterized.expand([(False, True), (True, True), (False, False), (False, True, False)])
@@ -960,3 +1040,40 @@ class TestInboxOnboardingActivation(BaseTest):
             capture.return_value.__enter__.return_value.call_args.kwargs["properties"]["reason"]
             == "ai_consent_required"
         )
+
+    @parameterized.expand(
+        [
+            ("stored_test_wins", "test", False, False, True),
+            ("stored_control_wins", "control", True, False, False),
+            ("no_variant_off_in_debug", None, True, True, False),
+            ("no_variant_rollout_on", None, True, False, True),
+            ("no_variant_rollout_off", None, False, False, False),
+        ]
+    )
+    def test_automatic_direct_messages_enabled(
+        self,
+        _name: str,
+        stored_variant: str | None,
+        rollout_flag: bool,
+        debug_mode: bool,
+        expected: bool,
+    ) -> None:
+        if stored_variant is not None:
+            other_team = Team.objects.create(organization=self.organization, name="Enrolled project")
+            SignalTeamConfig.objects.create(team=other_team, onboarding={SLACK_DM_VARIANT_KEY: stored_variant})
+
+        with (
+            override_settings(DEBUG=debug_mode),
+            patch(
+                "products.signals.backend.slack_dm_experiment.feature_enabled_or_false",
+                return_value=rollout_flag,
+            ) as eval_rollout,
+        ):
+            assert automatic_direct_messages_enabled(self.team) is expected
+
+        if stored_variant is None and not debug_mode:
+            eval_rollout.assert_called_once()
+            assert eval_rollout.call_args.args[:2] == (SLACK_DM_ROLLOUT_FLAG, str(self.organization.id))
+            assert eval_rollout.call_args.kwargs["only_evaluate_locally"] is True
+        else:
+            eval_rollout.assert_not_called()
