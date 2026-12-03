@@ -4840,7 +4840,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         data["trigger"] = trigger_actions[0]["config"]
 
         stored_flow = instance or self.context.get("instance")
-        if stored_flow is not None:
+        # A staged draft or a stopped workflow changes no live edges, and publish or enable checks it later.
+        if stored_flow is not None and not is_draft:
             validate_launched_ab_tests(
                 cast(list, stored_flow.actions),
                 actions,

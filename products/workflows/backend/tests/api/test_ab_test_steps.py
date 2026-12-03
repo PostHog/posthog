@@ -469,19 +469,23 @@ class TestABTestSteps(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("resending_the_same_edges", None, lambda edges: edges, 200),
-            ("unwiring_the_challenger", None, lambda edges: edges[:2], 400),
+            ("resending_the_same_edges", None, lambda edges: edges, False, 200),
+            ("unwiring_the_challenger", None, lambda edges: edges[:2], False, 400),
+            ("staging_a_draft_mid_rewire", None, lambda edges: edges[:2], True, 200),
             (
                 "deleting_the_step",
                 lambda actions: [action for action in actions if action["id"] != STEP_ID],
                 lambda edges: [{"from": "trigger_node", "to": "exit_a", "type": "continue"}],
+                False,
                 200,
             ),
         ]
     )
-    def test_a_running_test_keeps_its_arm_edges(self, _name: str, change_actions, change_edges, expected: int):
+    def test_a_running_test_keeps_its_arm_edges(
+        self, _name: str, change_actions, change_edges, stage_draft: bool, expected: int
+    ):
         flow_id, _ = self._publish(_graph())
-        body: dict[str, Any] = {"edges": change_edges(_graph()["edges"])}
+        body: dict[str, Any] = {"edges": change_edges(_graph()["edges"]), "stage_draft": stage_draft}
         if change_actions is not None:
             body["actions"] = change_actions(HogFlow.objects.get(id=flow_id).actions)
 
