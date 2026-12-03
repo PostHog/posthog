@@ -49,8 +49,7 @@ export type RankedKind = {
 
 /**
  * A searched item keeps the share its suggestion had, so a match never loses its number.
- * `searchedFor` is the text `searched` answers. When it is the current text, every server answer stays, because a
- * server such as the cohorts endpoint also returns loose matches that the local substring check would drop.
+ * Server answers for the current text all stay, because a server can return loose matches such as typos.
  */
 export function rankKind(
     suggested: TaxonomyItem[],

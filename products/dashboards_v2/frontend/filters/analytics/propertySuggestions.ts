@@ -109,7 +109,6 @@ async function definitions(
     }))
 }
 
-/** The definitions of these keys, hidden ones included so the caller can leave them out. */
 async function lookUp(source: Source, keys: string[], signal: AbortSignal): Promise<Definition[]> {
     const chunks = Array.from({ length: Math.ceil(keys.length / LOOKUP_KEYS) }, (_, index) =>
         keys.slice(index * LOOKUP_KEYS, (index + 1) * LOOKUP_KEYS)

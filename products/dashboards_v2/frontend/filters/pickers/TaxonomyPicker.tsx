@@ -437,7 +437,6 @@ function Details({
     pick: TaxonomyPick
     kind?: TaxonomyKind
     loadValues?: TaxonomyValuesLoader
-    /** The project the values come from. Two projects can have a property with the same name. */
     namespace: string
 }): JSX.Element {
     const id = `${namespace}\u0000${pick.kind}\u0000${pick.item.key}`

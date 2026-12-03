@@ -32,7 +32,6 @@ export type PropertyValues = (
 
 export const PROPERTY_FILTER_TYPE = 'property'
 
-/** Digits that fit the cohort table's bigint ID, as the query endpoint checks them. */
 const COHORT_ID = /^[0-9]{1,18}$/
 
 export function propertyFilterSpec(

@@ -6,7 +6,6 @@ const SEARCH_DELAY_MS = 200
 /** How long a kind's list is fresh. An older one still shows at once, and a new one replaces it when it arrives. */
 const FRESH_MS = 5 * 60_000
 
-/** Lists kept between openings. Every search prefix adds one, so the oldest go once there are more. */
 const CACHE_LIMIT = 200
 
 type Cached = { items: TaxonomyItem[]; at: number }
@@ -82,7 +81,6 @@ export type KindState = {
     /** The text `searched` answers. The server can match loosely, so its answers for the current text all show. */
     searchedFor: string
     failed: boolean
-    /** The server search for the current text failed. Local matches still show. */
     searchFailed: boolean
 }
 
