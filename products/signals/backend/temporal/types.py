@@ -81,6 +81,7 @@ class EmitSignalInputs:
     source_match_signal_id: str | None = None
     source_match_report_id: str | None = None
     buffered_at: str | None = None
+    observed_at: str | None = None
 
 
 @dataclass
@@ -162,6 +163,24 @@ class TeamSignalGroupingInput:
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class FlushBufferInput:
+    team_id: int
+    signals: list[EmitSignalInputs]
+
+
+@dataclass(frozen=False)
+class SignalBacklogState:
+    prefix: str
+    check_at: datetime
+    head: int = 0
+    tail: int = 0
+    head_expires_at: datetime | None = None
+    retained: int = 0
+    head_offset: int = 0
+    replay_at: datetime | None = None
+
+
 @frozen
 class BufferSignalsInput:
     """Inputs for the buffer signals workflow."""
@@ -172,6 +191,8 @@ class BufferSignalsInput:
     # but must be carried over to avoid dropping them.
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
     provider_usage_limited: bool = False
+
+    backlog: SignalBacklogState | None = None
 
 
 @dataclass(frozen=False)
@@ -250,7 +271,7 @@ class SignalTypeExample:
     extra: dict = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(frozen=False)
 class SignalData:
     """Normalized signal data used by report workflows.
 
@@ -269,6 +290,7 @@ class SignalData:
     metadata: dict[str, Any] = field(default_factory=dict)
     # Optional fix guidance (separate from `extra`); see EmitSignalInputs.remediation.
     remediation: Optional[dict] = None
+    observed_at: datetime | None = None
 
 
 def _render_extra_to_text(extra: dict) -> list[str]:

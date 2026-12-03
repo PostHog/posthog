@@ -84,6 +84,13 @@ from products.signals.backend.temporal.buffer import (
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
 )
+from products.signals.backend.temporal.buffer_backlog import (
+    can_replay_signal_backlog_activity,
+    check_signal_backlog_activity,
+    delete_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+)
 from products.signals.backend.temporal.custom_agent import CustomSignalAgentWorkflow, run_custom_signal_agent_activity
 from products.signals.backend.temporal.deletion import SignalReportDeletionWorkflow
 from products.signals.backend.temporal.drop_telemetry import capture_signal_dropped_activity
@@ -244,6 +251,11 @@ ACTIVITIES: list[ActivityDefinition] = [
     emit_eval_signal_activity,
     fetch_report_contexts_activity,
     flush_signals_to_s3_activity,
+    can_replay_signal_backlog_activity,
+    check_signal_backlog_activity,
+    enabled_backlog_signals_activity,
+    store_signal_backlog_activity,
+    delete_signal_backlog_activity,
     signal_with_start_grouping_v2_activity,
     submit_signal_to_buffer_activity,
     fetch_signal_type_examples_activity,

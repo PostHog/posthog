@@ -132,10 +132,8 @@ class TestPgAnalyzeIssuesConfig:
 
 class IssuesTable:
     def __init__(self, issue_ids: list[str]) -> None:
-        self.rows = [
-            {**MOCK_PGANALYZE_ISSUE_RECORD, "id": issue_id, "synced_at": "2026-04-20T07:00:00+00:00"}
-            for issue_id in issue_ids
-        ]
+        synced_at = (timezone.now() - timedelta(hours=1)).isoformat()
+        self.rows = [{**MOCK_PGANALYZE_ISSUE_RECORD, "id": issue_id, "synced_at": synced_at} for issue_id in issue_ids]
 
     def execute(self, query: ast.SelectQuery, **kwargs):
         query.select_from = ast.JoinExpr(

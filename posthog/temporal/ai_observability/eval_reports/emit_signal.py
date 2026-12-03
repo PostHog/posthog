@@ -22,6 +22,7 @@ from datetime import timedelta
 from typing import Any
 
 from django.db.models import Q
+from django.utils.dateparse import parse_datetime
 
 import structlog
 import temporalio
@@ -240,6 +241,7 @@ async def emit_eval_report_signal_activity(inputs: EmitEvalReportSignalInputs) -
         source_id=f"{inputs.evaluation_id}:report:{inputs.report_run_id}",
         description=summary.description,
         weight=summary.significance,
+        observed_at=parse_datetime(inputs.period_end),
         extra={
             "evaluation_id": inputs.evaluation_id,
             "evaluation_name": inputs.evaluation_name,

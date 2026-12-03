@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -17,14 +18,15 @@ from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
 from products.replay_vision.backend.facade.api import signal_emitting_scanner_ids
+from products.signals.backend.github_disconnect import pending_github_disconnect
 from products.signals.backend.github_optional import ResearchAccessPolicy
-from products.signals.backend.github_recovery import GITHUB_RECOVERY_WINDOW
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalSourceConfig
 from products.signals.backend.research_telemetry import capture_research_access_event
 from products.tasks.backend.facade.github_readiness import get_team_github_readiness
 
 if TYPE_CHECKING:
-    from products.signals.backend.temporal.types import SignalData
+    from products.signals.backend.temporal.types import EmitSignalInputs, SignalData
 
 
 @frozen
@@ -39,11 +41,11 @@ def github_blocked_reports() -> Q:
     return Q(
         status=SignalReport.Status.CANDIDATE,
         research_blocked_reason__isnull=False,
-        research_blocked_at__gt=timezone.now() - GITHUB_RECOVERY_WINDOW,
+        research_blocked_at__gt=timezone.now() - SIGNAL_BACKLOG_WINDOW,
     )
 
 
-def _recovery_scanner_ids(signals: list[SignalData]) -> set[str]:
+def _recovery_scanner_ids(signals: Sequence[SignalData | EmitSignalInputs]) -> set[str]:
     scanner_ids: set[str] = set()
     for signal in signals:
         if signal.source_product == "replay_vision":
@@ -54,7 +56,7 @@ def _recovery_scanner_ids(signals: list[SignalData]) -> set[str]:
     return scanner_ids
 
 
-def _emitter_enabled(signal: SignalData, *, scanners: set[str], scouts: set[str]) -> bool:
+def _emitter_enabled(signal: SignalData | EmitSignalInputs, *, scanners: set[str], scouts: set[str]) -> bool:
     if signal.source_product == "replay_vision":
         return signal.extra.get("scanner_id") in scanners
     if signal.source_product == "signals_scout":
@@ -62,7 +64,18 @@ def _emitter_enabled(signal: SignalData, *, scanners: set[str], scouts: set[str]
     return True
 
 
-def enabled_recovery_signals(team_id: int, signals: list[SignalData]) -> list[SignalData]:
+def enabled_recovery_signals(
+    team_id: int, signals: list[SignalData], *, operator_rerun: bool = False
+) -> list[SignalData]:
+    if not operator_rerun:
+        cutoff = timezone.now() - SIGNAL_BACKLOG_WINDOW
+        signals = [signal for signal in signals if (signal.observed_at or signal.timestamp) > cutoff]
+    return [signals[i] for i in enabled_signal_indexes(team_id, signals)]
+
+
+def enabled_signal_indexes(team_id: int, signals: Sequence[SignalData | EmitSignalInputs]) -> list[int]:
+    if not signals:
+        return []
     team = Team.objects.get(pk=team_id)
     source_enabled = {
         (product, source_type): SignalSourceConfig.is_source_enabled(
@@ -78,8 +91,8 @@ def enabled_recovery_signals(team_id: int, signals: list[SignalData]) -> list[Si
     scanner_ids = _recovery_scanner_ids(signals)
     enabled_scanners = signal_emitting_scanner_ids(team_id, list(scanner_ids)) if scanner_ids else set()
     return [
-        signal
-        for signal in signals
+        i
+        for i, signal in enumerate(signals)
         if source_enabled[(signal.source_product, signal.source_type)]
         and _emitter_enabled(signal, scanners=enabled_scanners, scouts=scout_names)
     ]
@@ -109,6 +122,13 @@ def _suspend_research(team_id: int, report_id: str, reason: GitHubReadinessStatu
     return False
 
 
+def suspend_pending_disconnect(team_id: int, report_id: str, *, recovery: bool = False) -> bool:
+    if not pending_github_disconnect(team_id):
+        return False
+    _suspend_research(team_id, report_id, GitHubReadinessStatus.NOT_CONNECTED, recovery=recovery)
+    return True
+
+
 def check_report_github_readiness(
     team_id: int, report_id: str, reason: str | None = None, *, recovery: bool = False
 ) -> bool:
@@ -119,11 +139,9 @@ def check_report_github_readiness(
         return False
     if recovery and not Team.objects.filter(pk=team_id, organization__is_ai_data_processing_approved=True).exists():
         return False
-    if (
-        recovery
-        and report.research_blocked_at
-        and report.research_blocked_at <= timezone.now() - GITHUB_RECOVERY_WINDOW
-    ):
+    if recovery and report.research_blocked_at and report.research_blocked_at <= timezone.now() - SIGNAL_BACKLOG_WINDOW:
+        return False
+    if suspend_pending_disconnect(team_id, report_id, recovery=recovery):
         return False
     if ResearchAccessPolicy.enabled(team_id):
         return True

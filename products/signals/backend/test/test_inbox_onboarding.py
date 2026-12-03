@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from celery.exceptions import Retry
 from parameterized import parameterized
 from requests import Timeout
@@ -13,6 +14,7 @@ from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.transport.transport import EgressBudgetExhausted
+from posthog.integrations import IntegrationManager
 from posthog.models import OAuthApplication
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.github_integration_base import GitHubIntegrationError
@@ -23,9 +25,18 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.signals.backend.facade.api import emit_signal
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
+from products.signals.backend.github_disconnect import (
+    clear_disconnect_after_reconnect,
+    confirm_github_disconnect,
+    pending_github_disconnect,
+)
+from products.signals.backend.github_readiness import check_report_github_readiness
 from products.signals.backend.models import (
     SignalFirstReportNotification,
+    SignalReport,
     SignalScoutConfig,
     SignalScoutSuggestionSet,
     SignalSourceConfig,
@@ -36,6 +47,7 @@ from products.signals.backend.onboarding_completion import InboxOnboardingReconc
 from products.signals.backend.scout_harness.config_registry import register_missing_configs
 from products.signals.backend.scout_harness.lazy_seed import seed_canonical_skills
 from products.signals.backend.tasks import launch_inbox_onboarding_job
+from products.signals.backend.temporal.buffer_backlog import _can_group_signals
 
 
 class TestInboxOnboarding(APIBaseTest):
@@ -67,6 +79,106 @@ class TestInboxOnboarding(APIBaseTest):
             "automatic_implementation": False,
             "implementation_priority": "P1",
         }
+
+    @parameterized.expand([(False,), (True,)])
+    @patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=True)
+    def test_last_disconnect_requires_one_current_project_confirmation(self, scanner_only, _flag):
+        def connect(name):
+            return Integration.objects.create(
+                team=self.team,
+                kind="github",
+                integration_id=name,
+                repository_cache=[{"full_name": "example/app"}],
+                repository_cache_updated_at=timezone.now(),
+            )
+
+        if scanner_only:
+            self.source.delete()
+            ReplayScanner.objects.create(team=self.team, name="Example scanner", enabled=True, emits_signals=True)
+        first, second = connect("first"), connect("second")
+        IntegrationManager.github.oauth.delete(self.team.id, first.id)
+        assert not self.client.get(self.url).json()["github_disconnect_id"]
+        IntegrationManager.github.oauth.delete(self.team.id, second.id)
+        episode = self.client.get(self.url).json()["github_disconnect_id"]
+        assert episode
+        report = SignalReport.objects.create(team=self.team, status=SignalReport.Status.CANDIDATE)
+        assert not check_report_github_readiness(self.team.id, str(report.pk))
+        replacement = connect("replacement")
+        with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
+            assert _can_group_signals(self.team.id)
+        assert not self.client.get(self.url).json()["github_disconnect_id"]
+        IntegrationManager.github.oauth.delete(self.team.id, replacement.id)
+        url = self.url + "continue_without_github/"
+        stale = self.client.post(url, {"disconnect_id": episode}, format="json")
+        assert stale.status_code == 200, stale.content
+        current = stale.json()["github_disconnect_id"]
+        assert current and current != episode
+        with (
+            patch("products.signals.backend.github_readiness_tasks.resume_github_blocked_reports.delay") as resume,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.post(url, {"disconnect_id": current}, format="json")
+        assert response.status_code == 200, response.content
+        assert response.json()["github_disconnect_id"] is None
+        resume.assert_called_once_with(self.team.id)
+        assert check_report_github_readiness(self.team.id, str(report.pk))
+        config = SignalTeamConfig.objects.get(team=self.team)
+        assert config.onboarding is not None
+        assert config.onboarding["github_disconnect_confirmation"]["user_id"] == self.user.pk
+
+    def test_child_disconnect_can_resume_without_clearing_another_environments_pause(self):
+        child = Team.objects.create(organization=self.organization, parent_team=self.team)
+        SignalReport.objects.create(team=child)
+        connection = Integration.objects.create(team=child, kind="github", integration_id="child")
+        IntegrationManager.github.oauth.delete(child.id, connection.id)
+        episode = pending_github_disconnect(child.id)
+        assert episode is not None
+        assert pending_github_disconnect(self.team.id) is None
+        assert not clear_disconnect_after_reconnect(child.id)
+        confirm_github_disconnect(self.team.id, episode, self.user.pk)
+        assert pending_github_disconnect(child.id) == episode
+        confirm_github_disconnect(child.id, episode, self.user.pk)
+        assert pending_github_disconnect(child.id) is None
+
+    def test_unverified_empty_installation_does_not_skip_disconnect_confirmation(self):
+        removed = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
+        Integration.objects.create(team=self.team, kind="github", integration_id="empty", repository_cache=[])
+        IntegrationManager.github.oauth.delete(self.team.id, removed.id)
+        assert pending_github_disconnect(self.team.id)
+        with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[]):
+            assert not _can_group_signals(self.team.id)
+        assert pending_github_disconnect(self.team.id)
+
+    @patch("products.signals.backend.github_optional.get_feature_flag_or_none", return_value=False)
+    def test_required_project_pauses_scouts_until_reconnect_without_a_confirmation(self, _flag):
+        integration = Integration.objects.create(team=self.team, kind="github", integration_id="removed")
+        IntegrationManager.github.oauth.delete(self.team.id, integration.id)
+        assert pending_github_disconnect(self.team.id)
+        state = self.client.get(self.url).json()
+        assert state["github_disconnect_id"] is None
+        assert not state["can_confirm_github_disconnect"]
+        assert not clear_disconnect_after_reconnect(self.team.id)
+        Integration.objects.create(team=self.team, kind="github", integration_id="replacement")
+        with patch.object(GitHubIntegration, "sync_repository_cache", return_value=[{"full_name": "example/app"}]):
+            assert clear_disconnect_after_reconnect(self.team.id)
+        assert not pending_github_disconnect(self.team.id)
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        self.team.refresh_from_db()
+        with (
+            patch("products.signals.backend.facade.api.admit_signal") as admit,
+            patch("products.signals.backend.facade.api.async_connect") as connect,
+        ):
+            assert not async_to_sync(emit_signal)(
+                team=self.team,
+                source_product="error_tracking",
+                source_type="issue_created",
+                source_id="example-delayed",
+                description="A delayed observation",
+                observed_at=timezone.now() - timedelta(days=30),
+            )
+        admit.assert_not_called()
+        connect.assert_not_called()
 
     def test_draft_survives_reload_without_enabling_work(self) -> None:
         self.source.enabled = False
@@ -406,7 +518,7 @@ class TestInboxOnboarding(APIBaseTest):
             )
         assert response.status_code == expected_status, response.content
 
-    @parameterized.expand([("",), ("complete/",), ("expose/",)])
+    @parameterized.expand([("",), ("complete/",), ("expose/",), ("continue_without_github/",)])
     def test_onboarding_writes_require_a_non_sandbox_credential(self, action: str) -> None:
         application = OAuthApplication.objects.create(
             client_id=sorted(SANDBOX_OAUTH_APP_CLIENT_IDS)[0],
@@ -520,7 +632,7 @@ class TestInboxOnboarding(APIBaseTest):
             scout.refresh_from_db()
             assert scout.enabled
 
-    @parameterized.expand([("expose",), ("read",)])
+    @parameterized.expand([("expose",), ("read",), ("continue_without_github",)])
     def test_child_scoped_credential_cannot_access_parent_onboarding(self, action: str) -> None:
         child = Team.objects.create(organization=self.organization, parent_team=self.team, name="Child")
         raw = generate_random_token_personal()

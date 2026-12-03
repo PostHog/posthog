@@ -1222,7 +1222,12 @@ def _participating_teams(enrollment: Enrollment, reconcile_team_ids: set[int] | 
     all_ids = explicit | wildcard_ids
     if not all_ids:
         return []
-    teams = {team.id: team for team in Team.objects.filter(id__in=all_ids).select_related("organization")}
+    teams = {
+        team.id: team
+        for team in Team.objects.filter(
+            id__in=all_ids, signal_team_config__github_disconnect_id__isnull=True
+        ).select_related("organization")
+    }
     return [(teams[team_id], team_id in explicit) for team_id in sorted(all_ids) if team_id in teams]
 
 

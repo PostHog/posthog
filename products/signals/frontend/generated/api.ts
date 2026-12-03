@@ -20,6 +20,7 @@ import type {
     AnomalySearchResponseApi,
     CancelReportCheckRequestApi,
     CommitDiffResponseApi,
+    ContinueWithoutGithubApi,
     CreateReportCheckRequestApi,
     EditReportRequestApi,
     EditReportResponseApi,
@@ -540,6 +541,23 @@ export const signalsOnboardingCompleteCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(inboxOnboardingDraftApi),
+    })
+}
+
+export const getSignalsOnboardingContinueWithoutGithubCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/onboarding/continue_without_github/`
+}
+
+export const signalsOnboardingContinueWithoutGithubCreate = async (
+    projectId: string,
+    continueWithoutGithubApi: ContinueWithoutGithubApi,
+    options?: RequestInit
+): Promise<InboxOnboardingStateApi> => {
+    return apiMutator<InboxOnboardingStateApi>(getSignalsOnboardingContinueWithoutGithubCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(continueWithoutGithubApi),
     })
 }
 

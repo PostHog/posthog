@@ -14,6 +14,7 @@ from posthog.models import Team
 
 from products.signals.backend.emission.fetchers.data_warehouse import escape_table_name
 from products.signals.backend.emission.registry import SignalEmitterOutput, SignalSourceTableConfig
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.models import SignalEmissionRecord
 
 logger = get_logger(__name__)
@@ -142,13 +143,13 @@ def _fetch_issue_page(
 ) -> list[dict[str, Any]]:
     placeholders: dict[str, Any] = {"after_id": ast.Constant(value=after_id)}
     if context.get("last_synced_at") is not None:
-        window = "parseDateTimeBestEffort(synced_at) > {last_synced_at}"
+        window = f"parseDateTimeBestEffort(synced_at) > greatest({{last_synced_at}}, now() - interval {SIGNAL_BACKLOG_WINDOW.days} day)"
         placeholders["last_synced_at"] = ast.Constant(value=datetime.fromisoformat(context["last_synced_at"]))
     else:
         window = f"parseDateTimeBestEffort(synced_at) > now() - interval {config.first_sync_lookback_days} day"
     # Weekly warehouse partitions can retain older versions of the same issue.
     query = f"""
-        SELECT {", ".join(config.fields)}
+        SELECT {", ".join(config.fields)}, parseDateTimeBestEffort(synced_at) AS _signal_observed_at
         FROM {escape_table_name(context["table_name"])}
         WHERE {window} AND id > {{after_id}}
         ORDER BY id ASC, parseDateTimeBestEffort(synced_at) DESC

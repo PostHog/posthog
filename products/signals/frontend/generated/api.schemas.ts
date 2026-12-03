@@ -2080,6 +2080,12 @@ export interface InboxOnboardingDraftApi {
 }
 
 export interface InboxOnboardingStateApi {
+    can_confirm_github_disconnect?: boolean
+    /**
+     * The disconnect awaiting a project decision, if any.
+     * @nullable
+     */
+    github_disconnect_id?: string | null
     /** Whether this project can activate Self-driving without connecting GitHub. */
     github_optional_available?: boolean
     /** Canonical scout skill names that quick setup enables for this project, with the general scout first. */
@@ -2102,6 +2108,10 @@ export interface InboxOnboardingStateApi {
      * @nullable
      */
     completed_at: string | null
+}
+
+export interface ContinueWithoutGithubApi {
+    disconnect_id: string
 }
 
 export interface InboxOnboardingExposureApi {
