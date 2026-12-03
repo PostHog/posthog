@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 from django.test import override_settings
 
+from products.experiments.backend.recalculation.kill_switch import RECALCULATION_PAUSED_FEATURE_FLAG
+
 # Tests run as a self-hosted deployment with no cutoff, so a test sets one with override_exposure_event_cutoff.
 EXPERIMENT_EXPOSURE_EVENT_CUTOFF = datetime(2026, 9, 1, tzinfo=UTC)
 
@@ -20,4 +22,15 @@ def patch_calculation_key_version(key_version: int) -> AbstractContextManager[An
     return patch(
         "products.experiments.backend.metric_calculation.config.resolve_calculation_key_version",
         return_value=key_version,
+    )
+
+
+def pause_team_recalculations(team_id: int) -> AbstractContextManager[Any]:
+    """Turns the recalculation pause flag on for this team only, as a condition on the project id would."""
+
+    def flag_enabled(key: str, _distinct_id: str, **kwargs: Any) -> bool:
+        return key == RECALCULATION_PAUSED_FEATURE_FLAG and kwargs["group_properties"]["project"]["id"] == str(team_id)
+
+    return patch(
+        "products.experiments.backend.recalculation.kill_switch.feature_enabled_or_false", side_effect=flag_enabled
     )

@@ -31,10 +31,11 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricsRecalculation
 from products.experiments.backend.recalculation.admission import (
     MetricsRecalculationStartOutcome,
+    RecalculationPaused,
     RecalculationWorkflowNotStarted,
     start_metrics_recalculation,
 )
-from products.experiments.backend.recalculation.kill_switch import recalculation_enabled
+from products.experiments.backend.recalculation.kill_switch import recalculation_enabled, team_recalculation_paused
 from products.experiments.backend.recalculation.runs import get_active_recalculation
 from products.experiments.backend.temporal.models import (
     ScheduledRecalculationRunInputs,
@@ -136,7 +137,7 @@ def _check_experiment_exposures_sync(experiment_id: int, hour: int) -> bool:
     if not recalculation_enabled():
         return False
     experiment = Experiment.objects.not_deleted().filter(id=experiment_id).first()
-    if experiment is None:
+    if experiment is None or team_recalculation_paused(experiment.team_id):
         return False
     try:
         total = count_total_exposures(experiment)
@@ -198,6 +199,12 @@ def _start_scheduled_recalculation_sync(
 
     try:
         started = start_metrics_recalculation(experiment, None, ExperimentMetricsRecalculation.Trigger.SCHEDULED)
+    except RecalculationPaused:
+        # A team pause, or an instance pause that started after the check above. As start_failed, it would make
+        # run_scheduled_recalculation raise, and Temporal would retry a run that the pause stops.
+        return ScheduledRecalculationStartResult(
+            experiment_id=experiment_id, started=False, skip_reason=SKIP_RECALCULATION_PAUSED
+        )
     except RecalculationWorkflowNotStarted as error:
         # The dispatch rolls the row back to FAILED itself, so an orphaned PENDING row cannot look
         # active to every later scheduled run.

@@ -39,7 +39,7 @@ from products.experiments.backend.temporal.recalculation.calculation import (
     _calculate_experiment_metric_for_recalculation_sync,
 )
 from products.experiments.backend.temporal.recalculation.routing import RECALCULATION_ACTIVITY_QUEUE_FEATURE_FLAG
-from products.experiments.backend.test.utils import patch_calculation_key_version
+from products.experiments.backend.test.utils import patch_calculation_key_version, pause_team_recalculations
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
@@ -367,10 +367,17 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         assert not mock_connect.called
         assert ExperimentMetricsRecalculation.objects.filter(experiment=exp).count() == 1
 
-    @parameterized.expand([("no_active_run", False), ("active_run", True)])
+    @parameterized.expand(
+        [
+            ("instance_no_active_run", "instance", False),
+            ("instance_active_run", "instance", True),
+            ("team_no_active_run", "team", False),
+            ("team_active_run", "team", True),
+        ]
+    )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_while_recalculation_is_paused(self, _name, has_active_run, mock_run, mock_connect):
+    def test_post_while_recalculation_is_paused(self, _name, paused_for, has_active_run, mock_run, mock_connect):
         exp = self._launched_experiment()
         active = (
             ExperimentMetricsRecalculation.objects.create(team=self.team, experiment=exp, status="pending")
@@ -378,7 +385,12 @@ class TestMetricsRecalculationAPI(APIBaseTest):
             else None
         )
 
-        with override_instance_config(RECALCULATION_ENABLED_SETTING, False):
+        pause = (
+            override_instance_config(RECALCULATION_ENABLED_SETTING, False)
+            if paused_for == "instance"
+            else pause_team_recalculations(self.team.id)
+        )
+        with pause:
             resp = self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json")
 
         if active is not None:

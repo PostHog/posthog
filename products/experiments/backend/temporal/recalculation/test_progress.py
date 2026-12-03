@@ -31,6 +31,7 @@ from products.experiments.backend.models.team_experiments_config import TeamExpe
 from products.experiments.backend.recalculation.kill_switch import RECALCULATION_ENABLED_SETTING
 from products.experiments.backend.temporal.models import RecalculationProgressUpdate
 from products.experiments.backend.temporal.recalculation.run_state import RECALCULATION_PAUSED_ERROR_TYPE
+from products.experiments.backend.test.utils import pause_team_recalculations
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 from . import test_helpers
@@ -279,8 +280,15 @@ class TestRecalculationActivities(BaseTest):
         # Both attempts return the same canonical query_to so the workflow threads the same value either way.
         assert first == second == first_query_to.isoformat()
 
-    @parameterized.expand([("pending_run_fails", False), ("started_run_continues", True)])
-    def test_mark_started_while_recalculation_is_paused(self, _name: str, started_before_pause: bool):
+    @parameterized.expand(
+        [
+            ("instance_pending_run_fails", "instance", False),
+            ("instance_started_run_continues", "instance", True),
+            ("team_pending_run_fails", "team", False),
+            ("team_started_run_continues", "team", True),
+        ]
+    )
+    def test_mark_started_while_recalculation_is_paused(self, _name: str, paused_for: str, started_before_pause: bool):
         recalc = self._recalc(self._experiment(flag_key="progress-paused"))
 
         def _start() -> str | None:
@@ -295,7 +303,12 @@ class TestRecalculationActivities(BaseTest):
             )
 
         first = _start() if started_before_pause else None
-        with override_instance_config(RECALCULATION_ENABLED_SETTING, False):
+        pause = (
+            override_instance_config(RECALCULATION_ENABLED_SETTING, False)
+            if paused_for == "instance"
+            else pause_team_recalculations(self.team.id)
+        )
+        with pause:
             if started_before_pause:
                 assert _start() == first
             else:
@@ -308,16 +321,27 @@ class TestRecalculationActivities(BaseTest):
         assert recalc.status == ("in_progress" if started_before_pause else "failed")
         assert recalc.completed_at is None
 
-    @parameterized.expand([("pending_run", "pending"), ("already_failed_run", "failed")])
-    def test_discover_while_recalculation_is_paused_stops_before_reading_the_run(self, _name: str, status: str):
+    @parameterized.expand(
+        [
+            ("instance_pending_run", "instance", "pending", ["UPDATE"]),
+            ("instance_already_failed_run", "instance", "failed", ["UPDATE"]),
+            ("team_pending_run", "team", "pending", ["SELECT", "UPDATE"]),
+            ("team_already_failed_run", "team", "failed", ["SELECT", "UPDATE"]),
+        ]
+    )
+    def test_discover_while_recalculation_is_paused_stops_before_reading_the_experiment(
+        self, _name: str, paused_for: str, status: str, expected_queries: list[str]
+    ):
         recalc = self._recalc(self._experiment(flag_key="discover-paused"))
         recalc.status = status
         recalc.save(update_fields=["status"])
 
-        with (
-            override_instance_config(RECALCULATION_ENABLED_SETTING, False),
-            CaptureQueriesContext(connection) as queries,
-        ):
+        pause = (
+            override_instance_config(RECALCULATION_ENABLED_SETTING, False)
+            if paused_for == "instance"
+            else pause_team_recalculations(self.team.id)
+        )
+        with pause, CaptureQueriesContext(connection) as queries:
             get_instance_setting.cache_clear()  # type: ignore[attr-defined]
             with pytest.raises(ApplicationError) as exc_info:
                 test_helpers._discover(str(recalc.id))
@@ -325,7 +349,7 @@ class TestRecalculationActivities(BaseTest):
         assert exc_info.value.type == RECALCULATION_PAUSED_ERROR_TYPE
         assert exc_info.value.non_retryable
         other_queries = [q["sql"] for q in queries.captured_queries if "posthog_instancesetting" not in q["sql"]]
-        assert [q.split(" ")[0] for q in other_queries] == ["UPDATE"]
+        assert [q.split(" ")[0] for q in other_queries] == expected_queries
         recalc.refresh_from_db()
         assert recalc.status == "failed"
         assert recalc.completed_at is None

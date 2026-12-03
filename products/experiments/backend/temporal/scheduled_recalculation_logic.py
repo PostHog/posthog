@@ -31,6 +31,7 @@ from products.experiments.backend.models.experiment import (
     ExperimentMetricsRecalculation,
     ExperimentToSavedMetric,
 )
+from products.experiments.backend.recalculation.kill_switch import team_recalculation_paused
 from products.experiments.backend.recalculation.runs import active_recalculation_filter, get_active_recalculation
 from products.experiments.backend.temporal.timeseries.utils import recalculation_hour_filter
 from products.feature_flags.backend.facade.config import ConfigFormatError
@@ -172,7 +173,8 @@ def find_scheduled_recalculation_candidates() -> ScheduledRecalculationSelection
     enabled_ids: list[int] = []
     for experiment_id, team_id, organization_id in rows:
         if team_id not in enabled_teams:
-            enabled_teams[team_id] = team_has_scheduled_recalculation_enabled(team_id, str(organization_id))
+            scheduled = team_has_scheduled_recalculation_enabled(team_id, str(organization_id))
+            enabled_teams[team_id] = scheduled and not team_recalculation_paused(team_id)
         if enabled_teams[team_id]:
             enabled_ids.append(experiment_id)
 
