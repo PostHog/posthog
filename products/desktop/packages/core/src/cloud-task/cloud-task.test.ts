@@ -3673,13 +3673,13 @@ describe("CloudTaskEngine", () => {
 
     mockNetFetch.mockImplementation((input: string | Request) => {
       const url = typeof input === "string" ? input : input.url;
-      if (url.includes("/log_entries/")) {
-        return Promise.resolve(createLogEntriesResponse([]));
-      }
       if (url === ARCHIVED_LOG_URL) {
         return Promise.resolve(
           new Response(`${JSON.stringify(archivedEntry)}\n`, { status: 200 }),
         );
+      }
+      if (url.includes("/log_entries/")) {
+        return Promise.resolve(createLogEntriesResponse([]));
       }
       return Promise.resolve(
         createJsonResponse({
@@ -3725,15 +3725,15 @@ describe("CloudTaskEngine", () => {
 
     mockNetFetch.mockImplementation((input: string | Request) => {
       const url = typeof input === "string" ? input : input.url;
-      if (url.includes("/log_entries/")) {
-        return Promise.resolve(createLogEntriesResponse([]));
-      }
       if (url === ARCHIVED_LOG_URL) {
         return Promise.resolve(
           new Response(`invalid\n${JSON.stringify(archivedEntry)}\n`, {
             status: 200,
           }),
         );
+      }
+      if (url.includes("/log_entries/")) {
+        return Promise.resolve(createLogEntriesResponse([]));
       }
       return Promise.resolve(
         createJsonResponse({
