@@ -82,7 +82,7 @@ async def harmonic_request(
     url: str,
     *,
     source: str,
-    priority: Priority = Priority.CRITICAL,
+    priority: Priority = Priority.NORMAL,
     endpoint: str | None = None,
     headers: dict[str, str] | None = None,
     **kwargs: Any,

@@ -25,6 +25,7 @@ from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.utils import generate_random_token_personal
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
+from products.cdp.backend.filters import compile_filters_bytecode
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.messaging.backend.facade.categories import create_category
@@ -45,6 +46,8 @@ from products.workflows.backend.services.customerio_import.images import CUSTOME
 from products.workflows.backend.services.customerio_import.segments import segment_cohort_filters
 from products.workflows.backend.services.customerio_import.translator import _json_with_liquid, translate_campaign
 from products.workflows.backend.services.email_images import file_name
+
+from common.hogvm.python.execute import execute_bytecode
 
 
 def _encode(condition: list[dict[str, Any]]) -> str:
@@ -621,6 +624,25 @@ class TestCustomerioCampaignTranslation(BaseTest):
         assert [action["id"] for action in translated.workflow["actions"]] == ["trigger_node", "cio_3", "cio_4"]
         assert all(note.step_id != "cio_2" for note in translated.notes)
 
+    @parameterized.expand(
+        [
+            ("text in another case", {"field": "country", "operator": "eq", "value": "de"}, {"country": "DE"}, True),
+            ("other text", {"field": "country", "operator": "eq", "value": "de"}, {"country": "FR"}, False),
+            ("number stored as a float", {"field": "seats", "operator": "eq", "value": "5"}, {"seats": 5.0}, True),
+            ("boolean", {"field": "beta", "operator": "eq", "value": "true"}, {"beta": True}, True),
+            ("null as text, property missing", {"field": "plan", "operator": "eq", "value": "null"}, {}, False),
+            ("not null as text, property missing", {"field": "plan", "operator": "!eq", "value": "null"}, {}, True),
+            ("not text, property missing", {"field": "plan", "operator": "!eq", "value": "pro"}, {}, True),
+        ]
+    )
+    def test_imported_person_conditions_match_at_runtime(
+        self, _name: str, leaf: dict[str, Any], properties: dict[str, Any], expected: bool
+    ) -> None:
+        filters = conditions.translate_condition([{"type": "attribute", **leaf}], {}).properties
+        bytecode = compile_filters_bytecode({"properties": list(filters)}, self.team)["bytecode"]
+
+        assert execute_bytecode(bytecode, {"person": {"properties": properties}}).result is expected
+
 
 class TestCustomerioConditions(SimpleTestCase):
     @parameterized.expand(
@@ -628,12 +650,32 @@ class TestCustomerioConditions(SimpleTestCase):
             (
                 "eq",
                 {"type": "attribute", "field": "plan", "operator": "eq", "value": "pro"},
-                [{"key": "plan", "operator": "exact", "type": "person", "value": "pro"}],
+                [{"key": "plan", "operator": "regex", "type": "person", "value": "^[pP][rR][oO]$"}],
+            ),
+            (
+                "number",
+                {"type": "attribute", "field": "seats", "operator": "eq", "value": "5"},
+                [{"key": "seats", "operator": "exact", "type": "person", "value": "5"}],
+            ),
+            (
+                "null as text",
+                {"type": "attribute", "field": "plan", "operator": "eq", "value": "null"},
+                [{"key": "plan", "operator": "exact", "type": "person", "value": "null"}],
+            ),
+            (
+                "empty value",
+                {"type": "attribute", "field": "plan", "operator": "!eq", "value": ""},
+                [{"key": "plan", "operator": "is_not", "type": "person", "value": ""}],
+            ),
+            (
+                "boolean",
+                {"type": "attribute", "field": "beta", "operator": "eq", "value": "true"},
+                [{"key": "beta", "operator": "regex", "type": "person", "value": "^[tT][rR][uU][eE]$"}],
             ),
             (
                 "negated",
                 {"type": "attribute", "field": "plan", "operator": "!eq", "value": "pro"},
-                [{"key": "plan", "operator": "is_not", "type": "person", "value": "pro"}],
+                [{"key": "plan", "operator": "not_regex", "type": "person", "value": "^[pP][rR][oO]$"}],
             ),
             (
                 "between",
@@ -1127,8 +1169,8 @@ class TestWorkflowImportAPI(APIBaseTest):
         assert [result["status"] for result in preview["results"]] == ["preview", "preview"]
         assert len(self._imported_cohorts()) == 1
         preview_notes = [note["message"] for result in preview["results"] for note in result["notes"]]
-        assert any("Importing for real creates the realtime cohort" in note for note in preview_notes)
-        assert not any("Create a realtime cohort with these conditions" in note for note in preview_notes)
+        assert any("Importing for real creates the real-time cohort" in note for note in preview_notes)
+        assert not any("Create a real-time cohort with these conditions" in note for note in preview_notes)
 
         first = self._segment_import()
         second = self._segment_import()
@@ -1253,7 +1295,7 @@ class TestWorkflowImportAPI(APIBaseTest):
             ("a rule with no cohort equivalent", {"untranslatable": True}, "plan changed"),
             ("an API key without the cohort scope", {"scopes": ["hog_flow:write"]}, "cohort:write"),
             ("a user without cohort access", {"cohort_access": False}, "edit access to cohorts"),
-            ("a project without realtime cohorts", {"realtime": False}, "Realtime cohorts aren't available"),
+            ("a project without realtime cohorts", {"realtime": False}, "Real-time cohorts aren't available"),
             ("an organization without cohort triggers", {"cohort_triggers": False}, "Cohort triggers aren't available"),
         ]
     )
@@ -1295,6 +1337,9 @@ class TestWorkflowImportAPI(APIBaseTest):
         trigger_result = response["results"][0]
         assert trigger_result["status"] == "created", trigger_result["validation_errors"]
         assert any(reason in note["message"] for note in trigger_result["notes"])
+        assert any(
+            "Create a real-time cohort with these conditions" in note["message"] for note in trigger_result["notes"]
+        )
         assert HogFlow.objects.get(pk=trigger_result["workflow_id"]).trigger["type"] == "event"
 
     def test_reimport_leaves_a_workflow_the_user_cannot_edit(self) -> None:

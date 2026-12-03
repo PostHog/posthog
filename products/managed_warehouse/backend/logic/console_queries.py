@@ -119,6 +119,28 @@ def cancel_query(organization_id: str, query_id: str, *, principal: str | None =
     )
 
 
+def _storage_table_usages(body: dict[str, Any]) -> tuple[StorageTableUsage, ...]:
+    return tuple(
+        StorageTableUsage(
+            schema=str(t["schema"]),
+            table=str(t["table"]),
+            data_bytes=int(t.get("data_bytes") or 0),
+            delete_bytes=int(t.get("delete_bytes") or 0),
+            file_count=int(t.get("file_count") or 0),
+            row_count=int(t.get("row_count") or 0),
+            last_modified_at=t.get("last_modified_at"),
+        )
+        for t in body.get("tables", [])
+    )
+
+
+def list_storage_table_usages(organization_id: str) -> tuple[StorageTableUsage, ...]:
+    """The stored size of every table. Skips the maintenance request that ``get_storage_overview`` makes."""
+    body = call_control_plane(lambda: hogtower.list_storage_tables(organization_id))
+    with malformed_body_guard():
+        return _storage_table_usages(body)
+
+
 def get_storage_overview(organization_id: str) -> StorageOverview:
     body = call_control_plane(lambda: hogtower.list_storage_tables(organization_id))
     maintenance: dict[str, Any] | None
@@ -140,18 +162,7 @@ def get_storage_overview(organization_id: str) -> StorageOverview:
         maintenance = None
     with malformed_body_guard():
         return StorageOverview(
-            tables=tuple(
-                StorageTableUsage(
-                    schema=str(t["schema"]),
-                    table=str(t["table"]),
-                    data_bytes=int(t.get("data_bytes") or 0),
-                    delete_bytes=int(t.get("delete_bytes") or 0),
-                    file_count=int(t.get("file_count") or 0),
-                    row_count=int(t.get("row_count") or 0),
-                    last_modified_at=t.get("last_modified_at"),
-                )
-                for t in body.get("tables", [])
-            ),
+            tables=_storage_table_usages(body),
             total_bytes=int(body.get("total_bytes") or 0),
             pending_deletion_files=int(body.get("pending_deletion_files") or 0),
             read_at=body.get("read_at"),

@@ -261,6 +261,14 @@ def _resolve_issuer(metadata: dict, expected_issuer: str) -> dict:
     return metadata
 
 
+def oauth_response_issuer_problem(expected_issuer: str, required: bool, response_issuers: list[str]) -> str | None:
+    if not response_issuers:
+        return "missing_issuer" if required else None
+    if not expected_issuer or response_issuers != [expected_issuer]:
+        return "issuer_mismatch"
+    return None
+
+
 def _registrable_domain(hostname: str) -> str | None:
     """Return the eTLD+1 (registrable domain) for a hostname, e.g. `auth.example.co.uk` -> `example.co.uk`."""
     extracted = tldextract.extract(hostname)
@@ -809,6 +817,14 @@ def refresh_installation_token(installation: MCPServerInstallation) -> dict:
     return updated
 
 
+def _resolve_exchange_token_endpoint(metadata: dict, expected_token_endpoint: str) -> str:
+    if not expected_token_endpoint:
+        raise OAuthTokenExchangeError("OAuth authorization has no saved token endpoint")
+    if metadata.get("token_endpoint") != expected_token_endpoint:
+        raise OAuthTokenExchangeError("OAuth token endpoint changed during authorization")
+    return expected_token_endpoint
+
+
 def exchange_oauth_token(
     *,
     installation: MCPServerInstallation,
@@ -816,6 +832,7 @@ def exchange_oauth_token(
     pkce_verifier: str,
     redirect_uri: str,
     is_https: Callable[[str], bool],
+    expected_token_endpoint: str,
 ) -> dict:
     """Exchange an authorization code for tokens using the installation's resolved client creds.
 
@@ -830,10 +847,7 @@ def exchange_oauth_token(
     except ValueError as exc:
         raise OAuthTokenExchangeError(str(exc))
 
-    token_endpoint = ctx.metadata.get("token_endpoint", "")
-    if not token_endpoint:
-        raise OAuthTokenExchangeError("Missing token_endpoint in OAuth metadata")
-
+    token_endpoint = _resolve_exchange_token_endpoint(ctx.metadata, expected_token_endpoint)
     allowed, reason = is_url_allowed(token_endpoint)
     if not allowed:
         logger.warning("SSRF blocked token endpoint", url=token_endpoint, reason=reason)

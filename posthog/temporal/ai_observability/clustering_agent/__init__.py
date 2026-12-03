@@ -13,8 +13,9 @@ from collections.abc import Mapping
 from langchain_openai import ChatOpenAI
 
 from posthog.temporal.ai_observability.llm_endpoint import build_flex_first_chat_client
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
 from posthog.temporal.ai_observability.trace_clustering.models import ClusterLabel
+
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
 
 
 def get_labeling_llm(

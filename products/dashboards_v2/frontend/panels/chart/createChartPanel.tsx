@@ -24,6 +24,8 @@ import { BarLoading } from './viz/bar/BarLoading'
 import { barSpec } from './viz/bar/barSpec'
 import { BarListLoading } from './viz/barList/BarListLoading'
 import { barListSpec } from './viz/barList/barListSpec'
+import { BigNumberLoading } from './viz/bigNumber/BigNumberLoading'
+import { bigNumberSpec } from './viz/bigNumber/bigNumberSpec'
 import { BoxPlotLoading } from './viz/boxPlot/BoxPlotLoading'
 import { boxPlotSpec } from './viz/boxPlot/boxPlotSpec'
 import { comboSpec } from './viz/combo/comboSpec'
@@ -55,6 +57,9 @@ import { type ChartStates, type VizDefinition, defineViz } from './vizTypes'
 // Each kind of chart loads its drawing code the first time a tile draws it, so a page fetches only the kinds it shows.
 const MetricViz = lazyWithRetry(() =>
     import('./viz/metric/MetricViz').then((module) => ({ default: module.MetricViz }))
+)
+const BigNumberViz = lazyWithRetry(() =>
+    import('./viz/bigNumber/BigNumberViz').then((module) => ({ default: module.BigNumberViz }))
 )
 const LineViz = lazyWithRetry(() => import('./viz/line/LineViz').then((module) => ({ default: module.LineViz })))
 const BarViz = lazyWithRetry(() => import('./viz/bar/BarViz').then((module) => ({ default: module.BarViz })))
@@ -92,6 +97,7 @@ const FlameGraphViz = lazyWithRetry(() =>
 /** The kinds of chart that ship with dashboards v2, in add menu order. Every chart panel can draw them. */
 export const DEFAULT_VIZ_TYPES: VizDefinition[] = [
     defineViz({ ...metricSpec, Component: MetricViz, Loading: MetricLoading }),
+    defineViz({ ...bigNumberSpec, Component: BigNumberViz, Loading: BigNumberLoading }),
     defineViz({ ...lineSpec, Component: LineViz, Loading: LineLoading, isEmpty: hasNoTimes }),
     defineViz({
         ...barSpec,

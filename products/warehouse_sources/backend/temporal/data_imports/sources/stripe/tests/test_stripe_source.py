@@ -38,12 +38,14 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.fan
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.warehouse_parent import (
     ParentTableRef,
+    WarehouseParentSnapshotFileMissingError,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.testing import (
     DriveResult,
     RecordedRequest,
     ScriptedResponse,
     SourceDriver,
+    always,
     scripted_network,
     source_inputs,
 )
@@ -128,7 +130,6 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
     PERMISSIONS,
     STRIPE_OAUTH_MISSING_SCOPE_ERROR,
-    STRIPE_OAUTH_RECONNECT_ERROR,
     STRIPE_OAUTH_REFRESH_FAILED_ERROR,
     StripeSource,
 )
@@ -718,14 +719,19 @@ class TestStripeSource:
         assert expected_fragment in message
 
     @staticmethod
-    def _oauth_integration(*, refreshed_seconds_ago: int, refresh_terminal: bool = False) -> Integration:
+    def _oauth_integration(
+        *, refreshed_seconds_ago: int, refresh_terminal: bool = False, invalid_grant_count: int = 0
+    ) -> Integration:
+        config: dict[str, Any] = {
+            "expires_in": 3600,
+            "refreshed_at": int(time.time()) - refreshed_seconds_ago,
+            "refresh_terminal": refresh_terminal,
+        }
+        if invalid_grant_count:
+            config["refresh_invalid_grant_count"] = invalid_grant_count
         return Integration(
             kind="stripe",
-            config={
-                "expires_in": 3600,
-                "refreshed_at": int(time.time()) - refreshed_seconds_ago,
-                "refresh_terminal": refresh_terminal,
-            },
+            config=config,
             sensitive_config={"access_token": "old-token", "refresh_token": "refresh-token"},
         )
 
@@ -737,77 +743,122 @@ class TestStripeSource:
         ):
             return self.source._get_api_key(config, team_id=1)
 
+    def test_transient_refresh_failure_with_expired_token_raises_retryable_error(self) -> None:
+        integration = self._oauth_integration(refreshed_seconds_ago=7200)
+
+        with pytest.raises(ValueError) as exc_info:
+            self._get_oauth_api_key(integration, lambda oauth: oauth.integration)
+
+        assert str(exc_info.value) == STRIPE_OAUTH_REFRESH_FAILED_ERROR
+
     @pytest.mark.parametrize(
-        "refreshed_seconds_ago,refresh_terminal,terminal_after_refresh,expect_refresh,expected_error",
+        "refreshed_seconds_ago,refresh_terminal,invalid_grant_count,refresh_outcome,expect_refresh,expected_token",
         [
-            pytest.param(60, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_fresh_token"),
-            pytest.param(7200, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_expired_token"),
-            pytest.param(7200, False, True, True, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_after_failed_refresh"),
-            pytest.param(7200, False, False, True, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="failed_refresh_not_terminal"),
+            pytest.param(60, False, 0, "success", False, "old-token", id="fresh_token"),
+            pytest.param(7200, False, 0, "success", True, "new-token", id="expired_token_refreshed"),
+            # Stripe can reject the refresh token while the stored access token still works, so
+            # these keep the stored token and let Stripe's own 401 decide.
+            pytest.param(60, True, 0, "success", False, "old-token", id="terminal_with_fresh_token"),
+            pytest.param(7200, True, 0, "success", False, "old-token", id="terminal_with_expired_token"),
+            pytest.param(7200, False, 0, "invalid_grant", True, "old-token", id="grant_rejected_by_refresh"),
+            pytest.param(7200, False, 4, "terminal", True, "old-token", id="terminal_after_failed_refresh"),
+            pytest.param(7200, False, 2, "success", True, "new-token", id="grant_streak_refreshed"),
         ],
     )
-    def test_unusable_oauth_integration_raises(
+    def test_oauth_integration_returns_usable_token(
         self,
         refreshed_seconds_ago: int,
         refresh_terminal: bool,
-        terminal_after_refresh: bool,
+        invalid_grant_count: int,
+        refresh_outcome: str,
         expect_refresh: bool,
-        expected_error: str,
+        expected_token: str,
     ) -> None:
         integration = self._oauth_integration(
-            refreshed_seconds_ago=refreshed_seconds_ago, refresh_terminal=refresh_terminal
+            refreshed_seconds_ago=refreshed_seconds_ago,
+            refresh_terminal=refresh_terminal,
+            invalid_grant_count=invalid_grant_count,
         )
         refreshes: list[bool] = []
 
         def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
             refreshes.append(True)
-            if terminal_after_refresh:
-                oauth.integration.config["refresh_terminal"] = True
-            return oauth.integration
-
-        with pytest.raises(ValueError) as exc_info:
-            self._get_oauth_api_key(integration, fake_refresh)
-
-        assert str(exc_info.value) == expected_error
-        assert bool(refreshes) is expect_refresh
-
-    @pytest.mark.parametrize(
-        "refreshed_seconds_ago,expected_token",
-        [
-            pytest.param(60, "old-token", id="fresh_token"),
-            pytest.param(7200, "new-token", id="expired_token_refreshed"),
-        ],
-    )
-    def test_live_oauth_integration_returns_current_token(
-        self, refreshed_seconds_ago: int, expected_token: str
-    ) -> None:
-        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago)
-
-        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
-            oauth.integration.sensitive_config["access_token"] = "new-token"
-            oauth.integration.config["refreshed_at"] = int(time.time())
+            row_config = oauth.integration.config
+            if refresh_outcome == "success":
+                oauth.integration.sensitive_config["access_token"] = "new-token"
+                row_config["refreshed_at"] = int(time.time())
+                row_config.pop("refresh_invalid_grant_count", None)
+            else:
+                row_config["refresh_invalid_grant_count"] = invalid_grant_count + 1
+                if refresh_outcome == "terminal":
+                    row_config["refresh_terminal"] = True
             return oauth.integration
 
         assert self._get_oauth_api_key(integration, fake_refresh) == expected_token
+        assert bool(refreshes) is expect_refresh
 
     @pytest.mark.parametrize(
         "webhook_on", [pytest.param(True, id="webhook_run"), pytest.param(False, id="polling_run")]
     )
-    def test_terminal_oauth_integration_stops_only_runs_that_call_stripe(self, webhook_on: bool) -> None:
+    def test_terminal_oauth_integration_keeps_syncing_with_stored_token(self, webhook_on: bool) -> None:
         config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
-        integration = self._oauth_integration(refreshed_seconds_ago=60, refresh_terminal=True)
+        integration = self._oauth_integration(refreshed_seconds_ago=7200, refresh_terminal=True)
         customer = {"id": "cus_1", "object": "customer", "created": 1700000000}
         webhook_files = [[_event_row("evt_1", "customer.updated", 1700000100, customer)]] if webhook_on else None
 
-        with mock.patch.object(self.source, "get_oauth_integration", return_value=integration):
-            result = SourceDriver(self.source, config, webhook_files=webhook_files).run(CUSTOMER_RESOURCE_NAME, [])
+        def stripe_api(request: RecordedRequest) -> ScriptedResponse:
+            return ScriptedResponse(json={"object": "list", "url": request.path, "data": [customer], "has_more": False})
 
-        assert result.requests == []
+        with (
+            mock.patch.object(self.source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(OauthIntegration, "refresh_access_token", side_effect=AssertionError("refreshed")),
+        ):
+            result = SourceDriver(self.source, config, webhook_files=webhook_files).run(
+                CUSTOMER_RESOURCE_NAME, stripe_api
+            )
+
+        assert result.raised is None
+        assert [row["id"] for row in pa.concat_tables(result.items).to_pylist()] == ["cus_1"]
         if webhook_on:
-            assert result.raised is None
-            assert [row["id"] for row in pa.concat_tables(result.items).to_pylist()] == ["cus_1"]
+            assert result.requests == []
         else:
-            assert str(result.raised) == STRIPE_OAUTH_RECONNECT_ERROR
+            assert result.requests
+            assert {request.headers.get("authorization") for request in result.requests} == {"Bearer old-token"}
+
+    @pytest.mark.parametrize(
+        "refresh_terminal,expect_retryable",
+        [
+            pytest.param(False, True, id="refresh_can_still_recover"),
+            pytest.param(True, False, id="terminal"),
+        ],
+    )
+    def test_rejected_stored_token_stays_retryable_until_refresh_is_terminal(
+        self, refresh_terminal: bool, expect_retryable: bool
+    ) -> None:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        integration = self._oauth_integration(
+            refreshed_seconds_ago=7200, refresh_terminal=refresh_terminal, invalid_grant_count=1
+        )
+        expired = ScriptedResponse(
+            status=401,
+            json={"error": {"type": "invalid_request_error", "message": "Expired API Key provided: sk_live_***abcd"}},
+        )
+
+        def rejected_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            oauth.integration.config["refresh_invalid_grant_count"] = 2
+            return oauth.integration
+
+        with (
+            mock.patch.object(self.source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(OauthIntegration, "refresh_access_token", rejected_refresh),
+        ):
+            result = SourceDriver(self.source, config).run(CUSTOMER_RESOURCE_NAME, always(expired))
+
+        non_retryable = self.source.get_non_retryable_errors()
+        assert result.raised is not None
+        assert error_message_matches(str(result.raised), non_retryable) is not expect_retryable
+        if expect_retryable:
+            assert str(result.raised) == STRIPE_OAUTH_REFRESH_FAILED_ERROR
 
     @pytest.mark.parametrize(
         "other_error",
@@ -3754,6 +3805,21 @@ class TestStripeWarehouseResumeAcrossParentVersions:
             timedelta(0),
         ):
             pipeline.run_attempt(newest, nested_method)
+
+        assert [row["id"] for row in pipeline.table] == ["cbt_cus_1", "cbt_cus_2", "cbt_cus_3"]
+        assert calls == [("cus_1", None), ("cus_2", None), ("cus_3", None)]
+
+    def test_a_lost_file_of_the_checkpointed_version_restarts_the_next_attempt_fresh(self, tmp_path):
+        pipeline, uri, newest = self._interrupted_run(tmp_path)
+        current_files = set(deltalake.DeltaTable(uri).file_uris())
+        for file_uri in set(deltalake.DeltaTable(uri, version=newest.version - 1).file_uris()) - current_files:
+            Path(file_uri).unlink()
+
+        with pytest.raises(WarehouseParentSnapshotFileMissingError):
+            pipeline.run_attempt(newest, _paging_nested_method()[0])
+
+        nested_method, calls = _paging_nested_method()
+        pipeline.run_attempt(newest, nested_method)
 
         assert [row["id"] for row in pipeline.table] == ["cbt_cus_1", "cbt_cus_2", "cbt_cus_3"]
         assert calls == [("cus_1", None), ("cus_2", None), ("cus_3", None)]
