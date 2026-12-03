@@ -33,6 +33,12 @@
             "description": "Response format. Always \"json\" for this tool.",
             "type": "string"
         },
+        "scope": {
+            "default": "chain",
+            "description": "'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.\n\n* `chain` - chain\n* `run` - run",
+            "enum": ["chain", "run"],
+            "type": "string"
+        },
         "start": {
             "description": "Zero-based index of the first event to return (default 0). With a filter, it counts only the matching events.",
             "minimum": 0,

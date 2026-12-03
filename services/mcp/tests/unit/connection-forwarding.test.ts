@@ -318,7 +318,7 @@ describe('posthog connection forwarding', () => {
                     {
                         method: 'GET',
                         path: 'api/projects/4242/tasks/task-id/runs/run-id/log_entries/',
-                        query: { output: 'json', start: '200', limit: '100' },
+                        query: { output: 'json', start: '200', limit: '100', scope: 'chain' },
                     },
                 ],
                 result: page,
