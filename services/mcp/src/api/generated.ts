@@ -84749,6 +84749,8 @@ export namespace Schemas {
          * @nullable
          */
       enforce_verified_domains?: boolean | null;
+      /** When True and the organization has member governance, its members can't belong to any other organization. */
+      enforce_exclusive_membership?: boolean;
       /** @nullable */
       members_can_invite?: boolean | null;
       /**
@@ -93624,6 +93626,11 @@ export namespace Schemas {
       readonly onboarding_delegation_accepted_at: string | null;
       /** @nullable */
       readonly is_organization_first_user: boolean | null;
+      /**
+         * Whether this user can create a new organization. Null unless the user is the requesting user.
+         * @nullable
+         */
+      readonly can_create_organization: boolean | null;
       /** Real-time notification types that currently have a live dispatch site. Drives the in-app notifications settings UI. Read-only. */
       readonly active_realtime_notification_types: readonly string[];
       readonly pending_invites: readonly PendingInvite[];
@@ -101539,6 +101546,8 @@ export namespace Schemas {
          * @nullable
          */
       enforce_verified_domains?: boolean | null;
+      /** When True and the organization has member governance, its members can't belong to any other organization. */
+      enforce_exclusive_membership?: boolean;
       /** @nullable */
       members_can_invite?: boolean | null;
       /**
@@ -106824,6 +106833,11 @@ export namespace Schemas {
       readonly onboarding_delegation_accepted_at?: string | null;
       /** @nullable */
       readonly is_organization_first_user?: boolean | null;
+      /**
+         * Whether this user can create a new organization. Null unless the user is the requesting user.
+         * @nullable
+         */
+      readonly can_create_organization?: boolean | null;
       /** Real-time notification types that currently have a live dispatch site. Drives the in-app notifications settings UI. Read-only. */
       readonly active_realtime_notification_types?: readonly string[];
       readonly pending_invites?: readonly PendingInvite[];
