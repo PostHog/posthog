@@ -5,6 +5,7 @@ import { IconRefresh } from '@posthog/icons'
 import { LemonButton, LemonInput, Tooltip } from '@posthog/lemon-ui'
 
 import { DateFilter } from 'lib/components/DateFilter/DateFilter'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { pluralize } from 'lib/utils/strings'
 
 import { supportTicketsSceneLogic } from '../../scenes/tickets/supportTicketsSceneLogic'
@@ -13,9 +14,9 @@ import { SavedViewsButton } from '../SavedViews/SavedViewsButton'
 import { useAppliedTicketFilters } from '../TicketAppliedFilters/appliedTicketFilters'
 import { TicketAppliedFilters } from '../TicketAppliedFilters/TicketAppliedFilters'
 import { TicketFiltersDropdown } from '../TicketFiltersDropdown/TicketFiltersDropdown'
-import { TicketListBulkActions } from '../TicketListBulkActions/TicketListBulkActions'
+import { QuillTicketListFilters } from './QuillTicketListFilters'
 
-interface TicketListFiltersProps {
+export interface TicketListFiltersProps {
     embedded?: boolean
 }
 
@@ -24,6 +25,11 @@ export function TicketListFilters({ embedded = false }: TicketListFiltersProps):
     const { searchQuery, ticketsLoading, totalCount, hasActiveFilters, aiEnabled, dateFrom, dateTo } = useValues(logic)
     const { setSearchQuery, loadTickets, setDateRange, resetFilters } = useActions(logic)
     const appliedFilters = useAppliedTicketFilters()
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
+    if (todayRailNav) {
+        return <QuillTicketListFilters embedded={embedded} />
+    }
 
     return (
         <div className="flex flex-col gap-2">
@@ -88,7 +94,6 @@ export function TicketListFilters({ embedded = false }: TicketListFiltersProps):
                 </div>
             </div>
             <TicketAppliedFilters />
-            <TicketListBulkActions />
         </div>
     )
 }

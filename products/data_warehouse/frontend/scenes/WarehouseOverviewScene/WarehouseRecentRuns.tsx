@@ -133,6 +133,7 @@ export function WarehouseRecentRuns(): JSX.Element {
     return (
         <WarehouseSection
             title="Recent runs"
+            description="The latest runs, including ones older than the selected window"
             flush={!!recentRuns?.length}
             data-attr="warehouse-overview-recent-runs"
             controls={

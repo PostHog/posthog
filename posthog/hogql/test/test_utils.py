@@ -440,7 +440,7 @@ class TestUtils(SimpleTestCase):
                 }
             )
 
-        self.assertEqual(str(e.exception), f"Invalid join constraint type: {constraint_type}")
+        self.assertEqual(str(e.exception), "Invalid value of type 'str' for 'JoinConstraint.constraint_type'")
 
     def test_deserialize_hx_ast(self):
         assert deserialize_hx_ast(
@@ -535,6 +535,53 @@ class TestUtils(SimpleTestCase):
                 }
             )
         self.assertEqual(str(e.exception), "Invalid or missing '__hx_ast' kind: Invalid")
+
+    @parameterized.expand(
+        [
+            (
+                "node_of_another_class",
+                {"__hx_ast": "SampleExpr", "sample_value": {"__hx_ast": "Field", "chain": ["event"]}},
+                "Invalid value of type 'Field' for 'SampleExpr.sample_value'",
+            ),
+            (
+                "plain_value_where_a_node_is_declared",
+                {"__hx_ast": "SampleExpr", "sample_value": 1},
+                "Invalid value of type 'int' for 'SampleExpr.sample_value'",
+            ),
+            (
+                "text_where_a_list_is_declared",
+                {"__hx_ast": "Field", "chain": "event"},
+                "Invalid value of type 'str' for 'Field.chain'",
+            ),
+            (
+                "boolean_where_a_number_is_declared",
+                {"__hx_ast": "Field", "chain": [True]},
+                "Invalid value of type 'bool' for 'Field.chain'",
+            ),
+            (
+                "unknown_operator",
+                {"__hx_ast": "ArithmeticOperation", "op": "~", "left": 1, "right": 2},
+                "Invalid value of type 'str' for 'ArithmeticOperation.op'",
+            ),
+            (
+                "settings_object",
+                {"__hx_ast": "SelectQuery", "select": [1], "settings": {"max_threads": 1}},
+                "Invalid value of type 'dict' for 'SelectQuery.settings'",
+            ),
+            ("missing_field", {"__hx_ast": "Field"}, "Invalid value of type 'NoneType' for 'Field.chain'"),
+            ("resolved_type_as_a_node", {"__hx_ast": "StringType"}, "Invalid or missing '__hx_ast' kind: StringType"),
+            (
+                "resolved_type_on_a_node",
+                {"__hx_ast": "Field", "chain": ["event"], "type": {"__hx_ast": "StringType"}},
+                "Invalid or missing '__hx_ast' kind: StringType",
+            ),
+        ]
+    )
+    def test_deserialize_hx_ast_rejects_a_value_of_the_wrong_type(self, _name: str, node: dict, message: str) -> None:
+        with self.assertRaises(ValueError) as raised:
+            deserialize_hx_ast(node)
+
+        self.assertEqual(str(raised.exception), message)
 
 
 class TestPrettyPrintInTests(TestCase):
