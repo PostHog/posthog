@@ -8,7 +8,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use moka::sync::Cache;
+use moka::future::Cache;
 use posthog_symbol_data::{
     read_symbol_data_with_byte_count_limited, IndexedJvmBundle, ProguardMapping, SymbolDataError,
 };
@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// A JVM symbol set: a ProGuard mapping, the build's source files, or both. A set uploaded by
-/// `posthog-cli proguard upload` holds only a mapping. A set uploaded by `posthog-cli jvm upload`
+/// `posthog-cli proguard upload` holds only a mapping. A set that hog bundles from source folders
 /// holds the sources of an unobfuscated build and no mapping.
 pub struct FetchedMapping {
     id: u64,
@@ -36,11 +36,17 @@ pub struct FetchedMapping {
 // point at a few files, so each file is decompressed once rather than once per frame.
 const DECOMPRESSED_SOURCES_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+// Each entry also costs memory outside its key and text: the allocations that hold them, and
+// moka's hash table slot, order queue nodes and entry metadata. The charge over-counts that, so
+// that a bundle of many empty files cannot hold more entries than the budget allows for.
+const DECOMPRESSED_SOURCE_ENTRY_OVERHEAD_BYTES: usize = 512;
+
 static DECOMPRESSED_SOURCES: LazyLock<Cache<(u64, String), Arc<str>>> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(DECOMPRESSED_SOURCES_MAX_BYTES)
         .weigher(|(_, key): &(u64, String), text: &Arc<str>| {
-            u32::try_from(key.len() + text.len()).unwrap_or(u32::MAX)
+            u32::try_from(DECOMPRESSED_SOURCE_ENTRY_OVERHEAD_BYTES + key.len() + text.len())
+                .unwrap_or(u32::MAX)
         })
         .build()
 });
@@ -199,18 +205,19 @@ impl FetchedMapping {
         if !self.sources.as_ref()?.contains_source(key) {
             return None;
         }
-        let cache_key = (self.id, key.to_string());
-        if let Some(text) = DECOMPRESSED_SOURCES.get(&cache_key) {
-            return Some(text);
-        }
-        // Up to a megabyte of decompression is CPU work, which stays off the async workers.
         let mapping = Arc::clone(self);
         let owned_key = key.to_string();
-        let text = tokio::task::spawn_blocking(move || mapping.decompress_source(&owned_key))
+        // Frames at different locations resolve at the same time, so callers that miss on the
+        // same file wait for one decompression. Up to a megabyte of decompression is CPU work,
+        // which stays off the async workers.
+        DECOMPRESSED_SOURCES
+            .optionally_get_with((self.id, key.to_string()), async move {
+                tokio::task::spawn_blocking(move || mapping.decompress_source(&owned_key))
+                    .await
+                    .ok()
+                    .flatten()
+            })
             .await
-            .ok()??;
-        DECOMPRESSED_SOURCES.insert(cache_key, Arc::clone(&text));
-        Some(text)
     }
 
     fn decompress_source(&self, key: &str) -> Option<Arc<str>> {
@@ -284,10 +291,15 @@ mod tests {
 
         assert!(fetched.byte_count() >= data.len() / 2);
         assert!(fetched.byte_count() * 10 < text_bytes);
-        let first = fetched.source("com/acme/Foo7.java").await.unwrap();
+        let (first, concurrent) = tokio::join!(
+            fetched.source("com/acme/Foo7.java"),
+            fetched.source("com/acme/Foo7.java")
+        );
+        let first = first.unwrap();
         assert_eq!(&*first, text);
-        let second = fetched.source("com/acme/Foo7.java").await.unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &concurrent.unwrap()));
+        let later = fetched.source("com/acme/Foo7.java").await.unwrap();
+        assert!(Arc::ptr_eq(&first, &later));
         assert_eq!(fetched.source("com/acme/Missing.java").await, None);
     }
 }

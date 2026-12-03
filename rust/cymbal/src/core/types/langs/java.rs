@@ -422,7 +422,7 @@ impl<'a> From<(&'a RawJavaFrame, StackFrame<'a>)> for Frame {
 }
 
 /// The keys a frame's source file can have in a JVM symbol set. They must match the keys
-/// `posthog-cli jvm upload` writes: the package of the class as a path, then the file name
+/// `hog error-tracking bundle` writes: the package of the class as a path, then the file name
 /// (`com.acme.Foo$Bar` in `Foo.kt` gives `com/acme/Foo.kt`). A frame without a file name tries
 /// the outermost class name with each JVM source extension, and for a Kotlin file class
 /// (`PricingKt`), the file it was compiled from (`Pricing.kt`).
