@@ -55,8 +55,10 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     AUTHOR_FLAG_UNREADABLE,
     AUTHOR_NOT_OPTED_IN,
     DRAFT_EVENT,
+    HERO_IMAGE_URL,
     LINK_BACK_START,
     OPEN_PULL_REQUESTS_OFF,
+    STALE_AFTER,
     WriterPullRequestFailed,
     open_pull_request_for_run,
     settle_publication,
@@ -1053,6 +1055,9 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch
     body = create_pull_request.call_args.kwargs["body"]
     assert create_pull_request.call_args.kwargs["draft"] is expected_draft
+    assert body.startswith(f'<img src="{HERO_IMAGE_URL}"')
+    assert "3. Approve and merge when ready." in body
+    assert f"it closes after {STALE_AFTER.days} days." in body
     assert LINK_BACK_START in body
     assert COMMIT_URL in body
     flaggable = (
