@@ -61,6 +61,7 @@ import {
     NodeKind,
     PersonsNode,
     ProductAnalyticsInsightQueryNode,
+    QueryLogTags,
     QuerySchema,
     QueryStatusResponse,
     ResultCustomizationBy,
@@ -144,6 +145,19 @@ export function convertDataTableNodeToDataVisualizationNode(node: Node | null): 
         display: ChartDisplayType.ActionsTable,
         ...(Object.keys(tableSettings).length ? { tableSettings } : {}),
     } as DataVisualizationNode
+}
+
+export function withoutSceneTag<T extends Node>(query: T): T {
+    const { tags, source } = query as { tags?: QueryLogTags; source?: Node }
+    const result: Record<string, any> = { ...query }
+    if (tags?.scene !== undefined) {
+        const { scene: _scene, ...otherTags } = tags
+        result.tags = otherTags
+    }
+    if (source && typeof source === 'object') {
+        result.source = withoutSceneTag(source)
+    }
+    return result as T
 }
 
 export function isSavedInsightNode(node?: Record<string, any> | null): node is SavedInsightNode {

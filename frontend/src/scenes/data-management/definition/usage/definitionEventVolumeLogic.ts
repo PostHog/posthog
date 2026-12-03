@@ -1,9 +1,11 @@
 import { MakeLogicType, afterMount, kea, key, path, props } from 'kea'
 import { loaders } from 'kea-loaders'
 
+import { Scene } from 'scenes/sceneTypes'
+
 import { performQuery } from '~/queries/query'
 import { setLatestVersionsOnQuery } from '~/queries/schema/query-versions'
-import { EventsNode, NodeKind, TrendsQuery } from '~/queries/schema/schema-general'
+import { EventsNode, NodeKind, ProductKey, QueryLogTags, TrendsQuery } from '~/queries/schema/schema-general'
 import { ChartDisplayType } from '~/types'
 
 import { EVENT_VOLUME_MATHS, EventVolume, eventVolumeFromResults } from './eventVolume'
@@ -11,6 +13,8 @@ import { EVENT_VOLUME_MATHS, EventVolume, eventVolumeFromResults } from './event
 export interface DefinitionEventVolumeLogicProps {
     eventName: string
 }
+
+const QUERY_TAGS: QueryLogTags = { productKey: ProductKey.PRODUCT_ANALYTICS, scene: Scene.EventDefinition }
 
 // The last 30 whole days in the project's timezone, today included, like the query usage stat.
 const DATE_RANGE = { date_from: '-29d' }
@@ -79,6 +83,7 @@ export const definitionEventVolumeLogic = kea<definitionEventVolumeLogicType>([
                                 series: series.slice(0, 1),
                                 interval: 'day',
                                 dateRange: DATE_RANGE,
+                                tags: { ...QUERY_TAGS, name: 'definition_event_volume_daily' },
                             }) as TrendsQuery,
                             undefined,
                             'async'
@@ -90,6 +95,7 @@ export const definitionEventVolumeLogic = kea<definitionEventVolumeLogicType>([
                                 dateRange: DATE_RANGE,
                                 trendsFilter: { display: ChartDisplayType.BoldNumber },
                                 compareFilter: { compare: true },
+                                tags: { ...QUERY_TAGS, name: 'definition_event_volume_totals' },
                             }) as TrendsQuery,
                             undefined,
                             'async'
