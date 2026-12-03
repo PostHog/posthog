@@ -530,7 +530,10 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
         notify_unusable_workflow_email_senders()
 
-        listed = {address: listed_workflows(message) for message in mail.outbox for address in message.to}
+        listed: dict[str, list[str]] = {}
+        for message in mail.outbox:
+            for address in message.to:
+                listed.setdefault(address, []).extend(listed_workflows(message))
         assert {address for address, flows in listed.items() if str(flow.id) in flows} == {
             people[name].email for name in emailed
         }
