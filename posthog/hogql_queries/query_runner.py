@@ -4063,6 +4063,9 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
             # including when the resource is denied without any object-level rules. Partition by principal
             # whenever access control narrows the query.
             payload["restricted_for_user"] = user_access_control.user.pk
+            # A cache hit skips the guard. Bump this when the guard starts to cover queries it missed, so
+            # results cached before that change are invalidated.
+            payload["access_control_guard_version"] = 2
 
         return payload
 
