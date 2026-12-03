@@ -28,6 +28,13 @@ from products.conversations.backend.services.widget_attachments import (
 )
 
 
+def _unsupported_file_response() -> Response:
+    return Response(
+        {"error": "This file type is not supported. Upload a PNG, JPEG, GIF, WebP, AVIF or BMP image, or a PDF."},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
 class WidgetAttachmentView(APIView):
     """
     POST /api/conversations/v1/widget/attachments
@@ -64,21 +71,20 @@ class WidgetAttachmentView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        if not take_widget_upload_budget(team, uploader, get_ip_address(request)):
-            return Response({"error": "Too many uploads. Try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
-
         file = serializer.validated_data["file"]
         content = file.read()
         content_type = sniff_widget_attachment_content_type(content)
-        stored_content = strip_image_metadata(content, content_type) if content_type is not None else None
-        if content_type is None or stored_content is None:
-            return Response(
-                {
-                    "error": "This file type is not supported. "
-                    "Upload a PNG, JPEG, GIF, WebP, AVIF or BMP image, or a PDF."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        if content_type is None:
+            return _unsupported_file_response()
+
+        # Taken after the type check, so a file that the endpoint refuses costs the uploader nothing
+        # and cannot use up a budget that other customers share.
+        if not take_widget_upload_budget(team, uploader, get_ip_address(request)):
+            return Response({"error": "Too many uploads. Try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
+
+        stored_content = strip_image_metadata(content, content_type)
+        if stored_content is None:
+            return _unsupported_file_response()
 
         staged = stage_widget_attachment(team, uploader, file.name, content_type, stored_content)
         if staged is None:

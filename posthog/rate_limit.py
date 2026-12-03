@@ -1929,10 +1929,11 @@ class WidgetTeamWriteThrottle(_WidgetTeamTokenThrottle):
 
 
 class WidgetUploadIPThrottle(_CountedWidgetThrottle):
-    """Rate limit widget file uploads per client IP.
+    """Rate limit widget file uploads per client IP, separately for each widget token.
 
     The key ignores widget_session_id, because a client chooses that value and can send a new one
-    with each upload.
+    with each upload. It holds the token, so uploads to one team's widget cannot use up the
+    bucket of another team's customers behind the same address.
     """
 
     scope = "widget_upload_ip"
@@ -1941,7 +1942,8 @@ class WidgetUploadIPThrottle(_CountedWidgetThrottle):
     def get_cache_key(self, request: "Request", view: "APIView") -> str:
         from posthog.utils import get_ip_address
 
-        return self.cache_format % {"scope": self.scope, "ident": get_ip_address(request)}
+        token_digest = hashlib.sha256(request.headers.get("X-Conversations-Token", "").encode()).hexdigest()
+        return self.cache_format % {"scope": self.scope, "ident": f"{token_digest}:{get_ip_address(request)}"}
 
 
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)

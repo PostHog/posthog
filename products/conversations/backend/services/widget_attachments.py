@@ -52,6 +52,8 @@ UNVERIFIED_TEAM_UPLOAD_BUDGET = Budget(burst=60, per_hour=30)
 # Smaller than the team budget, so one address cannot use up the team budget alone.
 UNVERIFIED_IP_UPLOAD_BUDGET = Budget(burst=10, per_hour=10)
 VERIFIED_UPLOADER_BUDGET = Budget(burst=10, per_hour=30)
+# A team signs its own identities, so the budget for each identity does not bound the team.
+VERIFIED_TEAM_UPLOAD_BUDGET = Budget(burst=600, per_hour=600)
 
 # The Comment.item_context key that lists a widget message's attachments, so a response can
 # show them without their URLs.
@@ -137,7 +139,10 @@ def strip_image_metadata(content: bytes, content_type: str) -> bytes | None:
 
 def take_widget_upload_budget(team: Team, uploader: WidgetUploader, ip_address: str) -> bool:
     if uploader.verified:
-        checks = [(f"conversations_widget_upload:verified:{team.id}:{uploader.key}", VERIFIED_UPLOADER_BUDGET)]
+        checks = [
+            (f"conversations_widget_upload:verified:{team.id}:{uploader.key}", VERIFIED_UPLOADER_BUDGET),
+            (f"conversations_widget_upload:verified_team:{team.id}", VERIFIED_TEAM_UPLOAD_BUDGET),
+        ]
     else:
         ip_digest = hashlib.sha256(ip_address.encode()).hexdigest()
         # The address budget goes first, so a request that it refuses takes nothing from the team budget.

@@ -201,6 +201,8 @@ class TestWidgetAttachmentsAPI(BaseTest):
             "products.conversations.backend.services.widget_attachments.UNVERIFIED_IP_UPLOAD_BUDGET",
             Budget(burst=1, per_hour=1),
         ):
+            refused = self._upload(self.session, SimpleUploadedFile("junk.png", b"junk", "image/png"))
+            assert refused.status_code == status.HTTP_400_BAD_REQUEST
             assert self._upload(self.session).status_code == status.HTTP_201_CREATED
             assert self._upload(self.session).status_code == status.HTTP_429_TOO_MANY_REQUESTS
             other_address = self.client.post(
