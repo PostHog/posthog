@@ -359,7 +359,7 @@
                     {
                         "name": "a",
                         "metricName": "coredns_cache_entries",
-                        "aggregation": "avg",
+                        "aggregation": "sum",
                         "filters": [
                             {
                                 "key": "service_name",

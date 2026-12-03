@@ -155,7 +155,7 @@
                     {
                         "name": "a",
                         "metricName": "apiserver_current_inflight_requests",
-                        "aggregation": "avg",
+                        "aggregation": "sum",
                         "filters": [
                             {
                                 "key": "service_name",
@@ -332,7 +332,7 @@
                     {
                         "name": "a",
                         "metricName": "apiserver_current_inflight_requests",
-                        "aggregation": "avg",
+                        "aggregation": "sum",
                         "filters": [
                             {
                                 "key": "service_name",
@@ -642,7 +642,7 @@
                 ],
                 "display": {
                     "type": "line",
-                    "unit": "{req}"
+                    "unit": "1"
                 }
             },
             "layout": {

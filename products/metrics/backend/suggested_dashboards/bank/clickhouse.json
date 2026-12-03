@@ -306,7 +306,7 @@
                     {
                         "name": "a",
                         "metricName": "ClickHouseAsyncMetrics_NetworkTCPSockets",
-                        "aggregation": "avg",
+                        "aggregation": "sum",
                         "filters": [
                             {
                                 "key": "service_name",
