@@ -461,6 +461,30 @@ class TestSignupAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertTrue(User.objects.filter(email="social+alias@posthog.com").exists())
 
+    @parameterized.expand(
+        [
+            ("given", {"organization_name": "Hogflix"}, "Hogflix"),
+            ("left_out", {}, "Social Person's Organization"),
+        ]
+    )
+    @pytest.mark.skip_on_multitenancy
+    def test_social_signup_names_the_organization(
+        self, _name: str, organization_fields: dict[str, str], expected_name: str
+    ) -> None:
+        session = self.client.session
+        session["backend"] = "google-oauth2"
+        session["email"] = "social.person@posthog.com"
+        session["user_name"] = "Social Person"
+        _store_social_signup_partial(session)
+        session.save()
+
+        response = self.client.post("/api/social_signup/", {"first_name": "Social Person", **organization_fields})
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        user = User.objects.get(email="social.person@posthog.com")
+        assert user.organization is not None
+        self.assertEqual(user.organization.name, expected_name)
+
     @pytest.mark.skip_on_multitenancy
     @patch("posthoganalytics.capture")
     def test_social_signup_passes_referral_fields_through(self, mock_capture):

@@ -1,9 +1,17 @@
+import {
+    PENDING_OAUTH_CONNECTION_FIXTURE,
+    setPendingOAuthConnectionCookie,
+} from 'scenes/authentication/shared/pendingOAuthConnection.mock'
+
 import '@testing-library/jest-dom'
 
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
+
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -64,5 +72,22 @@ describe('ConfirmOrganization', () => {
         expect(roleSelect).toHaveFocus()
         expect(roleSelect).toHaveClass('LemonButton--status-danger')
         expect(screen.getByText('Please select your role to continue')).toBeInTheDocument()
+    })
+
+    it('leaves out only the organization name in the short step', () => {
+        cleanup()
+        setPendingOAuthConnectionCookie(PENDING_OAUTH_CONNECTION_FIXTURE)
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.OAUTH_SIGNUP_SHORT_ORG_STEP]: 'test' })
+        render(
+            <Provider>
+                <ConfirmOrganization />
+            </Provider>
+        )
+        setPendingOAuthConnectionCookie(null)
+
+        expect(screen.queryByLabelText('Organization name')).not.toBeInTheDocument()
+        expect(screen.getByText("We'll name your organization after you. You can rename it later.")).toBeInTheDocument()
+        expect(screen.getByText('Select your role')).toBeInTheDocument()
     })
 })

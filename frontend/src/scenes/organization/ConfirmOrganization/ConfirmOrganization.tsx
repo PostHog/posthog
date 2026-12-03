@@ -24,7 +24,8 @@ export const scene: SceneExport = {
 }
 
 export function ConfirmOrganization(): JSX.Element {
-    const { isConfirmOrganizationSubmitting, email, showNewOrgWarning } = useValues(confirmOrganizationLogic)
+    const { isConfirmOrganizationSubmitting, email, showNewOrgWarning, isShortStep } =
+        useValues(confirmOrganizationLogic)
     const { setShowNewOrgWarning } = useActions(confirmOrganizationLogic)
 
     const footer = (
@@ -55,7 +56,9 @@ export function ConfirmOrganization(): JSX.Element {
     )
 
     return (
-        <AuthScene notes={AUTH_NOTES.confirmOrganization.default}>
+        <AuthScene
+            notes={isShortStep ? AUTH_NOTES.confirmOrganization.shortStep : AUTH_NOTES.confirmOrganization.default}
+        >
             <AuthSceneCard footer={footer} showPendingConnection>
                 <AuthCardTitle title="Create a new organization" sub="Your own corner of PostHog." />
                 <Form
@@ -68,17 +71,25 @@ export function ConfirmOrganization(): JSX.Element {
                         <LemonInput className="ph-ignore-input" value={email} disabled fullWidth />
                     </LemonField>
 
-                    <LemonField name="first_name" label="Your name">
+                    <LemonField
+                        name="first_name"
+                        label="Your name"
+                        help={
+                            isShortStep ? "We'll name your organization after you. You can rename it later." : undefined
+                        }
+                    >
                         <LemonInput className="ph-ignore-input" placeholder="e.g. Jane Doe" fullWidth />
                     </LemonField>
 
-                    <LemonField
-                        name="organization_name"
-                        label="Organization name"
-                        help="You can always rename your organization later"
-                    >
-                        <LemonInput className="ph-ignore-input" placeholder="e.g. Hogflix Movies" fullWidth />
-                    </LemonField>
+                    {!isShortStep && (
+                        <LemonField
+                            name="organization_name"
+                            label="Organization name"
+                            help="You can always rename your organization later"
+                        >
+                            <LemonInput className="ph-ignore-input" placeholder="e.g. Hogflix Movies" fullWidth />
+                        </LemonField>
+                    )}
 
                     <SignupRoleSelect />
                     <SignupReferralSource disabled={isConfirmOrganizationSubmitting} />

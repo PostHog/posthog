@@ -15,6 +15,7 @@ export type AuthStep =
     | 'signup_profile'
     | 'signup_pending_invite'
     | 'verify_email'
+    | 'create_organization'
 
 /** The OAuth client a signed-out `/oauth/authorize` sent the person from, for every auth event.
  * pinned: analytics property names */
@@ -23,7 +24,12 @@ export function pendingOAuthConnectionProperties(): { oauth_client_name?: string
     return { oauth_client_name: connection?.clientName, oauth_client_id: connection?.clientId }
 }
 
-export function captureAuthStepViewed(step: AuthStep, entry: AuthEntry | null): void {
+export function captureAuthStepViewed(
+    step: AuthStep,
+    entry: AuthEntry | null,
+    // pinned: analytics property names
+    properties: { short_step?: boolean } = {}
+): void {
     // pinned: analytics event name
-    posthog.capture('auth step viewed', { step, entry, ...pendingOAuthConnectionProperties() })
+    posthog.capture('auth step viewed', { ...properties, step, entry, ...pendingOAuthConnectionProperties() })
 }
