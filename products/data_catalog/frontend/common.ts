@@ -48,6 +48,11 @@ export function humanizeDefinitionKind(kind: string | null): string {
     return kind
 }
 
+/** A metric with no query definition has no lineage to fetch. */
+export function metricHasExecutableDefinition(metric: DataCatalogMetricApi | null): boolean {
+    return !!metric?.definition_kind && metric.definition_kind !== 'MarkdownDefinition'
+}
+
 /** The form values travel in the hash, because a query can outgrow what a URL path should carry to the server.
  * Analytics keeps only the path of a URL with this key, so the SQL stays out of autocaptured links. */
 export function newMetricUrl(prefill: NewMetricPrefill): string {

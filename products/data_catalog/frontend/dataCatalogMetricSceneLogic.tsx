@@ -32,7 +32,7 @@ import { Breadcrumb, DataModelingEdge, DataModelingNode, SidePanelTab } from '~/
 import { catalogRestructureEnabled } from 'products/data_modeling/frontend/catalogRestructure'
 import { suiteRunResultsLogic } from 'products/data_quality/frontend/suiteRunResultsLogic'
 
-import { HOGQL_METRIC_DEFINITION_KIND, validateMetricName } from './common'
+import { HOGQL_METRIC_DEFINITION_KIND, metricHasExecutableDefinition, validateMetricName } from './common'
 import { buildMetricRunPrompt } from './components/RunMetricWithAIButton'
 import { dataCatalogAgentSyncLogic } from './dataCatalogAgentSyncLogic'
 import type { DataCatalogLayout } from './dataCatalogSceneLogic'
@@ -113,11 +113,6 @@ function isInvalidMetricName(name: string): boolean {
 
 function apiErrorDetail(error: unknown): string | null {
     return error instanceof ApiError ? error.detail : null
-}
-
-/** A metric with no query definition has no lineage to fetch; the tab says so without asking. */
-export function metricHasExecutableDefinition(metric: DataCatalogMetricApi | null): boolean {
-    return !!metric?.definition_kind && metric.definition_kind !== 'MarkdownDefinition'
 }
 
 const REFERENCED_TABLE_PREVIEW_ROWS = 100
