@@ -103,14 +103,13 @@ def still_wanted(user: User, team: Team, workflow_id: str) -> bool:
     organization = team.organization
     if organization.is_pending_deletion or organization.is_active is False:
         return False
-    if not notices_enabled(team) or is_muted(user, team.id):
+    if is_muted(user, team.id):
         return False
-    creator_id = (
-        HogFlow.objects.filter(team__project_id=team.project_id, id=workflow_id)
-        .values_list("created_by_id", flat=True)
-        .first()
-    )
-    return bool(users_who_can_view_workflow(team, workflow_id, creator_id, [user]))
+    # Entries live on the project's main team, but the report checked the flag on the workflow's own environment.
+    workflow = HogFlow.objects.filter(team__project_id=team.project_id, id=workflow_id).select_related("team").first()
+    if workflow is None or not notices_enabled(workflow.team):
+        return False
+    return bool(users_who_can_view_workflow(team, workflow_id, workflow.created_by_id, [user]))
 
 
 def digest_date_for(moment: datetime) -> date:

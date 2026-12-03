@@ -8,7 +8,7 @@ from django.db.models import Q
 
 import structlog
 
-from posthog.email import EmailMessage, is_email_available
+from posthog.email import EmailMessage, is_email_available, single_line
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
@@ -77,7 +77,8 @@ def _send_digest(digest: MessagingFailureDigest) -> bool:
     message = EmailMessage(
         campaign_key=f"{TEMPLATE_NAME}_{user.id}_{digest.digest_date.isoformat()}",
         template_name=TEMPLATE_NAME,
-        subject=items[0]["title"] if len(items) == 1 else f"{items[0]['title']} and {len(items) - 1} more",
+        # SMTP refuses a subject with a line break, which a saved workflow name can hold.
+        subject=single_line(items[0]["title"] if len(items) == 1 else f"{items[0]['title']} and {len(items) - 1} more"),
         template_context={"entries": items},
         track_clicks=True,
     )

@@ -11,6 +11,7 @@ from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.query_tagging import Feature, tags_context
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
+from posthog.exceptions_capture import capture_exception
 from posthog.utils import absolute_uri
 
 from products.workflows.backend.facade.contracts import MessagingFailure
@@ -25,6 +26,9 @@ logger = structlog.get_logger(__name__)
 WINDOW = timedelta(hours=24)
 MIN_FAILED_RUNS = 10
 MIN_FAILED_SHARE = 0.5
+# An open episode closes only well below the bar, so a workflow hovering at it does not notify at each crossing.
+RECOVERED_BELOW_RUNS = MIN_FAILED_RUNS // 2
+RECOVERED_BELOW_SHARE = MIN_FAILED_SHARE / 2
 # A step joins the signature once it holds this share of the failed runs, so one stray step
 # failure does not change the signature and notify again.
 MIN_STEP_SHARE = 0.1
@@ -45,8 +49,10 @@ class SweepResult:
 
 
 def sweep_failing_workflows(now: datetime) -> SweepResult:
-    since = (now - WINDOW).astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    candidates = {(runs.team_id, runs.flow_id): runs for runs in _fetch_flows_over_failed_runs(since)}
+    # Metrics are hourly, so the window is the last 24 complete hours.
+    until = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+    window = (until - WINDOW, until)
+    candidates = {(runs.team_id, runs.flow_id): runs for runs in _fetch_flows_over_failed_runs(window)}
     flows = {
         (flow.team_id, str(flow.id)): flow
         for flow in HogFlow.objects.filter(
@@ -55,48 +61,62 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
             status=HogFlowState.ACTIVE,
         ).only("id", "team_id", "name", "created_by_id")
     }
-    failing = {key: runs for key, runs in candidates.items() if key in flows and is_failing(runs)}
-    failing_steps = _fetch_failing_steps(since, failing) if failing else {}
+    live = {key: runs for key, runs in candidates.items() if key in flows}
+    failing = {key: runs for key, runs in live.items() if is_failing(runs)}
+    failing_steps = _fetch_failing_steps(window, failing) if failing else {}
 
-    for (team_id, flow_id), runs in failing.items():
-        flow = flows[(team_id, flow_id)]
-        report_failure(
-            MessagingFailure(
-                team_id=team_id,
-                kind=MessagingFailureKind.WORKFLOW_FAILING,
-                resource_id=flow_id,
-                resource_name=flow.name or "",
-                signature=failure_signature(failing_steps.get((team_id, flow_id), {}), runs.failed),
-                failed=runs.failed,
-                total=runs.total,
-                window_hours=int(WINDOW.total_seconds() // 3600),
-                fix_url=absolute_uri(f"/project/{team_id}/workflows/{flow_id}/invocations"),
-                creator_user_id=flow.created_by_id,
-            )
-        )
+    for key, runs in failing.items():
+        try:
+            _report(flows[key], runs, failing_steps.get(key, {}))
+        except Exception:
+            # One workflow's failed report must not hold back the others or the recoveries.
+            capture_exception()
+            logger.exception("messaging_failure_sweep_report_failed", team_id=runs.team_id, flow_id=runs.flow_id)
 
     # Episodes live on the project's main team, while a flow can run in a child environment.
-    failing_flow_ids = {flow_id for _, flow_id in failing}
+    still_failing_ids = {runs.flow_id for runs in live.values() if is_still_failing(runs)}
+    # An episode opened after this sweep started belongs to a newer sweep, which decides its recovery.
     open_episodes = MessagingNoticeEpisode.objects.unscoped().filter(
-        kind=MessagingFailureKind.WORKFLOW_FAILING, closed_at__isnull=True
+        kind=MessagingFailureKind.WORKFLOW_FAILING, closed_at__isnull=True, opened_at__lt=now
     )
     recovered = 0
     for team_id, resource_id in open_episodes.values_list("team_id", "resource_id"):
-        if resource_id not in failing_flow_ids:
+        if resource_id not in still_failing_ids:
             report_recovered(team_id, MessagingFailureKind.WORKFLOW_FAILING, resource_id)
             recovered += 1
     return SweepResult(failing=len(failing), recovered=recovered)
+
+
+def _report(flow: HogFlow, runs: FlowRuns, failed_by_step: dict[str, int]) -> None:
+    report_failure(
+        MessagingFailure(
+            team_id=runs.team_id,
+            kind=MessagingFailureKind.WORKFLOW_FAILING,
+            resource_id=runs.flow_id,
+            resource_name=flow.name or "",
+            signature=failure_signature(failed_by_step, runs.failed),
+            failed=runs.failed,
+            total=runs.total,
+            window_hours=int(WINDOW.total_seconds() // 3600),
+            fix_url=absolute_uri(f"/project/{runs.team_id}/workflows/{runs.flow_id}/invocations"),
+            creator_user_id=flow.created_by_id,
+        )
+    )
 
 
 def is_failing(runs: FlowRuns) -> bool:
     return runs.failed >= MIN_FAILED_RUNS and runs.failed >= MIN_FAILED_SHARE * runs.total
 
 
+def is_still_failing(runs: FlowRuns) -> bool:
+    return runs.failed >= RECOVERED_BELOW_RUNS and runs.failed >= RECOVERED_BELOW_SHARE * runs.total
+
+
 def failure_signature(failed_by_step: dict[str, int], failed_runs: int) -> str:
     return ",".join(sorted(step for step, failed in failed_by_step.items() if failed >= MIN_STEP_SHARE * failed_runs))
 
 
-def _fetch_flows_over_failed_runs(since: datetime) -> list[FlowRuns]:
+def _fetch_flows_over_failed_runs(window: tuple[datetime, datetime]) -> list[FlowRuns]:
     # Run-level rows only: a step row counts each failing step, so one run could count twice.
     with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.MESSAGING_FAILURE_NOTICES):
         rows: Any = sync_execute(
@@ -107,13 +127,15 @@ def _fetch_flows_over_failed_runs(since: datetime) -> list[FlowRuns]:
               AND instance_id = %(run_level)s
               AND metric_name IN ('succeeded', 'failed')
               AND toStartOfHour(timestamp) >= toDateTime64(%(since)s, 6)
+              AND toStartOfHour(timestamp) < toDateTime64(%(until)s, 6)
             GROUP BY team_id, app_source_id
             HAVING failed >= %(min_failed)s
             """,
             {
                 "run_level": RUN_LEVEL_INSTANCE_ID,
-                "since": since.strftime("%Y-%m-%dT%H:%M:%S"),
-                "min_failed": MIN_FAILED_RUNS,
+                "since": window[0].strftime("%Y-%m-%dT%H:%M:%S"),
+                "until": window[1].strftime("%Y-%m-%dT%H:%M:%S"),
+                "min_failed": RECOVERED_BELOW_RUNS,
             },
             workload=Workload.OFFLINE,
         )
@@ -121,7 +143,7 @@ def _fetch_flows_over_failed_runs(since: datetime) -> list[FlowRuns]:
 
 
 def _fetch_failing_steps(
-    since: datetime, flows: dict[tuple[int, str], FlowRuns]
+    window: tuple[datetime, datetime], flows: dict[tuple[int, str], FlowRuns]
 ) -> dict[tuple[int, str], dict[str, int]]:
     with tags_context(product=ProductKey.WORKFLOWS, feature=Feature.MESSAGING_FAILURE_NOTICES):
         rows: Any = sync_execute(
@@ -134,13 +156,15 @@ def _fetch_failing_steps(
               AND instance_id != %(run_level)s
               AND metric_name = 'failed'
               AND toStartOfHour(timestamp) >= toDateTime64(%(since)s, 6)
+              AND toStartOfHour(timestamp) < toDateTime64(%(until)s, 6)
             GROUP BY team_id, app_source_id, instance_id
             """,
             {
                 "team_ids": sorted({team_id for team_id, _ in flows}),
                 "flow_ids": sorted({flow_id for _, flow_id in flows}),
                 "run_level": RUN_LEVEL_INSTANCE_ID,
-                "since": since.strftime("%Y-%m-%dT%H:%M:%S"),
+                "since": window[0].strftime("%Y-%m-%dT%H:%M:%S"),
+                "until": window[1].strftime("%Y-%m-%dT%H:%M:%S"),
             },
             workload=Workload.OFFLINE,
         )

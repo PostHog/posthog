@@ -12,7 +12,7 @@ from django.utils import timezone
 import posthoganalytics
 from parameterized import parameterized
 
-from posthog.models import OrganizationDomain, OrganizationMembership, User
+from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
 
 from products.workflows.backend.facade.api import report_messaging_failure
 from products.workflows.backend.facade.contracts import MessagingFailure
@@ -27,12 +27,13 @@ class TestMessagingFailureDigest(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.flag_on = True
+        self.flag_only_for: str | None = None
         evaluate = posthoganalytics.feature_enabled
         self.enterContext(
             patch(
                 "posthoganalytics.feature_enabled",
                 side_effect=lambda key, *args, **kwargs: (
-                    self.flag_on
+                    self.flag_on and self.flag_only_for in (None, args[0])
                     if key == MESSAGING_FAILURE_NOTICES_FLAG
                     else True
                     if key == "real-time-notifications"
@@ -45,11 +46,11 @@ class TestMessagingFailureDigest(BaseTest):
             self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
         )
 
-    def report(self, name: str) -> None:
-        flow = HogFlow.objects.create(team=self.team, name=name, actions=[])
+    def report(self, name: str, team: Team | None = None) -> None:
+        flow = HogFlow.objects.create(team=team or self.team, name=name, actions=[])
         report_messaging_failure(
             MessagingFailure(
-                team_id=self.team.id,
+                team_id=flow.team_id,
                 kind=MessagingFailureKind.WORKFLOW_FAILING,
                 resource_id=str(flow.id),
                 resource_name=name,
@@ -84,10 +85,18 @@ class TestMessagingFailureDigest(BaseTest):
         assert "Workflow 'Welcome' is failing" in body
         assert "Workflow 'Nurture' is failing" in body
         assert "Reported after the cutoff" not in body
-        assert "utm_content=workflow_failing" in body
+        assert (
+            "/invocations?utm_source=posthog&utm_medium=email&utm_campaign=messaging_failure_digest&utm_content=workflow_failing"
+            in body
+        )
 
     @parameterized.expand(
-        ["muted the project", "flag turned off", "left the organization", "moved outside the verified domains"]
+        [
+            "muted the project",
+            "flag turned off",
+            "left the organization",
+            "moved outside the verified domains",
+        ]
     )
     def test_a_failure_the_person_no_longer_wants_is_dropped_when_the_email_goes_out(self, change: str) -> None:
         self.report("Welcome")
@@ -110,3 +119,34 @@ class TestMessagingFailureDigest(BaseTest):
         send_due_digests(timezone.now())
 
         assert self.emails_to_admin() == []
+
+    def test_a_failure_in_an_environment_with_the_flag_on_is_emailed(self) -> None:
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        self.flag_only_for = str(environment.uuid)
+        self.report("Welcome", team=environment)
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Welcome' is failing" in body
+
+    def test_a_workflow_name_with_a_line_break_still_sends_the_email(self) -> None:
+        self.report("Welcome\nback")
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        assert len(self.emails_to_admin()) == 1
+
+    def test_a_deleted_workflow_leaves_the_rest_of_the_email(self) -> None:
+        self.report("Welcome")
+        self.report("Nurture")
+        HogFlow.objects.filter(team=self.team, name="Welcome").delete()
+
+        self.clock.move_to("2026-12-03T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Nurture' is failing" in body
+        assert "Welcome" not in body

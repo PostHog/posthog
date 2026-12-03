@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import time_machine
 from posthog.test.base import BaseTest, ClickhouseTestMixin
 from unittest.mock import patch
 
@@ -13,13 +14,16 @@ from posthog.models import OrganizationMembership, Team, User
 from posthog.test.fixtures import create_app_metric2
 
 from products.notifications.backend.facade.testing import stored_notifications_for_team
+from products.workflows.backend.facade.contracts import MessagingFailure, ReportOutcome
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models import HogFlow, MessagingNotice, MessagingNoticeEpisode
+from products.workflows.backend.services import workflow_failing_sweep
 from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
 from products.workflows.backend.services.workflow_failing_sweep import (
     FlowRuns,
     failure_signature,
     is_failing,
+    is_still_failing,
     sweep_failing_workflows,
 )
 
@@ -36,6 +40,19 @@ class TestFailingRule(SimpleTestCase):
         self, _name: str, failed: int, total: int, expected: bool
     ) -> None:
         assert is_failing(FlowRuns(team_id=1, flow_id="flow", failed=failed, total=total)) is expected
+
+    @parameterized.expand(
+        [
+            ("just under the bar", 9, 19, True),
+            ("five failed runs, a quarter of all runs", 5, 20, True),
+            ("four failed runs", 4, 4, False),
+            ("five failed runs, under a quarter of all runs", 5, 21, False),
+        ]
+    )
+    def test_an_open_failure_recovers_only_well_below_the_bar(
+        self, _name: str, failed: int, total: int, expected: bool
+    ) -> None:
+        assert is_still_failing(FlowRuns(team_id=1, flow_id="flow", failed=failed, total=total)) is expected
 
     def test_the_signature_lists_the_failing_steps_in_order_without_stray_failures(self) -> None:
         assert failure_signature({"step_b": 6, "step_a": 12, "stray": 1}, failed_runs=20) == "step_a,step_b"
@@ -64,7 +81,7 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
             team=team or self.team, name=name, actions=[], status=status, created_by=self.user
         )
 
-    def metric(self, flow: HogFlow, metric_name: str, count: int, step: str = "") -> None:
+    def metric(self, flow: HogFlow, metric_name: str, count: int, step: str = "", hours_ago: float = 1) -> None:
         create_app_metric2(
             team_id=flow.team_id,
             app_source="hog_flow",
@@ -73,7 +90,7 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
             metric_kind="failure" if metric_name == "failed" else "success",
             metric_name=metric_name,
             count=count,
-            timestamp=timezone.now() - timedelta(hours=1),
+            timestamp=timezone.now() - timedelta(hours=hours_ago),
         )
 
     def open_episodes(self) -> dict[str, str]:
@@ -95,16 +112,19 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         self.metric(steps_only, "succeeded", 20)
         self.metric(steps_only, "failed", 20, step="webhook")
         recovered = self.flow("Recovered")
-        self.metric(recovered, "failed", 9)
-        MessagingNoticeEpisode.objects.for_team(self.team.id).create(
-            team_id=self.team.id, kind=MessagingFailureKind.WORKFLOW_FAILING, resource_id=str(recovered.id)
-        )
+        self.metric(recovered, "failed", 4)
+        hovering = self.flow("Hovering")
+        self.metric(hovering, "failed", 9)
+        for flow in (recovered, hovering):
+            MessagingNoticeEpisode.objects.for_team(self.team.id).create(
+                team_id=self.team.id, kind=MessagingFailureKind.WORKFLOW_FAILING, resource_id=str(flow.id)
+            )
 
         first = sweep_failing_workflows(timezone.now())
         second = sweep_failing_workflows(timezone.now())
 
         assert (first.failing, first.recovered, second.failing, second.recovered) == (1, 1, 1, 0)
-        assert self.open_episodes() == {str(failing.id): "send_email"}
+        assert self.open_episodes() == {str(failing.id): "send_email", str(hovering.id): ""}
         assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(failing.id)).count() == 1
         bells = [n for n in stored_notifications_for_team(self.team.id) if n.resource_id == str(failing.id)]
         assert [bell.title for bell in bells] == ["Workflow 'Welcome' is failing"]
@@ -120,3 +140,44 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
 
         assert (first.recovered, second.recovered) == (0, 0)
         assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(failing.id)).count() == 1
+
+    def test_counts_only_the_last_24_complete_hours(self) -> None:
+        with time_machine.travel("2026-12-03T10:45:00Z", tick=False):
+            this_hour = self.flow("This hour")
+            self.metric(this_hour, "failed", 12, hours_ago=0.25)
+            too_old = self.flow("Too old")
+            self.metric(too_old, "failed", 12, hours_ago=25.25)
+            oldest_hour = self.flow("Oldest hour")
+            self.metric(oldest_hour, "failed", 12, hours_ago=24.25)
+
+            result = sweep_failing_workflows(timezone.now())
+
+        assert result.failing == 1
+        assert list(self.open_episodes()) == [str(oldest_hour.id)]
+
+    def test_an_episode_opened_after_the_sweep_started_stays_open(self) -> None:
+        started = timezone.now()
+        newer = self.flow("Opened by a newer sweep")
+        MessagingNoticeEpisode.objects.for_team(self.team.id).create(
+            team_id=self.team.id, kind=MessagingFailureKind.WORKFLOW_FAILING, resource_id=str(newer.id)
+        )
+
+        assert sweep_failing_workflows(started).recovered == 0
+        assert list(self.open_episodes()) == [str(newer.id)]
+
+    def test_a_report_that_raises_does_not_stop_the_others(self) -> None:
+        broken = self.flow("Broken")
+        self.metric(broken, "failed", 12)
+        working = self.flow("Working")
+        self.metric(working, "failed", 12)
+        report = workflow_failing_sweep.report_failure
+
+        def fail_for_broken(failure: MessagingFailure) -> ReportOutcome:
+            if failure.resource_id == str(broken.id):
+                raise RuntimeError("notification store unavailable")
+            return report(failure)
+
+        with patch.object(workflow_failing_sweep, "report_failure", side_effect=fail_for_broken):
+            sweep_failing_workflows(timezone.now())
+
+        assert list(self.open_episodes()) == [str(working.id)]
