@@ -515,8 +515,8 @@ def is_complete_connection(connection: dict | None) -> bool:
 def is_listed_approved(
     github: GitHubIntegration, docs_repository: str, node: dict, writer_pull_request: WriterPullRequest | None
 ) -> bool:
-    reviews = node.get("reviews")
-    if is_complete_connection(reviews):
+    if is_complete_connection(node.get("reviews")):
+        reviews = node["reviews"]
         is_maintainer_approved = any(
             review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in reviews["nodes"]
         )
