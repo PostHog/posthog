@@ -21,7 +21,9 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.subject_access_control import restricted_visible_membership_ids
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade import api as authorization_api
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.querysets import filter_projects
 from products.dashboards.backend.facade.api import dashboards_by_last_access, get_dashboards
 
@@ -199,7 +201,7 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
     # Construct the user-specific response fresh each request — never mutate the cached dict.
     return {
         **cacheable,
-        "recent_activity": _filter_viewable_activity(cacheable["recent_activity"], access_control),
+        "recent_activity": _filter_viewable_activity(cacheable["recent_activity"], user),
         # Not cached: the list is scoped to the requesting user's dashboard access.
         "popular_dashboards": _get_popular_dashboards(accessible_team_ids, access_control),
         "inviter": _get_inviter(user, organization),
@@ -508,7 +510,7 @@ def _format_activity_row(row: ActivityLog, team_ids: list[int]) -> dict[str, Any
     }
 
 
-def _filter_viewable_activity(entries: list[dict[str, Any]], access_control: UserAccessControl) -> list[dict[str, Any]]:
+def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list[dict[str, Any]]:
     """Drop dashboards the viewer is blocked from, since the cached list is shared by the whole org."""
     ids_by_team: dict[int, set[int]] = defaultdict(set)
     for entry in entries:
@@ -520,12 +522,19 @@ def _filter_viewable_activity(entries: list[dict[str, Any]], access_control: Use
         for team_id, ids in ids_by_team.items()
         for dashboard in get_dashboards(team_id=team_id, dashboard_ids=ids, include_deleted=True).values()
     ]
-    denied = set(
-        access_control.denied_object_ids(
-            "dashboard", [(str(d.id), d.team_id, d.created_by_id) for d in dashboards], "viewer"
-        )
+    allowed = authorization_api.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.DASHBOARD, id=str(d.id), project_id=d.team_id, created_by_id=d.created_by_id
+                ),
+                action=Action.VIEW,
+                subject=Subject(user_id=user.id),
+            )
+            for d in dashboards
+        ]
     )
-    viewable_refs = {(d.team_id, d.id) for d in dashboards if str(d.id) not in denied}
+    viewable_refs = {(d.team_id, d.id) for d, ok in zip(dashboards, allowed, strict=True) if ok}
 
     viewable = []
     for entry in entries:
