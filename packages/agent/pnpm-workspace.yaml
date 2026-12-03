@@ -150,11 +150,11 @@ allowBuilds:
     electron-winstaller: true
     esbuild: true
     node-pty: true
-    tree-sitter-cli: true
     '@google/genai': false
     '@swc/core': false
     msw: false
     protobufjs: false
+    tree-sitter-cli: false
 
 # Keep `pnpm run` from starting an install, as the root workspace does.
 verifyDepsBeforeRun: false

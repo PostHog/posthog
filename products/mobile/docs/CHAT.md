@@ -137,6 +137,7 @@ Tap a link to open its destination in the browser. Copy keeps the original messa
 
 Sent messages have an icon-only copy button in both chat versions and report discussions. For AI replies, Copy appears below the last message of each turn.
 It copies the full message text, preserving Markdown and code blocks, and shows a checkmark after the clipboard confirms success.
+Tap the checkmark to copy the message again. The checkmark stays visible while the app copies the text.
 The button waits until an AI reply finishes streaming and stays hidden for empty messages.
 A failed copy shows an error beside the button and allows another attempt.
 `mobile_chat_message_copy_pressed`, `mobile_chat_message_copied` and `mobile_chat_message_copy_failed` record the action with `message_role`, `text_length` and the standard action context.

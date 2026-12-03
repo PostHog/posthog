@@ -175,6 +175,74 @@ async fn v1_http_gateway_signed_event_is_verified_in_kafka() -> Result<()> {
 }
 
 #[tokio::test]
+async fn v1_http_gateway_provenance_ships_as_options_with_properties_untouched() -> Result<()> {
+    setup_tracing();
+    let topic = EphemeralTopic::new().await;
+    let server = ServerHandle::for_v1_topic_with_gateway_options(&topic, GW_SECRET).await;
+
+    let request_id = "gw-req-1";
+    let signed_at = chrono::Utc::now().to_rfc3339();
+    let signature = sign_for_test(
+        GW_SECRET.as_bytes(),
+        TOKEN,
+        "gw-user-1",
+        request_id,
+        &signed_at,
+    );
+    let properties =
+        r#"{"$ai_model":"claude","$ai_gateway_verified":true,"$ai_gateway_request_id":"client"}"#;
+    // The request is signed for gw-user-1 only, so the other event is unverified.
+    let mut signed = named("gw-user-1", "$ai_generation");
+    signed.properties = raw_obj(properties);
+    let mut forged = named("forged-user", "$ai_generation");
+    forged.properties = raw_obj(properties);
+    let payload = batch_payload(&[signed, forged]);
+
+    let res = server
+        .capture_v1_with_gateway_headers(TOKEN, payload, &signature, &signed_at, request_id)
+        .await;
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let captured: CapturedEvent = serde_json::from_value(topic.next_event()?)?;
+        let data: serde_json::Value = serde_json::from_str(&captured.data)?;
+        assert_eq!(
+            data["properties"],
+            serde_json::from_str::<serde_json::Value>(properties)?,
+            "capture must not touch the properties"
+        );
+        let options = captured
+            .options
+            .expect("an $ai_* event always carries options");
+        seen.push((
+            captured.distinct_id.clone(),
+            options.get("ai_gateway_verified").cloned(),
+            options.get("ai_gateway_request_id").cloned(),
+        ));
+    }
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "forged-user".to_string(),
+                Some(serde_json::json!(false)),
+                None
+            ),
+            (
+                "gw-user-1".to_string(),
+                Some(serde_json::json!(true)),
+                Some(serde_json::json!("gw-req-1"))
+            ),
+        ]
+    );
+
+    topic.assert_empty();
+    Ok(())
+}
+
+#[tokio::test]
 async fn v1_http_forged_gateway_marker_is_stripped_in_kafka() -> Result<()> {
     setup_tracing();
     let topic = EphemeralTopic::new().await;

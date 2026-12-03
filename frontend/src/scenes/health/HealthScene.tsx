@@ -8,13 +8,12 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { humanFriendlyDuration } from 'lib/utils/durations'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
-import { SidePanelTab } from '~/types'
 
 import { HealthIssueList } from './components/HealthIssueList'
 import { HealthIssueSummaryCards } from './components/HealthIssueSummaryCards'
@@ -28,7 +27,7 @@ export const HealthScene = (): JSX.Element => {
         useValues(healthSceneLogic)
     const { refreshHealthData, setShowDismissed } = useActions(healthSceneLogic)
     const { openSupportForm } = useActions(supportLogic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
+
     const { featureFlags } = useValues(featureFlagLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
@@ -75,10 +74,7 @@ export const HealthScene = (): JSX.Element => {
                                     items={HEALTH_OVERVIEW_QUESTIONS.map((question) => ({
                                         label: question,
                                         onClick: () =>
-                                            openSidePanel(
-                                                SidePanelTab.Max,
-                                                `!${buildHealthOverviewPrompt(issues, question)}`
-                                            ),
+                                            void openAiPrompt(`${buildHealthOverviewPrompt(issues, question)}`),
                                     }))}
                                     placement="bottom-end"
                                 >

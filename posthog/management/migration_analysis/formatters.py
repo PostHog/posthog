@@ -3,6 +3,7 @@
 import json
 import textwrap
 from abc import ABC, abstractmethod
+from pathlib import Path
 
 from posthog.management.migration_analysis.models import MigrationRisk, RiskLevel
 
@@ -230,7 +231,8 @@ class JsonFormatter(RiskFormatter):
             {
               "label": "<app>.<name>",
               "level": "Safe" | "Needs Review" | "Blocked",
-              "file_path": "<repo-relative-path>" | null
+              "file_path": "<repo-relative-path>" | null,
+              "package_init_path": "<repo-relative-path>" | null
             }
           ]
         }
@@ -239,6 +241,11 @@ class JsonFormatter(RiskFormatter):
     this output to publish the Migration risk check; downstream tools (notably
     stamphog) read `file_path` to scope the deny-list bypass to exactly the
     files the analyzer classified — the analyzer is the source of truth.
+
+    `package_init_path` names the `__init__.py` next to the migration when that
+    file is empty, so a new migrations package can pass with its migration. An
+    `__init__.py` with code in it is left out, because the analyzer did not
+    classify that code.
     """
 
     def format_report(self, results: list[MigrationRisk]) -> str:
@@ -262,11 +269,24 @@ class JsonFormatter(RiskFormatter):
             "migrations": [self._migration_dict(r) for r in results],
         }
 
+    def _empty_package_init_path(self, file_path: str | None) -> str | None:
+        if file_path is None:
+            return None
+        init_path = Path(file_path).parent / "__init__.py"
+        try:
+            content = init_path.read_text()
+        except OSError:
+            return None
+        if content.strip():
+            return None
+        return str(init_path)
+
     def _migration_dict(self, risk: MigrationRisk) -> dict:
         return {
             "label": f"{risk.app}.{risk.name}",
             "level": risk.category,
             "file_path": risk.file_path,
+            "package_init_path": self._empty_package_init_path(risk.file_path),
         }
 
     def _max_level(self, results: list[MigrationRisk]) -> str | None:
