@@ -117,17 +117,17 @@ describe('createIntegrationSource', () => {
     })
 
     it.each([
-        ['US', 'US'],
-        ['EU', 'EU'],
-        [null, 'unknown'],
-    ])('sends the region for CLOUD_DEPLOYMENT %s as %s', async (cloudDeployment, region) => {
+        ['US', { team_id: '7', region: 'US' }],
+        ['EU', { team_id: '7', region: 'EU' }],
+        [null, { team_id: '7' }],
+    ])('sends the person properties for CLOUD_DEPLOYMENT %s', async (cloudDeployment, personProperties) => {
         const source = build(buildConfig({ CLOUD_DEPLOYMENT: cloudDeployment })) as ShadowIntegrationSource
         query.mockResolvedValue({ rows: [{ id: 1, team_id: 7, kind: 'slack', config: {}, sensitive_config: {} }] })
 
         await source.load(['1'])
         await source.settled()
 
-        expect(mockEvaluateFeatureFlags.mock.calls[0][2].personProperties.region).toBe(region)
+        expect(mockEvaluateFeatureFlags.mock.calls[0][2].personProperties).toEqual(personProperties)
     })
 
     it('keeps the postgres source when the config loader leaves both values unset', () => {

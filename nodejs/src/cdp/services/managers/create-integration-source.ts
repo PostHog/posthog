@@ -14,9 +14,6 @@ import {
     posthogShadowFlagEvaluator,
 } from './shadow-integration-source'
 
-// A process with no `CLOUD_DEPLOYMENT` (local development, tests) still sends a region value.
-const UNKNOWN_REGION = 'unknown'
-
 export type IntegrationSourceConfig = Pick<
     CommonConfig,
     'CLOUD_DEPLOYMENT' | 'CREDENTIALS_SERVICE_URL' | 'CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH'
@@ -62,6 +59,6 @@ export function createIntegrationSource({
         primary,
         client,
         getTeam: shadowTeamLookup(teamManager),
-        evaluateFlags: posthogShadowFlagEvaluator(config.CLOUD_DEPLOYMENT ?? UNKNOWN_REGION),
+        evaluateFlags: posthogShadowFlagEvaluator(config.CLOUD_DEPLOYMENT ?? ''),
     })
 }
