@@ -59,10 +59,19 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
     )
 }
 
+function outcomeRow(row: QueryHistoryRowApi): JSX.Element | null {
+    if (isCanceledQuery(row)) {
+        return <DetailRow label="Outcome">Canceled by a user</DetailRow>
+    }
+    if (row.state === 'FAILED') {
+        return <DetailRow label="Error">{errorSummary(row) ?? 'Unknown'}</DetailRow>
+    }
+    return null
+}
+
 function QueryCell({ row }: { row: QueryHistoryRowApi }): JSX.Element {
     const { expandedRowIds, teamNames } = useValues(warehouseQueriesLogic)
     const expanded = expandedRowIds.includes(row.id)
-    const error = errorSummary(row)
 
     if (!expanded) {
         return row.query === null ? (
@@ -102,11 +111,7 @@ function QueryCell({ row }: { row: QueryHistoryRowApi }): JSX.Element {
                 <DetailRow label="Queued">{formatDuration(row.queued_ms)}</DetailRow>
                 <DetailRow label="Started">{formatAbsoluteTime(row.created_at) || '-'}</DetailRow>
                 <DetailRow label="Finished">{formatAbsoluteTime(row.completed_at) || '-'}</DetailRow>
-                {isCanceledQuery(row) ? (
-                    <DetailRow label="Outcome">Canceled by a user</DetailRow>
-                ) : row.state === 'FAILED' ? (
-                    <DetailRow label="Error">{error ?? 'Unknown'}</DetailRow>
-                ) : null}
+                {outcomeRow(row)}
             </dl>
         </div>
     )
