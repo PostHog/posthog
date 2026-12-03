@@ -7,6 +7,7 @@ than 128 bits reaches values nested in a list, a struct or a map, and where Delt
 refuse strings that are not valid UTF-8.
 """
 
+import datetime as dt
 import tracemalloc
 from collections.abc import Callable, Sequence
 from decimal import Decimal
@@ -24,6 +25,7 @@ from products.data_modeling.backend.temporal.activities.arrow_batch_transforms i
     UnstorableDecimalError,
     UnstorableIntegerError,
     _replace_invalid_utf8,
+    _transform_date_and_datetimes,
     _transform_unsigned_integers,
     _transform_unsupported_decimals,
 )
@@ -95,7 +97,7 @@ def _stored(table_path: Path, batch: pa.RecordBatch) -> list:
         ),
         pytest.param(
             _transform_unsupported_decimals,
-            pa.array([Decimal("12.5"), None], WIDE_DECIMAL),
+            pa.array([Decimal("12.5"), Decimal("1234567.1234567890"), Decimal("-99.0000000001"), None], WIDE_DECIMAL),
             NARROWED_DECIMAL,
             id="decimal256",
         ),
@@ -155,10 +157,28 @@ def test_columns_become_a_type_delta_stores(
     assert _stored(tmp_path, transformed) == column.to_pylist()
 
 
-def test_a_nested_decimal_too_wide_for_delta_fails_without_a_retry() -> None:
-    batch = pa.RecordBatch.from_arrays([pa.array([[Decimal("1" * 40)]], pa.list_(WIDE_DECIMAL))], names=["c"])
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param(pa.array([[Decimal("1" * 40)]], pa.list_(WIDE_DECIMAL)), id="nested_in_a_list"),
+        pytest.param(
+            pa.array([Decimal("12.5"), Decimal("12345678901234567890123456789.5")], WIDE_DECIMAL),
+            id="more_integer_digits_than_fit",
+        ),
+        pytest.param(
+            pa.array([Decimal("12.5"), Decimal("123456789012345678901234567890.1234567890")], WIDE_DECIMAL),
+            id="more_digits_than_fit",
+        ),
+        pytest.param(
+            pa.array([Decimal("0.12345678901234567890123456789012345678")], pa.decimal256(76, 38)),
+            id="more_decimal_places_than_fit",
+        ),
+    ],
+)
+def test_a_decimal_too_wide_for_delta_fails_without_a_retry(column: pa.Array) -> None:
+    batch = pa.RecordBatch.from_arrays([column], names=["amount"])
 
-    with pytest.raises(UnstorableDecimalError) as raised:
+    with pytest.raises(UnstorableDecimalError, match='Column "amount"') as raised:
         _transform_unsupported_decimals(batch)
 
     assert raised.value.non_retryable is True
@@ -193,6 +213,118 @@ def test_a_value_too_large_for_delta_names_its_column(
         transform(batch)
 
 
+INSTANT = dt.datetime(2024, 6, 1, 12, 34, 56, tzinfo=dt.UTC)
+INSTANT_SECONDS = int(INSTANT.timestamp())
+INSTANT_NS = INSTANT_SECONDS * 10**9 + 123456789
+TODAY = dt.date(2024, 6, 1)
+
+
+@pytest.mark.parametrize(
+    "column,ch_type,expected",
+    [
+        pytest.param(pa.array([INSTANT_SECONDS], pa.uint32()), "DateTime('UTC')", [INSTANT], id="datetime"),
+        pytest.param(
+            pa.array([INSTANT_SECONDS, None], pa.uint32()),
+            "Nullable(DateTime('UTC'))",
+            [INSTANT, None],
+            id="nullable_datetime",
+        ),
+        pytest.param(
+            pa.array([INSTANT_NS // 10**6], pa.timestamp("ms", tz="UTC")),
+            "DateTime64(3, 'UTC')",
+            [INSTANT.replace(microsecond=123000)],
+            id="datetime64_3",
+        ),
+        pytest.param(
+            pa.array([INSTANT_NS], pa.timestamp("ns", tz="UTC")),
+            "DateTime64(9, 'UTC')",
+            [INSTANT.replace(microsecond=123456)],
+            id="datetime64_9_keeps_whole_microseconds",
+        ),
+        pytest.param(
+            pa.array([[INSTANT_SECONDS, None]], pa.list_(pa.uint32())),
+            "Array(Nullable(DateTime('UTC')))",
+            [[INSTANT, None]],
+            id="array_datetime",
+        ),
+        pytest.param(
+            pa.array([[INSTANT_NS // 10**6]], pa.list_(pa.timestamp("ms", tz="UTC"))),
+            "Array(DateTime64(3, 'UTC'))",
+            [[INSTANT.replace(microsecond=123000)]],
+            id="array_datetime64_3",
+        ),
+        pytest.param(
+            pa.array([[INSTANT_NS // 10**3]], pa.list_(pa.timestamp("us", tz="UTC"))),
+            "Array(DateTime64(6, 'UTC'))",
+            [[INSTANT.replace(microsecond=123456)]],
+            id="array_datetime64_6",
+        ),
+        pytest.param(
+            pa.array([[INSTANT_NS]], pa.list_(pa.timestamp("ns", tz="UTC"))),
+            "Array(DateTime64(9, 'UTC'))",
+            [[INSTANT.replace(microsecond=123456)]],
+            id="array_datetime64_9",
+        ),
+        pytest.param(
+            pa.array([[[INSTANT_SECONDS]]], pa.list_(pa.list_(pa.uint32()))),
+            "Array(Array(DateTime('UTC')))",
+            [[[INSTANT]]],
+            id="nested_array_datetime",
+        ),
+        pytest.param(
+            pa.array([[[TODAY]]], pa.list_(pa.list_(pa.date32()))),
+            "Array(Array(Date))",
+            [[[TODAY]]],
+            id="nested_array_date",
+        ),
+        pytest.param(
+            pa.array([[("k", TODAY)]], pa.map_(pa.string(), pa.date32())),
+            "Map(String, Date)",
+            [[("k", TODAY)]],
+            id="map_date",
+        ),
+        pytest.param(
+            pa.array([[("k", INSTANT_SECONDS)]], pa.map_(pa.string(), pa.uint32())),
+            "Map(String, DateTime('UTC'))",
+            [[("k", INSTANT)]],
+            id="map_datetime",
+        ),
+        pytest.param(
+            pa.array([{"a": 1, "b": INSTANT_SECONDS}], pa.struct([("a", pa.uint32()), ("b", pa.uint32())])),
+            "Tuple(a UInt32, b DateTime('UTC'))",
+            [{"a": 1, "b": INSTANT}],
+            id="tuple_datetime",
+        ),
+        pytest.param(
+            pa.array([{"updated_count": 1}], pa.struct([("updated_count", pa.uint8())])),
+            "Tuple(updated_count UInt8)",
+            [{"updated_count": 1}],
+            id="tuple_field_named_like_a_date",
+        ),
+        pytest.param(
+            pa.array([[{"ts": INSTANT_SECONDS}]], pa.list_(pa.struct([("ts", pa.uint32())]))),
+            "Nested(ts DateTime('UTC'))",
+            [[{"ts": INSTANT}]],
+            id="nested_datetime",
+        ),
+        pytest.param(
+            pa.array(["candidate"], pa.string()),
+            "Enum8('candidate' = 1, 'other' = 2)",
+            ["candidate"],
+            id="enum_label_named_like_a_date",
+        ),
+    ],
+)
+def test_dates_and_times_are_stored_as_the_values_clickhouse_sent(
+    tmp_path: Path, column: pa.Array, ch_type: str, expected: list
+) -> None:
+    batch = pa.RecordBatch.from_arrays([column], names=["c"])
+
+    transformed = _transform_unsigned_integers(_transform_date_and_datetimes(batch, [("c", ch_type)]))
+
+    assert _stored(tmp_path, transformed) == expected
+
+
 def _strings(values: Sequence[bytes | None], *, large: bool = False) -> pa.Array:
     if large:
         return pa.array(values, pa.large_binary()).view(pa.large_string())
@@ -201,6 +333,14 @@ def _strings(values: Sequence[bytes | None], *, large: bool = False) -> pa.Array
 
 INVALID = [b"ok", b"caf\xc3", None, b"\xff\xfe ok"]
 REPLACED = ["ok", "caf\ufffd", None, "\ufffd\ufffd ok"]
+# ClickHouse stores a Decimal(18, x) in 64 bits, so it can send a value with 19 digits. Arrow's
+# full validation refuses that value, but Delta stores it unchanged.
+OVERFLOWING = [Decimal("900000000.0000000001"), None, Decimal("-900000000.0000000001"), Decimal("1.5")]
+
+
+def _overflowing_decimals() -> pa.Array:
+    values = pa.array(OVERFLOWING, pa.decimal128(38, 10))
+    return pa.Array.from_buffers(pa.decimal128(18, 10), len(values), values.buffers())
 
 
 @pytest.mark.parametrize(
@@ -231,6 +371,12 @@ REPLACED = ["ok", "caf\ufffd", None, "\ufffd\ufffd ok"]
             id="map_key_and_value",
         ),
         pytest.param(_strings([b"caf\xc3\xa9", None]), ["café", None], id="valid_utf8_is_untouched"),
+        pytest.param(_overflowing_decimals(), OVERFLOWING, id="decimal_wider_than_its_precision_is_untouched"),
+        pytest.param(
+            pa.StructArray.from_arrays([_overflowing_decimals(), _strings(INVALID)], names=["amount", "label"]),
+            [{"amount": amount, "label": label} for amount, label in zip(OVERFLOWING, REPLACED)],
+            id="struct_field_next_to_a_decimal_wider_than_its_precision",
+        ),
     ],
 )
 def test_strings_that_are_not_valid_utf8_become_readable(tmp_path: Path, column: pa.Array, expected: list) -> None:

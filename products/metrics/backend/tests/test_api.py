@@ -514,11 +514,22 @@ class TestMetricQueryBodyValidation(SimpleTestCase):
         serializer = _MetricQueryBodySerializer(data={"promql": "sum(rate(http_requests_total[5m]))"})
         assert serializer.is_valid(), serializer.errors
 
-    def test_capital_m_offset_is_minutes(self) -> None:
-        serializer = _MetricQueryBodySerializer(data={"metricName": "up", "dateFrom": "-30M"})
+    @parameterized.expand(
+        [
+            ("date_to_omitted", {"dateFrom": "-30M"}),
+            ("date_to_now", {"dateFrom": "-30M", "dateTo": "now"}),
+        ]
+    )
+    def test_capital_m_offset_is_minutes(self, _name: str, dates: dict[str, str]) -> None:
+        serializer = _MetricQueryBodySerializer(data={"metricName": "up", **dates})
         assert serializer.is_valid(), serializer.errors
         span = serializer.validated_data["dateTo"] - serializer.validated_data["dateFrom"]
         assert span == timedelta(minutes=30)
+
+    def test_time_now_makes_an_instant_query(self) -> None:
+        serializer = _MetricQueryBodySerializer(data={"metricName": "up", "time": "now"})
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["instant"] is True
 
     def test_builder_query_aggregation_defaults_to_sum(self) -> None:
         serializer = _MetricQueryBodySerializer(data={"metricName": "http_requests_total"})
@@ -858,21 +869,15 @@ class TestMetricsQueryCountsApi(APIBaseTest):
         assert response.json()["attr"] == "days"
 
 
-class TestMetricsFeatureFlagGate(APIBaseTest):
-    @parameterized.expand(
-        [
-            ("enabled", True, status.HTTP_200_OK),
-            ("disabled", False, status.HTTP_403_FORBIDDEN),
-        ]
-    )
-    def test_metrics_flag_gates_the_api(self, _name: str, flag_enabled: bool, expected_status: int) -> None:
+class TestMetricsOpenAlpha(APIBaseTest):
+    def test_api_is_reachable_without_any_feature_flag(self) -> None:
         with (
-            patch("posthoganalytics.feature_enabled", return_value=flag_enabled),
+            patch("posthoganalytics.feature_enabled", return_value=False),
             patch("products.metrics.backend.presentation.api.team_has_metrics", return_value=True),
         ):
             response = self.client.get(f"/api/projects/{self.team.id}/metrics/has_metrics/")
 
-        assert response.status_code == expected_status
+        assert response.status_code == status.HTTP_200_OK
 
 
 @pytest.mark.ee

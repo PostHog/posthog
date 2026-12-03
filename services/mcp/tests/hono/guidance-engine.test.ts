@@ -1,15 +1,20 @@
 import { readdirSync } from 'node:fs'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
-import { GuidanceEngine, triggerMatches, type GuidanceCall } from '@/hono/guidance/engine'
-import type { GuidanceRule } from '@/hono/guidance/rule-schema'
+import type { RedisLike } from '@/hono/cache/RedisCache'
+import { GuidanceEngine, guidanceAnalyticsProperties, triggerMatches, type GuidanceCall } from '@/hono/guidance/engine'
+import { guidanceRuleSchema, type GuidanceRule } from '@/hono/guidance/rule-schema'
 import { GUIDANCE_RULES, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
+import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
 
+import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
+
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
+import { inboxStatusReads, stubSelfDrivingRequests } from './helpers/self-driving-api-stubs'
 
 const rule: GuidanceRule = {
     id: 'test-rule',
@@ -384,7 +389,11 @@ describe('GuidanceEngine', () => {
             }
         })
 
-        it.each(['touch', 'match'])('holds the tool result to the budget when Redis stalls on %s', async (stalled) => {
+        it.each([
+            ['touch', replayQuery],
+            ['match', replayQuery],
+            ['suppress', visionCall],
+        ])('holds the tool result to the budget when Redis stalls on %s', async (stalled, call) => {
             vi.useFakeTimers()
             try {
                 const redis = makeGuidanceRedis()
@@ -396,9 +405,32 @@ describe('GuidanceEngine', () => {
                     id,
                 })
                 const engine = new GuidanceEngine(redis, [admitted('a'), admitted('b'), admitted('c')])
-                const pending = engine.evaluate(makeState(), replayQuery)
+                const pending = engine.evaluate(makeState(), call)
                 await vi.advanceTimersByTimeAsync(310)
                 await expect(pending).resolves.toBeUndefined()
+            } finally {
+                vi.useRealTimers()
+            }
+        })
+
+        it('starts the session suppression write even when the caller write stalls', async () => {
+            vi.useFakeTimers()
+            try {
+                const redis = makeGuidanceRedis()
+                const evaluateScript = redis.eval.bind(redis)
+                const suppressScopes: unknown[] = []
+                vi.spyOn(redis, 'eval').mockImplementation((script, keys, ...args) => {
+                    if (args[6] !== 'suppress') {
+                        return evaluateScript(script, keys, ...args)
+                    }
+                    suppressScopes.push(args[0])
+                    return suppressScopes.length === 1 ? new Promise(() => {}) : evaluateScript(script, keys, ...args)
+                })
+                const engine = new GuidanceEngine(redis, [conditionalRule(vi.fn().mockResolvedValue(true))])
+                const pending = engine.evaluate(makeState(), visionCall)
+                await vi.advanceTimersByTimeAsync(310)
+                await expect(pending).resolves.toBeUndefined()
+                expect(new Set(suppressScopes).size).toBe(2)
             } finally {
                 vi.useRealTimers()
             }
@@ -438,6 +470,201 @@ describe('GuidanceEngine', () => {
             replayQuery
         )
         expect(shown?.text).toBe('Used execute-sql.')
+    })
+
+    describe('an experiment rule', () => {
+        const experimentRule: GuidanceRule = {
+            id: 'placement-experiment',
+            flag: areaFlag('mcp'),
+            trigger: { tool: 'execute-sql', outcome: 'success', presets: ['user'] },
+            threshold: 1,
+            maxPerSession: 1,
+            suppressIfCalled: [],
+            requiresTool: ['execute-sql'],
+            experiment: {
+                placement: 'mcp.after_cohorts_create',
+                text: ({ copy, attemptId }) => `${copy.label} (${attemptId})`,
+            },
+        }
+        let exposures: string[] = []
+        const experimentState = (
+            flagValue: boolean | string | undefined,
+            overrides: Partial<ResolvedState> = {}
+        ): ResolvedState =>
+            makeState({
+                toolFeatureFlags: { [areaFlag('mcp')]: flagValue },
+                reportFlagExposure: (flag) => exposures.push(flag),
+                ...overrides,
+            })
+
+        beforeEach(() => {
+            exposures = []
+        })
+
+        it.each([
+            ['the treated arm', 'after_cohorts_create', 'shown', true],
+            ['control', 'control', 'flag_off', true],
+            ['the holdout', 'holdout-42', 'holdout', true],
+            ['a baseline arm not named control', 'baseline', 'flag_off', true],
+            ['a flag that is off', false, 'flag_off', false],
+            ['an unevaluated flag', undefined, 'flag_off', false],
+        ])('stamps %s and reports the exposure only for a served variant', async (_label, value, outcome, exposed) => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(
+                experimentState(value),
+                otherQuery
+            )
+
+            expect(notice).toMatchObject({ ruleId: 'placement-experiment', outcome })
+            expect(notice?.text === undefined).toBe(outcome !== 'shown')
+            expect(notice?.attemptId === undefined).toBe(outcome !== 'shown')
+            expect(exposures).toEqual(exposed ? [areaFlag('mcp')] : [])
+        })
+
+        it('writes the payload copy and a fresh attempt id into the treated notice and its analytics', async () => {
+            const state = experimentState('after_cohorts_create', {
+                guidanceFlagPayloads: { [areaFlag('mcp')]: { label: 'Send these people an email' } },
+            })
+            const engine = new GuidanceEngine(makeGuidanceRedis(), [experimentRule])
+            const notice = await engine.evaluate(state, otherQuery)
+            const next = await engine.evaluate({ ...state, distinctId: 'another-caller' }, otherQuery)
+
+            expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(next).toMatchObject({ outcome: 'shown', attemptId: expect.any(String) })
+            expect(next?.attemptId).not.toBe(notice?.attemptId)
+            expect(notice?.text).toBe(`Send these people an email (${notice?.attemptId})`)
+            expect(guidanceAnalyticsProperties(notice)).toEqual({
+                mcp_guidance_rule: 'placement-experiment',
+                mcp_guidance_outcome: 'shown',
+                mcp_guidance_attempt_id: notice?.attemptId,
+            })
+        })
+
+        it('stamps a treated notice with blank text as not shown and still reports the assignment', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [
+                { ...experimentRule, experiment: { ...experimentRule.experiment, text: () => '  ' } },
+            ]).evaluate(experimentState('after_cohorts_create'), otherQuery)
+
+            expect(notice).toEqual({ ruleId: 'placement-experiment', outcome: 'flag_off' })
+            expect(exposures).toEqual([areaFlag('mcp')])
+        })
+
+        it('withholds a consent-gated experiment without org consent and reports no exposure', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [
+                { ...experimentRule, requiresAiConsent: true },
+            ]).evaluate(experimentState('after_cohorts_create', { aiConsentGiven: false }), otherQuery)
+
+            expect(notice).toEqual({ ruleId: 'placement-experiment', outcome: 'no_consent' })
+            expect(exposures).toEqual([])
+        })
+
+        it('still shows the notice when reporting the exposure throws', async () => {
+            const state = experimentState('after_cohorts_create', {
+                reportFlagExposure: () => {
+                    throw new Error('capture down')
+                },
+            })
+            await expect(
+                new GuidanceEngine(makeGuidanceRedis(), [experimentRule]).evaluate(state, otherQuery)
+            ).resolves.toMatchObject({ outcome: 'shown', text: expect.stringContaining('Email the people') })
+        })
+
+        it('accepts the experiment rule the engine cases use', () => {
+            expect(guidanceRuleSchema.safeParse(experimentRule).success).toBe(true)
+        })
+
+        it.each([
+            ['without text or an experiment', { experiment: undefined }],
+            ['with both text and an experiment', { text: 'Both.' }],
+            ['with a flag that is not the placement area flag', { flag: 'mcp-guidance-test' }],
+        ])('rejects a rule %s', (_label, overrides) => {
+            expect(guidanceRuleSchema.safeParse({ ...experimentRule, ...overrides }).success).toBe(false)
+        })
+    })
+
+    describe('the cohorts-create messaging experiment', () => {
+        const messagingRule = GUIDANCE_RULES.find((r) => r.id === 'cohorts-create-messaging')!
+        const staticQuery = { kind: 'HogQLQuery', query: 'select person_id from events limit 10' }
+        const personFilters = {
+            properties: {
+                type: 'OR',
+                values: [
+                    { type: 'AND', values: [{ key: 'plan', type: 'person', operator: 'exact', value: ['free'] }] },
+                ],
+            },
+        }
+        const cohortsCreate: GuidanceCall = {
+            toolName: 'cohorts-create',
+            args: { name: 'Churned', is_static: true, query: staticQuery },
+            isError: false,
+        }
+        let exposures: string[] = []
+        const messagingState = (
+            flagValue: boolean | string | undefined,
+            overrides: Partial<ResolvedState> = {}
+        ): ResolvedState =>
+            makeToolExecutorState([{ name: 'cohorts-create' }, { name: 'broadcasts-create' }], {
+                toolFeatureFlags: { 'xpm-mcp-placement': flagValue },
+                suppressAnalytics: false,
+                reportFlagExposure: (flag) => exposures.push(flag),
+                ...overrides,
+            })
+
+        beforeEach(() => {
+            exposures = []
+        })
+
+        it('offers the broadcast with a fresh attempt id in the treated arm', async () => {
+            const notice = await new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(
+                messagingState('after_cohorts_create'),
+                cohortsCreate
+            )
+
+            expect(notice?.attemptId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(notice?.text).toBe(
+                'This static cohort can be the audience of a broadcast in broadcasts-create, ' +
+                    'through a batch trigger on the cohort. ' +
+                    `A broadcast for this cohort takes entry_attempt_id: "${notice?.attemptId}". ` +
+                    'The user reviews and launches a broadcast in the broadcast editor.'
+            )
+            expect(guidanceAnalyticsProperties(notice)).toEqual({
+                mcp_guidance_rule: 'cohorts-create-messaging',
+                mcp_guidance_outcome: 'shown',
+                mcp_guidance_attempt_id: notice?.attemptId,
+            })
+        })
+
+        it.each([
+            ['a roster without broadcasts-create', [{ name: 'cohorts-create' }], cohortsCreate],
+            [
+                'a failed cohorts-create',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, isError: true },
+            ],
+            [
+                'a dynamic cohort on person properties',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: { name: 'Free plan', filters: personFilters } },
+            ],
+            [
+                'a cohort whose canonical static flag is false',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                {
+                    ...cohortsCreate,
+                    args: { name: 'Free plan', is_static: false, isStatic: true, filters: personFilters },
+                },
+            ],
+            [
+                'a call whose arguments did not parse',
+                [{ name: 'cohorts-create' }, { name: 'broadcasts-create' }],
+                { ...cohortsCreate, args: undefined },
+            ],
+        ])('stays silent and reports no exposure for %s', async (_label, tools, call) => {
+            const state = messagingState('after_cohorts_create', { allTools: tools as ResolvedState['allTools'] })
+            await expect(
+                new GuidanceEngine(makeGuidanceRedis(), [messagingRule]).evaluate(state, call)
+            ).resolves.toBeUndefined()
+            expect(exposures).toEqual([])
+        })
     })
 
     it('shows nothing and logs when Redis fails', async () => {
@@ -546,6 +773,25 @@ describe('Self-driving activation guidance', () => {
 
     const listCall: GuidanceCall = { toolName: 'query-error-tracking-issues-list', args: {}, isError: false }
 
+    const evalHarnessRun: Partial<ResolvedState> = {
+        clientProfile: new MCPClientProfile({ consumer: 'eval' }),
+        isTaskBound: true,
+        sandboxTaskId: 'synthetic-task',
+        apiKeyScopes: ['task:write', 'internal_run:read'],
+    }
+
+    const DAY_SECONDS = 24 * 60 * 60
+    const WEEK_SECONDS = 7 * DAY_SECONDS
+    const noteTools = ['query-error-tracking-issue', 'self-driving-status-get'].map((name) => ({
+        name,
+        description: `Synthetic ${name}`,
+    })) as unknown as Parameters<typeof withSelfDrivingStatusNotes>[3]
+
+    async function hasStatusNote(redis: RedisLike, state: ResolvedState): Promise<boolean> {
+        const tools = await withSelfDrivingStatusNotes(redis, state.context, state.toolFeatureFlags, noteTools, state)
+        return tools[0]?.description !== noteTools[0]?.description
+    }
+
     function activationState(overrides: Partial<ResolvedState> = {}): ResolvedState {
         const state = makeToolExecutorState(
             [
@@ -568,7 +814,7 @@ describe('Self-driving activation guidance', () => {
             baseUrl: 'https://api.example.com',
             publicBaseUrl: 'https://example.com',
         })
-        state.context.api.request = vi.fn().mockResolvedValue({ completed_at: null, draft: null })
+        state.context.api.request = stubSelfDrivingRequests() as ApiClient['request']
         state.context.stateManager.getProjectId = vi.fn().mockResolvedValue('2')
         return state
     }
@@ -579,49 +825,61 @@ describe('Self-driving activation guidance', () => {
     })
 
     it.each([
-        [issueCall, true, false],
-        [issueCall, true, true],
-        [issueCall, true, undefined],
-        [issueCall, false, true],
-        [listCall, true, false],
-        [listCall, true, true],
-        [listCall, false, true],
-    ] as const)(
-        'records exposure for %j with experiment flag %s and GitHub-optional setup %s',
-        async (call, enabled, githubOptional) => {
-            const state = activationState({
-                toolFeatureFlags: { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: enabled },
-            })
-            vi.mocked(state.context.api.request).mockResolvedValue({
-                completed_at: null,
-                draft: null,
-                github_optional_available: githubOptional,
-            })
-            const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, call)
+        [issueCall, true],
+        [issueCall, false],
+        [listCall, true],
+        [listCall, false],
+    ] as const)('records exposure for %j with experiment flag %s', async (call, enabled) => {
+        const state = activationState({
+            toolFeatureFlags: { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: enabled },
+        })
+        const notice = await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, call)
 
-            expect(notice).toMatchObject({
-                ruleId: 'error-tracking-sd-activation',
-                outcome: enabled ? 'shown' : 'flag_off',
-            })
-            expect(notice?.text).toEqual(
-                enabled ? expect.stringContaining('https://example.com/project/2/inbox/activate') : undefined
-            )
-            if (enabled) {
-                expect(notice?.text).toContain(
-                    'poll `self-driving-status-get` for the same project every 10 seconds for up to five minutes'
-                )
-                expect(notice?.text).toContain('Continue helping with the current task')
-                expect(notice?.text?.includes('https://example.com/project/2/inbox/activate/without-github')).toBe(
-                    githubOptional === true
-                )
-                expect(notice?.text).not.toContain('api.example.com')
-                expect(notice?.text).not.toContain('self-driving-activate')
+        expect(notice).toMatchObject({
+            ruleId: 'error-tracking-sd-activation',
+            outcome: enabled ? 'shown' : 'flag_off',
+        })
+        expect(notice?.text).toEqual(
+            enabled ? expect.stringContaining('https://example.com/project/2/inbox/activate') : undefined
+        )
+        if (enabled) {
+            expect(notice?.text).toContain('`self-driving-status-get` returns its setup state')
+            expect(notice?.text).toContain('Agents regularly triage errors in this project via the MCP.')
+            expect(notice?.text).toContain("Answer the user's current question first")
+            expect(notice?.text).toContain('PostHog Self-driving can investigate new errors in the background')
+            expect(notice?.text).not.toContain('poll')
+            expect(notice?.text).not.toContain('inbox-reports-list')
+            // The start-without-GitHub page comes from self-driving-status-get, not from the notice.
+            expect(notice?.text).not.toContain('/inbox/activate/without-github')
+            expect(notice?.text).not.toContain('api.example.com')
+            expect(notice?.text).not.toContain('self-driving-activate')
+        }
+        expect(state.context.api.request).toHaveBeenCalledWith({
+            method: 'GET',
+            path: '/api/projects/2/signals/inbox_status/',
+            signal: expect.any(AbortSignal),
+        })
+        expect(state.context.api.request).not.toHaveBeenCalledWith(
+            expect.objectContaining({ path: '/api/projects/2/signals/onboarding/' })
+        )
+    })
+
+    it.each(['production', 'staging', undefined])(
+        'offers the notice to a customer but not to an eval consumer in %s',
+        async (environment) => {
+            vi.stubEnv('NODE_ENV', environment)
+            try {
+                const customer = activationState()
+                expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(customer, issueCall)).toMatchObject({
+                    ruleId: 'error-tracking-sd-activation',
+                    outcome: 'shown',
+                })
+                const evalRun = activationState(evalHarnessRun)
+                expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(evalRun, issueCall)).toBeUndefined()
+                expect(evalRun.context.api.request).not.toHaveBeenCalled()
+            } finally {
+                vi.unstubAllEnvs()
             }
-            expect(state.context.api.request).toHaveBeenCalledWith({
-                method: 'GET',
-                path: '/api/projects/2/signals/onboarding/',
-                signal: expect.any(AbortSignal),
-            })
         }
     )
 
@@ -669,10 +927,22 @@ describe('Self-driving activation guidance', () => {
         ['unavailable reports tools', { allTools: [] }],
         ['a first-party assistant', { oauthClientId: 'N6UgOECSl98ag1xajxPphGApQXYEVvJIwzCXotKu' }],
         ['a first-party app that declares no consumer', { oauthClientId: 'HCWoE0aRFMYxIxFNTTwkOORn5LBjOt2GVDzwSw5W' }],
+        ['an eval run without consent', { ...evalHarnessRun, aiConsentGiven: false }],
+        ['an eval run without the experiment flag', { ...evalHarnessRun, toolFeatureFlags: {} }],
+        ['an eval run without reports tools', { ...evalHarnessRun, allTools: [] }],
+        ['an eval consumer header without a sandbox task token', { ...evalHarnessRun, sandboxTaskId: undefined }],
     ] satisfies [string, Partial<ResolvedState>][])('does not fetch readiness for %s', async (_label, overrides) => {
         const state = activationState(overrides)
         expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, issueCall)).toBeUndefined()
         expect(state.context.api.request).not.toHaveBeenCalled()
+    })
+
+    it('offers the notice to an eval harness run despite its sandbox task token', async () => {
+        const state = activationState(evalHarnessRun)
+        expect(await new GuidanceEngine(makeGuidanceRedis()).evaluate(state, listCall)).toMatchObject({
+            ruleId: 'error-tracking-sd-activation',
+            outcome: 'shown',
+        })
     })
 
     it.each([
@@ -686,23 +956,28 @@ describe('Self-driving activation guidance', () => {
         expect(state.context.api.request).not.toHaveBeenCalled()
     })
 
-    it.each([
-        { completed_at: '2026-01-01T00:00:00Z', draft: null },
-        { completed_at: null, draft: { setup_mode: 'guided' } },
-    ])('briefly caches existing setup without consuming the session allowance: %j', async (preview) => {
-        vi.useFakeTimers({ toFake: ['Date'] })
-        const state = activationState()
-        vi.mocked(state.context.api.request).mockResolvedValueOnce(preview)
-        const engine = new GuidanceEngine(makeGuidanceRedis())
-        expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        vi.advanceTimersByTime(29_999)
-        expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        expect(state.context.api.request).toHaveBeenCalledTimes(1)
-        vi.advanceTimersByTime(1)
-        expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
-        expect(state.context.api.request).toHaveBeenCalledTimes(2)
-    })
+    it.each(['active', 'in_progress'])(
+        'briefly caches existing setup without consuming the session allowance: %s',
+        async (setupState) => {
+            vi.useFakeTimers({ toFake: ['Date'] })
+            const state = activationState()
+            state.context.api.request = stubSelfDrivingRequests({
+                status: vi
+                    .fn()
+                    .mockReturnValueOnce({ setup_state: setupState })
+                    .mockReturnValue({ setup_state: 'not_started' }),
+            }) as ApiClient['request']
+            const engine = new GuidanceEngine(makeGuidanceRedis())
+            expect(await engine.evaluate(state, issueCall)).toBeUndefined()
+            expect(await engine.evaluate(state, issueCall)).toBeUndefined()
+            vi.advanceTimersByTime(29_999)
+            expect(await engine.evaluate(state, issueCall)).toBeUndefined()
+            expect(inboxStatusReads(state.context.api.request)).toBe(1)
+            vi.advanceTimersByTime(1)
+            expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
+            expect(inboxStatusReads(state.context.api.request)).toBe(2)
+        }
+    )
 
     it.each([
         [
@@ -718,7 +993,9 @@ describe('Self-driving activation guidance', () => {
         async (_label, change) => {
             const engine = new GuidanceEngine(makeGuidanceRedis())
             const blocked = activationState()
-            vi.mocked(blocked.context.api.request).mockResolvedValue({ completed_at: null, draft: {} })
+            blocked.context.api.request = stubSelfDrivingRequests({
+                status: () => ({ setup_state: 'in_progress' }),
+            }) as ApiClient['request']
             expect(await engine.evaluate(blocked, issueCall)).toBeUndefined()
 
             const eligible = activationState()
@@ -727,17 +1004,41 @@ describe('Self-driving activation guidance', () => {
         }
     )
 
+    it.each([{ status: undefined }, { status: {} }, { status: { setup_state: null } }])(
+        'does not cache malformed readiness: %j',
+        async ({ status }) => {
+            const state = activationState()
+            state.context.api.request = stubSelfDrivingRequests({
+                status: vi.fn().mockReturnValueOnce(status).mockReturnValue({ setup_state: 'not_started' }),
+            }) as ApiClient['request']
+            const engine = new GuidanceEngine(makeGuidanceRedis())
+            expect(await engine.evaluate(state, issueCall)).toBeUndefined()
+            expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
+        }
+    )
+
     it.each([
-        undefined,
-        {},
-        { completed_at: null },
-        { completed_at: null, draft: null, github_optional_available: 'true' },
-    ])('does not cache malformed readiness: %j', async (preview) => {
+        ['fails', () => Promise.reject(new Error('inbox status unavailable'))],
+        [
+            'times out',
+            ({ signal }: { signal?: AbortSignal }) =>
+                new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(signal.reason))),
+        ],
+    ] as const)('skips the status note lookup for 30 seconds after it %s', async (_label, failure) => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const redis = makeGuidanceRedis()
         const state = activationState()
-        vi.mocked(state.context.api.request).mockResolvedValueOnce(preview)
-        const engine = new GuidanceEngine(makeGuidanceRedis())
-        expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
+        const request = stubSelfDrivingRequests()
+        request.mockImplementationOnce(failure)
+        state.context.api.request = request as ApiClient['request']
+        const first = hasStatusNote(redis, state)
+        await vi.runAllTimersAsync()
+        expect(await first).toBe(false)
+        redis.advance(29)
+        expect(await hasStatusNote(redis, state)).toBe(false)
+        expect(inboxStatusReads(request)).toBe(1)
+        redis.advance(1)
+        expect(await hasStatusNote(redis, state)).toBe(true)
     })
 
     it('offers once across list/detail tools and projects, reserving concurrent eligible calls atomically', async () => {
@@ -751,14 +1052,95 @@ describe('Self-driving activation guidance', () => {
         expect(otherProject.context.api.request).not.toHaveBeenCalled()
     })
 
-    it.each([{ carriedContextSessionKey: 'sess-2' }, { distinctId: 'another-user' }])(
-        'keeps different users and sessions separate: %j',
-        async (overrides) => {
-            const engine = new GuidanceEngine(makeGuidanceRedis())
+    it.each([
+        ['another user on the same project', (state: ResolvedState) => (state.distinctId = 'another-user')],
+        [
+            'a new session of the same user on another project',
+            (state: ResolvedState) => {
+                state.carriedContextSessionKey = 'sess-2'
+                vi.mocked(state.context.stateManager.getProjectId).mockResolvedValue('3')
+            },
+        ],
+    ] satisfies [string, (state: ResolvedState) => unknown][])(
+        'keeps the session and delivery caps apart for %s',
+        async (_label, change) => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis)
             await engine.evaluate(activationState(), issueCall)
-            expect(await engine.evaluate(activationState(overrides), issueCall)).toMatchObject({ outcome: 'shown' })
+            const other = activationState()
+            change(other)
+            expect(await hasStatusNote(redis, other)).toBe(true)
+            expect(await engine.evaluate(other, issueCall)).toMatchObject({ outcome: 'shown' })
         }
     )
+
+    it.each([true, false])(
+        'delivers to one user and project at most once a week and three times in 180 days with experiment flag %s',
+        async (enabled) => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis)
+            const onSession = (id: string): ResolvedState =>
+                activationState({
+                    carriedContextSessionKey: id,
+                    toolFeatureFlags: { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: enabled },
+                })
+            const delivered = { outcome: enabled ? 'shown' : 'flag_off' }
+
+            expect(await hasStatusNote(redis, onSession('sess-0'))).toBe(enabled)
+            const concurrent = await Promise.all([
+                engine.evaluate(onSession('sess-1'), issueCall),
+                engine.evaluate(onSession('sess-2'), listCall),
+            ])
+            expect(concurrent.filter(Boolean)).toEqual([expect.objectContaining(delivered)])
+            redis.advance(WEEK_SECONDS - 1)
+            expect(await hasStatusNote(redis, onSession('sess-3'))).toBe(false)
+            expect(await engine.evaluate(onSession('sess-3'), issueCall)).toBeUndefined()
+            redis.advance(1)
+            expect(await hasStatusNote(redis, onSession('sess-4'))).toBe(enabled)
+            expect(await engine.evaluate(onSession('sess-4'), issueCall)).toMatchObject(delivered)
+            redis.advance(WEEK_SECONDS)
+            expect(await engine.evaluate(onSession('sess-5'), issueCall)).toMatchObject(delivered)
+            redis.advance(180 * DAY_SECONDS - 1)
+            expect(await hasStatusNote(redis, onSession('sess-6'))).toBe(false)
+            expect(await engine.evaluate(onSession('sess-6'), issueCall)).toBeUndefined()
+            redis.advance(1)
+            expect(await engine.evaluate(onSession('sess-7'), issueCall)).toMatchObject(delivered)
+        }
+    )
+
+    it('keeps earlier deliveries counted when a later delivery misses the budget', async () => {
+        vi.useFakeTimers()
+        const redis = makeGuidanceRedis()
+        const engine = new GuidanceEngine(redis)
+        const onSession = (id: string): ResolvedState => activationState({ carriedContextSessionKey: id })
+        expect(await engine.evaluate(onSession('sess-1'), issueCall)).toMatchObject({ outcome: 'shown' })
+        redis.advance(WEEK_SECONDS)
+
+        let release!: () => void
+        const stalled = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        const set = redis.set
+        const stalledSet = vi.spyOn(redis, 'set').mockImplementation(async (key, ...args) => {
+            const result = await set(key, ...args)
+            if (key.endsWith(':count')) {
+                await stalled
+            }
+            return result
+        })
+        const pending = engine.evaluate(onSession('sess-2'), issueCall)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(await pending).toBeUndefined()
+        release()
+        await vi.advanceTimersByTimeAsync(0)
+        stalledSet.mockRestore()
+
+        expect(await engine.evaluate(onSession('sess-3'), issueCall)).toMatchObject({ outcome: 'shown' })
+        redis.advance(WEEK_SECONDS)
+        expect(await engine.evaluate(onSession('sess-4'), issueCall)).toMatchObject({ outcome: 'shown' })
+        redis.advance(WEEK_SECONDS)
+        expect(await engine.evaluate(onSession('sess-5'), issueCall)).toBeUndefined()
+    })
 
     it('offers once to a client that opens a new session for every call, and not again in that session', async () => {
         const engine = new GuidanceEngine(makeGuidanceRedis())
@@ -784,14 +1166,16 @@ describe('Self-driving activation guidance', () => {
         expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
         state.requestContext.mcpConversationId = 'minted-2'
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        expect(state.context.api.request).toHaveBeenCalledTimes(1)
+        expect(inboxStatusReads(state.context.api.request)).toBe(1)
         state.carriedContextHandle = true
         state.carriedContextSessionKey = 'minted-1'
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
         state.carriedContextSessionKey = 'minted-2'
+        // The delivery cap holds project 2 for this user for a week, so the second conversation reads another project.
+        vi.mocked(state.context.stateManager.getProjectId).mockResolvedValue('3')
         expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        expect(state.context.api.request).toHaveBeenCalledTimes(2)
+        expect(inboxStatusReads(state.context.api.request)).toBe(2)
     })
 
     it('refreshes the handleless caller cap until thirty minutes of inactivity', async () => {
@@ -804,18 +1188,25 @@ describe('Self-driving activation guidance', () => {
         redis.advance(1799)
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
         redis.advance(1801)
+        // The delivery cap holds project 2 for this user for a week, so the later call reads another project.
+        vi.mocked(state.context.stateManager.getProjectId).mockResolvedValue('3')
         expect(await engine.evaluate(state, listCall)).toMatchObject({ outcome: 'shown' })
     })
 
-    it.each(['readiness', 'redis'])('silently leaves the tool result alone after %s fails', async (failure) => {
+    it.each(['status', 'redis'] as const)('silently leaves the tool result alone after %s fails', async (failure) => {
         vi.spyOn(console, 'warn').mockImplementation(() => {})
         const state = activationState()
-        if (failure === 'readiness') {
-            vi.mocked(state.context.api.request).mockRejectedValueOnce(new Error('readiness unavailable'))
+        if (failure === 'status') {
+            state.context.api.request = stubSelfDrivingRequests({
+                status: vi
+                    .fn()
+                    .mockRejectedValueOnce(new Error('status unavailable'))
+                    .mockReturnValue({ setup_state: 'not_started' }),
+            }) as ApiClient['request']
         }
         const engine = new GuidanceEngine(makeGuidanceRedis(failure === 'redis'))
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
-        if (failure === 'readiness') {
+        if (failure !== 'redis') {
             expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
         }
     })
@@ -826,11 +1217,13 @@ describe('Self-driving activation guidance', () => {
         ['readiness', true],
         ['reservation', true],
         ['mirror', true],
+        ['delivery count', true],
         ['redis', false],
         ['project', false],
         ['readiness', false],
         ['reservation', false],
         ['mirror', false],
+        ['delivery count', false],
     ] as const)('bounds a slow %s lookup with flag %s without consuming the allowance', async (phase, enabled) => {
         vi.useFakeTimers()
         const state = activationState({
@@ -852,10 +1245,12 @@ describe('Self-driving activation guidance', () => {
                 return '2'
             })
         } else if (phase === 'readiness') {
-            vi.mocked(state.context.api.request).mockImplementationOnce(async () => {
-                await stalled
-                return { completed_at: null, draft: null }
-            })
+            state.context.api.request = stubSelfDrivingRequests({
+                status: async () => {
+                    await stalled
+                    return { setup_state: 'not_started' }
+                },
+            }) as ApiClient['request']
         } else {
             if (phase === 'mirror') {
                 state.carriedContextHandle = false
@@ -864,9 +1259,9 @@ describe('Self-driving activation guidance', () => {
             }
             const set = redis.set
             let writes = 0
-            vi.spyOn(redis, 'set').mockImplementation(async (...args) => {
-                const result = await set(...args)
-                if (++writes === 2) {
+            vi.spyOn(redis, 'set').mockImplementation(async (key, ...args) => {
+                const result = await set(key, ...args)
+                if (phase === 'delivery count' ? key.endsWith(':count') : ++writes === 2) {
                     await stalled
                 }
                 return result

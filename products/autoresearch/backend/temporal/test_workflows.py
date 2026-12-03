@@ -836,9 +836,24 @@ class TestCoordinatorActivities(TeamScopedTestMixin, BaseTest):
             (
                 "five_runs_end_the_burst_then_interval_passes",
                 7,
-                [(None, "failed", None, d) for d in (0, 1, 2, 3, 4)],
+                [("explore", "completed", True, d) for d in (0, 1, 2, 3, 4)],
                 False,
                 "scheduled",
+            ),
+            (
+                "failed_runs_back_off_the_interval",
+                7,
+                [(None, "failed", None, d) for d in (0, 1, 2, 3, 4)],
+                False,
+                "not_due",
+            ),
+            ("failed_runs_back_off_explore", 7, [("explore", "failed", None, d) for d in (9, 10)], False, "not_due"),
+            (
+                "explore_resumes_after_the_backoff",
+                7,
+                [("explore", "failed", None, d) for d in (8, 9)],
+                False,
+                "explore",
             ),
             ("maintain_within_interval", 14, [(None, "failed", None, d) for d in (1, 2, 3, 4, 5)], False, "not_due"),
             (

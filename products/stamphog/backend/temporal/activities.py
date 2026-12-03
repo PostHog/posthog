@@ -96,7 +96,6 @@ from products.stamphog.backend.logic.gateway_tokens import (
     GatewayTokenError,
     active_user,
     gateway_root,
-    is_legacy_stamphog_route,
     mint_scoped_token,
     revoke_scoped_token,
 )
@@ -123,6 +122,7 @@ from products.stamphog.backend.logic.workflow_proofs import (
     seen_runs,
 )
 from products.stamphog.backend.models import PullRequest, PullRequestAudience, ReviewRun, StamphogRepoConfig
+from products.stamphog.backend.tasks.broadcast_requests import queue_broadcast_request_refresh_after_verdict
 from products.stamphog.backend.tasks.tasks import (
     queue_routing_after_verdict,
     request_rereview_after_external_review,
@@ -140,6 +140,7 @@ from products.stamphog.backend.temporal.constants import (
     SANDBOX_PHASE_RESERVE_SECONDS,
     SANDBOX_START_TIMEOUT,
     STAMPHOG_BOT_EYES_MAX_AGE_SECONDS,
+    STAMPHOG_GITATTRIBUTES_PATH,
     STAMPHOG_OPTIONAL_POLICY_PATHS,
     STAMPHOG_POLICY_ENTRYPOINT,
     STAMPHOG_POLICY_PATHS,
@@ -339,11 +340,6 @@ def _hosted_gateway() -> AIGatewayConfig:
     if gateway is None:
         raise RuntimeError(
             "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must both be set; hosted reviews require the ai-gateway"
-        )
-    if is_legacy_stamphog_route(gateway.url):
-        raise RuntimeError(
-            "AI_GATEWAY_API_KEY is set but AI_GATEWAY_URL is the legacy stamphog route; "
-            "the ai-gateway key belongs with the ai-gateway URL"
         )
     return gateway
 
@@ -549,6 +545,10 @@ def _read_review_context(run: ReviewRun) -> dict[str, Any]:
             path: submit(f"policy:{path}", client.get_default_branch_file, repo, path)
             for path in (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS)
         }
+        # A blob read like the issuer manifests, so a symlink reads as its link text, which marks no file generated.
+        gitattributes_future = submit(
+            "gitattributes", client.get_default_branch_blob_text, repo, STAMPHOG_GITATTRIBUTES_PATH
+        )
 
         pr = pr_future.result()
         files = files_future.result()
@@ -584,6 +584,8 @@ def _read_review_context(run: ReviewRun) -> dict[str, Any]:
             content = future.result()
             if content is not None:
                 policy_files[path] = content
+        if (gitattributes := gitattributes_future.result()) is not None:
+            policy_files[STAMPHOG_GITATTRIBUTES_PATH] = gitattributes
         # The policy names these manifests, so they can only be read once the policy is in. Like the
         # policy, each comes from the default branch, and an absent one leaves its entry unusable.
         # Each is read as the blob at its path, so a symlink reads as its link text and the entry
@@ -688,7 +690,7 @@ def dismiss_stale_approvals(input: StamphogReviewInput) -> dict:
     # pending — if it refuses, an earlier same-head approval must not keep the PR mergeable. The
     # sweep's same-head exclusion remains for the skip paths, where no new review will run and the
     # current-head approval is still the delivered verdict.
-    message = "A new stamphog review started for this PR — the fresh verdict replaces this approval."
+    message = "A new review started for this PR. Its verdict replaces this approval."
     dismissed = dismiss_stale_approvals_for_head(input.team_id, pull_request, repo_config, "", message=message)
 
     # Belt-and-braces GitHub-side sweep (see _sweep_own_github_approvals): the DB sweep above keys off
@@ -962,7 +964,7 @@ def _fast_refusal_summary(run: ReviewRun, outcome: PregateOutcome) -> str | None
     is already REFUSED, so the note must never delay or fail it.
     """
     gateway = resolve_ai_gateway_config()
-    if gateway is None or is_legacy_stamphog_route(gateway.url) or outcome.result is None:
+    if gateway is None or outcome.result is None:
         return None
     try:
         token = _mint_reviewer_scoped_token(gateway, run, _connected_user(run))
@@ -1081,7 +1083,7 @@ def _unattested_approval(parsed: ReviewerVerdict, attestation: GateAttestation) 
         verdict=ReviewVerdict.ESCALATE,
         showstoppers=[
             *parsed.showstoppers,
-            "Stamphog could not confirm its own checks for this PR, so a person needs to review it.",
+            "Auto-approval could not confirm its own checks for this PR, so a person needs to review it.",
         ],
         # The engine rendered this body for an approval, so _verdict_body builds one from the fields above.
         review_body="",
@@ -1606,8 +1608,8 @@ def _peer_persisted_approval_ids(team_id: int, pull_request: PullRequest, run: R
 
 
 _TERMINAL_SWEEP_MESSAGE = (
-    "This stamphog run finished without approving — retracting an approval an earlier run left standing so "
-    "it can't satisfy required reviews over a verdict that no longer approves."
+    "This review finished without approving, so the approval an earlier review left standing is dismissed. "
+    "It no longer counts toward required reviews."
 )
 
 
@@ -2259,6 +2261,9 @@ def _notify_finished_review(
         verdict=finished.verdict,
         silent=run.is_silent,
     )
+    # Another of stamphog's own follow-ups. It refreshes only after an outcome that GitHub shows, because a card
+    # that reacted to a withheld verdict would tell the channel what the silent run kept off the PR.
+    queue_broadcast_request_refresh_after_verdict(run, finished.status)
 
 
 @activity.defn
@@ -2590,7 +2595,10 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     file (a repo with no steering.md) must not leave the PR head's planted copy behind for the engine
     to load, any more than a missing policy.yml would. The issuer manifests the policy names are wiped
     the same way, so a manifest the default branch lacks leaves its attestation entry unusable rather
-    than read from the PR head.
+    than read from the PR head. So is every .gitattributes in the checkout, nested ones included, so
+    the size gate never reads the PR head's linguist-generated marks, and a PR head's `-diff` mark
+    cannot make git report a text file as binary, which would hide its lines from the size count and
+    its content from the reviewer.
 
     The engine and owners directories are wiped whole: the PR head's checkout may carry
     attacker-controlled files beside our engine (e.g. tools/pr-approval-agent/yaml.py), which Python
@@ -2602,13 +2610,14 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     a parent path, so the trusted files would land wherever the PR points, beside files the PR chose.
     """
     repo_dir = shlex.quote(STAMPHOG_SANDBOX_REPO_DIR)
-    wiped = (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS, *issuer_paths)
+    wiped = (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS, STAMPHOG_GITATTRIBUTES_PATH, *issuer_paths)
     policy_paths = " ".join(shlex.quote(path) for path in wiped)
     destinations = (*wiped, _ENGINE_RELATIVE_DIR, _OWNERS_RELATIVE_DIR)
     parent_dirs = sorted({parent.as_posix() for path in destinations for parent in PurePosixPath(path).parents} - {"."})
     no_symlinked_parents = " && ".join(f"test ! -L {shlex.quote(parent)}" for parent in parent_dirs)
     return (
         f"cd {repo_dir} && {no_symlinked_parents} && rm -f {policy_paths} && "
+        "find . -path ./.git -prune -o -name .gitattributes \\( -type f -o -type l \\) -exec rm -f {} + && "
         f"rm -rf {shlex.quote(_ENGINE_RELATIVE_DIR)} {shlex.quote(_OWNERS_RELATIVE_DIR)} && "
         f"tar -xzf {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)} --no-same-owner && "
         f"rm -f {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)}"
@@ -2703,7 +2712,7 @@ def _post_non_approval_review(
 
 FAILURE_NOTICE_BODY = (
     "**The review did not complete.**\n\n"
-    "Stamphog hit an error and produced no verdict for this commit.\n\n"
+    "The automated review hit an error and produced no verdict for this commit.\n\n"
     "Push a new commit to try again."
 )
 
@@ -2769,32 +2778,54 @@ _PATH_DENY_GATES = frozenset({"deny-list", "tier"})
 def _only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
     """True when the changed paths alone refused the PR, so a re-review of the same files refuses again.
 
-    A deny on migrations alone is excluded: it lifts once the `Migration risk` check passes.
+    A deny on migrations alone is excluded: a rerun of the `Migration risk` check at the same head can lift it.
+    A WAIT is excluded too: it waits on a pending check that can lift the deny, and re-reviews once that check reports.
     """
+    if parsed.verdict not in (ReviewVerdict.REFUSED, ReviewVerdict.ESCALATE):
+        return False
     gates = [g for g in parsed.gate_result.get("gates") or [] if isinstance(g, dict)]
     failed = {g.get("gate") for g in gates if not g.get("passed", True)}
-    deny_categories = (parsed.gate_result.get("classification") or {}).get("deny_categories") or []
-    return bool(failed) and failed <= _PATH_DENY_GATES and deny_categories != ["migrations"]
+    return bool(failed) and failed <= _PATH_DENY_GATES and _deny_categories(parsed) != ["migrations"]
+
+
+def _deny_categories(parsed: ReviewerVerdict) -> list:
+    return (parsed.gate_result.get("classification") or {}).get("deny_categories") or []
 
 
 def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | None) -> str:
     """The review body: the outcome in words, what to do next, then whatever the engine rendered.
 
     ``relabel_label`` is the caller's own label-removal decision rather than a re-derivation of it, so
-    the review cannot tell an author to add a label the run left in place. The hint says "add", not
-    "re-add", because in ALL mode the label may never have been on the PR.
+    the review asks the author to request another review only when this run ended the request.
 
     The engine's ``review_body`` is the rich version (reasoning plus the gate table) and the
     ``reasoning``/``showstoppers`` pair is the fallback when it rendered nothing. The headline is
     prepended to both, so the outcome is stated whichever one is available.
+
+    A gate refusal is stored as a GATED WAIT, so the headline follows the engine's verdict: a refusal
+    must not read as a wait.
     """
-    headline = _VERDICT_HEADLINES.get(verdict, f"**Stamphog review: {verdict}**")
+    gate_refused = parsed.gate_blocked and parsed.verdict in (ReviewVerdict.REFUSED, ReviewVerdict.ESCALATE)
+    if gate_refused:
+        verdict = ReviewVerdict.REFUSED
+    headline = _VERDICT_HEADLINES.get(verdict, f"**Review: {verdict}**")
     if _only_a_human_can_approve(parsed):
         headline = _VERDICT_HEADLINES[ReviewVerdict.REFUSED]
         if relabel_label:
-            headline += f"\n\nAdding the `{relabel_label}` label gives the same result unless the changed files change."
+            headline += (
+                "\n\nAsking again through the PostHog MCP or with `@posthog stamp` gives the same result "
+                "unless the changed files change."
+            )
+    elif relabel_label and gate_refused and _deny_categories(parsed) == ["migrations"]:
+        headline += (
+            "\n\nAsk for another review through the PostHog MCP or comment `@posthog stamp` "
+            "once the `Migration risk` check passes."
+        )
     elif relabel_label:
-        headline += f"\n\nAdd the `{relabel_label}` label to request another review once you have addressed this."
+        headline += (
+            "\n\nAsk for another review through the PostHog MCP or comment `@posthog stamp` "
+            "once you have addressed this."
+        )
     detail = parsed.review_body or _reasoning_detail(parsed)
     return f"{headline}\n\n{neutralize_active_markdown(detail)}".rstrip()
 

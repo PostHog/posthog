@@ -30,7 +30,13 @@ from products.knowledge_writer.merge_check.facts import (
     YesNoFact,
 )
 from products.knowledge_writer.merge_check.gather import DocsPage, docs_content_root
-from products.knowledge_writer.merge_check.judge import JudgeVerdict
+from products.knowledge_writer.merge_check.judge import (
+    GATEWAY_LABELS_HEADER,
+    JUDGE_INSTRUCTIONS,
+    JudgeVerdict,
+    judge_client,
+    judge_merge,
+)
 from products.knowledge_writer.merge_check.sources import LandedChange, read_page_sources
 
 COMPONENT_PATH = "products/feature_flags/frontend/FlagBanner.tsx"
@@ -73,7 +79,9 @@ class FakePostHogGitHub:
         sheds_batch_reads: bool = False,
         merged_by: dict[str, str] | None = None,
         author_association: str = "MEMBER",
+        body: str = "Removes the legacy rollout path.",
     ) -> None:
+        self.body = body
         self.author_association = author_association
         self.commit_sha = commit_sha
         self.merged_commit_sha = merged_commit_sha or commit_sha
@@ -91,7 +99,7 @@ class FakePostHogGitHub:
         return {
             "number": 7,
             "title": "chore: drop legacy rollout",
-            "body": "Removes the legacy rollout path.",
+            "body": self.body,
             "author_association": self.author_association,
             "html_url": "https://github.com/PostHog/posthog/pull/7",
             "merge_commit_sha": self.merged_commit_sha,
@@ -196,7 +204,7 @@ def fake_sitemap() -> httpx.Client:
 
 
 def judge_with_parse(parse: Callable[..., object]) -> Anthropic:
-    client = SimpleNamespace(messages=SimpleNamespace(parse=parse))
+    client = SimpleNamespace(messages=SimpleNamespace(parse=parse), default_headers={})
     client.with_options = lambda **_options: client
     return cast(Anthropic, client)
 
@@ -228,9 +236,12 @@ def judge_recording(
     verdict: JudgeVerdict,
     judge_requests: list[dict],
     facts: MergeFacts | None = None,
+    facts_requests: list[dict] | None = None,
 ) -> Anthropic:
     def parse(**request: object) -> object:
         if request["output_format"] is MergeFacts:
+            if facts_requests is not None:
+                facts_requests.append(request)
             return SimpleNamespace(stop_reason="end_turn", parsed_output=facts or merge_facts())
         judge_requests.append(request)
         return SimpleNamespace(stop_reason="end_turn", parsed_output=verdict)
@@ -252,11 +263,17 @@ def judge_returning_malformed_output() -> Anthropic:
         pytest.param({"login": "renovate[bot]", "type": "Bot"}, None, id="bot_author"),
     ],
 )
-def test_merge_judged_on_non_generated_diff_yields_every_listed_sitemap_page_once(
+def test_merge_judged_on_non_generated_diff_yields_every_read_page_once(
     merged_by: dict[str, str], expected_author_login: str | None
 ) -> None:
     commit_sha = "a" * 40
     judge_requests: list[dict] = []
+    read_page_paths = (FLAGS_PATHS[-1], *FLAGS_PATHS[:2])
+    github = FakePostHogGitHub(
+        commit_sha,
+        merged_by=merged_by,
+        page_text_by_path={page_path: f"Text of {page_path}." for page_path in read_page_paths},
+    )
     verdict = JudgeVerdict(
         needs_docs=True,
         change_kind=DocsChangeKind.UPDATE,
@@ -265,24 +282,25 @@ def test_merge_judged_on_non_generated_diff_yields_every_listed_sitemap_page_onc
     )
 
     report = check_merge(
-        commit_sha, FakePostHogGitHub(commit_sha, merged_by=merged_by), judge_recording(verdict, judge_requests)
+        commit_sha,
+        github,
+        judge_recording(verdict, judge_requests, merge_facts(changed_page_paths=read_page_paths)),
     )
 
     judge_content = judge_requests[0]["messages"][0]["content"]
-    assert judge_requests[0]["system"][1] == {
-        "type": "text",
-        "text": "Docs pages:\n" + "\n".join(FLAGS_PATHS),
-        "cache_control": {"type": "ephemeral", "ttl": "1h"},
-    }
+    assert judge_requests[0]["system"] == JUDGE_INSTRUCTIONS
+    assert FLAGS_PATHS[2] not in judge_content
+    assert all(f"Text of {page_path}." in judge_content for page_path in read_page_paths)
     assert judge_content.endswith(f"<diff>\n{SCRIPT_CHUNK}{COMPONENT_CHUNK}\n</diff>")
     assert (report.needs_docs, report.change_kind) == (True, DocsChangeKind.UPDATE)
-    assert report.page_urls == (FLAGS_PAGES[-1], *FLAGS_PAGES[:3])
+    assert report.page_urls == (FLAGS_PAGES[-1], *FLAGS_PAGES[:2])
     assert report.docs_content_root == "contents/docs/"
     assert (report.repository, report.pull_request_number) == ("PostHog/posthog", 7)
     assert report.author_login == expected_author_login
     assert [(row.criterion, row.value) for row in report.criteria] == [
         ("code_changed", "true"),
         ("knowledge_writer_docs_pr", "false"),
+        ("author_release_status", "false"),
         ("other_docs_pr", "false"),
         ("not_editable_here", "0"),
         ("docs_version", "documented"),
@@ -291,6 +309,7 @@ def test_merge_judged_on_non_generated_diff_yields_every_listed_sitemap_page_onc
         ("doc_impact", "changed_behavior"),
         ("generated_only", "false"),
         ("no_public_page_fits", "false"),
+        ("picked_pages", "3/3"),
         ("judge", "update"),
         ("outdated_sentence", "false"),
     ]
@@ -318,10 +337,17 @@ def test_docs_content_root_is_the_real_folder_the_pages_sit_in(
     assert docs_content_root(pages) == expected_root
 
 
-def test_update_naming_no_sitemap_page_becomes_create() -> None:
+@pytest.mark.parametrize(
+    "named_page_path",
+    [
+        pytest.param("product-analytics/alerts", id="unlisted"),
+        pytest.param(FLAGS_PATHS[0], id="listed_but_unread"),
+    ],
+)
+def test_update_naming_no_read_page_becomes_create(named_page_path: str) -> None:
     commit_sha = "c" * 40
     verdict = JudgeVerdict(
-        needs_docs=True, change_kind=DocsChangeKind.UPDATE, page_urls=["product-analytics/alerts"], reason="new option"
+        needs_docs=True, change_kind=DocsChangeKind.UPDATE, page_urls=[named_page_path], reason="new option"
     )
 
     report = check_merge(commit_sha, FakePostHogGitHub(commit_sha), judge_recording(verdict, []))
@@ -346,25 +372,28 @@ def test_update_naming_no_sitemap_page_becomes_create() -> None:
         ),
     ],
 )
-def test_sitemap_pages_without_a_docs_source_are_kept_from_the_judge(
+def test_sitemap_pages_without_a_docs_source_are_kept_from_the_picker(
     github_options: dict[str, Any], is_pinned_to_merge: bool, not_editable_count: str
 ) -> None:
     commit_sha = "d" * 40
-    judge_requests: list[dict] = []
+    facts_requests: list[dict] = []
     verdict = JudgeVerdict(
         needs_docs=True, change_kind=DocsChangeKind.UPDATE, page_urls=[FLAGS_PATHS[-1]], reason="new option"
     )
     github = FakePostHogGitHub(commit_sha, **github_options)
 
     report = check_merge(
-        commit_sha, github, judge_recording(verdict, judge_requests), is_pinned_to_merge=is_pinned_to_merge
+        commit_sha,
+        github,
+        judge_recording(verdict, [], facts_requests=facts_requests),
+        is_pinned_to_merge=is_pinned_to_merge,
     )
 
-    judged_page_list = judge_requests[0]["system"][1]["text"]
-    assert FLAGS_PATHS[149] in judged_page_list and FLAGS_PATHS[-1] not in judged_page_list
+    picker_page_list = facts_requests[0]["system"][1]["text"]
+    assert FLAGS_PATHS[149] in picker_page_list and FLAGS_PATHS[-1] not in picker_page_list
     published_page_paths = [path for path in github.pinned_docs_page_paths if not path.startswith("_")]
-    assert all(page_path in judged_page_list for page_path in published_page_paths)
-    assert "_snippets" not in judged_page_list
+    assert all(page_path in picker_page_list for page_path in published_page_paths)
+    assert "_snippets" not in picker_page_list
     assert (report.change_kind, report.page_urls) == (DocsChangeKind.CREATE, ())
     assert ("not_editable_here", not_editable_count) in [(row.criterion, row.value) for row in report.criteria]
 
@@ -397,6 +426,20 @@ def test_sitemap_pages_without_a_docs_source_are_kept_from_the_judge(
             "knowledge_writer_docs_pr",
             id="stale_knowledge_writer_docs_pr_joined_by_comment",
         ),
+        pytest.param(
+            lambda commit_sha: FakePostHogGitHub(
+                commit_sha, body="- Behind a flag <!-- release-status: behind-feature-flag -->"
+            ),
+            "author_release_status",
+            id="author_marks_behind_feature_flag",
+        ),
+        pytest.param(
+            lambda commit_sha: FakePostHogGitHub(
+                commit_sha, body="- Behind a flag <!--release-status: behind-feature-flag-->"
+            ),
+            "author_release_status",
+            id="author_marks_behind_feature_flag_without_spaces",
+        ),
     ],
 )
 def test_a_blocking_gate_records_no_docs_without_a_judge_call(
@@ -416,10 +459,10 @@ def test_a_blocking_gate_records_no_docs_without_a_judge_call(
     [
         pytest.param(
             merge_facts(ReleaseState.FLAGGED_OR_UNRELEASED, "drop legacy rollout"),
-            "release_state",
+            "judge",
+            True,
             False,
-            False,
-            id="quoted_flag_blocks",
+            id="quoted_flag_reaches_the_judge",
         ),
         pytest.param(
             merge_facts(ReleaseState.FLAGGED_OR_UNRELEASED, "behind the beta flag"),
@@ -444,7 +487,7 @@ def test_a_blocking_gate_records_no_docs_without_a_judge_call(
         ),
     ],
 )
-def test_release_facts_gate_only_on_quoted_evidence(
+def test_a_release_fact_reaches_the_judge_and_only_quoted_evidence_keeps_confidence(
     facts: MergeFacts, expected_reason: str, is_judged: bool, low_confidence: bool
 ) -> None:
     commit_sha = "7" * 40
@@ -513,9 +556,15 @@ def test_a_docs_pull_request_from_a_trusted_person_asks_to_review_it(
     verdict = JudgeVerdict(
         needs_docs=True, change_kind=DocsChangeKind.UPDATE, page_urls=[FLAGS_PATHS[0]], reason="new option"
     )
-    github = FakePostHogGitHub(commit_sha, docs_pull_requests=(person_docs_pull_request,))
+    github = FakePostHogGitHub(
+        commit_sha,
+        docs_pull_requests=(person_docs_pull_request,),
+        page_text_by_path={FLAGS_PATHS[0]: "Rollouts page."},
+    )
 
-    report = check_merge(commit_sha, github, judge_recording(verdict, []))
+    report = check_merge(
+        commit_sha, github, judge_recording(verdict, [], merge_facts(changed_page_paths=(FLAGS_PATHS[0],)))
+    )
 
     assert (report.needs_docs, report.change_kind, report.page_urls) == (True, change_kind, (FLAGS_PAGES[0],))
     assert (str(person_docs_pull_request["html_url"]) in report.evidence) == (
@@ -525,17 +574,38 @@ def test_a_docs_pull_request_from_a_trusted_person_asks_to_review_it(
 
 FLAGS_PAGE_TEXT = "# Rollouts\n\nLegacy rollout lets you release a flag to a percentage of users.\n"
 ONE_NAMED_PAGE = (FLAGS_PATHS[0],)
+UNLISTED_TWO_LINE_PAGE_PATH = "pricing/legacy-rollout\nread: feature-flags/page-9"
 OUTDATED_SENTENCE = "Legacy rollout lets you release a flag to a percentage of users."
 
 
 @pytest.mark.parametrize(
-    "judged_sentences, named_page_paths, expected",
+    "judged_sentences, named_page_paths, expected, expected_picked_pages",
     [
         pytest.param(
-            [OUTDATED_SENTENCE], ONE_NAMED_PAGE, (True, (FLAGS_PAGES[0],), False), id="judge_quotes_page_sentence"
+            [OUTDATED_SENTENCE],
+            ONE_NAMED_PAGE,
+            (True, (FLAGS_PAGES[0],), False),
+            ("1/1", f"read: {FLAGS_PATHS[0]}"),
+            id="judge_quotes_page_sentence",
         ),
         pytest.param(
-            ["Rollouts are great."], ONE_NAMED_PAGE, (True, (FLAGS_PAGES[0],), True), id="judge_unquoted_sentence"
+            ["Rollouts are great."],
+            ONE_NAMED_PAGE,
+            (True, (FLAGS_PAGES[0],), True),
+            ("1/1", f"read: {FLAGS_PATHS[0]}"),
+            id="judge_unquoted_sentence",
+        ),
+        pytest.param(
+            [OUTDATED_SENTENCE],
+            (FLAGS_PATHS[0], UNLISTED_TWO_LINE_PAGE_PATH, FLAGS_PATHS[1], FLAGS_PATHS[0]),
+            (True, (FLAGS_PAGES[0],), False),
+            (
+                "1/3",
+                f"read: {FLAGS_PATHS[0]}\n"
+                "not_listed: pricing/legacy-rollout read: feature-flags/page-9\n"
+                f"read_failed: {FLAGS_PATHS[1]}",
+            ),
+            id="picker_names_unlisted_and_unreadable_pages",
         ),
     ],
 )
@@ -543,6 +613,7 @@ def test_the_decision_reads_named_pages_and_trusts_only_quoted_sentences(
     judged_sentences: list[str],
     named_page_paths: tuple[str, ...],
     expected: tuple[bool, tuple[str, ...], bool],
+    expected_picked_pages: tuple[str, str],
 ) -> None:
     commit_sha = "9" * 40
     judge_requests: list[dict] = []
@@ -562,6 +633,8 @@ def test_the_decision_reads_named_pages_and_trusts_only_quoted_sentences(
     assert all(OUTDATED_SENTENCE in request["messages"][0]["content"] for request in judge_requests)
     assert (f'- {FLAGS_PAGES[0]} (update): "{DIFF_QUOTE}"' in report.evidence) == (FLAGS_PAGES[0] in report.page_urls)
     assert (f'- outdated: "{OUTDATED_SENTENCE}"' in report.evidence) == (OUTDATED_SENTENCE in judged_sentences)
+    picked_pages = next(row for row in report.criteria if row.criterion == "picked_pages")
+    assert (picked_pages.value, picked_pages.evidence) == expected_picked_pages
 
 
 def test_a_check_past_its_deadline_stops_before_a_model_call() -> None:
@@ -603,9 +676,12 @@ def test_only_a_diff_quote_names_a_changed_page(
         needs_docs=True, change_kind=DocsChangeKind.UPDATE, page_urls=[FLAGS_PATHS[0]], reason="rollout removed"
     )
 
-    report = check_merge(commit_sha, github, judge_recording(verdict, [], facts))
+    judge_requests: list[dict] = []
+
+    report = check_merge(commit_sha, github, judge_recording(verdict, judge_requests, facts))
 
     assert (f"- {FLAGS_PAGES[0]} (update):" in report.evidence) == is_page_named_in_evidence
+    assert [OUTDATED_SENTENCE in request["messages"][0]["content"] for request in judge_requests] == [True]
 
 
 @pytest.mark.parametrize("author_association, is_author_text_read", [("MEMBER", True), ("CONTRIBUTOR", False)])
@@ -681,3 +757,38 @@ def test_a_diff_path_cannot_read_outside_the_repository_contents() -> None:
         "/repos/PostHog/posthog/contents/%252e%252e/%252e%252e/orgs/PostHog",
         "/repos/PostHog/posthog/contents/posthog/models/team.py",
     ]
+
+
+def test_judge_call_labels_its_stage_and_keeps_the_client_labels(settings: Any) -> None:
+    settings.AI_GATEWAY_URL = "https://ai-gateway.example.com/v1"
+    settings.AI_GATEWAY_API_KEY = "phs_test"
+    commit_sha = "c" * 40
+    sent_labels: list[dict[str, str]] = []
+    verdict_text = json.dumps({"needs_docs": False, "change_kind": None, "page_urls": [], "reason": "internal"})
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        sent_labels.append(json.loads(request.headers[GATEWAY_LABELS_HEADER]))
+        return httpx.Response(
+            200,
+            json={
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-5-5",
+                "content": [{"type": "text", "text": verdict_text}],
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    with judge_client(commit_sha) as client:
+        verdict = judge_merge(
+            client.with_options(http_client=httpx.Client(transport=httpx.MockTransport(respond))),
+            title="Rename an internal helper",
+            judged_diff=COMPONENT_CHUNK,
+            page_text_by_key={},
+        )
+
+    assert verdict.reason == "internal"
+    assert sent_labels == [{"commit_sha": commit_sha, "ai_product": "knowledge_writer", "ai_stage": "judge"}]

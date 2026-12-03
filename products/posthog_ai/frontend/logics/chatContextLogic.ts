@@ -174,10 +174,12 @@ export const chatContextLogic: LogicWrapper<chatContextLogicType> = kea<chatCont
 
     listeners(({ actions, values, props }) => ({
         removeChip: ({ chip }) => {
+            const isChip = (item: AttachedContextItem): boolean => attachedContextItemKey(item) === chip.id
+            const picked = values.picks.some(isChip)
             actions.removePickedItem(chip.id, props.taskId)
             if (props.taskId) {
                 actions.removeChatChip(props.taskId, chip.id, chip.dismissGroup)
-            } else if (values.pageItems.some((item: AttachedContextItem) => attachedContextItemKey(item) === chip.id)) {
+            } else if (!picked || values.pageItems.some(isChip)) {
                 actions.dismissContext(chip.id, chip.dismissGroup)
             }
         },

@@ -1,0 +1,10 @@
+--- .github/actions/setup-pnpm/action.yml
++++ .depot/actions/setup-pnpm/action.yml
+@@
++# Depot mirror of .github/actions/setup-pnpm. Only the Node tool cache restore differs. It sets
++# timeout-minutes, which GitHub Actions rejects in a composite step.
+ name: Set up pnpm and Node
+@@
+           if: inputs.cache == 'true' && steps.node-version.outputs.version != ''
++          timeout-minutes: 2
+           continue-on-error: true

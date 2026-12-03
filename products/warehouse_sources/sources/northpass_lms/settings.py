@@ -14,8 +14,7 @@ class NorthpassEndpointConfig:
     # JSON:API collection path relative to the API base. Fan-out children use a `{parent_id}`
     # placeholder resolved per parent resource.
     path: str
-    # Query params for the collection request; None means the default page-size param. Fan-out
-    # child requests always use the default.
+    # Query params for the collection request; None means the default page-size param.
     params: Optional[dict[str, Any]] = None
     # Stable creation-time field used for datetime partitioning. Never `updated_at` — it moves and
     # would rewrite partitions on every sync.
@@ -26,6 +25,10 @@ class NorthpassEndpointConfig:
     # name under which the parent id is injected into each child row (also part of the primary key).
     fan_out_parent: Optional[str] = None
     parent_id_field: Optional[str] = None
+    # Fan-out only: resume the parent listing at its saved page instead of page one. Saves state
+    # size for a fan-out over many parents, but a parent that moves back more than one page between
+    # attempts is not read on the resume.
+    resume_parent_pagination: bool = False
     # For endpoints whose rows reference other resources only inside JSON:API `relationships`
     # (e.g. `/events` rows carry no `id` of their own): relationship name -> column name under
     # which the related resource's id is promoted to the row root. Applies to fan-out children too.
@@ -194,6 +197,53 @@ NORTHPASS_ENDPOINTS: dict[str, NorthpassEndpointConfig] = {
             "person": "person_id",
             "course_attempt": "course_attempt_id",
         },
+    ),
+    "assignments": NorthpassEndpointConfig(
+        name="assignments",
+        path="/assignments",
+        partition_key="created_at",
+    ),
+    # Group course rows only reference their course inside `relationships`; the course id is
+    # promoted so the table joins `groups` to `courses`.
+    "group_courses": NorthpassEndpointConfig(
+        name="group_courses",
+        path="/groups/{parent_id}/courses",
+        partition_key="created_at",
+        primary_keys=["group_id", "id"],
+        fan_out_parent="groups",
+        parent_id_field="group_id",
+        relationship_id_fields={"course": "course_id"},
+        description="Courses assigned to every group, one row per group and course. Fans out one request per group. Full refresh only.",
+    ),
+    "communication_deliveries": NorthpassEndpointConfig(
+        name="communication_deliveries",
+        path="/communications/deliveries",
+        partition_key="created_at",
+        relationship_id_fields={"person": "person_id"},
+        # Like `activity_events`, an append-only log with no server-side filter, so every sync
+        # re-fetches the full history and users opt in per schema.
+        should_sync_default=False,
+        description=(
+            "Emails sent to learners, such as invitations and reminders, one row per delivery. "
+            "Re-syncs the full history on every run, so it is off by default."
+        ),
+    ),
+    # The transcript endpoint documents no page-size param.
+    "transcripts": NorthpassEndpointConfig(
+        name="transcripts",
+        path="/transcripts/{parent_id}",
+        params={},
+        partition_key="enrolled_at",
+        primary_keys=["person_id", "id"],
+        fan_out_parent="people",
+        parent_id_field="person_id",
+        resume_parent_pagination=True,
+        should_sync_default=False,
+        description=(
+            "Each learner's transcript: progress and completion of every course, learning path and "
+            "training event, one row per learner and item. Fans out one request per person, so the "
+            "table is off by default. Full refresh only."
+        ),
     ),
     # The `/properties` endpoints document no page-size param, so they page at the server default.
     # Their rows carry no timestamps, so they are unpartitioned.

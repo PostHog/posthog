@@ -483,6 +483,17 @@ export const ErrorTrackingIssuesUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -499,6 +510,17 @@ export const ErrorTrackingIssuesPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Issue severity to set, or null to remove the assigned severity.'),
     name: zod.string().nullish().describe('Optional issue display name.'),
     description: zod.string().nullish().describe('Optional issue description.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issue while it is resolved. next_occurrence reopens it on any new exception. new_release reopens it only on an exception from a newer release than any it was seen in, or on an exception without a release. Send it together with status resolved. When omitted or null, an issue that becomes resolved gets next_occurrence, and an issue that is already resolved keeps its value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 export const ErrorTrackingIssuesAssignPartialUpdateBody = /* @__PURE__ */ zod.object({
@@ -588,6 +610,17 @@ export const ErrorTrackingIssuesBulkCreateBody = /* @__PURE__ */ zod.object({
         ])
         .optional()
         .describe('Assignment target. Required when action is assign; null unassigns.'),
+    resolved_until: zod
+        .union([
+            zod
+                .enum(['next_occurrence', 'new_release'])
+                .describe('\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'What reopens the issues while they are resolved, as on a single issue update. Only valid when action is set_status and status is resolved. When omitted or null, issues that become resolved get next_occurrence, and issues that are already resolved keep their value.\n\n\* `next_occurrence` - Next occurrence\n\* `new_release` - New release'
+        ),
 })
 
 /**
@@ -1349,11 +1382,16 @@ export const ErrorTrackingSpikeDetectionConfigUpdateConfigPartialUpdateBody = /*
 })
 
 export const ErrorTrackingStackFramesBatchGetCreateBody = /* @__PURE__ */ zod.object({
-    raw_ids: zod.array(zod.string()).describe("Raw frame IDs in 'hash\/part' format to resolve in a single request."),
+    raw_ids: zod
+        .array(zod.string())
+        .optional()
+        .describe(
+            "Raw frame IDs in 'hash\/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set."
+        ),
     symbol_set: zod
         .string()
         .nullish()
-        .describe('Optional symbol set reference to scope the lookup to a single symbol set.'),
+        .describe('Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.'),
 })
 
 export const errorTrackingSuppressionRulesCreateBodySamplingRateDefault = 1
@@ -1565,6 +1603,19 @@ export const ErrorTrackingTagRulesCreateBody = /* @__PURE__ */ zod.object({
         .max(errorTrackingTagRulesCreateBodyDescriptionMax)
         .default(errorTrackingTagRulesCreateBodyDescriptionDefault)
         .describe('What the tag means. Shown with the tag. Defaults to empty.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label. Defaults to null.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -1739,6 +1790,19 @@ export const ErrorTrackingTagRulesUpdateBody = /* @__PURE__ */ zod.object({
         .max(errorTrackingTagRulesUpdateBodyDescriptionMax)
         .optional()
         .describe('Replacement description. Omit to keep the existing description.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),
@@ -1908,6 +1972,19 @@ export const ErrorTrackingTagRulesPartialUpdateBody = /* @__PURE__ */ zod.object
         .max(errorTrackingTagRulesPartialUpdateBodyDescriptionMax)
         .optional()
         .describe('Replacement description. Omit to keep the existing description.'),
+    color: zod
+        .union([
+            zod
+                .enum(['blue', 'teal', 'green', 'yellow', 'orange', 'red', 'pink', 'purple'])
+                .describe(
+                    '\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+                ),
+            zod.null(),
+        ])
+        .optional()
+        .describe(
+            'Replacement color. Null switches to a color picked from the label. Omit to keep the existing color.\n\n\* `blue` - Blue\n\* `teal` - Teal\n\* `green` - Green\n\* `yellow` - Yellow\n\* `orange` - Orange\n\* `red` - Red\n\* `pink` - Pink\n\* `purple` - Purple'
+        ),
     filters: zod
         .object({
             type: zod.enum(['AND', 'OR']),

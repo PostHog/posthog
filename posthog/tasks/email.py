@@ -1,4 +1,5 @@
 import html
+import json
 import uuid
 import hashlib
 import datetime
@@ -35,6 +36,7 @@ from posthog.event_usage import groups
 from posthog.geoip import get_geoip_properties
 from posthog.helpers.email_utils import sanitize_display_name, sanitize_email_string, sanitize_message_body
 from posthog.helpers.two_factor_session import CODE_TTL_SECONDS
+from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
 from posthog.models import (
     Organization,
     OrganizationInvite,
@@ -49,6 +51,7 @@ from posthog.models.comment import Comment
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.comment.utils import DESKTOP_COMMENT_SCOPES, OBSERVATION_NOTE_PLACEHOLDER, build_comment_item_url
 from posthog.models.messaging import MessagingRecord, get_email_hashes
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_notification_lock import (
     GovernedSetting,
     effective_notification_settings,
@@ -62,6 +65,9 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import Plugin, PluginConfig
@@ -101,13 +107,6 @@ NotificationSettingType = Literal[
     "web_analytics_weekly_digest",
     "data_catalog_weekly_digest",
 ]
-
-
-def send_message_to_all_staff_users(message: EmailMessage) -> None:
-    for user in User.objects.filter(is_active=True, is_staff=True):
-        message.add_user_recipient(user)
-
-    message.send()
 
 
 def get_members_to_notify(
@@ -321,14 +320,13 @@ def should_send_pipeline_error_notification(
 
 
 def _mark_invite_email_suppressed(invite: OrganizationInvite) -> None:
-    invite_id = str(invite.id)
     OrganizationInvite.objects.filter(id=invite.id).update(email_suppressed=True)
     with ph_scoped_capture() as capture:
         capture(
-            distinct_id=str(invite.created_by.distinct_id) if invite.created_by else f"invite_{invite_id}",
+            distinct_id=str(invite.created_by.distinct_id) if invite.created_by else invite_distinct_id(invite.id),
             event="invite email suppressed",
             properties={
-                "invite_id": invite_id,
+                "invite_id": invite_analytics_id(invite.id),
                 "is_setup_delegation": invite.is_setup_delegation,
                 "$update_person_last_seen_at": False,
             },
@@ -339,7 +337,7 @@ def _mark_invite_email_suppressed(invite: OrganizationInvite) -> None:
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
 def send_invite(invite_id: str) -> None:
-    campaign_key: str = f"invite_email_{invite_id}"
+    campaign_key: str = f"invite_email_{invite_analytics_id(invite_id)}"
     invite = OrganizationInvite.objects.select_related("created_by", "organization").filter(id=invite_id).first()
     if invite is None:
         # Invite can be deleted (cancelled/accepted) before the worker picks up the task.
@@ -402,7 +400,7 @@ def send_invite(invite_id: str) -> None:
     # Using invite_id that will be aliased to user.distinct_id after invite is accepted
     if invite.target_email is None:
         return
-    message.add_recipient(email=invite.target_email, distinct_id=f"invite_{invite_id}")
+    message.add_recipient(email=invite.target_email, distinct_id=invite_distinct_id(invite_id))
     # For delegation invites the resubmit path retries email dispatch when
     # emailing_attempt_made is False, so we need that flag to track *actual* delivery,
     # not just task enqueue. _send_via_smtp / _send_via_http catch and swallow exceptions
@@ -593,7 +591,8 @@ def send_email_verification_code(user_id: int, code: str, target_email: str | No
         },
     )
     message.add_user_recipient(user, email_override=target_email)
-    message.send(send_async=False)
+    if message.send(send_async=False):
+        raise EmailRecipientUndeliverableError("the verification code email was refused as undeliverable")
     with ph_scoped_capture() as capture:
         capture(
             distinct_id=str(user.distinct_id),
@@ -891,12 +890,18 @@ def send_workflow_email_sending_paused(
 @shared_task(**EMAIL_TASK_KWARGS)
 @with_team_scope()
 def send_workflow_email_sending_warning(
-    team_id: int, hog_flow_id: str, hog_flow_name: str, reason: str, pause_rate: str, warned_at: str
+    team_id: int,
+    hog_flow_id: str,
+    hog_flow_name: str,
+    reason: str,
+    pause_rate: str,
+    warned_at: str,
+    transactional: bool = False,
 ) -> None:
     """
     Warn a project's admins that one workflow's spam complaint or hard bounce rate is approaching
     the pause threshold, while there is still time to act. Not gated by notification settings:
-    ignoring it leads to the pause email above.
+    ignoring it leads to the pause email above, unless the workflow sends only transactional email.
     """
     if not is_email_available(with_absolute_urls=True):
         return
@@ -915,6 +920,7 @@ def send_workflow_email_sending_warning(
             "hog_flow_name": workflow_label,
             "reason": reason,
             "pause_rate": pause_rate,
+            "transactional": transactional,
             "workflow_path": f"/project/{team.id}/workflows/{hog_flow_id}/workflow",
         },
     )
@@ -1007,6 +1013,96 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     for membership in memberships_to_email:
         message.add_user_recipient(membership.user)
     message.send()
+
+
+@shared_task(**EMAIL_TASK_KWARGS)
+@with_team_scope()
+def send_workflow_email_sender_unusable(
+    team_id: int,
+    hog_flow_id: str,
+    hog_flow_name: str,
+    steps: list[dict[str, Any]],
+    sender_ids: list[str | None],
+    created_by_id: int | None = None,
+) -> None:
+    """
+    Tell a project's admins and the workflow's creator that a live workflow's email steps have no sender,
+    or send from a sender that is deleted or whose domain isn't verified, so those sends fail.
+    """
+    if not is_email_available(with_absolute_urls=True):
+        return
+    team = Team.objects.select_related("organization").get(id=team_id)
+    # The workflow detail route refuses every request to such an organization, so nobody can open the workflow.
+    if team.organization.is_pending_deletion or team.organization.is_active is False:
+        return
+    recipients = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
+    creator = User.objects.filter(id=created_by_id, is_active=True).first() if created_by_id else None
+    if creator:
+        recipients.add(creator)
+    viewers = _users_who_can_view_workflow(team, hog_flow_id, created_by_id, recipients)
+    if not viewers:
+        return
+    broken = [
+        sorted(str(sender_id) for sender_id in sender_ids),
+        # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
+        sorted(
+            [str(step.get("id")), bool(step.get("no_sender")), bool(step.get("missing")), bool(step.get("unverified"))]
+            for step in steps
+        ),
+    ]
+    senders_digest = hashlib.sha256(json.dumps(broken).encode()).hexdigest()
+    workflow_label = _without_links(single_line(hog_flow_name or "an unnamed workflow"))
+    team_label = _without_links(single_line(str(team)))
+    message = EmailMessage(
+        campaign_key=f"workflow_email_sender_unusable_{hog_flow_id}_{senders_digest[:32]}",
+        subject=f"Emails from '{workflow_label}' in project '{team_label}' are failing",
+        template_name="workflow_email_sender_unusable",
+        template_context={
+            "team_name": team_label,
+            "hog_flow_name": workflow_label,
+            "steps": [{**step, "name": _without_links(str(step.get("name") or ""))} for step in steps],
+            "workflow_path": f"/project/{team.id}/workflows/{hog_flow_id}/workflow",
+            "channels_path": f"/project/{team.id}/workflows/channels",
+        },
+    )
+    for user in viewers:
+        message.add_user_recipient(user)
+    message.send()
+
+
+def _without_links(value: str) -> str:
+    # The template autoescapes markup, but a mail client still links a URL-shaped name.
+    return html.unescape(sanitize_email_string(value))
+
+
+def _users_who_can_view_workflow(
+    team: Team, hog_flow_id: str, created_by_id: int | None, users: Collection[User]
+) -> list[User]:
+    """The `users` that the workflow detail route lets view this workflow, checked the way that route checks them."""
+    workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
+    workflow = Resource(type=ResourceType.HOG_FLOW, id=hog_flow_id, project_id=team.id, created_by_id=created_by_id)
+    with authorization.authorization_session():
+        return [
+            user
+            for user in users
+            if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
+            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
+        ]
+
+
+def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
+    in_project, on_workflows, on_workflow = authorization.check(
+        [
+            CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
+            for resource in (project, workflows, workflow)
+        ]
+    )
+    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
+
+
+def _granted_any(subject: Subject, workflows: Resource) -> bool:
+    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
+    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -1412,32 +1508,6 @@ def send_email_change_emails(now_iso: str, user_name: str, old_address: str, new
     message_new_address.add_recipient(email=new_address)
     message_old_address.send()
     message_new_address.send()
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_complete_email(migration_key: str, time: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_complete_{migration_key}",
-        subject=f"Async migration {migration_key} completed",
-        template_name="async_migration_status",
-        template_context={
-            "migration_status_update": f"Async migration {migration_key} completed successfully at {time}."
-        },
-    )
-
-    send_message_to_all_staff_users(message)
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_errored_email(migration_key: str, time: str, error: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_error_{migration_key}",
-        subject=f"Async migration {migration_key} errored",
-        template_name="async_migration_error",
-        template_context={"migration_key": migration_key, "time": time, "error": error},
-    )
-
-    send_message_to_all_staff_users(message)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -2180,47 +2250,14 @@ def send_personal_api_keys_changed_by_org_admin(
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
-def send_feature_flags_secure_api_key_exposed(
+@skip_team_scope_audit
+def send_project_secret_api_key_exposed(
     team_id: int,
-    mask_value: str,
+    project_secret_api_key_id: str,
+    old_mask_value: str,
     more_info: str,
     signing_secret_replaced: bool = False,
     grace_window_ended: bool = False,
-) -> None:
-    if not is_email_available(with_absolute_urls=True):
-        return
-
-    team = Team.objects.select_related("organization").get(pk=team_id)
-    memberships_to_email = get_project_api_key_admins_to_notify(team)
-    if not memberships_to_email:
-        return
-
-    message = EmailMessage(
-        use_http=True,
-        campaign_key=f"feature-flags-secure-api-key-exposed-{team.uuid}-{timezone.now().timestamp()}",
-        subject=f"Legacy feature flags secret key has been revoked for {team.name}",
-        template_name="feature_flags_secure_api_key_exposed",
-        template_context={
-            "preheader": "Legacy feature flags secret key has been revoked",
-            "project_name": team.name,
-            "more_info": more_info,
-            "mask_value": mask_value,
-            "url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-secret-api-keys",
-            "conversations_settings_url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-conversations",
-            "signing_secret_replaced": signing_secret_replaced,
-            "grace_window_ended": grace_window_ended,
-            **get_email_team_and_org_context(team=team),
-        },
-    )
-    for membership in memberships_to_email:
-        message.add_user_recipient(membership.user)
-    message.send()
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-@skip_team_scope_audit
-def send_project_secret_api_key_exposed(
-    team_id: int, project_secret_api_key_id: str, old_mask_value: str, more_info: str
 ) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
@@ -2243,6 +2280,9 @@ def send_project_secret_api_key_exposed(
             "more_info": more_info,
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-secret-api-keys",
+            "conversations_settings_url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-conversations",
+            "signing_secret_replaced": signing_secret_replaced,
+            "grace_window_ended": grace_window_ended,
             **get_email_team_and_org_context(team=team),
         },
     )

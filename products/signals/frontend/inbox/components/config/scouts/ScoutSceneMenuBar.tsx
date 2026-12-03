@@ -3,11 +3,11 @@ import { combineUrl, router } from 'kea-router'
 
 import {
     IconClockRewind,
-    IconExternal,
     IconGear,
     IconListCheck,
     IconPencil,
     IconRefresh,
+    IconTrash,
     IconUpload,
 } from '@posthog/icons'
 
@@ -44,17 +44,23 @@ function ScoutSceneMenuBarInner({ config }: { config: SignalScoutConfig }): JSX.
     const {
         running,
         updating,
+        deleting,
+        canDelete,
         publishDisabledReason,
         canPublish,
         canEditRubrics,
         noteDisabledReason,
         runNoteDisabledReason,
     } = useValues(logic)
-    const { runNow, leaveNote, setEnabled, setRunNoteOpen, publish, openDialog, skillOpened } = useActions(logic)
+    const { runNow, leaveNote, setEnabled, setRunNoteOpen, publish, openDialog, confirmDelete } = useActions(logic)
 
     return (
         <SceneMenuBar>
-            <SceneMenuBarMenu label="File" dataAttr={`${RESOURCE_TYPE}-menubar-file`} disabled={!canPublish}>
+            <SceneMenuBarMenu
+                label="File"
+                dataAttr={`${RESOURCE_TYPE}-menubar-file`}
+                disabled={!canPublish && !canDelete}
+            >
                 {canPublish && (
                     <SceneMenuBarItem
                         onClick={publish}
@@ -66,6 +72,22 @@ function ScoutSceneMenuBarInner({ config }: { config: SignalScoutConfig }): JSX.
                         <IconUpload />
                         Publish to community
                     </SceneMenuBarItem>
+                )}
+                {canDelete && (
+                    <>
+                        {canPublish && <SceneMenuBarSeparator />}
+                        <SceneMenuBarItem
+                            variant="destructive"
+                            onClick={confirmDelete}
+                            disabled={deleting}
+                            tooltip={deleting ? 'Deleting…' : undefined}
+                            opensFloatingUi
+                            data-attr={`${RESOURCE_TYPE}-menubar-delete`}
+                        >
+                            <IconTrash />
+                            Delete
+                        </SceneMenuBarItem>
+                    </>
                 )}
             </SceneMenuBarMenu>
             <SceneMenuBarMenu label="Edit" dataAttr={`${RESOURCE_TYPE}-menubar-edit`}>
@@ -127,16 +149,6 @@ function ScoutSceneMenuBarInner({ config }: { config: SignalScoutConfig }): JSX.
                 </SceneMenuBarCheckboxItem>
             </SceneMenuBarMenu>
             <SceneMenuBarMenu label="View" dataAttr={`${RESOURCE_TYPE}-menubar-view`}>
-                <SceneMenuBarItem
-                    onClick={() => {
-                        skillOpened()
-                        router.actions.push(urls.skill(config.skill_name))
-                    }}
-                    data-attr={`${RESOURCE_TYPE}-menubar-view-skill`}
-                >
-                    <IconExternal />
-                    View skill
-                </SceneMenuBarItem>
                 <SceneMenuBarItem
                     onClick={() =>
                         router.actions.push(

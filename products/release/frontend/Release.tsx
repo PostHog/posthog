@@ -128,7 +128,7 @@ function ReleaseContent({ id }: ReleaseSceneProps): JSX.Element {
                 name={row.name}
                 nameAction={
                     <SidebarPinButton
-                        target={{ type: 'release', ref: row.id, name: 'Release', href: urls.release(row.id) }}
+                        target={{ type: 'release', ref: row.id, name: row.name, href: urls.release(row.id) }}
                         dataAttr="release-title-pin"
                     />
                 }
@@ -136,7 +136,8 @@ function ReleaseContent({ id }: ReleaseSceneProps): JSX.Element {
                 descriptionAlwaysVisible
                 resourceType={{ type: 'release', forceIcon: <IconFlag /> }}
                 canEdit={canEditReleases}
-                renameDebounceMs={800}
+                renameDebounceMs={0}
+                saveOnBlur
                 onNameChange={(name) => updateRelease(row.id, { name })}
                 onDescriptionChange={(description) => updateRelease(row.id, { description })}
                 actions={

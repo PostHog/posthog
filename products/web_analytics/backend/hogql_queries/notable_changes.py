@@ -1,11 +1,8 @@
 import math
 from typing import Required, TypedDict, Union
 
-import structlog
-
 from posthog.schema import (
     CachedWebNotableChangesQueryResponse,
-    HogQLQueryModifiers,
     WebAnalyticsPreComputeStrategy,
     WebNotableChangeItem,
     WebNotableChangesQuery,
@@ -16,14 +13,7 @@ from posthog.hogql import ast
 from posthog.hogql.database.schema.channel_type import wrap_with_null_if_empty
 from posthog.hogql.query import execute_hogql_query
 
-from products.web_analytics.backend.hogql_queries.pre_aggregated.properties import STATS_TABLE_SUPPORTED_FILTERS
-from products.web_analytics.backend.hogql_queries.pre_aggregated.query_builder import (
-    PeriodFilters,
-    WebAnalyticsPreAggregatedQueryBuilder,
-)
 from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import WebAnalyticsQueryRunner
-
-logger = structlog.get_logger(__name__)
 
 MIN_TRAFFIC_THRESHOLD = 10
 DEFAULT_LIMIT = 8
@@ -53,29 +43,20 @@ class WebNotableChangesQueryRunner(WebAnalyticsQueryRunner[WebNotableChangesQuer
     query: WebNotableChangesQuery
     cached_response: CachedWebNotableChangesQueryResponse
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.preaggregated_query_builder = _NotableChangesPreAggregatedQueryBuilder(self)
-
     def to_query(self) -> Union[ast.SelectQuery, ast.SelectSetQuery]:
         return self._raw_events_query()
 
     def _calculate(self) -> WebNotableChangesQueryResponse:
-        pre_agg_response = self._get_pre_aggregated_response()
-        if pre_agg_response is not None:
-            response = pre_agg_response
-            strategy = WebAnalyticsPreComputeStrategy.PRE_AGGREGATED
-        else:
-            response = execute_hogql_query(
-                query_type="web_notable_changes_query",
-                query=self.to_query(),
-                team=self.team,
-                user=self.user,
-                timings=self.timings,
-                modifiers=self.modifiers,
-                limit_context=self.limit_context,
-            )
-            strategy = WebAnalyticsPreComputeStrategy.LIVE
+        response = execute_hogql_query(
+            query_type="web_notable_changes_query",
+            query=self.to_query(),
+            team=self.team,
+            user=self.user,
+            timings=self.timings,
+            modifiers=self.modifiers,
+            limit_context=self.limit_context,
+        )
+        strategy = WebAnalyticsPreComputeStrategy.LIVE
 
         if not response.results:
             return WebNotableChangesQueryResponse(
@@ -93,37 +74,6 @@ class WebNotableChangesQueryRunner(WebAnalyticsQueryRunner[WebNotableChangesQuer
             modifiers=self.modifiers,
             preComputeStrategy=strategy,
         )
-
-    def _get_pre_aggregated_response(self):
-        should_use_preaggregated = (
-            self.modifiers
-            and self.modifiers.useWebAnalyticsPreAggregatedTables
-            and self.preaggregated_query_builder.can_use_preaggregated_tables()
-        )
-
-        if not should_use_preaggregated:
-            return None
-
-        try:
-            pre_agg_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
-            pre_agg_modifiers.convertToProjectTimezone = False
-
-            response = execute_hogql_query(
-                query_type="web_notable_changes_query",
-                query=self.preaggregated_query_builder.get_query(),
-                team=self.team,
-                user=self.user,
-                timings=self.timings,
-                modifiers=pre_agg_modifiers,
-                limit_context=self.limit_context,
-            )
-
-            if not response.results:
-                return None
-            return response
-        except Exception as e:
-            logger.exception("Error getting pre-aggregated notable changes", error=e)
-            return None
 
     def _raw_events_query(self) -> Union[ast.SelectQuery, ast.SelectSetQuery]:
         all_properties = self.all_properties()
@@ -241,72 +191,3 @@ class WebNotableChangesQueryRunner(WebAnalyticsQueryRunner[WebNotableChangesQuer
 
         items.sort(key=lambda x: x.impact_score, reverse=True)
         return items
-
-
-class _NotableChangesPreAggregatedQueryBuilder(WebAnalyticsPreAggregatedQueryBuilder):
-    def __init__(self, runner: WebNotableChangesQueryRunner) -> None:
-        super().__init__(runner=runner, supported_props_filters=STATS_TABLE_SUPPORTED_FILTERS)
-
-    def get_query(self) -> Union[ast.SelectQuery, ast.SelectSetQuery]:
-        period_filters = self.get_date_ranges()
-        table_name = self.stats_table
-
-        subqueries: list[ast.SelectQuery] = []
-        for dim in DIMENSIONS:
-            subquery = self._build_dimension_subquery(dim, table_name, period_filters=period_filters)
-            subqueries.append(subquery)
-
-        return ast.SelectSetQuery.create_from_queries(subqueries, "UNION ALL")
-
-    def _build_dimension_subquery(
-        self,
-        dim: DimensionConfig,
-        table_name: str,
-        *,
-        period_filters: PeriodFilters,
-    ) -> ast.SelectQuery:
-        label = dim["label"]
-
-        if dim.get("is_channel"):
-            dimension_expr = self._get_channel_type_expr()
-        elif dim.get("is_path") and self.runner.query.doPathCleaning:
-            field = dim["field"]
-            assert field is not None
-            dimension_expr = self.runner._apply_path_cleaning(ast.Field(chain=[field]))
-        else:
-            field = dim["field"]
-            assert field is not None
-            dimension_expr = ast.Field(chain=[field])
-
-        dimension_expr_wrapped = wrap_with_null_if_empty(dimension_expr)
-
-        current_visitors = ast.Call(
-            name="uniqMergeIf",
-            args=[ast.Field(chain=["persons_uniq_state"]), period_filters.current_period],
-        )
-        previous_visitors = ast.Call(
-            name="uniqMergeIf",
-            args=[ast.Field(chain=["persons_uniq_state"]), period_filters.previous_period],
-        )
-
-        filters = self._get_filters(table_name=table_name)
-
-        select_columns: list[ast.Expr] = [
-            ast.Alias(alias="dimension_type", expr=ast.Constant(value=label)),
-            ast.Alias(alias="dimension_value", expr=dimension_expr_wrapped),
-            ast.Alias(alias="current_visitors", expr=current_visitors),
-            ast.Alias(alias="previous_visitors", expr=previous_visitors),
-        ]
-
-        having_expr = ast.Call(
-            name="isNotNull",
-            args=[ast.Field(chain=["dimension_value"])],
-        )
-
-        return ast.SelectQuery(
-            select=select_columns,
-            select_from=ast.JoinExpr(table=ast.Field(chain=[table_name])),
-            where=filters,
-            group_by=[dimension_expr_wrapped],
-            having=having_expr,
-        )

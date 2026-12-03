@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { parse as parseYaml } from 'yaml'
 import { z } from 'zod'
 
+import type { ApiClient } from '@/api/client'
 import { toolResponsesShortenedTotal } from '@/hono/metrics'
 import { STRUCTURED_CONTENT_ONLY_TEXT, type ToolResultPayload, UI_APP_RENDER_NOTE } from '@/lib/build-tool-result'
+import { MemoryCache } from '@/lib/cache/MemoryCache'
 import { PostHogApiError, ToolInputValidationError } from '@/lib/errors'
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { buildQueryToolsBlock, buildToolDomainsCompact } from '@/lib/instructions'
@@ -13,7 +15,8 @@ import { CHATGPT_APP_OAUTH_CLIENT_ID } from '@/lib/oauth-constants'
 import { formatResponse } from '@/lib/response'
 import { maxResponseBytes } from '@/lib/response-budget'
 import { SessionManager } from '@/lib/SessionManager'
-import { CHART_DATA_PREAMBLE } from '@/lib/time-series-chart-data'
+import { StateManager } from '@/lib/StateManager'
+import { CHART_DATA_PREAMBLE, CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
 import { OrganizationSetActiveSchema, ReadDataSchemaSchema } from '@/schema/tool-inputs'
 import { getToolsFromContext } from '@/tools'
 import { normalizeParamAliases } from '@/tools/cast-helpers'
@@ -38,6 +41,7 @@ import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_META_KEY,
     type Context,
+    type State,
     type Tool,
     type ZodObjectAny,
 } from '@/tools/types'
@@ -394,8 +398,10 @@ describe('exec tool', () => {
             ['call mock-tool', undefined, false],
             ['call --json mock-tool', { appendTimeSeriesChartData: true }, false],
         ])('for %s with options %j, appends the time series block: %s', async (command, options, appended) => {
+            const url = 'https://us.posthog.com/project/1/insights/new#q=%7B%7D'
             const handlerResult = {
                 results: [{ data: [5, 7], days: ['2026-11-10', '2026-11-11'], label: 'signups' }],
+                _posthogUrl: url,
                 [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: 'Date|signups\n2026-11-10|5\n2026-11-11|7',
             }
             const exec = createExec([makeMockTool({ handler: async () => handlerResult })], undefined, options)
@@ -413,7 +419,9 @@ describe('exec tool', () => {
                     },
                 ],
             })
-            expect((result as string).endsWith(`\n\n${CHART_DATA_PREAMBLE}\n${block}`)).toBe(appended)
+            expect(
+                (result as string).endsWith(`\n\n${CHART_LINK_LABEL} ${url}\n\n${CHART_DATA_PREAMBLE}\n${block}`)
+            ).toBe(appended)
         })
 
         it('tells the agent how to read the next page of a partial list', async () => {
@@ -469,9 +477,8 @@ describe('exec tool', () => {
 
         it('counts a result it shortens, since the executor then sees one that fits', async () => {
             const shortened = async (): Promise<number> =>
-                (await toolResponsesShortenedTotal.get()).values.find(
-                    ({ labels }) => labels.tool === 'mock-tool' && labels.budget === 'client'
-                )?.value ?? 0
+                (await toolResponsesShortenedTotal.get()).values.find(({ labels }) => labels.tool === 'mock-tool')
+                    ?.value ?? 0
             const exec = createExec(
                 [
                     makeMockTool({
@@ -1367,6 +1374,33 @@ describe('exec tool', () => {
             const exec = createExec([makeMockTool({ handler: async () => ({ status: 'proposed' }) })])
             const result = await exec.handler(mockContext, { command: 'call mock-tool' })
             expect(result).not.toContain('NONCANONICAL')
+        })
+    })
+
+    describe('business knowledge availability after a tool call', () => {
+        it.each([
+            ['business-knowledge-sources-text-create', true],
+            ['business-knowledge-sources-url-create', true],
+            ['business-knowledge-sources-partial-update', false],
+        ])('%s makes the next read see a new source: %s', async (toolName, seesNewSource) => {
+            const cache = new MemoryCache<State>(`knowledge-after-${toolName}`)
+            await cache.clear()
+            await cache.set('projectId', '42')
+            const request = vi
+                .fn()
+                .mockResolvedValueOnce({ has_sources: false, has_repositories: false })
+                .mockResolvedValueOnce({ has_sources: true, has_repositories: false })
+            const api = { config: { apiToken: 'phx_test' }, request } as unknown as ApiClient
+            const stateManager = new StateManager(cache, api)
+            await stateManager.getOrFetchBusinessKnowledgeContent('42')
+            const context = { ...mockContext, stateManager } as Context
+            const createTool = makeMockTool({ name: toolName, handler: async () => ({ id: 'source-1' }) })
+            const exec = createExecTool([createTool], context, '', '', undefined)
+
+            await exec.handler(context, { command: `call ${toolName}` })
+
+            const nextRequest = new StateManager(cache, api)
+            expect((await nextRequest.getOrFetchBusinessKnowledgeContent('42'))?.hasSources).toBe(seesNewSource)
         })
     })
 
@@ -2312,7 +2346,6 @@ describe('exec tool', () => {
             ['query-run', 'execute-sql'],
             ['self-driving-inbox-get', 'inbox-reports-list'],
             ['experiment-get-all', 'experiment-list'],
-            ['llma-tagger-list', 'llma-evaluation-list'],
             ['vision-scanners-suggest-tags', 'vision-scanners-update'],
             ['warehouse-tables-create', 'data-warehouse-source-setup'],
             ['stamphog-review-runs-create', 'code-review-approvals-runs-create'],
@@ -2322,6 +2355,23 @@ describe('exec tool', () => {
                 new RegExp(`was removed[\\s\\S]*${replacement}`)
             )
         })
+
+        it('runs experiment-list when experiment-get-all is called and experiment-list is available', async () => {
+            const handler = vi.fn(async () => ({ results: [] }))
+            const exec = createExec([makeMockTool({ name: 'experiment-list', handler })])
+            await expect(exec.handler(mockContext, { command: 'call experiment-get-all' })).resolves.toBeDefined()
+            expect(handler).toHaveBeenCalledTimes(1)
+        })
+
+        it.each(['info experiment-get-all', 'schema experiment-get-all'])(
+            'answers %s with the experiment-list tool',
+            async (command) => {
+                const exec = createExec([
+                    makeMockTool({ name: 'experiment-list', schema: z.object({ limit: z.number().optional() }) }),
+                ])
+                await expect(exec.handler(mockContext, { command })).resolves.toMatch(/limit/)
+            }
+        )
 
         it('explains that a workflow test run does not replace a real loop run', async () => {
             const exec = createExec()

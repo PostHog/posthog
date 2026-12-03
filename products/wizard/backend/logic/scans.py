@@ -3,10 +3,13 @@ from datetime import datetime
 
 from django.db import connection, transaction
 
+import posthoganalytics
+
 from posthog.dataclasses import frozen
 from posthog.event_usage import report_user_or_team_action
 from posthog.models import Team, User
 from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.schema_enums import ProductKey
 
 from products.wizard.backend.facade.contracts import (
     RecordWizardScanInput,
@@ -14,12 +17,13 @@ from products.wizard.backend.facade.contracts import (
     WizardScanResult,
     WizardScanTool,
 )
+from products.wizard.backend.logic.discovery import discovery_to_mapping
 from products.wizard.backend.models import WizardDetectedTool, WizardScan
 from products.wizard.backend.observability.config import (
     WIZARD_POSTHOG_ALTERNATIVE_DETECTED_EVENT,
     WIZARD_POSTHOG_ALTERNATIVE_REMOVED_EVENT,
 )
-from products.wizard.backend.tool_catalog.catalog import classify_tool
+from products.wizard.backend.tool_catalog.catalog import classify_tool, kinds_alternative_to
 
 
 @frozen
@@ -54,11 +58,22 @@ def _classify(row: WizardDetectedTool) -> None:
     row.alternative_to = list(classification.alternative_to) if classification else []
 
 
+def _apps_by_kind(tools: tuple[WizardScanTool, ...]) -> dict[str, list[str]]:
+    apps: dict[str, set[str]] = {}
+    for tool in tools:
+        paths = apps.setdefault(tool.kind, set())
+        if tool.app is not None:
+            paths.add(tool.app)
+    return {kind: sorted(paths) for kind, paths in apps.items()}
+
+
 def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
     # A scan can repeat the same kind when the wizard matches it in two manifests. The first wins.
     tools: dict[str, WizardScanTool] = {}
     for tool in params.tools:
         tools.setdefault(tool.kind, tool)
+    # A kind repeated once per app keeps every app that uses it.
+    apps = _apps_by_kind(params.tools)
 
     # A child environment's scans are stored under its parent team. The lookup, the created row and the lock
     # must use the same id, or a replayed session misses its stored scan and fails on the unique constraint.
@@ -76,6 +91,7 @@ def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
                 "wizard_version": params.wizard_version,
                 "scanned_at": params.scanned_at,
                 "detected_count": len(tools),
+                "discovery": discovery_to_mapping(params.discovery) if params.discovery is not None else None,
             },
         )
         if not created:
@@ -97,7 +113,7 @@ def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
                 .using("default")
                 .filter(workspace_fingerprint=params.workspace_fingerprint)
             }
-            changes = _apply_scan(scan, tools, existing, complete=params.complete)
+            changes = _apply_scan(scan, tools, apps, existing, complete=params.complete)
             # robust: the scan is already stored, so an analytics failure must not turn the request into a 500.
             # A lambda rather than functools.partial, because Django logs a robust callback's failure through
             # its __qualname__, which a partial does not have.
@@ -117,7 +133,12 @@ def _lock_workspace(team_id: int, workspace_fingerprint: str) -> None:
 
 
 def _apply_scan(
-    scan: WizardScan, tools: dict[str, WizardScanTool], existing: dict[str, WizardDetectedTool], *, complete: bool
+    scan: WizardScan,
+    tools: dict[str, WizardScanTool],
+    apps: dict[str, list[str]],
+    existing: dict[str, WizardDetectedTool],
+    *,
+    complete: bool,
 ) -> _ScanChanges:
     scanned_at: datetime = scan.scanned_at
     to_create: list[WizardDetectedTool] = []
@@ -140,6 +161,7 @@ def _apply_scan(
         else:
             to_update.append(row)
         row.signals = _signals_json(tool)
+        row.apps = apps.get(kind, [])
         row.last_seen_scan = scan
         row.last_seen_at = scanned_at
         row.removed_in_scan = None
@@ -176,6 +198,7 @@ def _apply_scan(
         to_update,
         [
             "signals",
+            "apps",
             "warehouse_source_type",
             "alternative_to",
             "last_seen_scan",
@@ -228,6 +251,22 @@ def _report_posthog_alternative_changes(scan: WizardScan, changes: _ScanChanges)
                 "alternative_to": list(removal.alternative_to),
             },
         )
+    if any(ProductKey.WORKFLOWS in sighting.alternative_to for sighting in changes.sightings):
+        _set_organization_email_providers(str(team.organization_id))
+
+
+def _set_organization_email_providers(organization_id: str) -> None:
+    # Removed tools count too, so a later scan that finds fewer providers keeps the ones found before. Matched by
+    # kind rather than the stored `alternative_to`, which is empty on rows written before a provider was tagged.
+    providers = sorted(
+        WizardDetectedTool.objects.unscoped()
+        .using("default")
+        .filter(team__organization_id=organization_id, kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
+        .order_by()
+        .values_list("kind", flat=True)
+        .distinct()
+    )
+    posthoganalytics.group_identify("organization", organization_id, properties={"email_providers": providers})
 
 
 def organization_has_detected_tool(*, organization_id: str, kinds: Collection[str]) -> bool:

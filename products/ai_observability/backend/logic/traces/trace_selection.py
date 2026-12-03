@@ -29,8 +29,8 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models import Team
 from posthog.utils import get_delta_mapping_for, relative_date_parse_with_delta_mapping
 
-QuickFilter = Literal["errors", "feedback"]
-QUICK_FILTERS: tuple[QuickFilter, ...] = ("errors", "feedback")
+QuickFilter = Literal["errors", "feedback", "slow", "needs_review"]
+QUICK_FILTERS: tuple[QuickFilter, ...] = ("errors", "feedback", "slow", "needs_review")
 
 TraceOrder = Literal["newest_first", "oldest_first"]
 
@@ -99,7 +99,12 @@ class TraceSelection:
     filter_test_accounts: bool | None = None
     include_support_traces: bool = False
     search: str | None = None
+    # A trace is in the person, error, tool or failed tool scope when any of its events matches, and it stays whole:
+    # the scope keeps the events that do not match, so the trace's totals and its place in the list do not change.
     person_id: str | None = None
+    error: str | None = None
+    tool: str | None = None
+    failed_tool: str | None = None
     group: TraceGroupScope | None = None
     quick_filter: QuickFilter | None = None
     session_id: str | None = None
@@ -107,20 +112,41 @@ class TraceSelection:
 
     def __post_init__(self) -> None:
         _check_filters(self.properties)
+        self._check_scopes()
         self._check_session_scope()
+
+    def _check_scopes(self) -> None:
+        # Text a scope can never match is refused: an empty message, or a tool name that is only spaces, which the
+        # tool names lose when ClickHouse trims them. A message or a name of other whitespace can be listed and scoped.
+        for label, value, matchable in (
+            ("error", self.error, self.error),
+            ("tool", self.tool, self.tool and self.tool.strip(" ")),
+            ("failed tool", self.failed_tool, self.failed_tool and self.failed_tool.strip(" ")),
+        ):
+            if value is not None and not matchable:
+                raise InvalidTraceSelectionError(f"The {label} scope can't be blank. Send a value or leave it out.")
+
+    @property
+    def narrowed(self) -> bool:
+        """Whether a list filter, the search, a scope or a quick filter narrows the window's traces. The test-account
+        switch does not count."""
+        return any(
+            (
+                self.properties,
+                self.search,
+                self.person_id,
+                self.error,
+                self.tool,
+                self.failed_tool,
+                self.group,
+                self.quick_filter,
+            )
+        )
 
     def _check_session_scope(self) -> None:
         if self.session_id is None:
             return
-        narrowed_by_list_filters = (
-            self.properties
-            or self.search
-            or self.person_id
-            or self.group
-            or self.quick_filter
-            or self.filter_test_accounts
-        )
-        if narrowed_by_list_filters:
+        if self.narrowed or self.filter_test_accounts:
             raise InvalidTraceSelectionError("A session reads on its own. Remove the list filters.")
 
 

@@ -10,6 +10,9 @@ from posthog.ingress.contracts import WebhookDelivery
 from posthog.models import OrganizationMembership, Team, User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.workflows.backend.facade.contracts import (
     CohortDependentWorkflow,
     EmailDomainCheck,
@@ -66,7 +69,9 @@ from products.workflows.backend.services.template_input_usage import (
 from products.workflows.backend.utils.email_sending_tiers import (
     MIN_EMAIL_SENDING_TIER,
     get_email_sending_tier_limits,
+    is_tier_enforced,
     max_email_sending_tier,
+    resolve_team_email_sending_tier,
 )
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences, validate_rrule
 
@@ -82,6 +87,7 @@ __all__ = [
     "filter_hog_flow_references_by_access_level",
     "get_email_sending_state",
     "get_email_sending_tier_limits",
+    "get_enforced_email_sending_daily_cap",
     "get_viewable_workflow_ids",
     "get_workflow_access_levels",
     "get_workflow_view_access",
@@ -184,6 +190,15 @@ def get_workflow_opt_out_category_ids(*, team_id: int, workflow_id: UUID) -> set
 
 def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
     """Whether the user is active, still in the team's organization, and may edit its workflows."""
+    return _can_edit(team_id, user_id, ResourceType.HOG_FLOW)
+
+
+def can_edit_media(*, team_id: int, user_id: int | None) -> bool:
+    """Whether the user is active, still in the team's organization, and may add to its media library."""
+    return _can_edit(team_id, user_id, ResourceType.UPLOADED_MEDIA)
+
+
+def _can_edit(team_id: int, user_id: int | None, resource_type: ResourceType) -> bool:
     user = User.objects.filter(id=user_id, is_active=True).first() if user_id else None
     team = Team.objects.get(id=team_id)
     # Access rules alone don't say whether the person is still in the organization.
@@ -192,8 +207,17 @@ def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
         or not OrganizationMembership.objects.filter(organization_id=team.organization_id, user=user).exists()
     ):
         return False
-    access = UserAccessControl(user=user, team=team)
-    return access.has_project_access and access.check_access_level_for_resource("hog_flow", "editor")
+    subject = Subject(user_id=user.pk)
+    return all(
+        authorization.check(
+            [
+                CheckRequest(resource=Resource.project(team.pk), action=Action.VIEW, subject=subject),
+                CheckRequest(
+                    resource=Resource(type=resource_type, project_id=team.pk), action=Action.EDIT, subject=subject
+                ),
+            ]
+        )
+    )
 
 
 def workflow_exists(*, team_id: int, workflow_id: UUID) -> bool:
@@ -226,6 +250,18 @@ def get_workflow_vision_scan_daily_limits(*, team_id: int) -> WorkflowVisionScan
         per_workflow=config.replay_vision_scan_rate_limit_per_day,
         per_team=config.replay_vision_scan_team_rate_limit_per_day,
     )
+
+
+def is_email_workflow_run_link_tag_enabled(*, team_id: int) -> bool:
+    # `Team.workflows_config` creates the settings row when it is missing, so a read-only caller uses this instead.
+    enabled = (
+        TeamWorkflowsConfig.objects.filter(team_id=team_id)
+        .values_list("email_workflow_run_link_tag_enabled", flat=True)
+        .first()
+    )
+    if enabled is None:
+        return TeamWorkflowsConfig._meta.get_field("email_workflow_run_link_tag_enabled").default
+    return enabled
 
 
 def accept_github_event(delivery: WebhookDelivery) -> None:
@@ -442,6 +478,14 @@ def team_has_active_workflows_using_cohorts(*, team_id: int) -> bool:
     )
 
     return team_has_active_hog_flows_mentioning_cohorts(team_id)
+
+
+def get_enforced_email_sending_daily_cap(team_id: int) -> int | None:
+    """The team's daily email cap from its trust tier, 0 while tiers are not enforced, or None when the lookup failed."""
+    if not is_tier_enforced():
+        return 0
+    resolved = resolve_team_email_sending_tier(team_id)
+    return resolved.limits.per_day if resolved.enforced else None
 
 
 def recompute_email_sending_tier(

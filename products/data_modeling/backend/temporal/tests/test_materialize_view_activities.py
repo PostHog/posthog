@@ -27,6 +27,7 @@ from temporalio.exceptions import ApplicationError
 from trino.exceptions import TrinoUserError
 
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.errors import ServerConfigurationQueryError
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import ResolverFactory
 from posthog.hogql.transforms.trino.errors import TrinoLoweringError
@@ -57,7 +58,11 @@ from products.data_modeling.backend.facade.api import (
     link_table_if_materializing,
     set_incremental_state,
 )
-from products.data_modeling.backend.facade.modeling import ResolutionCycleError, bounded_resolver_factory_for_view
+from products.data_modeling.backend.facade.modeling import (
+    ResolutionCycleError,
+    ResolutionTimeoutError,
+    bounded_resolver_factory_for_view,
+)
 from products.data_modeling.backend.facade.models import (
     DataModelingJob,
     DataModelingJobEngine,
@@ -86,15 +91,20 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     LOGGER,
     DuplicateOutputColumnError,
     EmptyHogQLResponseColumnsError,
+    HogQLModelQueryError,
     IncrementalWindow,
     InvalidNodeTypeException,
+    LiveFiles,
     _adaptive_retry_delay,
+    _AttemptProgress,
+    _compact_when_fragmented,
     _describe_columns,
     _recent_capacity_errors,
     _RecentCapacityErrors,
     get_aws_storage_options,
     get_s3_client,
     hogql_table,
+    live_files,
 )
 from products.data_modeling.backend.temporal.activities.materialize_view_managed_warehouse import (
     ManagedWarehouseShadowEligibilityInputs,
@@ -103,6 +113,8 @@ from products.data_modeling.backend.temporal.activities.materialize_view_managed
     materialize_view_managed_warehouse_activity,
 )
 from products.data_modeling.backend.temporal.activities.notify_materialization_failure import _SavedQueryViewers
+from products.data_modeling.backend.temporal.activities.prepare_queryable_table import staged_size_mib
+from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_quality.backend.facade.enums import (
     CheckRunStatus,
     CheckSeverity,
@@ -1054,6 +1066,40 @@ class TestNodeSuspension:
             "error 502: bad gateway",
             "error 503: service unavailable",
             "error 504: gateway timeout",
+            "ClientPayloadError: Response payload is not completed: <TransferEncodingError: 400, "
+            "message='Not enough data to satisfy transfer length header.'>",
+            "Response payload is not completed: <ContentLengthError: 400, message='Not enough data to satisfy "
+            "content length header.'>. ConnectionResetError(104, 'Connection reset by peer')",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: I/O error: Broken pipe, "
+            "while writing to socket (10.0.0.1:9440 -> 10.0.0.2:51000): While executing ExternalTableSink: "
+            "While executing Remote. (NETWORK_ERROR)",
+            "Code: 210. DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
+            "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
+            "This model has been suspended after 5 consecutive failed materializations. Error: Code: 210. "
+            "DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
+            "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
+            "OperationalError: [Errno -3] Temporary failure in name resolution",
+            "OperationalError: [Errno -2] Name or service not known",
+            "OperationalError: server login has been failing, cached error: connect failed (server_login_retry)",
+            "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing to create postgresql link from clickhouse",
+            "OSError: Generic S3 error\n  Error performing POST https://bucket.example.com/?delete after 10 retries\n"
+            "  503 Service Unavailable\n  <Error><Code>SlowDown</Code><Message>Please reduce your request rate."
+            "</Message></Error>",
+            "Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/_delta_log\n"
+            "  503 Service Unavailable\n  <Error><Code>SlowDown</Code></Error>",
+            "OSError: Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/"
+            '_delta_log/_last_checkpoint after 10 retries\n  503 Service Unavailable\n  <?xml version="1.0" '
+            'encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>'
+            "</Error>",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
+            "failed: 407 Request rejected by proxy')))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by NewConnectionError('Failed to establish a new connection: "
+            "[Errno 111] Connection refused'))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ConnectTimeoutError('Connection to trino.example.com timed out.'))",
+            "Managed warehouse shadow activity did not finalize: Activity cancelled",
         ],
     )
     async def test_externally_aborted_failures_do_not_suspend(self, ateam, anode, asaved_query, adag, aborted_error):
@@ -1097,6 +1143,15 @@ class TestNodeSuspension:
                     "ProxyConnectionError",
                     "InvalidMessageFormat: Arrow stream contains bytes that are not an IPC message: ",
                     "InvalidMessageFormat: Encapsulated IPC message format must begin with continuation bytes, received: ",
+                    "x while receiving packet from a While executing Remote. (NETWORK_ERROR)",
+                    "x While executing ExternalTableSink: While executing Remote. (NETWORK_ERROR)",
+                    "ClientPayloadError: Response payload is not completed: ",
+                    "OperationalError: [Errno -2] Name or service not known",
+                    "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing",
+                    "NETWORK_ERROR",
+                    "<Code>SlowDown</Code>",
+                    "failed to execute: HTTPSConnectionPool(",
+                    "Managed warehouse shadow activity did not finalize: Activity cancelled",
                 ]
             ),
             *(
@@ -1154,6 +1209,25 @@ class TestNodeSuspension:
             "ClickHouseError: Code: 32. DB::Exception: Cannot parse Int64 from String, because value is too short. "
             "(ATTEMPT_TO_READ_AFTER_EOF)",
             "TrinoUserError(type=USER_ERROR, name=ADMINISTRATIVELY_KILLED, message=\"Query killed by user 'ops'. Message: runaway query\", query_id=20261119_000000_00000_abcde)",
+            "activity StartToClose timeout",
+            "Activity task timed out\nCaused by TimeoutError: activity StartToClose timeout\n"
+            "Caused by TimeoutError: activity Heartbeat timeout",
+            "ClickHouseError: Code: 210. DB::Exception: Timeout: connect timed out: s3.example.com:443. (NETWORK_ERROR)",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Timeout: connect timed "
+            "out: s3.example.com:443: While executing Remote. (NETWORK_ERROR)",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Connection reset by peer, "
+            "while reading from socket (10.0.0.3:443): While executing Remote. (NETWORK_ERROR)",
+            "OSError: Kernel error -> The operation lacked the necessary privileges to complete for path "
+            "models/_delta_log/_last_checkpoint\n  Error performing GET https://bucket.example.com/models/"
+            "_delta_log/_last_checkpoint - Server returned non-2xx status code\n  403 Forbidden\n  <Error>"
+            "<Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+            "OSError: Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/"
+            "_delta_log/_last_checkpoint\n  400 Bad Request\n  <Error><Code>InvalidAccessKeyId</Code></Error>",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Read timed out. "
+            "(read timeout=300)",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ReadTimeoutError(\"HTTPSConnectionPool(host='trino.example.com', "
+            'port=443): Read timed out. (read timeout=300)"))',
         ],
     )
     async def test_suspends_when_the_query_itself_fails(self, ateam, anode, asaved_query, adag, query_error):
@@ -1591,6 +1665,44 @@ class TestSucceedMaterializationActivity:
         assert result.enrichment_needed is True
 
 
+def test_a_failed_size_lookup_leaves_the_files_without_sizes():
+    delta_table = unittest.mock.MagicMock()
+    delta_table.file_uris.return_value = ["s3://bucket/model/part-0.parquet"]
+    delta_table._table.get_add_file_sizes.side_effect = OSError("log read failed")
+
+    files = live_files(delta_table)
+
+    assert (files.uris, files.sizes_by_relative_path) == (["s3://bucket/model/part-0.parquet"], {})
+
+
+@pytest.mark.parametrize("files_written,expected_files", [(2, 2), (3, 1)])
+async def test_a_table_is_compacted_only_above_the_file_threshold(tmp_path, files_written, expected_files):
+    table_uri = str(tmp_path / "model")
+    for value in range(files_written):
+        deltalake.write_deltalake(table_uri, pa.table({"id": [value]}), mode="append")
+    delta_table = deltalake.DeltaTable(table_uri)
+
+    with unittest.mock.patch(
+        "products.data_modeling.backend.temporal.activities.materialize_view.COMPACT_FILE_THRESHOLD", 2
+    ):
+        await _compact_when_fragmented(delta_table, LOGGER, _AttemptProgress(job_id="job", attempt=1))
+
+    assert len(delta_table.file_uris()) == expected_files
+
+
+@pytest.mark.parametrize(
+    "file_uris,expected_mib",
+    [
+        (["s3://bucket/model/part-0.parquet", "s3://bucket/model/part-1.parquet"], 3.0),
+        (["s3://bucket/model/part-0.parquet", "s3://bucket/model/empty.parquet"], None),
+    ],
+)
+def test_staged_size_needs_a_logged_size_for_every_staged_file(file_uris, expected_mib):
+    sizes = {"part-0.parquet": 1024 * 1024, "part-1.parquet": 2 * 1024 * 1024}
+    files = LiveFiles(uris=file_uris, sizes_by_relative_path=sizes)
+    assert staged_size_mib("s3://bucket/model", files) == expected_mib
+
+
 class TestPrepareQueryableTableActivity:
     @pytest.mark.parametrize("incremental,expected_row_count", [(False, 100), (True, None)])
     async def test_creates_warehouse_table_from_saved_query(
@@ -1601,9 +1713,10 @@ class TestPrepareQueryableTableActivity:
             job_id=str(ajob.id),
             saved_query_id=str(asaved_query.id),
             table_uri="s3://test-bucket/test_table",
-            file_uris=["s3://test-bucket/test_file.parquet"],
+            file_uris=["s3://test-bucket/test_table/part-0.parquet"],
             row_count=100,
             incremental=incremental,
+            file_sizes={"part-0.parquet": 2 * 1024 * 1024},
         )
         warehouse_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam,
@@ -1630,6 +1743,7 @@ class TestPrepareQueryableTableActivity:
                 ateam.pk,
                 "test-bucket/queryable_folder",
                 row_count=expected_row_count,
+                size_in_s3_mib=2.0,
             )
         await database_sync_to_async(warehouse_table.delete)()
 
@@ -1644,8 +1758,9 @@ class TestPrepareQueryableTableActivity:
             job_id=str(ajob.id),
             saved_query_id=str(asaved_query.id),
             table_uri="s3://test-bucket/test_table",
-            file_uris=["s3://test-bucket/test_file.parquet"],
+            file_uris=["s3://test-bucket/test_table/part-0.parquet"],
             row_count=100,
+            file_sizes={"part-0.parquet": 2 * 1024 * 1024},
         )
         warehouse_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam,
@@ -1655,6 +1770,13 @@ class TestPrepareQueryableTableActivity:
         refreshed_file_uris = ["s3://test-bucket/test_table/compacted.parquet"]
         mock_delta_table = unittest.mock.MagicMock()
         mock_delta_table.file_uris.return_value = refreshed_file_uris
+        mock_delta_table._table.get_add_file_sizes.return_value = {"compacted.parquet": 1024 * 1024}
+        file_lists_read_during_copy: list[list[str]] = []
+
+        async def copy_that_loses_a_source_file(**kwargs: Any) -> str:
+            file_lists_read_during_copy.append(await kwargs["refresh_file_uris"]())
+            return "test-bucket/queryable_folder"
+
         with (
             unittest.mock.patch(
                 "products.data_modeling.backend.temporal.activities.prepare_queryable_table.prepare_s3_files_for_querying"
@@ -1671,15 +1793,15 @@ class TestPrepareQueryableTableActivity:
                 return_value=mock_delta_table,
             ) as mock_delta_table_cls,
         ):
-            mock_prepare.return_value = "test-bucket/queryable_folder"
+            mock_prepare.side_effect = copy_that_loses_a_source_file
             mock_create_table.return_value = CreateTableResult(
                 table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
             )
             await activity_environment.run(prepare_queryable_table_activity, inputs)
 
-            refresh_file_uris = mock_prepare.call_args.kwargs["refresh_file_uris"]
-            assert await refresh_file_uris() == refreshed_file_uris
+            assert file_lists_read_during_copy == [refreshed_file_uris]
             mock_delta_table_cls.assert_called_once_with(inputs.table_uri, storage_options={})
+            assert mock_create_table.call_args.kwargs["size_in_s3_mib"] is None
         await database_sync_to_async(warehouse_table.delete)()
 
     async def test_updates_saved_query_with_table_reference(self, activity_environment, ateam, asaved_query, ajob):
@@ -2434,6 +2556,9 @@ class TestHogqlTableModifiers:
             ("Array(String)", None),
             ("Array(Tuple(uuid String))", None),
             ("Array(Array(UUID))", None),
+            ("Nullable(DateTime('UTC'))", "toTimeZone(person_ids, %(hogql_val_0)s) AS person_ids"),
+            ("Tuple(a UInt32, b DateTime('UTC'))", None),
+            ("Map(String, DateTime('UTC'))", None),
             ("Tuple(variant String, dynamic String, uuid String)", None),
             ("Tuple(`variant` String)", None),
         ],
@@ -2718,9 +2843,17 @@ class TestMaterializeViewPromptJev:
 
         with (
             override_settings(AI_GATEWAY_URL="https://gateway.example.com/v1", AI_GATEWAY_API_KEY="test-key"),
-            pytest.raises(ResolutionCycleError),
+            pytest.raises(HogQLModelQueryError) as error,
         ):
             [batch async for batch in hogql_table(query, ateam, LOGGER.bind(), view_name="jev_cycle")]
+
+        assert isinstance(error.value.__cause__, ResolutionCycleError)
+
+    async def test_a_server_without_native_clickhouse_still_reports_and_retries(self, ateam):
+        query = "SELECT jev(text, 'Is this a refund request?') AS is_refund FROM (SELECT 'refund' AS text)"
+
+        with override_settings(CLICKHOUSE_USE_HTTP=True), pytest.raises(ServerConfigurationQueryError):
+            [batch async for batch in hogql_table(query, ateam, LOGGER.bind())]
 
 
 class TestHogqlTableEmptyResults:
@@ -3020,6 +3153,20 @@ class TestHogqlTableDuplicateOutputColumns:
         assert len(materialized) == expected_row_count
 
 
+class TestHogqlTableCustomerQueryErrors:
+    async def test_a_query_selecting_a_missing_column_fails_without_retry_or_report(self, ateam: Team) -> None:
+        with pytest.raises(HogQLModelQueryError) as error:
+            _ = [
+                batch
+                async for batch in hogql_table("SELECT column_that_does_not_exist FROM events", ateam, LOGGER.bind())
+            ]
+
+        assert isinstance(error.value, NonReportableError)
+        assert type(error.value).__name__ in NON_RETRYABLE_ERRORS
+        assert str(error.value) == str(error.value.__cause__)
+        assert "column_that_does_not_exist" in str(error.value)
+
+
 class _SlowDescribeClient(_EmptyArrowClient):
     describe_body = b"ts\tDateTime\n"
 
@@ -3079,6 +3226,19 @@ class TestHogqlTableResolutionDeadline:
             batches = [batch async for batch in hogql_table("SELECT now() AS ts", ateam, LOGGER.bind())]
 
         assert [name for name, _ in batches[0][1]] == ["ts"]
+
+    async def test_an_exhausted_resolution_deadline_stays_retryable(self, ateam):
+        def expired_deadline_factory(view_name: str | None, **kwargs: Any) -> ResolverFactory:
+            return bounded_resolver_factory_for_view(view_name, **{**kwargs, "deadline_seconds": -1.0})
+
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.materialize_view.bounded_resolver_factory_for_view",
+                expired_deadline_factory,
+            ),
+            pytest.raises(ResolutionTimeoutError),
+        ):
+            _ = [batch async for batch in hogql_table("SELECT 1 AS one", ateam, LOGGER.bind())]
 
 
 class TestMaterializeViewStagesPersonPropertyRows:

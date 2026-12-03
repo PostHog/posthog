@@ -12,9 +12,11 @@ from typing import Any, Protocol, cast
 from uuid import UUID
 
 from django.conf import settings
+from django.contrib.postgres.aggregates import ArrayAgg
+from django.contrib.postgres.fields import ArrayField
 from django.db import transaction
 from django.db.models import CharField, Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
-from django.db.models.functions import Cast
+from django.db.models.functions import Cast, Lower
 
 import structlog
 from slack_sdk.errors import SlackApiError
@@ -55,6 +57,7 @@ from products.conversations.backend.models import (
     EmailThreadParticipant,
     EmailThreadParticipantKind,
     Status,
+    TeamConversationsSlackConfig,
     Ticket,
 )
 from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel
@@ -84,6 +87,7 @@ class _EmailThreadWithFacadePrefetch(Protocol):
     facade_first_message_sender_email: str | None
     facade_first_message_sender_name: str | None
     facade_first_message_sent_at: datetime | None
+    facade_sender_emails: list[str] | None
     facade_last_message_direction: str | None
     facade_last_message_sender_email: str | None
     facade_last_message_sender_name: str | None
@@ -296,6 +300,26 @@ def sync_google_account_email_backfill_batch(
     except GmailSyncError as error:
         raise GoogleAccountEmailSyncError(str(error)) from error
     return GoogleAccountEmailBackfillBatch(next_page_token=next_page_token, fetched=fetched)
+
+
+def slack_thread_is_ticket_thread(
+    *, organization_id: str, slack_workspace_id: str, slack_channel_id: str, slack_thread_ts: str
+) -> bool:
+    """Whether a support ticket owns this Slack thread, a deleted one included.
+
+    Looks in the organization's projects and in the project whose support bot is on the Slack workspace,
+    since two organizations can share one workspace. Callers that post internal content into a thread use
+    this to keep it away from the customer the ticket talks to.
+    """
+    team_ids = {
+        *Team.objects.filter(organization_id=organization_id).values_list("id", flat=True),
+        *TeamConversationsSlackConfig.objects.filter(slack_team_id=slack_workspace_id).values_list(
+            "team_id", flat=True
+        ),
+    }
+    return Ticket.all_objects.filter(
+        team_id__in=team_ids, slack_channel_id=slack_channel_id, slack_thread_ts=slack_thread_ts
+    ).exists()
 
 
 def list_support_bot_channels(team_id: int, *, members_only: bool = False) -> list[SupportChannel]:
@@ -1039,6 +1063,7 @@ def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSumm
         prefetched_thread.facade_last_message_direction,
         participant_by_email,
     )
+    sender_emails = set(prefetched_thread.facade_sender_emails or [])
     return AccountEmailThreadSummary(
         id=str(thread.id),
         subject=thread.subject,
@@ -1049,6 +1074,7 @@ def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSumm
         last_message=last_message,
         message_count=thread.message_count,
         participants=participants,
+        senders=[participant for participant in participants if participant.email.lower() in sender_emails],
     )
 
 
@@ -1066,6 +1092,14 @@ def list_account_email_threads(
     latest_message = (
         EmailThreadMessage.objects.for_team(team_id).filter(thread_id=OuterRef("pk")).order_by("-sent_at", "-id")
     )
+    sender_emails = (
+        EmailThreadMessage.objects.for_team(team_id)
+        .filter(thread_id=OuterRef("pk"))
+        .order_by()
+        .values("thread_id")
+        .annotate(emails=ArrayAgg(Lower("sender_email"), distinct=True))
+        .values("emails")
+    )
     threads = (
         EmailThread.objects.for_team(team_id)
         .filter(account_links__team_id=team_id, account_links__account_id=account_id)
@@ -1074,6 +1108,7 @@ def list_account_email_threads(
             facade_first_message_sender_email=Subquery(first_message.values("sender_email")[:1]),
             facade_first_message_sender_name=Subquery(first_message.values("sender_name")[:1]),
             facade_first_message_sent_at=Subquery(first_message.values("sent_at")[:1]),
+            facade_sender_emails=Subquery(sender_emails, output_field=ArrayField(CharField())),
             facade_last_message_direction=Subquery(latest_message.values("direction")[:1]),
             facade_last_message_sender_email=Subquery(latest_message.values("sender_email")[:1]),
             facade_last_message_sender_name=Subquery(latest_message.values("sender_name")[:1]),

@@ -1,6 +1,7 @@
 import { Counter } from 'prom-client'
 
 import { buildIntegerMatcher } from '~/common/config/matchers'
+import { DependencyUnavailableError } from '~/common/utils/db/error'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
@@ -81,6 +82,7 @@ export type EmailSuppressionConfig = {
     transientBounceThreshold: number
     globalHardBounceEnforce?: boolean
     softBounceEventTimeTeams?: string
+    writeRetry?: { budgetMs: number; initialDelayMs: number }
 }
 
 // Test helper — production paths take config from `CdpConfig`; tests that still mutate process.env
@@ -166,6 +168,10 @@ export class EmailSuppressionService {
     private readonly threshold: number
     private readonly globalHardBounceEnforce: boolean
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
+    private readonly writeRetry: NonNullable<EmailSuppressionConfig['writeRetry']>
+    // One retry window per outage, shared by every write. A transient failure after a quiet budget opens a new one.
+    private outageEndsAt = 0
+    private lastTransientFailureAt = -Infinity
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
 
@@ -176,6 +182,7 @@ export class EmailSuppressionService {
         this.threshold = config.transientBounceThreshold
         this.globalHardBounceEnforce = config.globalHardBounceEnforce ?? false
         this.stampsSoftBounceWithEventTime = buildIntegerMatcher(config.softBounceEventTimeTeams, true)
+        this.writeRetry = config.writeRetry ?? { budgetMs: 15_000, initialDelayMs: 1_000 }
         this.lazyLoader = new LazyLoader<SuppressionEntry | false>({
             name: 'email_suppression',
             loader: async (keys) => await this.loadSuppressed(keys),
@@ -329,7 +336,9 @@ export class EmailSuppressionService {
         `
 
         try {
-            const result = await this.postgres.query(PostgresUse.COMMON_WRITE, query, params, 'recordTransientBounces')
+            const result = await this.retryBeforeDropping(throwOnFailure, () =>
+                this.postgres.query(PostgresUse.COMMON_WRITE, query, params, 'recordTransientBounces')
+            )
             const counted = result.rowCount ?? identifiers.length
             cdpEmailSuppressionTotal.inc({ result: 'transient_bounce' }, counted)
             if (counted < identifiers.length) {
@@ -365,7 +374,9 @@ export class EmailSuppressionService {
         }
 
         try {
-            await this.upsertHardBounces(teamId, identifiers, diagnostic)
+            await this.retryBeforeDropping(throwOnFailure, () =>
+                this.upsertHardBounces(teamId, identifiers, diagnostic)
+            )
             cdpEmailSuppressionTotal.inc({ result: 'hard_bounce' }, identifiers.length)
             // Only invalidate the keys we touched — cross-team entries stay warm.
             this.lazyLoader.markForRefresh(identifiers.map((identifier) => toKey(teamId, identifier)))
@@ -375,6 +386,40 @@ export class EmailSuppressionService {
                 throw error
             }
             countDroppedWrite('hard_bounce')
+        }
+    }
+
+    // A dropped bounce or complaint never comes back, so a brief outage must not drop it. A caller that takes the
+    // error owns the retry. Writes retry only inside the shared outage window, so an outage holds the shared SES
+    // feedback consumer for at most the budget and one try, also when some writes still land.
+    private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
+        let delayMs = this.writeRetry.initialDelayMs
+        // Fixed at the write's first failure, so neither its own slow retries nor another write's window can extend it.
+        let deadline: number | undefined
+        for (;;) {
+            const triedAt = performance.now()
+            try {
+                return await write()
+            } catch (error) {
+                if (throwOnFailure || !(error instanceof DependencyUnavailableError)) {
+                    throw error
+                }
+                const now = performance.now()
+                if (deadline === undefined) {
+                    if (now - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
+                        this.outageEndsAt = now + this.writeRetry.budgetMs
+                    }
+                    deadline = Math.min(this.outageEndsAt, triedAt + this.writeRetry.budgetMs)
+                }
+                this.lastTransientFailureAt = now
+                const remainingMs = deadline - now
+                if (remainingMs <= 0) {
+                    throw error
+                }
+                logger.warn('[EmailSuppression] Retrying a suppression write after a dropped connection', { delayMs })
+                await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remainingMs)))
+                delayMs *= 2
+            }
         }
     }
 
@@ -451,9 +496,10 @@ export class EmailSuppressionService {
         )
         // The first bounce after a delivery starts a new run, so the hold restarts from it.
         try {
-            const result = await this.postgres.query(
-                PostgresUse.COMMON_WRITE,
-                `INSERT INTO posthog_emailhardbounce (email, first_bounced_at, last_bounced_at)
+            const result = await this.retryBeforeDropping(throwOnFailure, () =>
+                this.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    `INSERT INTO posthog_emailhardbounce (email, first_bounced_at, last_bounced_at)
                  VALUES ${valueClauses.join(', ')}
                  ON CONFLICT (email) DO UPDATE SET
                      first_bounced_at = CASE
@@ -463,8 +509,9 @@ export class EmailSuppressionService {
                      last_bounced_at = GREATEST(posthog_emailhardbounce.last_bounced_at, EXCLUDED.last_bounced_at)
                  WHERE posthog_emailhardbounce.last_delivered_at IS NULL
                     OR posthog_emailhardbounce.last_delivered_at <= EXCLUDED.last_bounced_at`,
-                [bounceTimestamp ?? null, ...identifiers],
-                'recordGlobalHardBounces'
+                    [bounceTimestamp ?? null, ...identifiers],
+                    'recordGlobalHardBounces'
+                )
             )
             const recorded = result.rowCount ?? identifiers.length
             cdpEmailSuppressionTotal.inc({ result: 'global_hard_bounce' }, recorded)
@@ -555,7 +602,9 @@ export class EmailSuppressionService {
         `
 
         try {
-            await this.postgres.query(PostgresUse.COMMON_WRITE, query, params, 'recordComplaints')
+            await this.retryBeforeDropping(throwOnFailure, () =>
+                this.postgres.query(PostgresUse.COMMON_WRITE, query, params, 'recordComplaints')
+            )
             cdpEmailSuppressionTotal.inc({ result: 'complaint' }, identifiers.length)
             // Only invalidate the keys we touched — cross-team entries stay warm.
             this.lazyLoader.markForRefresh(identifiers.map((identifier) => toKey(teamId, identifier)))

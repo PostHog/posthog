@@ -13,6 +13,7 @@ from posthog.hogql.errors import ExposedHogQLError, QueryError
 from posthog.hogql.query import HogQLQueryExecutor
 
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
+from products.warehouse_sources.backend.facade.source_management import SSHTunnelConnectError
 
 
 class TestDirectRedshiftQuery(APIBaseTest):
@@ -173,7 +174,13 @@ class TestDirectRedshiftQuery(APIBaseTest):
                 with self.assertRaisesRegex(ExposedHogQLError, "Add a LIMIT clause"):
                     executor.execute()
 
-    def test_execute_raises_exposed_error_when_ssh_tunnel_fails(self):
+    @parameterized.expand(
+        [
+            ("forwarder_error", BaseSSHTunnelForwarderError("Could not establish session to SSH gateway")),
+            ("handshake_eof", SSHTunnelConnectError("SSH gateway closed the connection during the SSH handshake")),
+        ]
+    )
+    def test_execute_raises_exposed_error_when_ssh_tunnel_fails(self, _name: str, tunnel_error: Exception):
         source = self._create_source()
 
         executor = HogQLQueryExecutor(
@@ -184,7 +191,7 @@ class TestDirectRedshiftQuery(APIBaseTest):
         )
 
         implementation = MagicMock()
-        implementation.connect.side_effect = BaseSSHTunnelForwarderError("Could not establish session to SSH gateway")
+        implementation.connect.side_effect = tunnel_error
 
         with patch(
             "posthog.hogql.direct_sql.redshift_adapter.RedshiftAdapter.validate_source_config",
@@ -193,7 +200,7 @@ class TestDirectRedshiftQuery(APIBaseTest):
             with self.assertRaises(ExposedHogQLError) as error:
                 executor.execute()
 
-        self.assertEqual(str(error.exception), "Could not establish session to SSH gateway")
+        self.assertEqual(str(error.exception), str(tunnel_error))
 
     @parameterized.expand(
         [
