@@ -305,7 +305,9 @@ class TestABTestSteps(APIBaseTest):
             )
 
         assert response.status_code == 200, response.json()
-        assert "ab_test" in [action["type"] for action in HogFlow.objects.get(id=flow.id).draft["actions"]]
+        draft = HogFlow.objects.get(id=flow.id).draft
+        assert draft is not None
+        assert "ab_test" in [action["type"] for action in draft["actions"]]
 
     def test_a_save_validated_before_a_publish_keeps_the_launched_experiment(self):
         published = _graph()
