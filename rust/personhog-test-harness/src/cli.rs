@@ -522,11 +522,21 @@ pub struct StackArgs {
     #[arg(long, default_value = "personhog_person_tmp")]
     pub pg_target_table: String,
 
+    /// Number of changelog followers to spawn. The stack's router then reads people
+    /// through them. Needs --pg-target-table posthog_person, as on the gate.
+    #[arg(long, default_value_t = 0)]
+    pub followers: u32,
+
     #[arg(long, default_value = "127.0.0.1:9092")]
     pub kafka_hosts: String,
 
     #[arg(long, default_value = "http://localhost:2379")]
     pub etcd_endpoints: String,
+
+    /// etcd key prefix for this stack. Starting a stack clears its prefix, so
+    /// stacks sharing an etcd need one each.
+    #[arg(long)]
+    pub etcd_prefix: Option<String>,
 
     /// Also run publisher replicas draining the identity outbox to two
     /// per-run topics, named in the ready line.
@@ -538,6 +548,21 @@ pub struct StackArgs {
 
     #[arg(long, default_value_t = 100)]
     pub publish_rows_per_pass: i64,
+
+    /// Publish distinct ids to this existing topic instead of a per-run
+    /// one. The stack neither creates nor deletes it. Needs --publish and
+    /// --publish-merge-events-topic.
+    #[arg(long)]
+    pub publish_distinct_ids_topic: Option<String>,
+
+    /// Publish merge events to this existing topic instead of a per-run one.
+    #[arg(long)]
+    pub publish_merge_events_topic: Option<String>,
+
+    /// Also run `personhog-changelog-relay`, producing person rows to this
+    /// existing topic. The stack neither creates nor deletes it.
+    #[arg(long)]
+    pub relay_output_topic: Option<String>,
 
     /// Also run `personhog-parity-monitor` against the publish topics and
     /// the Node path's topics named below, and put its metrics address in
@@ -571,6 +596,12 @@ pub struct TrafficArgs {
     /// Router serving the personhog stack under continuous test.
     #[arg(long, env = "TRAFFIC_ROUTER_URL")]
     pub router_url: String,
+
+    /// A router that reads people through changelog followers. With it set, every probe
+    /// write is read back there as a flag context: the reads are counted by who answered,
+    /// and a follower that was confirmed current after the ack must show the write.
+    #[arg(long, env = "TRAFFIC_FOLLOWER_ROUTER_URL")]
+    pub follower_router_url: Option<String>,
 
     /// Identity service under test: the epoch pool is created through
     /// get-or-create and rotated through the lifecycle delete saga, both

@@ -125,7 +125,7 @@ export function optOutFlag(env: Env, names: readonly string[]): boolean | undefi
     return set.some((value) => !FALSE_VALUES.has(value))
 }
 
-function envValue(env: Env, names: readonly string[]): { name: string; value: string } | undefined {
+export function envValue(env: Env, names: readonly string[]): { name: string; value: string } | undefined {
     for (const name of names) {
         const value = env[name]
         if (value) {

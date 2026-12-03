@@ -5573,6 +5573,61 @@ jobs:
                   uv run --script .github/scripts/report_test_timings.py \
                       --min-duration-seconds=0.5 \
                       ./junit-artifacts
+            # Ready PRs only: a draft run skips the product test jobs, so most new tests have no time.
+            # The checker and poster come from the base checkout, and the PR's code is only parsed.
+            - name: Check for test time section
+              id: test-time
+              if: >-
+                  steps.timing-reporter.outputs.available == 'true' &&
+                  github.event_name == 'pull_request' &&
+                  github.event.pull_request.draft == false &&
+                  !startsWith(github.head_ref, 'trunk-merge/')
+              shell: bash
+              run: |
+                  if [[ -f .github/scripts/check_test_time.py && -f .github/scripts/post-test-time-section.mjs ]]; then
+                    echo "available=true" >> "$GITHUB_OUTPUT"
+                  fi
+            - name: Restore test durations from cache
+              if: steps.test-time.outputs.available == 'true'
+              timeout-minutes: 2
+              continue-on-error: true
+              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              with:
+                  path: .test_durations
+                  key: posthog-test-durations-${{ github.run_id }}
+                  restore-keys: |
+                      posthog-test-durations-
+            - name: Time new tests
+              if: steps.test-time.outputs.available == 'true'
+              continue-on-error: true
+              run: |
+                  git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+                  uv run --script .github/scripts/check_test_time.py \
+                      --base "$GITHUB_SHA^1" --head "$GITHUB_SHA" \
+                      --junit-dir ./junit-artifacts --durations .test_durations \
+                      --out "$RUNNER_TEMP/test-time-section.json"
+            - name: Get app token for CI report
+              if: steps.test-time.outputs.available == 'true'
+              id: test-time-app-token
+              continue-on-error: true
+              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              with:
+                  client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
+                  permission-pull-requests: write
+            - name: Set up Node.js
+              if: steps.test-time.outputs.available == 'true'
+              continue-on-error: true
+              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              with:
+                  node-version-file: .nvmrc
+                  token: ${{ steps.test-time-app-token.outputs.token }}
+            - name: Post test time section
+              if: steps.test-time.outputs.available == 'true'
+              continue-on-error: true
+              env:
+                  GITHUB_TOKEN: ${{ steps.test-time-app-token.outputs.token }}
+              run: node .github/scripts/post-test-time-section.mjs "$RUNNER_TEMP/test-time-section.json"
 
     # Lists the tests Trunk quarantined that still failed, which the green shards hide. Warn-only:
     # nothing needs this job, so it cannot change the gate, and each step swallows its own failure.
@@ -5814,10 +5869,10 @@ jobs:
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.coverage-cleanup-token.outputs.token }}
-            - name: Clear stale backend coverage warning
+            - name: Clear stale backend coverage and test time warnings
               if: steps.coverage-cleanup-node.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''
               continue-on-error: true
               env:
                   GITHUB_TOKEN: ${{ steps.coverage-cleanup-token.outputs.token }}
               run: |
-                  node --input-type=module -e "import { clearSectionIfPresent } from './frontend/bin/ci-report/update-ci-report.mjs'; await clearSectionIfPresent({ id: 'backend-coverage', summary: 'no backend files changed', body: 'No backend coverage report is needed for this change.' })"
+                  node --input-type=module -e "import { clearSectionIfPresent } from './frontend/bin/ci-report/update-ci-report.mjs'; await clearSectionIfPresent({ id: 'backend-coverage', summary: 'no backend files changed', body: 'No backend coverage report is needed for this change.' }); await clearSectionIfPresent({ id: 'test-time', summary: 'no backend files changed', body: 'No backend tests ran for this change.' })"

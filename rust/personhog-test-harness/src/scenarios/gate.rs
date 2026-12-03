@@ -345,13 +345,16 @@ pub async fn run(args: GateArgs) -> Result<()> {
                     extra_leader_env: args.leader_env.clone(),
                     extra_router_env: router_env,
                     recovery_pool_size: args.recovery_pool_size,
+                    etcd_prefix: None,
                     leader_lease_ttl: args.leader_lease_ttl,
                     spawn_identity: create_via_identity,
                     publish: args.publish.then_some(PublishConfig {
                         publishers: args.publishers,
                         rows_per_pass: args.publish_rows_per_pass,
+                        topics: None,
                     }),
                     monitor: None,
+                    relay: None,
                 })
                 .await?,
             )
@@ -547,7 +550,7 @@ async fn run_gate(
         let collector = collector.clone();
         let state = state.clone();
         let (team_id, duration, prober_count) = (args.team_id, args.duration, args.probers);
-        let followed_within = followed_read_bound(args);
+        let followed = followed_read_bound(args).map(consistency::FollowedReads::ShownWithin);
         tokio::spawn(async move {
             consistency::run_probers(
                 &client,
@@ -558,7 +561,7 @@ async fn run_gate(
                 &collector,
                 &state,
                 Arc::new(AtomicBool::new(false)),
-                followed_within,
+                followed,
             )
             .await
         })
