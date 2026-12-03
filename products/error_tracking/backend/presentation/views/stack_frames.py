@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, viewsets
 from rest_framework.exceptions import NotFound
@@ -49,6 +51,14 @@ class ErrorTrackingStackFrameBatchGetRequestSerializer(serializers.Serializer):
                 f"Send at most {BATCH_GET_MAX_RAW_IDS} distinct raw IDs per request.", code="max_length"
             )
         return distinct
+
+    def validate_symbol_set(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            return str(UUID(value))
+        except ValueError:
+            raise serializers.ValidationError("Provide a valid symbol set ID.", code="invalid")
 
     def validate(self, attrs: dict) -> dict:
         if not attrs.get("raw_ids") and not attrs.get("symbol_set"):
