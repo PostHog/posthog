@@ -44,6 +44,7 @@ const OTHER_PROJECT_TOKEN = 'phc_example_other_project_token'
 const codeSend = { to: 'jane@example.com', template_key: 'welcome', subject: 'Hi', html: '<p>Hi</p>' }
 const codeSendFrom = { ...codeSend, from: 'hello@example.com' }
 const templateSend = { to: 'jane@example.com', template_id: '0190f1d2-3c4b-7a5e-9f00-112233445566' }
+const hyphenlessTemplateSend = { ...templateSend, template_id: '0190F1D23C4B7A5E9F00112233445566' }
 const LARGEST_PROJECT_ID = '9223372036854775807'
 const LONGEST_HOSTNAME = [...['a', 'b', 'c'].map((label) => label.repeat(63)), 'd'.repeat(57), 'com'].join('.')
 const CODE_SEND_FACTS = [
@@ -221,6 +222,7 @@ describe('the send-from-code notice after an MCP test send', () => {
         ['exec', 'workflows-send-email', codeSendFrom, CODE_SEND_FACTS],
         ['direct', 'workflows-send-email-template', templateSend, TEMPLATE_SEND_FACTS],
         ['exec', 'workflows-send-email-template', templateSend, TEMPLATE_SEND_FACTS],
+        ['direct', 'workflows-send-email-template', hyphenlessTemplateSend, TEMPLATE_SEND_FACTS],
     ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
         const { send } = session(mode)
 

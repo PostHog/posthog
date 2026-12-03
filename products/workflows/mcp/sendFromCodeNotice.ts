@@ -58,6 +58,14 @@ function text(value: unknown): string | undefined {
     return typeof value === 'string' && value !== '' ? value : undefined
 }
 
+// The send endpoint takes any UUID spelling, but posthog-go refuses one without hyphens.
+function canonicalUuid(value: string | undefined): string | undefined {
+    const hex = value?.match(/^[0-9a-f]{32}$/i)?.[0].toLowerCase()
+    return hex
+        ? [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+        : value
+}
+
 export function queuedSend(
     confirmedArgs: Record<string, unknown> | undefined,
     result: unknown
@@ -67,7 +75,7 @@ export function queuedSend(
     }
     const warnings = Array.isArray(result.warnings) ? result.warnings : []
     return {
-        templateId: text(confirmedArgs.template_id),
+        templateId: canonicalUuid(text(confirmedArgs.template_id)),
         templateKey: text(confirmedArgs.template_key),
         from: text(confirmedArgs.from),
         fromTestSender: warnings.some((warning) => isRecord(warning) && warning.code === 'sandbox_sender'),
