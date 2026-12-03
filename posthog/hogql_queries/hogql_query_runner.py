@@ -43,7 +43,9 @@ from posthog.hogql.visitor import clone_expr
 from posthog import settings as app_settings
 from posthog.caching.utils import ThresholdMode, staleness_threshold_map
 from posthog.clickhouse.query_tagging import get_query_tag_value, is_api_key_access_method, tag_contains_user_hogql
+from posthog.constants import AvailableFeature
 from posthog.event_usage import AnalyticsProps
+from posthog.hogql_queries.access_controlled_resources import saved_views_read_table
 from posthog.hogql_queries.paginators import OFFSET_NEEDS_DEFAULT_ROW_LIMIT_MESSAGE, HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import CACHE_ENTRY_FRESHNESS_KEY, AnalyticsQueryRunner, ExecutionMode
 from posthog.hogql_queries.sql_freshness.classifier import (
@@ -68,6 +70,7 @@ from products.warehouse_sources.backend.facade.types import ManagedWarehouseSQLM
 _INFORMATION_SCHEMA_PREFIX = "system.information_schema."
 _ACTIVITY_LOGS_TABLE = "system.activity_logs"
 _APP_METRICS_TABLES = frozenset({"app_metrics", "posthog.app_metrics"})
+_METALYTICS_TABLE = "system.metalytics"
 API_SQL_WINDOW_CACHE_AGE_FLAG = "api-sql-window-cache-age"
 
 _range_freshness: ContextVar[bool] = ContextVar("hogql_range_freshness", default=False)
@@ -305,9 +308,14 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
                 payload["activity_log_retention_floor_hour"] = floor.strftime("%Y-%m-%dT%H")
 
         # A result stored before `app_metrics` hid a source still holds that source's rows, and a cache hit returns
-        # before the table's predicate prints.
-        if self._queried_table_names & _APP_METRICS_TABLES:
+        # before the table's predicate prints. A saved view inlines its definition after the lookup, so its reads count.
+        names = self._queried_table_names
+        if names & _APP_METRICS_TABLES or saved_views_read_table(self.team.pk, names, _APP_METRICS_TABLES):
             payload["app_metrics_hidden_sources"] = list(APP_METRICS_HIDDEN_SOURCES)
+
+        # The plan decides whether `system.metalytics` is readable at all, and a cache hit returns before that check.
+        if _METALYTICS_TABLE in names:
+            payload["audit_logs_available"] = self.team.organization.is_feature_available(AvailableFeature.AUDIT_LOGS)
 
         return payload
 
@@ -362,8 +370,9 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         # clock, so a stored row outlives the entitlement that let it be read. Recompute rather than
         # serve one back.
         table_names = self._queried_table_names
-        return any(name.lower().startswith(_INFORMATION_SCHEMA_PREFIX) for name in table_names) or (
-            _ACTIVITY_LOGS_TABLE in table_names
+        # system.metalytics hides canvases by their space, which no cache key tracks, so it is recomputed as well.
+        return any(name.lower().startswith(_INFORMATION_SCHEMA_PREFIX) for name in table_names) or bool(
+            {_ACTIVITY_LOGS_TABLE, _METALYTICS_TABLE} & table_names
         )
 
     @cached_property

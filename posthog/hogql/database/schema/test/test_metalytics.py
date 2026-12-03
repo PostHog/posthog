@@ -22,6 +22,7 @@ from posthog.test.fixtures import create_app_metric2
 from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import WAREHOUSE_ACCESS_SCOPES
 from products.dashboards.backend.facade.testing import create_dashboard
+from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.product_analytics.backend.facade.models import Insight
 
 
@@ -221,10 +222,34 @@ class TestMetalytics(NonAtomicBaseTest):
     @parameterized.expand(
         [
             ("reads app_metrics", "SELECT count() FROM app_metrics", True),
+            ("reads a view of app_metrics", "SELECT count() FROM metrics_view", True),
+            ("reads a view of that view", "SELECT count() FROM metrics_rollup", True),
+            ("reads a view of events", "SELECT count() FROM events_view", False),
             ("reads another table", "SELECT count() FROM events", False),
         ]
     )
     def test_app_metrics_results_are_cached_under_the_hidden_sources(self, _name: str, query: str, expected: bool):
+        for name, definition in [
+            ("metrics_view", "SELECT app_source FROM app_metrics"),
+            ("metrics_rollup", "SELECT count() FROM metrics_view"),
+            ("events_view", "SELECT event FROM events"),
+        ]:
+            DataWarehouseSavedQuery.objects.create(
+                team=self.team, name=name, query={"kind": "HogQLQuery", "query": definition}
+            )
+
         payload = get_query_runner(HogQLQuery(query=query), team=self.team, user=self.user).get_cache_payload()
 
         assert ("app_metrics_hidden_sources" in payload) == expected
+
+    @parameterized.expand(
+        [
+            ("reads system.metalytics", "SELECT count() FROM system.metalytics", True),
+            ("reads another table", "SELECT count() FROM events", False),
+        ]
+    )
+    def test_metalytics_results_are_recomputed_and_keyed_on_the_plan(self, _name: str, query: str, expected: bool):
+        runner = get_query_runner(HogQLQuery(query=query), team=self.team, user=self.user)
+
+        assert runner.requires_fresh_calculation() == expected
+        assert ("audit_logs_available" in runner.get_cache_payload()) == expected

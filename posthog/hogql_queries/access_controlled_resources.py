@@ -272,6 +272,37 @@ def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:
     return shared[team_id].for_next_fingerprint()
 
 
+def saved_views_read_table(team_id: int, names: set[str], tables: frozenset[str]) -> bool:
+    """Whether a saved view among `names`, or a view it reads in turn, names one of `tables`.
+
+    A view the walk cannot read counts as naming them, so a caller that keys a cache on the answer fails closed.
+    """
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    catalog = _catalog_for_fingerprint(team_id)
+    walked: set[str] = set()
+    pending = set(names)
+    while pending:
+        views = [(name, query) for name, query in catalog.get_views(pending) if name not in walked]
+        walked |= {name for name, _ in views}
+        pending = set()
+        for _, query in views:
+            sql = query.get("query") if isinstance(query, dict) else None
+            if not isinstance(sql, str):
+                return True
+            try:
+                read = set(get_table_names(parse_select(sql)))
+            # Broad on purpose: the parser can raise ValueError or RecursionError, and an unreadable view fails closed.
+            except Exception:
+                return True
+            if read & tables:
+                return True
+            pending |= read - walked
+    return False
+
+
 def queried_access_controlled_resources(
     query: BaseModel,
     team: "Team",
