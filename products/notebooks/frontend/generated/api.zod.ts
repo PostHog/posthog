@@ -32,7 +32,7 @@ export const ReusableWidgetsDiscardVersionBody = /* @__PURE__ */ zod.object({
 
 export const reusableWidgetsGenerateBodyPromptMax = 50000
 
-export const reusableWidgetsGenerateBodyModelDefault = `claude-sonnet-5`
+export const reusableWidgetsGenerateBodyModelDefault = `claude-sonnet-5-5`
 export const reusableWidgetsGenerateBodyGenerationOperationDefault = `regenerate`
 
 export const ReusableWidgetsGenerateBody = /* @__PURE__ */ zod.object({
@@ -44,13 +44,13 @@ export const ReusableWidgetsGenerateBody = /* @__PURE__ */ zod.object({
         ),
     generation_id: zod.uuid().describe('Idempotency key for this generation job.'),
     model: zod
-        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5', 'claude-opus-5-5'])
+        .enum(['claude-haiku-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])
         .describe(
-            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
+            '\* `claude-haiku-5-5` - claude-haiku-5-5\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-sonnet-5-5` - claude-sonnet-5-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         )
         .default(reusableWidgetsGenerateBodyModelDefault)
         .describe(
-            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
+            'AI model used to generate the widget.\n\n\* `claude-haiku-5-5` - claude-haiku-5-5\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-sonnet-5-5` - claude-sonnet-5-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         ),
     generation_operation: zod
         .enum(['initial', 'regenerate', 'improve'])
@@ -5905,7 +5905,7 @@ export const NotebooksWidgetForkBody = /* @__PURE__ */ zod.object({
  */
 export const notebooksWidgetGenerateBodyPromptMax = 50000
 
-export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5`
+export const notebooksWidgetGenerateBodyModelDefault = `claude-sonnet-5-5`
 export const notebooksWidgetGenerateBodyGenerationOperationDefault = `regenerate`
 export const notebooksWidgetGenerateBodyDataframesItemMax = 128
 
@@ -5920,13 +5920,13 @@ export const NotebooksWidgetGenerateBody = /* @__PURE__ */ zod.object({
         ),
     generation_id: zod.uuid().describe('Idempotency key for this generation job.'),
     model: zod
-        .enum(['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-5', 'claude-opus-5-5'])
+        .enum(['claude-haiku-5-5', 'claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])
         .describe(
-            '\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
+            '\* `claude-haiku-5-5` - claude-haiku-5-5\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-sonnet-5-5` - claude-sonnet-5-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         )
         .default(notebooksWidgetGenerateBodyModelDefault)
         .describe(
-            'AI model used to generate the widget.\n\n\* `claude-haiku-4-5` - claude-haiku-4-5\n\* `claude-sonnet-4-6` - claude-sonnet-4-6\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-opus-5` - claude-opus-5\n\* `claude-opus-5-5` - claude-opus-5-5'
+            'AI model used to generate the widget.\n\n\* `claude-haiku-5-5` - claude-haiku-5-5\n\* `claude-sonnet-5` - claude-sonnet-5\n\* `claude-sonnet-5-5` - claude-sonnet-5-5\n\* `claude-opus-5-5` - claude-opus-5-5'
         ),
     generation_operation: zod
         .enum(['initial', 'regenerate', 'improve'])

@@ -82389,20 +82389,18 @@ export namespace Schemas {
     }
 
     /**
-     * * `claude-haiku-4-5` - claude-haiku-4-5
-     * * `claude-sonnet-4-6` - claude-sonnet-4-6
+     * * `claude-haiku-5-5` - claude-haiku-5-5
      * * `claude-sonnet-5` - claude-sonnet-5
-     * * `claude-opus-5` - claude-opus-5
+     * * `claude-sonnet-5-5` - claude-sonnet-5-5
      * * `claude-opus-5-5` - claude-opus-5-5
      */
-    export type WidgetGenerateRequestModelEnum = typeof WidgetGenerateRequestModelEnum[keyof typeof WidgetGenerateRequestModelEnum];
+    export type WidgetModelEnum = typeof WidgetModelEnum[keyof typeof WidgetModelEnum];
 
 
-    export const WidgetGenerateRequestModelEnum = {
-      ClaudeHaiku45: 'claude-haiku-4-5',
-      ClaudeSonnet46: 'claude-sonnet-4-6',
+    export const WidgetModelEnum = {
+      ClaudeHaiku55: 'claude-haiku-5-5',
       ClaudeSonnet5: 'claude-sonnet-5',
-      ClaudeOpus5: 'claude-opus-5',
+      ClaudeSonnet55: 'claude-sonnet-5-5',
       ClaudeOpus55: 'claude-opus-5-5',
     } as const;
 
@@ -82416,12 +82414,11 @@ export namespace Schemas {
       generation_id: string;
       /** AI model used to generate the widget.
        *
-       * * `claude-haiku-4-5` - claude-haiku-4-5
-       * * `claude-sonnet-4-6` - claude-sonnet-4-6
+       * * `claude-haiku-5-5` - claude-haiku-5-5
        * * `claude-sonnet-5` - claude-sonnet-5
-       * * `claude-opus-5` - claude-opus-5
+       * * `claude-sonnet-5-5` - claude-sonnet-5-5
        * * `claude-opus-5-5` - claude-opus-5-5 */
-      model?: WidgetGenerateRequestModelEnum;
+      model?: WidgetModelEnum;
       /** Whether to generate from scratch or improve the current source.
        *
        * * `initial` - initial
@@ -138923,12 +138920,11 @@ export namespace Schemas {
       generation_id: string;
       /** AI model used to generate the widget.
        *
-       * * `claude-haiku-4-5` - claude-haiku-4-5
-       * * `claude-sonnet-4-6` - claude-sonnet-4-6
+       * * `claude-haiku-5-5` - claude-haiku-5-5
        * * `claude-sonnet-5` - claude-sonnet-5
-       * * `claude-opus-5` - claude-opus-5
+       * * `claude-sonnet-5-5` - claude-sonnet-5-5
        * * `claude-opus-5-5` - claude-opus-5-5 */
-      model?: WidgetGenerateRequestModelEnum;
+      model?: WidgetModelEnum;
       /** Whether to generate from scratch or improve the current source.
        *
        * * `initial` - initial

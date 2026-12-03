@@ -25,9 +25,9 @@
             "type": "string"
         },
         "model": {
-            "default": "claude-sonnet-5",
-            "description": "AI model used to generate the widget.\n\n* `claude-haiku-4-5` - claude-haiku-4-5\n* `claude-sonnet-4-6` - claude-sonnet-4-6\n* `claude-sonnet-5` - claude-sonnet-5\n* `claude-opus-5` - claude-opus-5\n* `claude-opus-5-5` - claude-opus-5-5",
-            "enum": ["claude-haiku-4-5", "claude-sonnet-4-6", "claude-sonnet-5", "claude-opus-5", "claude-opus-5-5"],
+            "default": "claude-sonnet-5-5",
+            "description": "AI model used to generate the widget.\n\n* `claude-haiku-5-5` - claude-haiku-5-5\n* `claude-sonnet-5` - claude-sonnet-5\n* `claude-sonnet-5-5` - claude-sonnet-5-5\n* `claude-opus-5-5` - claude-opus-5-5",
+            "enum": ["claude-haiku-5-5", "claude-sonnet-5", "claude-sonnet-5-5", "claude-opus-5-5"],
             "type": "string"
         },
         "node_id": {

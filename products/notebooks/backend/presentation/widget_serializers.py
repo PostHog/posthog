@@ -9,8 +9,8 @@ from products.notebooks.backend.facade.widgets import (
     DEFAULT_WIDGET_MODEL,
     MAX_WIDGET_EFFECTIVE_PROMPT_LENGTH,
     MAX_WIDGET_PROMPT_LENGTH,
-    WIDGET_MODEL_CHOICES,
     LifecycleStatus,
+    WidgetModel,
 )
 
 
@@ -28,7 +28,7 @@ class WidgetGenerateRequestSerializer(serializers.Serializer):
     )
     generation_id = serializers.UUIDField(help_text="Idempotency key for this generation job.")
     model = serializers.ChoiceField(
-        choices=WIDGET_MODEL_CHOICES,
+        choices=WidgetModel.choices,
         default=DEFAULT_WIDGET_MODEL,
         help_text="AI model used to generate the widget.",
     )

@@ -1,14 +1,14 @@
 from posthog.enums import LabeledStrEnum
 
-WIDGET_MODEL_CHOICES = (
-    "claude-haiku-4-5",
-    "claude-sonnet-4-6",
-    "claude-sonnet-5",
-    "claude-opus-5",
-    "claude-opus-5-5",
-)
 
-DEFAULT_WIDGET_MODEL = "claude-sonnet-5"
+class WidgetModel(LabeledStrEnum):
+    CLAUDE_HAIKU_5_5 = "claude-haiku-5-5", "claude-haiku-5-5"
+    CLAUDE_SONNET_5 = "claude-sonnet-5", "claude-sonnet-5"
+    CLAUDE_SONNET_5_5 = "claude-sonnet-5-5", "claude-sonnet-5-5"
+    CLAUDE_OPUS_5_5 = "claude-opus-5-5", "claude-opus-5-5"
+
+
+DEFAULT_WIDGET_MODEL = WidgetModel.CLAUDE_SONNET_5_5.value
 
 
 # Each label repeats its value, because the API documents these choices as plain values.

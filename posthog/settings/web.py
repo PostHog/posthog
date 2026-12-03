@@ -925,7 +925,6 @@ SPECTACULAR_SETTINGS = {
             "SurveyResultsWidgetTypeEnum": ["survey_results"],
             "LogsListWidgetTypeEnum": ["logs_list"],
             "NotebookWidgetTypeEnum": ["notebook_widget"],
-            "WidgetGenerateRequestModelEnum": "products.notebooks.backend.facade.widgets.WIDGET_MODEL_CHOICES",
             "ConversationsRecentTicketsWidgetTypeEnum": ["conversations_recent_tickets"],
             "CanvasAppWidgetTypeEnum": ["canvas_app"],
             "MetricsTableWidgetTypeEnum": ["metrics_table"],
