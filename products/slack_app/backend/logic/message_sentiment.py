@@ -8,8 +8,8 @@ reuses the verdict, so the model runs once per answer.
 
 from __future__ import annotations
 
-import hashlib
 import random
+import hashlib
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import TYPE_CHECKING
