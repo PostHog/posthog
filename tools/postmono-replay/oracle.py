@@ -23,15 +23,15 @@ replays without the tree.
 
 import os
 import re
-import sys
 import json
+import runpy
 import random
 import shutil
 import subprocess
-import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
 from record import DJANGO_VARIANT_FILES, FIXED_DATE, SCHEMA_TRIGGERS, Checkout, DiscoverLog, EvidenceBuilder, run
@@ -578,13 +578,9 @@ class SelectorRules:
     BROAD_GROUPS = ("temporal", "clickhouse")
 
     def __init__(self, tree: Path) -> None:
-        spec = importlib.util.spec_from_file_location("postmono_sim_selector", tree / self.MODULE)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {self.MODULE} from {tree}")
-        self.module = importlib.util.module_from_spec(spec)
-        # The module defines dataclasses, which look their module up in sys.modules while they are built.
-        sys.modules[spec.name] = self.module
-        spec.loader.exec_module(self.module)
+        # run_path, not an import: Hoglint reads a write to sys.modules as a rebinding of every module, and the
+        # selector's dataclasses still find their module, which run_path registers while the file runs.
+        self.module = SimpleNamespace(**runpy.run_path(str(tree / self.MODULE), run_name="postmono_sim_selector"))
         self.tree = tree
 
     def is_test(self, path: str) -> bool:
