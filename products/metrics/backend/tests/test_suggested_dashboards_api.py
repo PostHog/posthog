@@ -497,6 +497,46 @@ class TestSuggestedDashboardsAPI(APIBaseTest):
         moved = MetricsDashboardSuggestion.objects.for_team(other.id).get()
         assert (moved.template_id, moved.dashboard_id) == (row.id, 42)
 
+    def test_a_banked_template_skips_a_generating_template_until_its_generation_finishes(self) -> None:
+        generating = _template("generated-a", "generating", *QUEUE_METRICS, source="generated")
+        approved = _template("generated-b", "approved", *QUEUE_METRICS, source="generated")
+        preview = Dashboard.objects.create(
+            team=self.team, name="Preview", creation_mode=Dashboard.CreationMode.UNLISTED
+        )
+        MetricsDashboardTemplate.objects.filter(id=approved.id).update(
+            preview_team_id=self.team.id, preview_dashboard_id=preview.id, generation={"rounds": []}
+        )
+        MetricsDashboardSuggestion.objects.for_team(self.team.id).create(
+            team_id=self.team.id, template=generating, dismissed_at=dt.datetime.now(dt.UTC)
+        )
+        banked = CuratedTemplate(
+            key="job-queue",
+            definition=TemplateDefinition.model_validate(
+                {
+                    "name": "Job queue",
+                    "description": "Queue health.",
+                    "panels": [_panel(f"p{index}", name, 0) for index, name in enumerate(QUEUE_METRICS)],
+                    "replaces": ["generated-a", "generated-b"],
+                }
+            ),
+            content_hash="v1",
+        )
+        with patch("products.metrics.backend.suggested_dashboards.bank.curated_templates", return_value=(banked,)):
+            sync_curated_templates()
+            row = MetricsDashboardTemplate.objects.get(key="job-queue")
+            generating.refresh_from_db()
+            assert row.id == approved.id
+            assert (row.preview_dashboard_id, row.generation) == (None, {})
+            assert Dashboard.objects_including_soft_deleted.get(id=preview.id).deleted
+            assert (generating.source, generating.status) == ("generated", "generating")
+
+            finish_generation(str(generating.id))
+            sync_curated_templates()
+
+        generating.refresh_from_db()
+        assert generating.status == "rejected"
+        assert MetricsDashboardSuggestion.objects.for_team(self.team.id).get().template_id == row.id
+
     def test_the_sweep_fails_a_generation_that_stopped(self) -> None:
         preview = Dashboard.objects.create(
             team=self.team, name="Preview", creation_mode=Dashboard.CreationMode.UNLISTED
