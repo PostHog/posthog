@@ -312,6 +312,11 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
             ),
             (
                 Blocker.UNSUPPORTED_FILTER,
+                {"properties": [HogQLPropertyFilter(key="isNotNull(properties[properties.field])")]},
+                "UTC",
+            ),
+            (
+                Blocker.UNSUPPORTED_FILTER,
                 {"series": [EventsNode(event="$feature_flag_called", math="total")]},
                 "UTC",
             ),

@@ -19,6 +19,7 @@ from posthog.schema import (
     DateRange,
     EventPropertyFilter,
     EventsNode,
+    HogQLPropertyFilter,
     HogQLQueryModifiers,
     IntervalType,
     PropertyOperator,
@@ -198,8 +199,16 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
         assert any("series_values_preaggregated" in select for select in selects) is (mode == "served")
         assert self._jobs() == jobs
 
-    def test_a_stored_count_is_not_read_after_a_filtered_property_changes_type(self) -> None:
-        query = _query(properties=[EventPropertyFilter(key="plan", operator=PropertyOperator.IS_SET)])
+    @parameterized.expand(
+        [
+            ("read_by_a_property_filter", EventPropertyFilter(key="plan", operator=PropertyOperator.IS_SET)),
+            ("read_with_brackets_in_sql", HogQLPropertyFilter(key="isNotNull(properties['plan'])")),
+        ]
+    )
+    def test_a_stored_count_is_not_read_after_a_filtered_property_changes_type(
+        self, _name: str, property_filter: EventPropertyFilter | HogQLPropertyFilter
+    ) -> None:
+        query = _query(properties=[property_filter])
         create_property_definition(team_id=self.team.pk, name="plan", property_type=PropertyType.String)
         as_text = self._run(query)
         self._store(query)

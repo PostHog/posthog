@@ -130,6 +130,7 @@ class _ConditionReads(TraversingVisitor):
     def __init__(self) -> None:
         self.roots: set[str] = set()
         self.properties: set[str] = set()
+        self.has_unnamed_property = False
         self.has_subquery = False
         self.calls: set[str] = set()
 
@@ -137,6 +138,15 @@ class _ConditionReads(TraversingVisitor):
         self.roots.add(str(node.chain[0]))
         if node.chain[0] == "properties" and len(node.chain) > 1:
             self.properties.add(str(node.chain[1]))
+
+    def visit_array_access(self, node: ast.ArrayAccess) -> None:
+        if _is_field(node.array, "properties"):
+            key = node.property.value if isinstance(node.property, ast.Constant) else None
+            if isinstance(key, str | int):
+                self.properties.add(str(key))
+            else:
+                self.has_unnamed_property = True
+        super().visit_array_access(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
         self.has_subquery = True
@@ -191,7 +201,12 @@ class _EventPropertyFilters(_FilterFeature):
     def accepts(self, condition: ast.Expr) -> bool:
         reads = _ConditionReads()
         reads.visit(condition)
-        return not reads.has_subquery and reads.calls <= _PURE_FILTER_FUNCTIONS and reads.roots == {"properties"}
+        return (
+            not reads.has_subquery
+            and not reads.has_unnamed_property
+            and reads.calls <= _PURE_FILTER_FUNCTIONS
+            and reads.roots == {"properties"}
+        )
 
 
 _FILTER_FEATURES: tuple[_FilterFeature, ...] = (_EventName(), _EventPropertyFilters())
