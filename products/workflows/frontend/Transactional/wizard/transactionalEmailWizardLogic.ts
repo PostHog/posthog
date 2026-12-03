@@ -221,6 +221,8 @@ export type transactionalEmailWizardLogicType = MakeLogicType<
     transactionalEmailWizardLogicMeta
 >
 
+const WIZARD_CLOSED = 'The wizard closed before its test was sent.'
+
 export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicType>([
     path(['products', 'workflows', 'frontend', 'Transactional', 'wizard', 'transactionalEmailWizardLogic']),
     connect(() => ({
@@ -251,7 +253,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         createTransactionalEmail: true,
         createTransactionalEmailFinished: (created: boolean) => ({ created }),
     }),
-    loaders(({ actions, values }) => ({
+    loaders(({ actions, values, cache }) => ({
         testSendResult: [
             null as HogflowTestResult | null,
             {
@@ -264,16 +266,31 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                         return null
                     }
                     const draft = values.draft
-                    const result = await sendFromTestSender({
-                        name: draft.name,
-                        email: draft.email,
-                        templating: 'liquid',
-                        recipient: values.user?.email ?? '',
-                        variables: values.variables,
-                        surface: 'transactional_wizard',
-                        messageCategoryType: 'transactional',
-                        blockedReason: () => (values.draft.sensitive ? TEST_SENDER_SENSITIVE_REASON : null),
-                    })
+                    // Reopening the wizard resets the draft, so a closed wizard's test must not read the new one.
+                    const disposables = cache.disposables
+                    let result: HogflowTestResult
+                    try {
+                        result = await sendFromTestSender({
+                            name: draft.name,
+                            email: draft.email,
+                            templating: 'liquid',
+                            recipient: values.user?.email ?? '',
+                            variables: values.variables,
+                            surface: 'transactional_wizard',
+                            messageCategoryType: 'transactional',
+                            blockedReason: () =>
+                                disposables.isDisposed
+                                    ? WIZARD_CLOSED
+                                    : values.draft.sensitive
+                                      ? TEST_SENDER_SENSITIVE_REASON
+                                      : null,
+                        })
+                    } catch (error) {
+                        if (disposables.isDisposed) {
+                            return null
+                        }
+                        throw error
+                    }
                     return values.draft === draft ? result : null
                 },
             },

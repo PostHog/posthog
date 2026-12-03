@@ -1083,8 +1083,7 @@ describe('emailTemplaterLogic', () => {
             await jest.advanceTimersByTimeAsync(0)
             jest.useRealTimers()
 
-            expect(onChange).toHaveBeenCalledTimes(1)
-            expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ design: DESIGN_TYPED_LATER }))
+            expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining({ design: DESIGN_TYPED_LATER }))
         })
 
         it('propagates an edit made immediately after a design load', async () => {

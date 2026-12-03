@@ -183,37 +183,50 @@ describe('SendStep', () => {
         expect(invocations).toEqual([])
     })
 
-    it('sends nothing when the email is marked sensitive while the test sender is being set up', async () => {
-        let release = (): void => {}
-        const held = new Promise<void>((resolve) => (release = resolve))
-        let statusRequests = 0
-        useMocks({
-            get: {
-                '/api/projects/:team_id/workflow_email_sandbox/status/': async () => {
-                    statusRequests++
-                    await held
-                    return [200, TEST_SENDER_STATUS]
+    it.each([
+        { then: 'stays in the wizard', leaveAndReopen: false, shownReason: TEST_SENDER_SENSITIVE_REASON },
+        { then: 'leaves and reopens the wizard', leaveAndReopen: true, shownReason: null },
+    ])(
+        'sends nothing when the email is marked sensitive while the test sender is being set up and the person $then',
+        async ({ leaveAndReopen, shownReason }) => {
+            let release = (): void => {}
+            const held = new Promise<void>((resolve) => (release = resolve))
+            let statusRequests = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/workflow_email_sandbox/status/': async () => {
+                        statusRequests++
+                        await held
+                        return [200, TEST_SENDER_STATUS]
+                    },
                 },
-            },
-        })
-        const { container } = render(
-            <Provider>
-                <ToastContainer />
-                <NameStep />
-            </Provider>
-        )
+            })
+            const { container } = render(
+                <Provider>
+                    <ToastContainer />
+                    <NameStep />
+                </Provider>
+            )
 
-        fireEvent.click(await screen.findByText('Send me a test'))
-        await waitFor(() => expect(statusRequests).toBe(1))
-        fireEvent.click(screen.getByRole('switch'))
-        release()
-        await expectLogic(logic).toFinishAllListeners()
+            fireEvent.click(await screen.findByText('Send me a test'))
+            await waitFor(() => expect(statusRequests).toBe(1))
+            fireEvent.click(screen.getByRole('switch'))
+            if (leaveAndReopen) {
+                cleanup()
+                logic.unmount()
+                logic.mount()
+            }
+            release()
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(invocations).toEqual([])
-        expect(
-            await within(container.querySelector<HTMLElement>('.Toastify')!).findByText(TEST_SENDER_SENSITIVE_REASON)
-        ).toBeInTheDocument()
-    })
+            expect(invocations).toEqual([])
+            if (shownReason) {
+                expect(
+                    await within(container.querySelector<HTMLElement>('.Toastify')!).findByText(shownReason)
+                ).toBeInTheDocument()
+            }
+        }
+    )
 
     it('takes the person back to the content step instead of testing an email without a subject', async () => {
         logic.actions.updateDraft({ email: { ...logic.values.draft.email, subject: '' } })
