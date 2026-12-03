@@ -11,4 +11,5 @@ class CoinGeckoSourceConfig(config.Config):
     api_key: str
     plan: Literal["demo", "pro"] = config.value(default="demo")
     coin_ids: str | None = None
+    exchange_ids: str | None = None
     start_date: str | None = None

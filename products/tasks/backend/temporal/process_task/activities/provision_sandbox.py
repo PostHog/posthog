@@ -330,10 +330,12 @@ class InvalidateResumeSnapshotInput:
     snapshot_external_id: str | None = None
 
 
-def _compile_sandbox_network_policy(allowed_domains: list[str]) -> EffectiveNetworkPolicy:
+def _compile_sandbox_network_policy(
+    allowed_domains: list[str], *, shared_infrastructure: bool = True
+) -> EffectiveNetworkPolicy:
     return compile_network_policy(
         allowed_domains,
-        infrastructure_domains=enforced_egress_domains(),
+        infrastructure_domains=enforced_egress_domains(shared_infrastructure=shared_infrastructure),
         debug_domains=_get_debug_only_domains() if settings.DEBUG else [],
         debug_ports=_get_debug_only_ports() if settings.DEBUG else [],
     )
@@ -362,7 +364,9 @@ def _apply_modal_network_policy(
         return
     if ctx.modal_domain_allowlist is None or ctx.network_policy_fingerprint is None:
         try:
-            policy = _compile_sandbox_network_policy(ctx.allowed_domains)
+            policy = _compile_sandbox_network_policy(
+                ctx.allowed_domains, shared_infrastructure=ctx.shared_infrastructure_egress
+            )
         except NetworkPolicyValidationError as error:
             record_network_enforcement(
                 "configuration_validation", sandbox_runtime_label(use_vm_sandbox), "modal", "failure"
@@ -1726,6 +1730,6 @@ def invalidate_resume_snapshot(input: InvalidateResumeSnapshotInput) -> None:
     ):
         TaskRun.update_state_atomic(
             input.run_id,
-            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path"],
+            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at"],
         )
         emit_agent_log(input.run_id, "debug", "Previous session snapshot could not be restored; discarded it")

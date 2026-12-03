@@ -1,39 +1,26 @@
-import { DndContext, DragEndEvent } from '@dnd-kit/core'
+import { DndContext } from '@dnd-kit/core'
 import { restrictToParentElement, restrictToVerticalAxis } from '@dnd-kit/modifiers'
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
-import { useActions, useValues } from 'kea'
 
 import { IconPlus } from '@posthog/icons'
 import { LemonButton, LemonCard, LemonMenu } from '@posthog/lemon-ui'
 
 import { TicketSidebarWidgetEditorRow } from '../TicketSidebarWidgetEditorRow/TicketSidebarWidgetEditorRow'
-import {
-    TicketSidebarWidgetKey,
-    TicketSidebarWidgetSlots,
-    ticketSidebarWidget,
-} from '../TicketSidebarWidgets/ticketSidebarLayout'
-import { ticketSidebarWidgetsLogic } from '../TicketSidebarWidgets/ticketSidebarWidgetsLogic'
+import { TicketSidebarWidgetSlots, ticketSidebarWidget } from '../TicketSidebarWidgets/ticketSidebarLayout'
+import { useTicketSidebarWidgetsEditor } from './useTicketSidebarWidgetsEditor'
 
 export function TicketSidebarWidgetsEditor({ slots }: { slots: TicketSidebarWidgetSlots }): JSX.Element {
-    const { layout, draftMatchesDefault } = useValues(ticketSidebarWidgetsLogic)
-    const { moveWidget, hideWidget, showWidget, cancelEditing, saveLayout, resetDraftToDefault } =
-        useActions(ticketSidebarWidgetsLogic)
-
-    // A widget this user can't see, such as staff actions, keeps its place in the layout but is left out here.
-    const canSee = (key: TicketSidebarWidgetKey): boolean => key in slots
-    const visible = layout.visible.filter(canSee)
-    const addable = layout.hidden.filter(canSee)
-
-    const onDragEnd = ({ active, over }: DragEndEvent): void => {
-        if (!over || active.id === over.id) {
-            return
-        }
-        const fromIndex = layout.visible.indexOf(active.id as TicketSidebarWidgetKey)
-        const toIndex = layout.visible.indexOf(over.id as TicketSidebarWidgetKey)
-        if (fromIndex >= 0 && toIndex >= 0) {
-            moveWidget(fromIndex, toIndex)
-        }
-    }
+    const {
+        visible,
+        addable,
+        draftMatchesDefault,
+        onDragEnd,
+        hideWidget,
+        showWidget,
+        cancelEditing,
+        saveLayout,
+        resetDraftToDefault,
+    } = useTicketSidebarWidgetsEditor(slots)
 
     return (
         <LemonCard hoverEffect={false} className="p-3 flex flex-col gap-3">

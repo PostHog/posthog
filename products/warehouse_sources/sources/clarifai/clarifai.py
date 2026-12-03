@@ -51,7 +51,34 @@ def _add_input_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-ROW_MAPS = {"dataset_inputs": _add_input_id}
+def _drop_cluster_keys(value: Any, is_cluster: bool = False) -> None:
+    # A compute cluster carries the API key it uses for requests, wherever it is nested.
+    if isinstance(value, dict):
+        if is_cluster:
+            value.pop("key", None)
+        for name, child in value.items():
+            _drop_cluster_keys(child, name == "compute_cluster")
+    elif isinstance(value, list):
+        for item in value:
+            _drop_cluster_keys(item)
+
+
+def _scrub_cluster_row(row: dict[str, Any]) -> dict[str, Any]:
+    _drop_cluster_keys(row, is_cluster=True)
+    return row
+
+
+def _scrub_nested_clusters(row: dict[str, Any]) -> dict[str, Any]:
+    _drop_cluster_keys(row)
+    return row
+
+
+ROW_MAPS = {
+    "dataset_inputs": _add_input_id,
+    "compute_clusters": _scrub_cluster_row,
+    "nodepools": _scrub_nested_clusters,
+    "deployments": _scrub_nested_clusters,
+}
 
 
 class ClarifaiAPIError(ValueError):
@@ -261,7 +288,7 @@ class ClarifaiClient(ValidateDatabaseHostMixin):
                     endpoint_configs=CLARIFAI_ENDPOINTS,
                     child_endpoint=endpoint,
                     fanout=config.fanout,
-                    client_config=self.client_config(),
+                    client_config=self.client_config(user_level=parent.user_level),
                     path_format_values={},
                     team_id=self.team_id,
                     job_id=job_id,
