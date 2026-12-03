@@ -27,6 +27,10 @@ import { todayRailStatusLogic } from './todayRailStatusLogic'
 import { todayShellLogic } from './todayShellLogic'
 import { TodayStaffSubMenu } from './TodayStaffSubMenu'
 
+// The menu has a fixed width, so long labels wrap instead of running past its edge.
+// The label span sets `whitespace-normal` because the row's own `whitespace-nowrap` wins over a class on the row.
+const WRAPPING_ITEM_CLASS = 'h-auto items-start py-1.5 text-start'
+
 /** The account menu, on the rail or in the phone layout's sidebar footer. */
 export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 'phone-footer' }): JSX.Element {
     useMountedLogic(todayHelpMenuRedirectLogic)
@@ -97,16 +101,18 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
                         <DropdownMenuItem
                             onClick={() => openEventsTableTab(true)}
                             data-attr="new-events-table-open-new"
+                            className={WRAPPING_ITEM_CLASS}
                         >
-                            <IconExternal />
-                            Open this page with new events table
+                            <IconExternal className="mt-0.5" />
+                            <span className="whitespace-normal">Open this page with new events table</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={() => openEventsTableTab(false)}
                             data-attr="new-events-table-open-classic"
+                            className={WRAPPING_ITEM_CLASS}
                         >
-                            <IconExternal />
-                            Open this page with classic events table
+                            <IconExternal className="mt-0.5" />
+                            <span className="whitespace-normal">Open this page with classic events table</span>
                         </DropdownMenuItem>
                     </>
                 )}
