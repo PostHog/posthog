@@ -69,7 +69,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
 from products.authorization.backend.facade.enums import Action
 from products.experiments.backend.facade import (
     experiments as experiments_facade,
@@ -255,7 +255,13 @@ def _accessible_session_ids(
         # scope and project membership instead of object-level RBAC.
         return session_ids
 
-    access = session_replay_api.recording_viewer_access(team.id, session_ids, user_access_control)
+    access = session_replay_api.recording_viewer_access(
+        team.id,
+        session_ids,
+        Subject(user_id=user_access_control.user.pk)
+        if isinstance(user_access_control.user, User) and user_access_control.user.pk is not None
+        else None,
+    )
     return [session_id for session_id in session_ids if access.get(session_id, True)]
 
 

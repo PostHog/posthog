@@ -1280,6 +1280,7 @@ class SessionRecordingViewSet(
             # it should just render empty like a session with no matching event would.
             capture_exception(e)
             properties = None
+        # nosemgrep: api-response-must-match-schema -- this endpoint is excluded from the OpenAPI schema
         return Response({"properties": properties})
 
     @validated_request(

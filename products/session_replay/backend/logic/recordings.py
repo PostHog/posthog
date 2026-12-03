@@ -8,22 +8,24 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.exports.backend.facade.contracts import SourceAccess
-from products.session_replay.backend import export_access
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.session_replay.backend.facade.contracts import RecordingBlock
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
 
 
-def recording_viewer_access(
-    team_id: int, session_ids: Collection[str], user_access_control: UserAccessControl
-) -> dict[str, bool]:
-    access = export_access.resolve_recording_access(
-        [(team_id, session_id) for session_id in session_ids], user_access_control
+def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
+    rows = list(SessionRecording.objects.filter(team_id=team_id, session_id__in=set(session_ids)))
+    if not rows:
+        return {}
+    allowed = authorization.check(
+        [CheckRequest(resource=resource_for_object(row), action=Action.VIEW, subject=subject) for row in rows]
     )
-    return {session_id: verdict == SourceAccess.ALLOWED for (_, session_id), verdict in access.items()}
+    return {row.session_id: ok for row, ok in zip(rows, allowed, strict=True)}
 
 
 def recording_access_ref(team_id: int, session_id: str) -> ObjectAccessRef | None:
@@ -77,7 +79,9 @@ def _viewable_playlist(
     # Mirror the object-level viewer access the playlist API enforces; an unviewable playlist reads as missing.
     if playlist is None or user is None or user.is_anonymous:
         return None
-    if not UserAccessControl(user=user, team=team).check_access_level_for_object(playlist, "viewer"):
+    if not authorization.check(
+        resource=resource_for_object(playlist), action=Action.VIEW, subject=Subject(user_id=user.pk)
+    ):
         return None
     return playlist
 

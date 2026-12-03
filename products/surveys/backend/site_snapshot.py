@@ -23,6 +23,7 @@ from products.access_control.backend.facade.api import (
     split_restricted_property_names,
 )
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import (
     EXPORT_WORKFLOW_TIMEOUT,
     ExportedAsset,
@@ -299,7 +300,13 @@ def _snapshot_key(team: Team, target: UrlTarget, device: SnapshotDevice) -> str:
 
 
 def _may_view_recording(user_access_control: UserAccessControl, team: Team, session_id: str) -> bool:
-    allowed = session_replay_api.recording_viewer_access(team.id, [session_id], user_access_control).get(session_id)
+    allowed = session_replay_api.recording_viewer_access(
+        team.id,
+        [session_id],
+        Subject(user_id=user_access_control.user.pk)
+        if isinstance(user_access_control.user, User) and user_access_control.user.pk is not None
+        else None,
+    ).get(session_id)
     if allowed is not None:
         return allowed
     return user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")

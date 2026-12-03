@@ -6,7 +6,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.session_replay.backend.facade.contracts import BumpStuckCounterInput, RecordingBlock
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.recording_deletion_form import (
@@ -54,11 +54,12 @@ def read_stuck_session_ids(team_id: int, session_ids: list[str]) -> set[str]:
     return stuck_counter.read_stuck_session_ids(team_id, session_ids)
 
 
-def recording_viewer_access(
-    team_id: int, session_ids: Collection[str], user_access_control: UserAccessControl
-) -> dict[str, bool]:
-    """Object-level viewer access per session with a recording row. Sessions without one are left out."""
-    return recordings.recording_viewer_access(team_id, session_ids, user_access_control)
+def recording_viewer_access(team_id: int, session_ids: Collection[str], subject: Subject | None) -> dict[str, bool]:
+    """Object-level viewer access per session with a recording row. Sessions without one are left out.
+
+    `subject=None` means the principal of the current request.
+    """
+    return recordings.recording_viewer_access(team_id, session_ids, subject)
 
 
 def recording_access_ref(team_id: int, session_id: str) -> ObjectAccessRef | None:
