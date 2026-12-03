@@ -1,3 +1,7 @@
+import '@testing-library/jest-dom'
+
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Provider } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -8,6 +12,7 @@ import { initKeaTests } from '~/test/init'
 
 import { messageTemplateLogic } from './messageTemplateLogic'
 import { messageTemplateTestSendLogic } from './messageTemplateTestSendLogic'
+import { SendTestEmailModal } from './SendTestEmailModal'
 
 jest.mock('lib/lemon-ui/LemonToast', () => ({
     lemonToast: {
@@ -87,6 +92,7 @@ describe('messageTemplateTestSendLogic', () => {
     })
 
     afterEach(() => {
+        cleanup()
         logic?.unmount()
         templateLogic?.unmount()
     })
@@ -240,7 +246,16 @@ describe('messageTemplateTestSendLogic', () => {
                 return undefined
             })
 
-            await expectLogic(logic, () => logic.actions.sendTestEmail()).toDispatchActions(['sendTestEmailSuccess'])
+            render(
+                <Provider>
+                    <SendTestEmailModal id="new" isOpen />
+                </Provider>
+            )
+            fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
+
+            await waitFor(() =>
+                expect(mockToast.success).toHaveBeenCalledWith('Test email sent to john.doe@posthog.com')
+            )
 
             const testStep = capturedBody.configuration.actions.find(
                 (a: any) => a.id === capturedBody.current_action_id
@@ -255,14 +270,16 @@ describe('messageTemplateTestSendLogic', () => {
                     properties: { step_type: 'email_sandbox', sender_kind: 'sandbox', surface: 'message_template' },
                 },
             ])
-            expect(mockToast.success).toHaveBeenCalledWith('Test email sent to john.doe@posthog.com')
             expect(logic.values.isModalOpen).toBe(false)
         })
 
         it('does not offer the PostHog test sender for a sensitive template', async () => {
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.sendDisabledReason).toBeUndefined()
+
             templateLogic.actions.setTemplateValue('sensitive', true)
 
-            await expectLogic(logic).toMatchValues({ sendDisabledReason: 'Connect an email sender first' })
+            expect(logic.values.sendDisabledReason).toEqual('Connect an email sender first')
         })
     })
 

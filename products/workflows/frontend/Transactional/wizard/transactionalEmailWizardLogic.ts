@@ -22,6 +22,7 @@ import {
 import type { MessageTemplateContentApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { UserType } from '../../../../../frontend/src/types'
+import { offersTestSender } from '../../Channels/sandboxSender'
 import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
 import type { EmailSendingSuspensionStatusApi } from '../../generated/api.schemas'
 import { NEW_TEMPLATE } from '../../TemplateLibrary/constants'
@@ -162,10 +163,10 @@ export interface transactionalEmailWizardLogicActions {
         errorObject?: any
     }
     sendTestEmailSuccess: (
-        testSendResult: HogflowTestResult,
+        testSendResult: HogflowTestResult | null,
         payload?: any
     ) => {
-        testSendResult: HogflowTestResult
+        testSendResult: HogflowTestResult | null
         payload?: any
     }
     setStep: (step: TransactionalEmailWizardStep) => {
@@ -185,7 +186,6 @@ export interface transactionalEmailWizardLogicMeta {
         senders: (integrations: IntegrationType[] | null) => IntegrationType[]
         testSenderOffered: (
             integrations: IntegrationType[] | null,
-            senders: IntegrationType[],
             canAdoptSandbox: boolean,
             suspensionStatus: EmailSendingSuspensionStatusApi | null,
             currentTeamIdStrict: number | string,
@@ -251,15 +251,20 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         testSendResult: [
             null as HogflowTestResult | null,
             {
-                sendTestEmail: async () =>
-                    await sendFromTestSender({
+                sendTestEmail: async () => {
+                    if (!(await latestEmailEditSaved())) {
+                        return null
+                    }
+                    return await sendFromTestSender({
                         name: values.draft.name,
                         email: values.draft.email,
                         templating: 'liquid',
                         recipient: values.user?.email ?? '',
                         variables: values.variables,
                         surface: 'transactional_wizard',
-                    }),
+                        messageCategoryType: 'transactional',
+                    })
+                },
             },
         ],
     })),
@@ -303,6 +308,11 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 resetWizard: () => [],
             },
         ],
+        testSendResult: {
+            updateDraft: () => null,
+            updateEmail: () => null,
+            resetWizard: () => null,
+        },
         choseTestSender: [
             false,
             {
@@ -336,27 +346,15 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 ),
         ],
         testSenderOffered: [
-            (s) => [
-                s.integrations,
-                s.senders,
-                s.canAdoptSandbox,
-                s.suspensionStatus,
-                s.currentTeamIdStrict,
-                s.currentProjectId,
-            ],
+            (s) => [s.integrations, s.canAdoptSandbox, s.suspensionStatus, s.currentTeamIdStrict, s.currentProjectId],
             (
                 integrations: IntegrationType[] | null,
-                senders: IntegrationType[],
                 canAdoptSandbox: boolean,
                 suspensionStatus: EmailSendingSuspensionStatusApi | null,
                 currentTeamId: number | string,
                 currentProjectId: number | null
             ): boolean =>
-                integrations !== null &&
-                senders.length === 0 &&
-                canAdoptSandbox &&
-                suspensionStatus?.email_sending_suspended === false &&
-                String(currentTeamId) === String(currentProjectId),
+                offersTestSender(integrations, canAdoptSandbox, suspensionStatus, currentTeamId, currentProjectId),
         ],
         sendsFromTestSender: [
             (s) => [s.choseTestSender, s.testSenderOffered],

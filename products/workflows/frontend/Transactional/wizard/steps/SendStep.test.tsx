@@ -1,10 +1,12 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+
+import { EditorRef, emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -73,6 +75,7 @@ describe('SendStep', () => {
     })
 
     afterEach(() => {
+        jest.useRealTimers()
         cleanup()
         logic.unmount()
     })
@@ -102,6 +105,7 @@ describe('SendStep', () => {
                 },
             },
         })
+        expect(sandboxStep.config.message_category_type).toEqual('transactional')
         expect(sandboxStep.config.inputs.email.value).not.toHaveProperty('cc')
         expect(globals.variables).toEqual({ first_name: expect.any(String) })
         expect(events).toEqual([
@@ -115,6 +119,56 @@ describe('SendStep', () => {
                 properties: { step_type: 'email_sandbox', sender_kind: 'sandbox', surface: 'transactional_wizard' },
             },
         ])
+    })
+
+    it('hides the result once the email changes after the test', async () => {
+        testResult = { status: 'success', logs: [], nextActionId: null, execResult: { status: 'accepted' } }
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await screen.findByText('Sent from the PostHog test sender.')
+
+        logic.actions.updateEmail({ subject: 'Reset your password now' })
+
+        await waitFor(() => expect(screen.queryByText('Sent from the PostHog test sender.')).not.toBeInTheDocument())
+    })
+
+    it('sends the edit the email editor has not handed over yet', async () => {
+        testResult = { status: 'success', logs: [], nextActionId: null, execResult: { status: 'accepted' } }
+        const editorListeners: Record<string, () => void> = {}
+        let editorHtml = '<p>Hi {{ variables.first_name }}</p>'
+        const templater = emailTemplaterLogic({
+            value: logic.values.draft.email,
+            onChange: (email) => logic.actions.updateEmail(email),
+            type: 'native_email_template',
+            layout: 'inline',
+        })
+        templater.mount()
+        templater.actions.setEmailEditorRef({
+            editor: {
+                loadDesign: jest.fn(),
+                registerProvider: jest.fn(),
+                registerCallback: jest.fn(),
+                addEventListener: (event: string, callback: () => void) => {
+                    editorListeners[event] = callback
+                },
+                exportHtml: (callback: (data: any) => void) =>
+                    callback({ html: editorHtml, design: { body: { id: editorHtml, rows: [] } } }),
+                exportPlainText: (callback: (data: any) => void) => callback({ text: editorHtml }),
+            },
+        } as unknown as EditorRef)
+        templater.actions.onEmailEditorReady()
+        editorListeners['design:loaded']?.()
+        await expectLogic(templater).toFinishAllListeners()
+
+        jest.useFakeTimers({ advanceTimers: true })
+        editorHtml = '<p>Hello {{ variables.first_name }}</p>'
+        editorListeners['design:updated']()
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await waitFor(() => expect(invocations).toHaveLength(1))
+
+        const { configuration, current_action_id } = invocations[0].body
+        const sandboxStep = configuration.actions.find((action: any) => action.id === current_action_id)
+        expect(sandboxStep.config.inputs.email.value.html).toEqual('<p>Hello {{ variables.first_name }}</p>')
+        templater.unmount()
     })
 
     it('shows why the PostHog test sender skipped the test and reports no test sent', async () => {

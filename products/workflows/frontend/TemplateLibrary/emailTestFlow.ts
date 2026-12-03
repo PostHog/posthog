@@ -11,7 +11,6 @@ import { createExampleEvent } from '../Workflows/hogflows/testEventFactory'
 import type { HogFlow, HogFlowAction } from '../Workflows/hogflows/types'
 import { EXIT_NODE_ID, NEW_WORKFLOW, TRIGGER_NODE_ID } from '../Workflows/workflowLogic'
 
-// The worker runs only this node of the one-step test flow.
 export const TEST_EMAIL_ACTION_ID = 'send_test_email'
 
 export const TEST_SENDER_UNAVAILABLE = "The PostHog test sender isn't available for this project. Try again later."
@@ -36,6 +35,7 @@ export interface TestSenderEmail {
     recipient: string
     variables: string[]
     surface: EmailTestContext['surface']
+    messageCategoryType?: 'transactional'
 }
 
 export async function sendFromTestSender({
@@ -45,6 +45,7 @@ export async function sendFromTestSender({
     recipient,
     variables,
     surface,
+    messageCategoryType,
 }: TestSenderEmail): Promise<HogflowTestResult> {
     const teamId = ApiConfig.getCurrentTeamId()
     if (!(await readySandboxSender(String(teamId), 'transactional_test'))) {
@@ -57,7 +58,11 @@ export async function sendFromTestSender({
         description: '',
         created_at: 0,
         updated_at: 0,
-        config: { template_id: 'template-email', inputs: { email: { value: email, templating } } },
+        config: {
+            template_id: 'template-email',
+            ...(messageCategoryType ? { message_category_type: messageCategoryType } : {}),
+            inputs: { email: { value: email, templating } },
+        },
     } as OwnEmailAction
     const sandboxAction = withSandboxEmail(toSandboxAction(ownAction), { to: { email: recipient } })
     const configuration = emailTestFlow(name, teamId, sandboxAction)

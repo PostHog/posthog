@@ -15,6 +15,7 @@ import {
     senderFrom,
     senderIntegrationFor,
 } from '../../../../frontend/src/scenes/hog-functions/email-templater/emailSenderFields'
+import { offersTestSender } from '../Channels/sandboxSender'
 import { sandboxSenderLogic } from '../Channels/sandboxSenderLogic'
 import type { EmailSendingSuspensionStatusApi } from '../generated/api.schemas'
 import { variablesInEmail } from '../Transactional/wizard/emailVariables'
@@ -258,12 +259,8 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                 currentTeamId: number | null,
                 currentProjectId: number | null
             ): boolean =>
-                !!integrations &&
-                !integrations.some((integration) => integration.kind === 'email' && integration.config?.verified) &&
-                canAdoptSandbox &&
-                suspensionStatus?.email_sending_suspended === false &&
                 !template.sensitive &&
-                currentTeamId === currentProjectId,
+                offersTestSender(integrations, canAdoptSandbox, suspensionStatus, currentTeamId, currentProjectId),
         ],
         senderIntegrationId: [
             (s) => [s.senderIntegrationIdOverride, s.emailIntegrations, s.template],
