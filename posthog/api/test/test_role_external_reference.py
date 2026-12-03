@@ -1,8 +1,12 @@
+from django.utils import timezone
+
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.models.organization import Organization, OrganizationMembership
 
+from products.access_control.backend.facade import api as access_control_api
+from products.access_control.backend.facade.contracts import RoleSyncMode
 from products.access_control.backend.models.role import Role
 from products.access_control.backend.models.role_external_reference import RoleExternalReference
 
@@ -74,6 +78,19 @@ class TestRoleExternalReferenceAPI(APILicensedTest):
     def test_lookup_requires_identifier(self) -> None:
         response = self.client.get(f"{self._base_url()}/lookup/?provider=github&provider_organization_id=posthog")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    @parameterized.expand([(RoleSyncMode.PROPOSED, False), (RoleSyncMode.MANUAL, True)])
+    def test_lookup_ignores_proposed_and_orphaned_references(self, sync_mode: RoleSyncMode, orphaned: bool) -> None:
+        reference_id = self._create_reference().json()["id"]
+        RoleExternalReference.objects.filter(organization=self.organization, id=reference_id).update(
+            sync_mode=sync_mode, orphaned_at=timezone.now() if orphaned else None
+        )
+        response = self.client.get(
+            f"{self._base_url()}/lookup/",
+            {"provider": "github", "provider_organization_id": "posthog", "provider_role_slug": "frontend-team"},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIsNone(response.json()["reference"])
 
     @parameterized.expand(
         [
@@ -194,10 +211,12 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
 
     def test_repointing_role_resets_sync_state_and_clears_match_reason(self) -> None:
         other_role = Role.objects.create(name="Role A2", organization=self.org_a)
-        self.ref_a.sync_mode = RoleExternalReference.SyncMode.AUTO
-        self.ref_a.role_created_by_sync = True
+        self.ref_a.sync_mode = RoleSyncMode.AUTO
         self.ref_a.match_reason = "Matched from CODEOWNERS."
         self.ref_a.save()
+        old_reference = access_control_api.get_external_role_reference(
+            organization_id=self.org_a.id, reference_id=self.ref_a.id
+        )
 
         patch_resp = self.client.patch(
             f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_a.id}/",
@@ -207,5 +226,18 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
         body = patch_resp.json()
         self.assertEqual(body["role"], str(other_role.id))
         self.assertEqual(body["sync_mode"], "manual")
-        self.assertFalse(body["role_created_by_sync"])
         self.assertIsNone(body["match_reason"])
+        self.assertFalse(
+            access_control_api.refresh_external_role_reference(
+                organization_id=self.org_a.id,
+                reference=old_reference,
+                provider_role_id=old_reference.provider_role_id,
+                provider_role_slug=old_reference.provider_role_slug,
+                provider_role_name=old_reference.provider_role_name,
+                desired_user_ids=[self.user.pk],
+                synced_at=timezone.now(),
+            )
+        )
+        self.ref_a.refresh_from_db()
+        self.assertEqual(self.ref_a.role_id, other_role.id)
+        self.assertFalse(other_role.members.exists())

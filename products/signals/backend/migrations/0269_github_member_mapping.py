@@ -69,7 +69,7 @@ class Migration(migrations.Migration):
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 ("updated_at", models.DateTimeField(auto_now=True)),
                 (
-                    "confirmed_by",
+                    "role_sync_approved_by",
                     models.ForeignKey(
                         blank=True,
                         db_constraint=False,

@@ -2,6 +2,7 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { fetchAllPages } from 'lib/utils/async'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { DashboardType, HogFunctionType, InsightModel } from '~/types'
@@ -122,19 +123,6 @@ async function exportInsight(
         throw new Error(
             `Failed to generate HCL for insight "${resourceName}" (${resourceId}): ${e instanceof Error ? e.message : String(e)}`
         )
-    }
-}
-
-async function fetchAllPages<T>(
-    fetchPage: (offset: number) => Promise<{ results: T[]; next?: string | null }>
-): Promise<T[]> {
-    const all: T[] = []
-    for (;;) {
-        const page = await fetchPage(all.length)
-        all.push(...page.results)
-        if (!page.next || page.results.length === 0) {
-            return all
-        }
     }
 }
 

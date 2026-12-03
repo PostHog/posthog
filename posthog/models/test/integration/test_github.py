@@ -1611,6 +1611,28 @@ class TestGitHubIntegrationModel(BaseTest):
         assert {key: result[key] for key in expected} == expected
         assert mock_pages.call_args.args[0] == "https://api.github.com/orgs/PostHog/teams/team-devex/members"
 
+    def test_list_team_members_by_id_uses_the_linked_team_and_requires_a_complete_roster(self) -> None:
+        integration = self.create_integration(config={"account": {"name": "example-org"}})
+        github = GitHubIntegration(integration, source="test", priority=Priority.CRITICAL)
+        org = MagicMock(status_code=200)
+        org.json.return_value = {"id": 123}
+        page = MagicMock(status_code=200)
+        page.json.return_value = [{"login": "alice"}, {}]
+        with (
+            patch.object(github, "_installation_authenticated_get", return_value=org) as org_lookup,
+            patch.object(github, "_installation_authenticated_get_pages", return_value=([page], True)) as pages,
+        ):
+            assert not github.list_team_members_by_id(42)["success"]
+            page.json.return_value = [{"login": "Alice", "id": 88}]
+            assert github.list_team_members_by_id(42) == {
+                "success": True,
+                "logins": ["Alice"],
+                "member_ids_by_login": {"alice": 88},
+            }
+
+        org_lookup.assert_called_once_with("https://api.github.com/orgs/example-org", endpoint="/orgs/{org}")
+        assert pages.call_args.args[0] == "https://api.github.com/organizations/123/team/42/members"
+
     @parameterized.expand(
         [
             ("unassigned_on_a_later_page", True, "unassigned", {"success": True, "unassigned": True}),

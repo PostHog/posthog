@@ -24,11 +24,6 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name="roleexternalreference",
-            name="role_created_by_sync",
-            field=models.BooleanField(db_default=False, default=False),
-        ),
-        migrations.AddField(
-            model_name="roleexternalreference",
             name="sync_mode",
             field=models.CharField(
                 choices=[

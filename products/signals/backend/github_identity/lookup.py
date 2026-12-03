@@ -4,11 +4,11 @@ import re
 from collections.abc import Collection, Iterable, Sequence
 from uuid import UUID
 
-from django.db import IntegrityError, transaction
+from django.db import transaction
+from django.db.models import Q, QuerySet
 from django.db.models.functions import Lower
 from django.utils import timezone
 
-from posthog.dataclasses import frozen
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
@@ -59,7 +59,7 @@ def resolve_organization_id(*, organization_id: UUID | str | None = None, team_i
     if (organization_id is None) == (team_id is None):
         raise ValueError("Provide exactly one of organization_id or team_id.")
     if organization_id is not None:
-        return organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+        return UUID(str(organization_id))
     return Team.objects.filter(id=team_id).values_list("organization_id", flat=True).first()
 
 
@@ -86,21 +86,6 @@ def _parse_team_query(raw: str, default_organization: str | None) -> tuple[str |
         default_organization.strip().lower() if default_organization and default_organization.strip() else None
     )
     return org_opt, slug
-
-
-@frozen(order=True)
-class _ReferenceRank:
-    orphaned_penalty: int
-    proposed_penalty: int
-    id_text: str
-
-
-def _reference_rank(ref: ExternalRoleReference) -> _ReferenceRank:
-    return _ReferenceRank(
-        orphaned_penalty=1 if ref.orphaned_at is not None else 0,
-        proposed_penalty=1 if ref.sync_mode == RoleSyncMode.PROPOSED else 0,
-        id_text=str(ref.id),
-    )
 
 
 def _to_likely_role(ref: ExternalRoleReference) -> LikelyRole:
@@ -141,7 +126,9 @@ def likely_roles(
 
     by_org_and_token: dict[tuple[str, str], ExternalRoleReference] = {}
     by_token: dict[str, list[ExternalRoleReference]] = {}
-    for ref in sorted(references, key=_reference_rank):
+    for ref in sorted(
+        references, key=lambda ref: (ref.orphaned_at is not None, ref.sync_mode == RoleSyncMode.PROPOSED, ref.id)
+    ):
         provider_org = ref.provider_organization_id.strip().lower()
         tokens = [
             token
@@ -209,13 +196,7 @@ def _status_priority(status: str) -> int:
 
 def _to_likely_member(row: GitHubMemberMapping) -> LikelyMember | None:
     membership = row.organization_member
-    if membership is None or not membership.user.is_active:
-        return None
-    if row.status not in {
-        GitHubMemberMapping.Status.VERIFIED,
-        GitHubMemberMapping.Status.CONFIRMED,
-        GitHubMemberMapping.Status.PROPOSED,
-    }:
+    if membership is None:
         return None
     user = membership.user
     return LikelyMember(
@@ -251,6 +232,22 @@ def _live_oauth_members_for_logins(org_id: UUID, logins_lower: frozenset[str]) -
     return resolved
 
 
+def _reviewed_mapping_candidates(
+    org_id: UUID,
+    include_proposed: bool,
+    min_confidence: float,
+) -> QuerySet[GitHubMemberMapping]:
+    eligible = Q(status=GitHubMemberMapping.Status.CONFIRMED)
+    if include_proposed:
+        eligible |= Q(status=GitHubMemberMapping.Status.PROPOSED, confidence__gte=min_confidence)
+    return GitHubMemberMapping.objects.filter(
+        eligible,
+        organization_id=org_id,
+        organization_member__organization_id=org_id,
+        organization_member__user__is_active=True,
+    ).select_related("organization_member__user")
+
+
 def likely_members(
     github_logins: Iterable[str],
     *,
@@ -267,35 +264,16 @@ def likely_members(
     if org_id is None or not logins_lower:
         return {}
 
-    allowed_statuses = [GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED]
-    if include_proposed:
-        allowed_statuses.append(GitHubMemberMapping.Status.PROPOSED)
-
-    rows = list(
-        GitHubMemberMapping.objects.annotate(_login_lc=Lower("github_login"))
-        .filter(
-            organization_id=org_id,
-            _login_lc__in=sorted(logins_lower),
-            organization_member__isnull=False,
-            organization_member__user__is_active=True,
-            status__in=allowed_statuses,
-        )
-        .select_related("organization_member__user")
+    resolved = _live_oauth_members_for_logins(org_id, logins_lower)
+    rows = (
+        _reviewed_mapping_candidates(org_id, include_proposed, min_confidence)
+        .annotate(login=Lower("github_login"))
+        .filter(login__in=logins_lower.difference(resolved))
     )
-
-    resolved: dict[str, LikelyMember] = {}
-    unmatched_logins = set(logins_lower)
-    for row in sorted(rows, key=lambda r: (_status_priority(r.status), -r.confidence, str(r.id))):
-        if row.status == GitHubMemberMapping.Status.PROPOSED and row.confidence < min_confidence:
-            continue
+    for row in rows:
         member = _to_likely_member(row)
-        if member is not None and member.github_login not in resolved:
+        if member is not None:
             resolved[member.github_login] = member
-            unmatched_logins.discard(member.github_login)
-
-    if unmatched_logins:
-        resolved.update(_live_oauth_members_for_logins(org_id, frozenset(unmatched_logins)))
-
     return resolved
 
 
@@ -349,23 +327,13 @@ def likely_github_logins(
     if org_id is None or not wanted_ids:
         return {}
 
-    allowed_statuses = [GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED]
-    if include_proposed:
-        allowed_statuses.append(GitHubMemberMapping.Status.PROPOSED)
-
-    rows = list(
-        GitHubMemberMapping.objects.filter(
-            organization_id=org_id,
-            organization_member__user_id__in=wanted_ids,
-            organization_member__user__is_active=True,
-            status__in=allowed_statuses,
-        ).select_related("organization_member__user")
+    resolved = _backfill_oauth_github_logins(org_id, wanted_ids)
+    rows = (
+        _reviewed_mapping_candidates(org_id, include_proposed, min_confidence)
+        .filter(organization_member__user_id__in=wanted_ids.difference(resolved))
+        .order_by("status", "-confidence", "id")
     )
-
-    resolved: dict[int, LikelyGitHubLogin] = {}
-    for row in sorted(rows, key=lambda r: (_status_priority(r.status), -r.confidence, str(r.id))):
-        if row.status == GitHubMemberMapping.Status.PROPOSED and row.confidence < min_confidence:
-            continue
+    for row in rows:
         membership = row.organization_member
         if membership is None or membership.user_id in resolved:
             continue
@@ -378,10 +346,6 @@ def likely_github_logins(
             confidence=row.confidence,
             reason=row.reason,
         )
-
-    missing_user_ids = wanted_ids - set(resolved)
-    if missing_user_ids:
-        resolved.update(_backfill_oauth_github_logins(org_id, missing_user_ids))
 
     return resolved
 
@@ -417,6 +381,8 @@ def to_member_mapping_record(row: GitHubMemberMapping) -> GitHubMemberMappingRec
         github_login=row.github_login.lower(),
         github_user_id=row.github_user_id,
         status=GitHubMemberMappingStatus(row.status),
+        role_sync_approved=row.status == GitHubMemberMapping.Status.VERIFIED
+        or (row.status == GitHubMemberMapping.Status.CONFIRMED and row.role_sync_approved_by_id is not None),
         confidence=row.confidence,
         reason=row.reason,
         last_evaluated_at=row.last_evaluated_at,
@@ -427,12 +393,13 @@ def to_member_mapping_record(row: GitHubMemberMapping) -> GitHubMemberMappingRec
 def list_github_member_mappings(
     *,
     organization_id: UUID | str,
-    include_unmatched: bool = True,
+    visible_membership_ids: set[str] | None,
 ) -> list[GitHubMemberMappingRecord]:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+    org_id = UUID(str(organization_id))
     qs = GitHubMemberMapping.objects.filter(organization_id=org_id).select_related("organization_member__user")
-    if not include_unmatched:
-        qs = qs.exclude(status=GitHubMemberMapping.Status.UNMATCHED)
+    qs = qs.exclude(status=GitHubMemberMapping.Status.UNMATCHED)
+    if visible_membership_ids is not None:
+        qs = qs.filter(organization_member_id__in=visible_membership_ids)
     rows = list(qs)
     rows.sort(key=lambda r: (_status_priority(r.status), r.github_login.lower(), str(r.id)))
     return [to_member_mapping_record(row) for row in rows]
@@ -446,14 +413,12 @@ def upsert_manual_member_mapping(
     actor_user: User,
 ) -> GitHubMemberMappingRecord:
     """Assign or confirm a GitHub login to an organization member as an admin override."""
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+    org_id = UUID(str(organization_id))
+    if not user_can_manage_organization_github_identity(organization_id=org_id, user=actor_user):
+        raise InvalidGitHubMemberMappingError("Only organization admins can assign a GitHub username.")
     normalized_login = normalize_github_login(github_login)
-    member_id = (
-        organization_member_id if isinstance(organization_member_id, UUID) else UUID(str(organization_member_id))
-    )
-
     membership = (
-        OrganizationMembership.objects.filter(organization_id=org_id, id=member_id, user__is_active=True)
+        OrganizationMembership.objects.filter(organization_id=org_id, id=organization_member_id, user__is_active=True)
         .select_related("user")
         .first()
     )
@@ -461,67 +426,26 @@ def upsert_manual_member_mapping(
         raise InvalidGitHubMemberMappingError("Select an active member of this organization.")
 
     with transaction.atomic():
-        existing = (
-            GitHubMemberMapping.objects.select_for_update(of=("self",))
-            .annotate(_login_lc=Lower("github_login"))
-            .filter(organization_id=org_id, _login_lc=normalized_login)
-            .select_related("organization_member__user")
-            .first()
+        row, _ = GitHubMemberMapping.objects.select_for_update().get_or_create(
+            organization_id=org_id,
+            github_login__iexact=normalized_login,
+            defaults={"github_login": normalized_login},
         )
-        if existing is not None and existing.status == GitHubMemberMapping.Status.VERIFIED:
-            if existing.organization_member_id != membership.id:
+        if row.status == GitHubMemberMapping.Status.VERIFIED:
+            if row.organization_member_id != membership.id:
                 raise VerifiedGitHubMemberMappingError(
                     f"@{normalized_login} is verified via GitHub OAuth for another member and cannot be reassigned."
                 )
-            return to_member_mapping_record(existing)
+            return to_member_mapping_record(row)
 
-        rejected = [
-            rejected_id
-            for rejected_id in (existing.rejected_organization_member_ids if existing else [])
-            if rejected_id != membership.id
-        ]
-        now = timezone.now()
-        if existing is None:
-            try:
-                row = GitHubMemberMapping.objects.create(
-                    organization_id=org_id,
-                    organization_member=membership,
-                    github_login=normalized_login,
-                    status=GitHubMemberMapping.Status.CONFIRMED,
-                    confidence=1.0,
-                    reason="Mapped manually in organization settings.",
-                    rejected_organization_member_ids=rejected,
-                    last_evaluated_at=now,
-                    confirmed_by=actor_user,
-                )
-            except IntegrityError as exc:
-                raise InvalidGitHubMemberMappingError(
-                    f"@{normalized_login} already has a mapping in this organization."
-                ) from exc
-        else:
-            existing.organization_member = membership
-            existing.github_login = normalized_login
-            existing.status = GitHubMemberMapping.Status.CONFIRMED
-            existing.confidence = 1.0
-            existing.reason = existing.reason or "Confirmed in organization settings."
-            existing.rejected_organization_member_ids = rejected
-            existing.last_evaluated_at = now
-            existing.confirmed_by = actor_user
-            existing.save(
-                update_fields=[
-                    "organization_member",
-                    "github_login",
-                    "status",
-                    "confidence",
-                    "reason",
-                    "rejected_organization_member_ids",
-                    "last_evaluated_at",
-                    "confirmed_by",
-                    "updated_at",
-                ]
-            )
-            row = existing
-            row.organization_member = membership
+        row.organization_member = membership
+        row.status = GitHubMemberMapping.Status.CONFIRMED
+        row.confidence = 1.0
+        row.reason = "Mapped manually in organization settings."
+        row.rejected_organization_member_ids = [i for i in row.rejected_organization_member_ids if i != membership.id]
+        row.last_evaluated_at = timezone.now()
+        row.role_sync_approved_by = actor_user
+        row.save()
     return to_member_mapping_record(row)
 
 
@@ -529,22 +453,25 @@ def _lock_member_mapping_for_review(
     *,
     organization_id: UUID | str,
     mapping_id: UUID | str,
+    organization_member_id: UUID,
     actor_user: User,
-    require_self: bool,
-    require_linked_member: bool,
+    is_admin: bool,
 ) -> GitHubMemberMapping:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    target_id = mapping_id if isinstance(mapping_id, UUID) else UUID(str(mapping_id))
-    row = (
+    rows = (
         GitHubMemberMapping.objects.select_for_update(of=("self",))
-        .filter(organization_id=org_id, id=target_id)
+        .filter(
+            organization_id=organization_id,
+            id=mapping_id,
+            organization_member_id=organization_member_id,
+            organization_member__organization_id=organization_id,
+        )
         .select_related("organization_member__user")
-        .first()
     )
-    if row is None or (require_linked_member and row.organization_member is None):
-        raise GitHubMemberMappingNotFoundError(str(target_id))
-    if require_self and (row.organization_member is None or row.organization_member.user_id != actor_user.id):
-        raise GitHubMemberMappingNotFoundError(str(target_id))
+    if not is_admin:
+        rows = rows.filter(organization_member__user_id=actor_user.id)
+    row = rows.first()
+    if row is None:
+        raise GitHubMemberMappingNotFoundError(str(mapping_id))
     return row
 
 
@@ -552,24 +479,26 @@ def confirm_member_mapping(
     *,
     organization_id: UUID | str,
     mapping_id: UUID | str,
+    organization_member_id: UUID,
     actor_user: User,
-    require_self: bool = False,
 ) -> GitHubMemberMappingRecord:
     with transaction.atomic():
+        is_admin = user_can_manage_organization_github_identity(organization_id=organization_id, user=actor_user)
         row = _lock_member_mapping_for_review(
             organization_id=organization_id,
             mapping_id=mapping_id,
+            organization_member_id=organization_member_id,
             actor_user=actor_user,
-            require_self=require_self,
-            require_linked_member=True,
+            is_admin=is_admin,
         )
         if row.status == GitHubMemberMapping.Status.VERIFIED:
             return to_member_mapping_record(row)
 
         row.status = GitHubMemberMapping.Status.CONFIRMED
         row.confidence = 1.0
-        row.confirmed_by = actor_user
-        row.save(update_fields=["status", "confidence", "confirmed_by", "updated_at"])
+        if is_admin:
+            row.role_sync_approved_by = actor_user
+        row.save(update_fields=["status", "confidence", "role_sync_approved_by", "updated_at"])
     return to_member_mapping_record(row)
 
 
@@ -577,16 +506,17 @@ def reject_member_mapping(
     *,
     organization_id: UUID | str,
     mapping_id: UUID | str,
+    organization_member_id: UUID,
     actor_user: User,
-    require_self: bool = False,
 ) -> GitHubMemberMappingRecord:
     with transaction.atomic():
+        is_admin = user_can_manage_organization_github_identity(organization_id=organization_id, user=actor_user)
         row = _lock_member_mapping_for_review(
             organization_id=organization_id,
             mapping_id=mapping_id,
+            organization_member_id=organization_member_id,
             actor_user=actor_user,
-            require_self=require_self,
-            require_linked_member=False,
+            is_admin=is_admin,
         )
         if row.status == GitHubMemberMapping.Status.VERIFIED:
             raise VerifiedGitHubMemberMappingError(
@@ -602,7 +532,7 @@ def reject_member_mapping(
         row.confidence = 0.0
         row.reason = ""
         row.rejected_organization_member_ids = rejected
-        row.confirmed_by = None
+        row.role_sync_approved_by = None
         row.save(
             update_fields=[
                 "organization_member",
@@ -610,7 +540,7 @@ def reject_member_mapping(
                 "confidence",
                 "reason",
                 "rejected_organization_member_ids",
-                "confirmed_by",
+                "role_sync_approved_by",
                 "updated_at",
             ]
         )
@@ -618,7 +548,7 @@ def reject_member_mapping(
 
 
 def user_can_manage_organization_github_identity(*, organization_id: UUID | str, user: User) -> bool:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+    org_id = UUID(str(organization_id))
     return authorization.check(
         resource=Resource.organization(org_id),
         action=Action.EDIT,
@@ -631,13 +561,16 @@ def delete_member_mapping(
     organization_id: UUID | str,
     mapping_id: UUID | str,
 ) -> None:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    target_id = mapping_id if isinstance(mapping_id, UUID) else UUID(str(mapping_id))
-    row = GitHubMemberMapping.objects.filter(organization_id=org_id, id=target_id).first()
-    if row is None:
-        raise GitHubMemberMappingNotFoundError(str(target_id))
-    if row.status == GitHubMemberMapping.Status.VERIFIED:
-        raise VerifiedGitHubMemberMappingError(
-            "A verified GitHub OAuth mapping cannot be deleted while the user's GitHub OAuth connection is active."
+    with transaction.atomic():
+        row = (
+            GitHubMemberMapping.objects.select_for_update()
+            .filter(organization_id=organization_id, id=mapping_id)
+            .first()
         )
-    row.delete()
+        if row is None:
+            raise GitHubMemberMappingNotFoundError(str(mapping_id))
+        if row.status == GitHubMemberMapping.Status.VERIFIED:
+            raise VerifiedGitHubMemberMappingError(
+                "A verified GitHub OAuth mapping cannot be deleted while the user's GitHub OAuth connection is active."
+            )
+        row.delete()

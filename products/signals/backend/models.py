@@ -5043,7 +5043,7 @@ class GitHubMemberMapping(UUIDModel):
     reason = models.CharField(max_length=500, blank=True, default="", db_default="")
     rejected_organization_member_ids = ArrayField(models.UUIDField(), default=list, blank=True)
     last_evaluated_at = models.DateTimeField(null=True, blank=True)
-    confirmed_by = models.ForeignKey(
+    role_sync_approved_by = models.ForeignKey(
         "posthog.User",
         on_delete=models.SET_NULL,
         null=True,

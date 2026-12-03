@@ -129,8 +129,9 @@ class TestRoleCrossOrgAuthorization(APILicensedTest):
 
 
 class TestRoleAPI(APILicensedTest):
-    def test_only_organization_admins_and_higher_can_create(self):
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+    @parameterized.expand([(OrganizationMembership.Level.ADMIN,), (OrganizationMembership.Level.OWNER,)])
+    def test_only_organization_admins_and_higher_can_create(self, level):
+        self.organization_membership.level = level
         self.organization_membership.save()
         admin_create_res = self.client.post(
             "/api/organizations/@current/roles",

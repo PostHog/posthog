@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from uuid import UUID
 
 from django.core.cache import cache
-from django.db import IntegrityError, transaction
+from django.db import transaction
+from django.db.models.functions import Lower
 from django.utils import timezone
 
 import structlog
@@ -18,14 +17,10 @@ from posthog.models.github_integration_base import GitHubIntegrationError
 from posthog.models.integration import GitHubIntegration
 
 from products.access_control.backend.facade import api as access_control_api
-from products.access_control.backend.facade.contracts import (
-    ExternalRoleReference,
-    OrganizationRole,
-    RoleSyncMode,
-    UpsertExternalRoleReferenceInput,
-)
+from products.access_control.backend.facade.contracts import ExternalRoleReference, OrganizationRole, RoleSyncMode
 from products.signals.backend.github_identity.contracts import GitHubIdentitySyncOutcome, RoleSyncActionMode
 from products.signals.backend.github_identity.oauth_sync import (
+    find_live_oauth_identities_for_logins,
     integration_lacks_members_permission,
     org_github_integrations,
     seed_verified_oauth_member_mappings,
@@ -50,13 +45,10 @@ UNMATCHED_EVALUATION_COOLDOWN = timedelta(days=7)
 _TEAM_PAGE_SIZE = 100
 _MAX_TEAM_PAGES = 20
 
-_creating_synced_role: ContextVar[bool] = ContextVar("signals_creating_synced_role", default=False)
-
 
 @frozen
 class OrgReconcileCounts:
     proposed_members: int
-    created_roles: int
     updated_roles: int
     proposed_roles: int
     orphaned_references: int
@@ -78,15 +70,9 @@ class _PartitionedTeams:
 
 
 @frozen
-class _UnmappedTeamCounts:
-    created_roles: int
-    proposed_roles: int
-
-
-@frozen
 class _OrgSandboxEvaluation:
     proposed_members: int
-    team_resolutions: Sequence[TeamRoleResolution] | None
+    team_resolutions: Sequence[TeamRoleResolution]
     ran_sandbox: bool
 
 
@@ -94,12 +80,8 @@ class ExternalRoleSyncUnavailableError(RuntimeError):
     pass
 
 
-def _normalize_org_uuid(organization_id: UUID | str) -> UUID:
-    return organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-
-
 def sandbox_cooldown_cache_key(organization_id: UUID | str) -> str:
-    return f"signals:github_identity:sandbox_cooldown:{_normalize_org_uuid(organization_id)}"
+    return f"signals:github_identity:sandbox_cooldown:{organization_id}"
 
 
 def is_org_sandbox_on_cooldown(organization_id: UUID | str) -> bool:
@@ -108,19 +90,6 @@ def is_org_sandbox_on_cooldown(organization_id: UUID | str) -> bool:
 
 def mark_org_sandbox_evaluated(organization_id: UUID | str) -> None:
     cache.set(sandbox_cooldown_cache_key(organization_id), "1", timeout=SANDBOX_EVALUATION_COOLDOWN_SECONDS)
-
-
-def is_creating_synced_role() -> bool:
-    return _creating_synced_role.get()
-
-
-@contextmanager
-def _suppress_role_created_trigger() -> Iterator[None]:
-    token = _creating_synced_role.set(True)
-    try:
-        yield
-    finally:
-        _creating_synced_role.reset(token)
 
 
 def _list_raw_github_org_teams(github: GitHubIntegration) -> tuple[list[Mapping[str, object]], bool]:
@@ -147,9 +116,9 @@ def _fetch_github_org_team_snapshots(
         raw_slug = entry.get("slug")
         slug = raw_slug.strip().lower() if isinstance(raw_slug, str) else ""
         team_id = entry.get("id")
-        if not slug or team_id is None:
+        if not slug or not isinstance(team_id, int) or team_id <= 0:
             continue
-        members_resp = github.list_team_members(github_org, slug)
+        members_resp = github.list_team_members_by_id(team_id)
         if not members_resp.get("success"):
             missing_perm = members_resp.get("status_code") in (403, 404)
             if not missing_perm:
@@ -157,65 +126,19 @@ def _fetch_github_org_team_snapshots(
             return _TeamSnapshotsFetchResult(snapshots=None, missing_permission=missing_perm)
         raw_name = entry.get("name")
         name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else slug
-        raw_desc = entry.get("description")
-        description = raw_desc.strip()[:240] if isinstance(raw_desc, str) else ""
         snapshots.append(
             GitHubTeamSnapshot(
                 provider_organization_id=github_org,
                 provider_role_id=str(team_id),
                 slug=slug,
                 name=name,
-                description=description,
                 member_logins=parse_clean_team_logins(members_resp.get("logins")),
+                member_ids_by_login=members_resp["member_ids_by_login"],
             )
         )
     return _TeamSnapshotsFetchResult(
         snapshots=snapshots, missing_permission=False, complete_org_team_list=complete_org_team_list
     )
-
-
-def _upsert_evaluated_member_mapping(
-    *,
-    organization_id: UUID,
-    existing: GitHubMemberMapping | None,
-    organization_member_id: UUID | None,
-    github_login: str,
-    status: GitHubMemberMapping.Status,
-    confidence: float,
-    reason: str,
-    evaluated_at: datetime,
-) -> bool:
-    if existing is None:
-        try:
-            GitHubMemberMapping.objects.create(
-                organization_id=organization_id,
-                organization_member_id=organization_member_id,
-                github_login=github_login,
-                status=status,
-                confidence=confidence,
-                reason=reason,
-                last_evaluated_at=evaluated_at,
-            )
-        except IntegrityError:
-            return False
-        return True
-
-    existing.organization_member_id = organization_member_id
-    existing.status = status
-    existing.confidence = confidence
-    existing.reason = reason
-    existing.last_evaluated_at = evaluated_at
-    existing.save(
-        update_fields=[
-            "organization_member",
-            "status",
-            "confidence",
-            "reason",
-            "last_evaluated_at",
-            "updated_at",
-        ]
-    )
-    return True
 
 
 def _persist_member_resolutions(
@@ -224,44 +147,26 @@ def _persist_member_resolutions(
     resolutions: Sequence[MemberMatchResolution],
     evaluated_at: datetime,
 ) -> int:
-    if not resolutions:
-        return 0
     proposed_count = 0
-    with transaction.atomic():
-        existing_rows = {
-            row.github_login.lower(): row
-            for row in GitHubMemberMapping.objects.select_for_update().filter(organization_id=organization_id)
-        }
-        for res in resolutions:
-            existing = existing_rows.get(res.github_login)
-            if existing is not None and existing.status in {
-                GitHubMemberMapping.Status.VERIFIED,
-                GitHubMemberMapping.Status.CONFIRMED,
-            }:
+    for res in resolutions:
+        with transaction.atomic():
+            row, _ = GitHubMemberMapping.objects.select_for_update().get_or_create(
+                organization_id=organization_id,
+                github_login__iexact=res.github_login,
+                defaults={"github_login": res.github_login},
+            )
+            if row.status in (GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED):
                 continue
-            if res.organization_member_id is not None:
-                if _upsert_evaluated_member_mapping(
-                    organization_id=organization_id,
-                    existing=existing,
-                    organization_member_id=res.organization_member_id,
-                    github_login=res.github_login,
-                    status=GitHubMemberMapping.Status.PROPOSED,
-                    confidence=res.confidence,
-                    reason=res.reason,
-                    evaluated_at=evaluated_at,
-                ):
-                    proposed_count += 1
-            else:
-                _upsert_evaluated_member_mapping(
-                    organization_id=organization_id,
-                    existing=existing,
-                    organization_member_id=None,
-                    github_login=res.github_login,
-                    status=GitHubMemberMapping.Status.UNMATCHED,
-                    confidence=0.0,
-                    reason="",
-                    evaluated_at=evaluated_at,
-                )
+            if res.organization_member_id in row.rejected_organization_member_ids:
+                continue
+            proposed = res.organization_member_id is not None
+            row.organization_member_id = res.organization_member_id
+            row.status = GitHubMemberMapping.Status.PROPOSED if proposed else GitHubMemberMapping.Status.UNMATCHED
+            row.confidence = res.confidence if proposed else 0.0
+            row.reason = res.reason if proposed else ""
+            row.last_evaluated_at = evaluated_at
+            row.save()
+            proposed_count += int(proposed)
     return proposed_count
 
 
@@ -287,18 +192,23 @@ def find_matching_external_role_reference(
     return None
 
 
-def trusted_user_id_by_login(organization_id: UUID) -> dict[str, int]:
-    rows = (
-        GitHubMemberMapping.objects.filter(
+def _trusted_user_ids(organization_id: UUID, member_ids_by_login: Mapping[str, int]) -> set[int]:
+    live = find_live_oauth_identities_for_logins(organization_id, frozenset(member_ids_by_login))
+    approved = (
+        GitHubMemberMapping.objects.select_for_update(of=("self",))
+        .annotate(login=Lower("github_login"))
+        .filter(
+            status=GitHubMemberMapping.Status.CONFIRMED,
+            role_sync_approved_by__isnull=False,
             organization_id=organization_id,
-            organization_member__isnull=False,
+            organization_member__organization_id=organization_id,
             organization_member__user__is_active=True,
-            status__in=[GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED],
+            login__in=member_ids_by_login.keys() - live.keys(),
         )
-        .select_related("organization_member")
-        .values_list("github_login", "organization_member__user_id")
     )
-    return {login.lower(): user_id for login, user_id in rows}
+    return {
+        match.membership.user_id for login, match in live.items() if match.github_user_id == member_ids_by_login[login]
+    }.union(approved.values_list("organization_member__user_id", flat=True))
 
 
 def _partition_teams_by_reference(
@@ -358,113 +268,49 @@ def _collect_candidate_logins(
     ]
 
 
-def sync_matched_team_references(
+def sync_matched_team_reference(
     *,
     organization_id: UUID,
-    github_org: str,
-    snapshots: Sequence[GitHubTeamSnapshot],
-    matched_ref_by_team_id: Mapping[str, ExternalRoleReference],
-    trusted_users: Mapping[str, int],
+    team: GitHubTeamSnapshot,
+    reference: ExternalRoleReference,
     synced_at: datetime,
-) -> int:
-    updated_roles = 0
-    for team in snapshots:
-        ref = matched_ref_by_team_id.get(team.provider_role_id)
-        if ref is None:
-            continue
-        access_control_api.upsert_external_role_reference(
+) -> bool:
+    with transaction.atomic():
+        return access_control_api.refresh_external_role_reference(
             organization_id=organization_id,
-            input=UpsertExternalRoleReferenceInput(
-                reference_id=ref.id,
-                provider=GITHUB_PROVIDER,
-                provider_organization_id=github_org,
-                provider_role_id=team.provider_role_id,
-                provider_role_slug=team.slug,
-                provider_role_name=team.name,
-                role_id=ref.role_id,
-                sync_mode=ref.sync_mode,
-                role_created_by_sync=ref.role_created_by_sync,
-                match_reason=ref.match_reason,
-                orphaned_at=None,
-                last_synced_at=synced_at,
-            ),
+            reference=reference,
+            provider_role_id=team.provider_role_id,
+            provider_role_slug=team.slug,
+            provider_role_name=team.name,
+            desired_user_ids=_trusted_user_ids(organization_id, team.member_ids_by_login),
+            synced_at=synced_at,
         )
-        if ref.sync_mode == RoleSyncMode.AUTO:
-            if ref.role_created_by_sync and ref.role_name != team.name:
-                access_control_api.rename_synced_role(
-                    organization_id=organization_id,
-                    role_id=ref.role_id,
-                    preferred_role_name=team.name,
-                    provider_organization_id=github_org,
-                    provider_role_slug=team.slug,
-                    provider_role_id=team.provider_role_id,
-                )
-            desired_users = {trusted_users[login] for login in team.member_logins if login in trusted_users}
-            access_control_api.reconcile_role_memberships(
-                organization_id=organization_id,
-                role_id=ref.role_id,
-                desired_user_ids=desired_users,
-            )
-        updated_roles += 1
-    return updated_roles
 
 
-def _apply_team_role_resolutions(
+def _propose_team_roles(
     *,
     organization_id: UUID,
-    github_org: str,
     unmapped_teams: Sequence[GitHubTeamSnapshot],
     resolutions: Sequence[TeamRoleResolution],
-    trusted_users: Mapping[str, int],
     synced_at: datetime,
-) -> _UnmappedTeamCounts:
-    res_by_slug = {r.slug: r for r in resolutions}
-    created_roles = 0
-    proposed_roles = 0
-    for team in unmapped_teams:
-        res = res_by_slug.get(team.slug)
-        if res is not None and res.matched_role_id is not None:
-            access_control_api.upsert_external_role_reference(
-                organization_id=organization_id,
-                input=UpsertExternalRoleReferenceInput(
-                    provider=GITHUB_PROVIDER,
-                    provider_organization_id=github_org,
-                    provider_role_id=team.provider_role_id,
-                    provider_role_slug=team.slug,
-                    provider_role_name=team.name,
-                    role_id=res.matched_role_id,
-                    sync_mode=RoleSyncMode.PROPOSED,
-                    role_created_by_sync=False,
-                    match_reason=res.reason,
-                    orphaned_at=None,
-                    last_synced_at=synced_at,
-                ),
-            )
-            proposed_roles += 1
-            continue
-
-        preferred_name = res.preferred_new_role_name if res is not None else team.name
-        match_reason = res.reason if res is not None and res.reason else None
-        with _suppress_role_created_trigger():
-            created_ref = access_control_api.create_synced_role_with_reference(
-                organization_id=organization_id,
-                preferred_role_name=preferred_name,
-                provider=GITHUB_PROVIDER,
-                provider_organization_id=github_org,
-                provider_role_id=team.provider_role_id,
-                provider_role_slug=team.slug,
-                provider_role_name=team.name,
-                match_reason=match_reason,
-                synced_at=synced_at,
-            )
-        desired_users = {trusted_users[login] for login in team.member_logins if login in trusted_users}
-        access_control_api.reconcile_role_memberships(
+) -> int:
+    teams = {team.slug: team for team in unmapped_teams}
+    proposals = 0
+    for resolution in resolutions:
+        team = teams[resolution.slug]
+        if access_control_api.propose_external_role_reference(
             organization_id=organization_id,
-            role_id=created_ref.role_id,
-            desired_user_ids=desired_users,
-        )
-        created_roles += 1
-    return _UnmappedTeamCounts(created_roles=created_roles, proposed_roles=proposed_roles)
+            role_id=resolution.matched_role_id,
+            provider=GITHUB_PROVIDER,
+            provider_organization_id=team.provider_organization_id,
+            provider_role_id=team.provider_role_id,
+            provider_role_slug=team.slug,
+            provider_role_name=team.name,
+            match_reason=resolution.reason,
+            synced_at=synced_at,
+        ):
+            proposals += 1
+    return proposals
 
 
 def _orphan_missing_references(
@@ -498,12 +344,13 @@ def _run_sandbox_matching_for_org(
     now: datetime,
 ) -> _OrgSandboxEvaluation:
     member_contexts = build_organization_member_contexts(organization_id=organization_id, roles=roles)
-    confirmed_member_ids = {
-        row.organization_member_id
-        for row in existing_mappings.values()
+    known_mappings = {
+        login: row.organization_member_id
+        for login, row in existing_mappings.items()
         if row.organization_member_id is not None
         and row.status in {GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED}
     }
+    confirmed_member_ids = set(known_mappings.values())
     unlinked_members = [m for m in member_contexts if m.organization_member_id not in confirmed_member_ids]
     unmapped_logins = _collect_candidate_logins(snapshots, existing_mappings=existing_mappings, force=force, now=now)
     if not unmapped_teams and not (unlinked_members and (unmapped_logins or force)):
@@ -514,12 +361,6 @@ def _run_sandbox_matching_for_org(
         mapped_role_ids=mapped_role_ids,
         member_contexts=member_contexts,
     )
-    known_mappings = {
-        login: row.organization_member_id
-        for login, row in existing_mappings.items()
-        if row.organization_member_id is not None
-        and row.status in {GitHubMemberMapping.Status.VERIFIED, GitHubMemberMapping.Status.CONFIRMED}
-    }
     excluded_logins = frozenset(known_mappings)
     rejected_by_login = {
         login: frozenset(row.rejected_organization_member_ids or ()) for login, row in existing_mappings.items()
@@ -539,7 +380,7 @@ def _run_sandbox_matching_for_org(
         rejected_by_login=rejected_by_login,
     )
     if sandbox_result is None:
-        return _OrgSandboxEvaluation(proposed_members=0, team_resolutions=None, ran_sandbox=False)
+        return _OrgSandboxEvaluation(proposed_members=0, team_resolutions=(), ran_sandbox=False)
 
     proposed_members = _persist_member_resolutions(
         organization_id=organization_id,
@@ -562,11 +403,12 @@ def evaluate_and_reconcile_org(
     team_id: int,
     snapshots: Sequence[GitHubTeamSnapshot],
     complete_org_team_list: bool,
+    snapshot_started_at: datetime,
     allow_sandbox: bool,
     force: bool,
 ) -> OrgReconcileCounts:
     """Reconcile external role references and optionally invoke the sandbox matcher."""
-    now = timezone.now()
+    now = snapshot_started_at
     existing_mappings = {
         row.github_login.lower(): row
         for row in GitHubMemberMapping.objects.filter(organization_id=organization_id).select_related(
@@ -603,35 +445,24 @@ def evaluate_and_reconcile_org(
             now=now,
         )
         if allow_sandbox
-        else _OrgSandboxEvaluation(proposed_members=0, team_resolutions=None, ran_sandbox=False)
+        else _OrgSandboxEvaluation(proposed_members=0, team_resolutions=(), ran_sandbox=False)
     )
 
-    trusted_users = trusted_user_id_by_login(organization_id)
-    updated_roles = sync_matched_team_references(
-        organization_id=organization_id,
-        github_org=github_org,
-        snapshots=snapshots,
-        matched_ref_by_team_id=partitioned.matched_ref_by_team_id,
-        trusted_users=trusted_users,
-        synced_at=now,
+    updated_roles = sum(
+        sync_matched_team_reference(organization_id=organization_id, team=team, reference=ref, synced_at=now)
+        for team in snapshots
+        if (ref := partitioned.matched_ref_by_team_id.get(team.provider_role_id)) is not None
     )
-    unmapped_counts = (
-        _apply_team_role_resolutions(
-            organization_id=organization_id,
-            github_org=github_org,
-            unmapped_teams=partitioned.unmapped_teams,
-            resolutions=sandbox_eval.team_resolutions,
-            trusted_users=trusted_users,
-            synced_at=now,
-        )
-        if partitioned.unmapped_teams and sandbox_eval.team_resolutions is not None
-        else _UnmappedTeamCounts(created_roles=0, proposed_roles=0)
+    proposed_roles = _propose_team_roles(
+        organization_id=organization_id,
+        unmapped_teams=partitioned.unmapped_teams,
+        resolutions=sandbox_eval.team_resolutions,
+        synced_at=now,
     )
     return OrgReconcileCounts(
         proposed_members=sandbox_eval.proposed_members,
-        created_roles=unmapped_counts.created_roles,
         updated_roles=updated_roles,
-        proposed_roles=unmapped_counts.proposed_roles,
+        proposed_roles=proposed_roles,
         orphaned_references=orphaned_references,
         ran_sandbox=sandbox_eval.ran_sandbox,
     )
@@ -640,30 +471,16 @@ def evaluate_and_reconcile_org(
 def sync_organization_github_identity(
     *,
     organization_id: UUID | str,
-    interactive: bool = False,
     force: bool = False,
     allow_sandbox: bool = True,
 ) -> GitHubIdentitySyncOutcome:
     """Reconcile GitHub member mappings and GitHub team <-> PostHog role mappings for an organization."""
-    org_id = _normalize_org_uuid(organization_id)
+    org_id = UUID(str(organization_id))
     verified_members = seed_verified_oauth_member_mappings(org_id)
     integrations_by_org = org_github_integrations(org_id)
-    if not integrations_by_org:
-        return GitHubIdentitySyncOutcome(
-            verified_members=verified_members,
-            proposed_members=0,
-            created_roles=0,
-            updated_roles=0,
-            proposed_roles=0,
-            orphaned_references=0,
-            skipped_missing_members_permission=False,
-        )
-
-    run_force = force or interactive
-    sandbox_permitted = allow_sandbox and (run_force or not is_org_sandbox_on_cooldown(org_id))
-    priority = Priority.NORMAL if run_force else Priority.BATCH
+    sandbox_permitted = allow_sandbox and (force or not is_org_sandbox_on_cooldown(org_id))
+    priority = Priority.NORMAL if force else Priority.BATCH
     proposed_members = 0
-    created_roles = 0
     updated_roles = 0
     proposed_roles = 0
     orphaned_references = 0
@@ -675,6 +492,7 @@ def sync_organization_github_identity(
             skipped_missing_permission = True
             continue
         github = GitHubIntegration(record, source="signals_github_identity", priority=priority)
+        snapshot_started_at = timezone.now()
         fetch_result = _fetch_github_org_team_snapshots(github, github_org)
         if fetch_result.snapshots is None:
             if fetch_result.missing_permission:
@@ -687,11 +505,11 @@ def sync_organization_github_identity(
             team_id=record.team_id,
             snapshots=fetch_result.snapshots,
             complete_org_team_list=fetch_result.complete_org_team_list,
+            snapshot_started_at=snapshot_started_at,
             allow_sandbox=sandbox_permitted,
-            force=run_force,
+            force=force,
         )
         proposed_members += counts.proposed_members
-        created_roles += counts.created_roles
         updated_roles += counts.updated_roles
         proposed_roles += counts.proposed_roles
         orphaned_references += counts.orphaned_references
@@ -703,7 +521,6 @@ def sync_organization_github_identity(
     return GitHubIdentitySyncOutcome(
         verified_members=verified_members,
         proposed_members=proposed_members,
-        created_roles=created_roles,
         updated_roles=updated_roles,
         proposed_roles=proposed_roles,
         orphaned_references=orphaned_references,
@@ -711,19 +528,18 @@ def sync_organization_github_identity(
     )
 
 
-def _fetch_syncable_reference_team_logins(
+def _fetch_reference_roster(
     org_id: UUID,
     ref: ExternalRoleReference,
-) -> tuple[str, ...]:
+) -> Mapping[str, int]:
     if ref.provider != GITHUB_PROVIDER:
         raise ExternalRoleSyncUnavailableError("Only GitHub external role references support automatic roster sync.")
     if ref.orphaned_at is not None:
         raise ExternalRoleSyncUnavailableError("This GitHub team was deleted on GitHub and cannot be synced.")
 
     github_org = ref.provider_organization_id.strip().lower()
-    slug = (ref.provider_role_slug or "").strip().lower()
-    if not slug:
-        raise ExternalRoleSyncUnavailableError("This reference has no GitHub team slug to query.")
+    if not ref.provider_role_id.isascii() or not ref.provider_role_id.isdecimal():
+        raise ExternalRoleSyncUnavailableError("Refresh GitHub teams to sync this team by its numeric ID.")
 
     record = org_github_integrations(org_id).get(github_org)
     if record is None or integration_lacks_members_permission(record):
@@ -733,67 +549,40 @@ def _fetch_syncable_reference_team_logins(
 
     seed_verified_oauth_member_mappings(org_id)
     github = GitHubIntegration(record, source="signals_github_identity", priority=Priority.NORMAL)
-    members_resp = github.list_team_members(github_org, slug)
+    members_resp = github.list_team_members_by_id(int(ref.provider_role_id))
     if not members_resp.get("success"):
         raise ExternalRoleSyncUnavailableError(
             "Could not read the GitHub team roster. Check that the GitHub App has organization Members: Read permission."
         )
-    return parse_clean_team_logins(members_resp.get("logins"))
+    return members_resp["member_ids_by_login"]
 
 
 def apply_role_external_reference_sync(
     *,
     organization_id: UUID | str,
     reference_id: UUID | str,
+    updated_at: datetime,
     mode: RoleSyncActionMode,
 ) -> ExternalRoleReference:
     """Apply an admin-chosen sync mode (``once``, ``auto``, or ``manual``) to an external role reference."""
-    org_id = _normalize_org_uuid(organization_id)
-    ref_id = reference_id if isinstance(reference_id, UUID) else UUID(str(reference_id))
+    org_id = UUID(str(organization_id))
+    ref_id = UUID(str(reference_id))
     ref = access_control_api.get_external_role_reference(organization_id=org_id, reference_id=ref_id)
 
+    if ref.updated_at != updated_at:
+        raise access_control_api.ExternalRoleSyncConflictError()
+
     if mode == RoleSyncActionMode.MANUAL:
-        return access_control_api.upsert_external_role_reference(
-            organization_id=org_id,
-            input=UpsertExternalRoleReferenceInput(
-                reference_id=ref.id,
-                provider=ref.provider,
-                provider_organization_id=ref.provider_organization_id,
-                provider_role_id=ref.provider_role_id,
-                provider_role_slug=ref.provider_role_slug,
-                provider_role_name=ref.provider_role_name,
-                role_id=ref.role_id,
-                sync_mode=RoleSyncMode.MANUAL,
-                role_created_by_sync=ref.role_created_by_sync,
-                match_reason=ref.match_reason,
-                orphaned_at=ref.orphaned_at,
-                last_synced_at=ref.last_synced_at,
-            ),
+        return access_control_api.set_external_role_sync(
+            organization_id=org_id, reference=ref, sync_mode=RoleSyncMode.MANUAL, desired_user_ids=None, synced_at=None
         )
 
-    team_logins = _fetch_syncable_reference_team_logins(org_id, ref)
-    trusted_users = trusted_user_id_by_login(org_id)
-    desired_users = {trusted_users[login] for login in team_logins if login in trusted_users}
-    access_control_api.reconcile_role_memberships(
-        organization_id=org_id,
-        role_id=ref.role_id,
-        desired_user_ids=desired_users,
-    )
-    next_mode = RoleSyncMode.AUTO if mode == RoleSyncActionMode.AUTO else RoleSyncMode.MANUAL
-    return access_control_api.upsert_external_role_reference(
-        organization_id=org_id,
-        input=UpsertExternalRoleReferenceInput(
-            reference_id=ref.id,
-            provider=ref.provider,
-            provider_organization_id=ref.provider_organization_id,
-            provider_role_id=ref.provider_role_id,
-            provider_role_slug=ref.provider_role_slug,
-            provider_role_name=ref.provider_role_name,
-            role_id=ref.role_id,
-            sync_mode=next_mode,
-            role_created_by_sync=ref.role_created_by_sync,
-            match_reason=None,
-            orphaned_at=None,
-            last_synced_at=timezone.now(),
-        ),
-    )
+    roster = _fetch_reference_roster(org_id, ref)
+    with transaction.atomic():
+        return access_control_api.set_external_role_sync(
+            organization_id=org_id,
+            reference=ref,
+            sync_mode=RoleSyncMode.AUTO if mode == RoleSyncActionMode.AUTO else RoleSyncMode.MANUAL,
+            desired_user_ids=_trusted_user_ids(org_id, roster),
+            synced_at=timezone.now(),
+        )

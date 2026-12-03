@@ -21,7 +21,6 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from copy import copy
-from datetime import datetime
 from typing import Any, cast
 from uuid import UUID
 
@@ -44,16 +43,25 @@ from posthog.models.user import User
 from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
 from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
 
-from products.access_control.backend import external_role_references as _external_role_references
 from products.access_control.backend.activity_logging import (
     AccessRuleObject,
     access_rule_names_for_batch,
     get_access_control_log_entry,
     resolve_access_rule_names,
 )
-from products.access_control.backend.external_role_references import ExternalRoleReferenceNotFoundError
-from products.access_control.backend.facade.role_signals import (
-    connect_role_created_receiver as _connect_role_created_receiver,
+from products.access_control.backend.external_role_references import (
+    ExternalRoleReferenceNotFoundError,
+    ExternalRoleSyncConflictError,
+    external_role_reference_conflict_field,
+    get_external_role_reference,
+    list_external_role_references,
+    list_organization_roles,
+    lock_external_role_reference_for_edit,
+    mark_external_role_references_orphaned,
+    propose_external_role_reference,
+    refresh_external_role_reference,
+    set_external_role_sync,
+    valid_role_member_user_ids_by_role,
 )
 from products.access_control.backend.models.role import Role, RoleMembership
 from products.event_definitions.backend.models import PropertyDefinition, effective_project_id_expr
@@ -757,133 +765,6 @@ def valid_role_member_user_ids(*, role_id: str | UUID) -> list[int]:
     )
 
 
-def valid_role_member_user_ids_by_role(*, role_ids: Collection[UUID]) -> dict[UUID, frozenset[int]]:
-    """Ids of the users each role grants access to, resolved in one query."""
-    return _external_role_references.valid_role_member_user_ids_by_role(role_ids=role_ids)
-
-
-def list_organization_roles(*, organization_id: UUID | str) -> list[contracts.OrganizationRole]:
-    """Roles in an organization along with the user IDs each role currently authorizes."""
-    return _external_role_references.list_organization_roles(organization_id=organization_id)
-
-
-def list_external_role_references(
-    *,
-    organization_id: UUID | str,
-    provider: str | None = "github",
-) -> list[contracts.ExternalRoleReference]:
-    """Explicit external team/group mappings configured for an organization."""
-    return _external_role_references.list_external_role_references(
-        organization_id=organization_id,
-        provider=provider,
-    )
-
-
-def get_external_role_reference(
-    *,
-    organization_id: UUID | str,
-    reference_id: UUID | str,
-) -> contracts.ExternalRoleReference:
-    return _external_role_references.get_external_role_reference(
-        organization_id=organization_id,
-        reference_id=reference_id,
-    )
-
-
-def upsert_external_role_reference(
-    *,
-    organization_id: UUID | str,
-    input: contracts.UpsertExternalRoleReferenceInput,
-) -> contracts.ExternalRoleReference:
-    """Create or update an external role reference within an organization."""
-    return _external_role_references.upsert_external_role_reference(
-        organization_id=organization_id,
-        input=input,
-    )
-
-
-def create_synced_role_with_reference(
-    *,
-    organization_id: UUID | str,
-    preferred_role_name: str,
-    provider: str,
-    provider_organization_id: str,
-    provider_role_id: str,
-    provider_role_slug: str | None,
-    provider_role_name: str,
-    match_reason: str | None = None,
-    synced_at: datetime | None = None,
-) -> contracts.ExternalRoleReference:
-    """Create a new PostHog role and auto-synced external reference atomically."""
-    return _external_role_references.create_synced_role_with_reference(
-        organization_id=organization_id,
-        preferred_role_name=preferred_role_name,
-        provider=provider,
-        provider_organization_id=provider_organization_id,
-        provider_role_id=provider_role_id,
-        provider_role_slug=provider_role_slug,
-        provider_role_name=provider_role_name,
-        match_reason=match_reason,
-        synced_at=synced_at,
-    )
-
-
-def rename_synced_role(
-    *,
-    organization_id: UUID | str,
-    role_id: UUID | str,
-    preferred_role_name: str,
-    provider_organization_id: str,
-    provider_role_slug: str | None,
-    provider_role_id: str,
-) -> str:
-    return _external_role_references.rename_synced_role(
-        organization_id=organization_id,
-        role_id=role_id,
-        preferred_role_name=preferred_role_name,
-        provider_organization_id=provider_organization_id,
-        provider_role_slug=provider_role_slug,
-        provider_role_id=provider_role_id,
-    )
-
-
-def mark_external_role_references_orphaned(
-    *,
-    organization_id: UUID | str,
-    reference_ids: Collection[UUID],
-    orphaned_at: datetime | None = None,
-) -> int:
-    """Mark disappeared external team references as orphaned without deleting PostHog roles."""
-    return _external_role_references.mark_external_role_references_orphaned(
-        organization_id=organization_id,
-        reference_ids=reference_ids,
-        orphaned_at=orphaned_at,
-    )
-
-
-def reconcile_role_memberships(
-    *,
-    organization_id: UUID | str,
-    role_id: UUID | str,
-    desired_user_ids: Collection[int],
-) -> bool:
-    """Make the members of ``role_id`` match ``desired_user_ids`` among current organization members."""
-    return _external_role_references.reconcile_role_memberships(
-        organization_id=organization_id,
-        role_id=role_id,
-        desired_user_ids=desired_user_ids,
-    )
-
-
-def connect_role_created_receiver(
-    *,
-    on_role_created: Callable[[UUID, UUID], None],
-    dispatch_uid: str,
-) -> None:
-    """Call ``on_role_created(role_id, organization_id)`` when a new ``Role`` is created."""
-    _connect_role_created_receiver(on_role_created=on_role_created, dispatch_uid=dispatch_uid)
-
-
 def list_user_roles(*, user_id: int, organization_id: UUID) -> list[contracts.UserRole]:
     """Organization roles the user belongs to, ordered by role name."""
     rows = (
@@ -1375,25 +1256,26 @@ def connect_access_change_receivers(
 
 __all__ = [
     "ExternalRoleReferenceNotFoundError",
+    "ExternalRoleSyncConflictError",
     "InvalidPropertyAccessControlTargetError",
     "PropertyAccessControlRuleNotFoundError",
     "PropertyAccessLevel",
     "PropertyDefinitionNotFoundError",
     "available_access_levels",
     "connect_access_change_receivers",
-    "connect_role_created_receiver",
-    "create_synced_role_with_reference",
     "delete_property_access_control",
+    "external_role_reference_conflict_field",
     "get_external_role_reference",
     "get_property_access_state",
     "list_external_role_references",
     "list_organization_roles",
     "list_property_access_controls",
+    "lock_external_role_reference_for_edit",
     "mark_external_role_references_orphaned",
-    "reconcile_role_memberships",
-    "rename_synced_role",
+    "propose_external_role_reference",
+    "refresh_external_role_reference",
+    "set_external_role_sync",
     "stored_property_rule_floor",
-    "upsert_external_role_reference",
     "upsert_property_access_control",
     "valid_role_member_user_ids_by_role",
 ]

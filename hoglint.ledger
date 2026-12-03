@@ -2346,7 +2346,6 @@ model-crossings	products.access_control.backend.models.role.RoleMembership	posth
 model-crossings	products.access_control.backend.models.role.RoleMembership	posthog.user_permissions	instance-many(valid_for_authorization)	1
 model-crossings	products.access_control.backend.models.role_external_reference.RoleExternalReference	posthog.api.role_external_reference	drf-model-serializer	1
 model-crossings	products.access_control.backend.models.role_external_reference.RoleExternalReference	posthog.api.role_external_reference	instance-many(all)	1
-model-crossings	products.access_control.backend.models.role_external_reference.RoleExternalReference	posthog.api.role_external_reference	instance-single	1
 model-crossings	products.ai_observability.backend.models.evaluations.Evaluation	posthog.models.team.util	write(delete)	1
 model-crossings	products.ai_observability.backend.models.llm_prompt.LLMPrompt	posthog.api.llm_prompt	instance-many(all)	1
 model-crossings	products.ai_observability.backend.models.llm_prompt.LLMPrompt	posthog.api.llm_prompt_serializers	drf-model-serializer	2

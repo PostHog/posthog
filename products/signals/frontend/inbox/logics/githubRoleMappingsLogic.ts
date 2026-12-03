@@ -1,9 +1,9 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 
-import { OrganizationMembershipLevel } from 'lib/constants'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { fetchAllPages } from 'lib/utils/async'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -15,12 +15,11 @@ import {
     roleExternalReferencesList,
     roleExternalReferencesPartialUpdate,
 } from 'products/integrations/frontend/generated/api'
-import type { RoleExternalReferenceApi, SyncModeEnumApi } from 'products/integrations/frontend/generated/api.schemas'
+import type { RoleExternalReferenceApi } from 'products/integrations/frontend/generated/api.schemas'
 import { rolesList } from 'products/platform_features/frontend/generated/api'
 import type { RoleApi } from 'products/platform_features/frontend/generated/api.schemas'
 import {
     signalsGithubIdentityApplyRoleSyncCreate,
-    signalsGithubIdentityList,
     signalsGithubIdentitySyncCreate,
 } from 'products/signals/frontend/generated/api'
 import type {
@@ -29,6 +28,7 @@ import type {
 } from 'products/signals/frontend/generated/api.schemas'
 
 import { captureInboxSettingsChanged } from '../inboxAnalytics'
+import { saveMappingChange, updateMapping } from './githubMappingChanges'
 import { githubMemberMappingsLogic } from './githubMemberMappingsLogic'
 
 const GITHUB_ORG_RE = /^[a-z0-9][a-z0-9-]{0,38}$/
@@ -41,50 +41,23 @@ export interface ParsedGitHubTeamInput {
     handle: string
 }
 
-export interface GitHubRoleMappingRow {
-    key: string
-    handle: string
-    reference: RoleExternalReferenceApi
-}
+export type GitHubRoleMappingRow = RoleExternalReferenceApi & { handle: string }
 
-function splitTeamIdentifier(
-    withoutAt: string,
-    defaultOrganization: string | null
-): { org: string; slug: string } | null {
-    if (withoutAt.includes('/')) {
-        const parts = withoutAt.split('/')
-        if (parts.length !== 2) {
-            return null
-        }
-        return { org: parts[0].trim().toLowerCase(), slug: parts[1].trim().toLowerCase() }
-    }
-    if (!defaultOrganization) {
+export function parseGitHubTeamInput(raw: string, defaultOrganization: string | null): ParsedGitHubTeamInput | null {
+    const input = raw.trim().replace(/^@/, '').trim().toLowerCase()
+    const [org, slug, extra] = input.includes('/') ? input.split('/') : [defaultOrganization, input]
+    const providerOrganizationId = org?.trim().toLowerCase()
+    const teamSlug = slug?.trim()
+    if (
+        extra !== undefined ||
+        !providerOrganizationId ||
+        !GITHUB_ORG_RE.test(providerOrganizationId) ||
+        !teamSlug ||
+        !GITHUB_SLUG_RE.test(teamSlug)
+    ) {
         return null
     }
-    return { org: defaultOrganization.trim().toLowerCase(), slug: withoutAt.toLowerCase() }
-}
-
-export function parseGitHubTeamInput(
-    rawInput: string,
-    defaultOrganization: string | null
-): ParsedGitHubTeamInput | null {
-    const trimmed = rawInput.trim()
-    if (!trimmed || trimmed.slice(1).includes('@')) {
-        return null
-    }
-    const withoutAt = trimmed.replace(/^@/, '').trim()
-    if (!withoutAt) {
-        return null
-    }
-    const split = splitTeamIdentifier(withoutAt, defaultOrganization)
-    if (!split || !GITHUB_ORG_RE.test(split.org) || !GITHUB_SLUG_RE.test(split.slug)) {
-        return null
-    }
-    return {
-        providerOrganizationId: split.org,
-        teamSlug: split.slug,
-        handle: `@${split.org}/${split.slug}`,
-    }
+    return { providerOrganizationId, teamSlug, handle: `@${providerOrganizationId}/${teamSlug}` }
 }
 
 export function formatReferenceHandle(ref: RoleExternalReferenceApi): string {
@@ -107,27 +80,11 @@ export function formatReferenceHandle(ref: RoleExternalReferenceApi): string {
 
 export function buildGitHubRoleMappingRows(references: readonly RoleExternalReferenceApi[]): GitHubRoleMappingRow[] {
     return references
-        .map((reference) => ({
-            key: reference.id,
-            handle: formatReferenceHandle(reference),
-            reference,
-        }))
-        .sort((a, b) => {
-            const aOrphaned = a.reference.orphaned_at != null ? 1 : 0
-            const bOrphaned = b.reference.orphaned_at != null ? 1 : 0
-            if (aOrphaned !== bOrphaned) {
-                return aOrphaned - bOrphaned
-            }
-            return a.handle.localeCompare(b.handle)
-        })
-}
-
-function upsertReferenceInList(
-    currentRefs: RoleExternalReferenceApi[],
-    updated: RoleExternalReferenceApi
-): RoleExternalReferenceApi[] {
-    const exists = currentRefs.some((item) => item.id === updated.id)
-    return exists ? currentRefs.map((item) => (item.id === updated.id ? updated : item)) : [...currentRefs, updated]
+        .map((reference) => ({ ...reference, handle: formatReferenceHandle(reference) }))
+        .sort(
+            (a, b) =>
+                Number(Boolean(a.orphaned_at)) - Number(Boolean(b.orphaned_at)) || a.handle.localeCompare(b.handle)
+        )
 }
 
 function toastForSyncMode(mode: RoleSyncActionModeEnumApi, handle: string): string {
@@ -142,13 +99,14 @@ function toastForSyncMode(mode: RoleSyncActionModeEnumApi, handle: string): stri
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface githubRoleMappingsLogicValues {
+    mappingsLoading: boolean // githubMemberMappingsLogic
     githubIntegrations: IntegrationType[] // integrationsLogic
     currentOrganization: OrganizationType | null // organizationLogic
+    isAdminOrOwner: boolean | null // organizationLogic
     currentTeamId: number | null // teamLogic
     addMappingDisabledReason: string | null
     addingMapping: boolean
     backgroundSyncActive: boolean
-    canManageMappings: boolean
     defaultGithubOrganization: string | null
     draftRoleId: string | null
     draftTeamHandle: string
@@ -157,6 +115,10 @@ export interface githubRoleMappingsLogicValues {
     parsedDraftTeam: ParsedGitHubTeamInput | null
     references: RoleExternalReferenceApi[] | null
     referencesLoading: boolean
+    roleOptions: {
+        label: string
+        value: string
+    }[]
     roles: RoleApi[] | null
     rolesLoading: boolean
     rows: GitHubRoleMappingRow[]
@@ -167,6 +129,17 @@ export interface githubRoleMappingsLogicValues {
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface githubRoleMappingsLogicActions {
+    loadMappings: () => any // githubMemberMappingsLogic
+    loadMappingsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    } // githubMemberMappingsLogic
+    receivedSyncStatus: (active: boolean) => {
+        active: boolean
+    } // githubMemberMappingsLogic
     loadCurrentOrganizationSuccess: (
         currentOrganization: OrganizationType | null,
         payload?: any
@@ -177,12 +150,8 @@ export interface githubRoleMappingsLogicActions {
     addManualMapping: () => {
         value: true
     }
-    addManualMappingFinished: (
-        references: RoleExternalReferenceApi[] | null,
-        succeeded: boolean
-    ) => {
-        references: RoleExternalReferenceApi[] | null
-        succeeded: boolean
+    addManualMappingFinished: (updated?: RoleExternalReferenceApi) => {
+        updated: RoleExternalReferenceApi | undefined
     }
     applyReferenceSync: (
         row: GitHubRoleMappingRow,
@@ -190,13 +159,6 @@ export interface githubRoleMappingsLogicActions {
     ) => {
         mode: RoleSyncActionModeEnumApi
         row: GitHubRoleMappingRow
-    }
-    applyReferenceSyncFinished: (
-        key: string,
-        references: RoleExternalReferenceApi[] | null
-    ) => {
-        key: string
-        references: RoleExternalReferenceApi[] | null
     }
     loadReferences: () => any
     loadReferencesFailure: (
@@ -234,6 +196,13 @@ export interface githubRoleMappingsLogicActions {
     reloadAll: () => {
         value: true
     }
+    rowActionFinished: (
+        key: string,
+        updated?: RoleExternalReferenceApi | null
+    ) => {
+        key: string
+        updated: RoleExternalReferenceApi | null | undefined
+    }
     setBackgroundSyncActive: (active: boolean) => {
         active: boolean
     }
@@ -249,13 +218,6 @@ export interface githubRoleMappingsLogicActions {
     ) => {
         roleId: string | null
         row: GitHubRoleMappingRow
-    }
-    setTeamRoleFinished: (
-        key: string,
-        references: RoleExternalReferenceApi[] | null
-    ) => {
-        key: string
-        references: RoleExternalReferenceApi[] | null
     }
     syncGithubTeams: () => any
     syncGithubTeamsFailure: (
@@ -277,7 +239,10 @@ export interface githubRoleMappingsLogicActions {
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface githubRoleMappingsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
-        canManageMappings: (currentOrganization: OrganizationType | null) => boolean
+        roleOptions: (roles: RoleApi[] | null) => {
+            label: string
+            value: string
+        }[]
         defaultGithubOrganization: (githubIntegrations: IntegrationType[]) => string | null
         initialLoading: (
             roles: RoleApi[] | null,
@@ -290,7 +255,6 @@ export interface githubRoleMappingsLogicMeta {
             defaultGithubOrganization: string | null
         ) => ParsedGitHubTeamInput | null
         addMappingDisabledReason: (
-            canManageMappings: boolean,
             roles: RoleApi[] | null,
             draftTeamHandle: string,
             parsedDraftTeam: ParsedGitHubTeamInput | null,
@@ -314,11 +278,18 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
             teamLogic,
             ['currentTeamId'],
             organizationLogic,
-            ['currentOrganization'],
+            ['currentOrganization', 'isAdminOrOwner'],
+            githubMemberMappingsLogic,
+            ['mappingsLoading'],
             integrationsLogic,
             ['githubIntegrations'],
         ],
-        actions: [organizationLogic, ['loadCurrentOrganizationSuccess']],
+        actions: [
+            organizationLogic,
+            ['loadCurrentOrganizationSuccess'],
+            githubMemberMappingsLogic,
+            ['loadMappings', 'receivedSyncStatus', 'loadMappingsFailure'],
+        ],
     })),
     actions({
         reloadAll: true,
@@ -327,17 +298,10 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
         setDraftTeamHandle: (draftTeamHandle: string) => ({ draftTeamHandle }),
         setDraftRoleId: (draftRoleId: string | null) => ({ draftRoleId }),
         setTeamRole: (row: GitHubRoleMappingRow, roleId: string | null) => ({ row, roleId }),
-        setTeamRoleFinished: (key: string, references: RoleExternalReferenceApi[] | null) => ({ key, references }),
+        rowActionFinished: (key: string, updated?: RoleExternalReferenceApi | null) => ({ key, updated }),
         applyReferenceSync: (row: GitHubRoleMappingRow, mode: RoleSyncActionModeEnumApi) => ({ row, mode }),
-        applyReferenceSyncFinished: (key: string, references: RoleExternalReferenceApi[] | null) => ({
-            key,
-            references,
-        }),
         addManualMapping: true,
-        addManualMappingFinished: (references: RoleExternalReferenceApi[] | null, succeeded: boolean) => ({
-            references,
-            succeeded,
-        }),
+        addManualMappingFinished: (updated?: RoleExternalReferenceApi) => ({ updated }),
     }),
     loaders(({ values }) => ({
         roles: [
@@ -348,8 +312,7 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                     if (!orgId) {
                         return []
                     }
-                    const response = await rolesList(orgId, { limit: 200 })
-                    return response.results
+                    return fetchAllPages((offset) => rolesList(orgId, { offset, limit: 200 }))
                 },
             },
         ],
@@ -361,11 +324,9 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                     if (!orgId) {
                         return []
                     }
-                    const response = await roleExternalReferencesList(orgId, {
-                        provider: 'github',
-                        limit: 500,
-                    })
-                    return response.results
+                    return fetchAllPages((offset) =>
+                        roleExternalReferencesList(orgId, { provider: 'github', offset, limit: 500 })
+                    )
                 },
             },
         ],
@@ -383,9 +344,8 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
     })),
     reducers({
         references: {
-            setTeamRoleFinished: (state, { references }) => references ?? state,
-            applyReferenceSyncFinished: (state, { references }) => references ?? state,
-            addManualMappingFinished: (state, { references }) => references ?? state,
+            rowActionFinished: (state, { key, updated }) => updateMapping(state, updated, key),
+            addManualMappingFinished: (state, { updated }) => updateMapping(state, updated),
         },
         loadError: [
             false,
@@ -398,14 +358,9 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
         savingReferenceIds: [
             {} as Record<string, boolean>,
             {
-                setTeamRole: (state, { row }) => ({ ...state, [row.key]: true }),
-                applyReferenceSync: (state, { row }) => ({ ...state, [row.key]: true }),
-                setTeamRoleFinished: (state, { key }) => {
-                    const next = { ...state }
-                    delete next[key]
-                    return next
-                },
-                applyReferenceSyncFinished: (state, { key }) => {
+                setTeamRole: (state, { row }) => ({ ...state, [row.id]: true }),
+                applyReferenceSync: (state, { row }) => ({ ...state, [row.id]: true }),
+                rowActionFinished: (state, { key }) => {
                     const next = { ...state }
                     delete next[key]
                     return next
@@ -430,25 +385,21 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
             '',
             {
                 setDraftTeamHandle: (_, { draftTeamHandle }) => draftTeamHandle,
-                addManualMappingFinished: (state, { succeeded }) => (succeeded ? '' : state),
+                addManualMappingFinished: (state, { updated }) => (updated ? '' : state),
             },
         ],
         draftRoleId: [
             null as string | null,
             {
                 setDraftRoleId: (_, { draftRoleId }) => draftRoleId,
-                addManualMappingFinished: (state, { succeeded }) => (succeeded ? null : state),
+                addManualMappingFinished: (state, { updated }) => (updated ? null : state),
             },
         ],
     }),
     selectors({
-        canManageMappings: [
-            (s) => [s.currentOrganization],
-            (currentOrganization: OrganizationType | null): boolean =>
-                Boolean(
-                    currentOrganization &&
-                    (currentOrganization.membership_level ?? 0) >= OrganizationMembershipLevel.Admin
-                ),
+        roleOptions: [
+            (s) => [s.roles],
+            (roles: RoleApi[] | null) => (roles ?? []).map(({ id, name }) => ({ value: id, label: name })),
         ],
         defaultGithubOrganization: [
             (s) => [s.githubIntegrations],
@@ -456,6 +407,7 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                 const orgNames = Array.from(
                     new Set(
                         githubIntegrations
+                            .filter((item) => item.config?.account?.type !== 'User')
                             .map((item) => item.config?.account?.name)
                             .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
                             .map((name) => name.trim().toLowerCase())
@@ -480,25 +432,14 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                 parseGitHubTeamInput(draftTeamHandle, defaultGithubOrganization),
         ],
         addMappingDisabledReason: [
-            (s) => [
-                s.canManageMappings,
-                s.roles,
-                s.draftTeamHandle,
-                s.parsedDraftTeam,
-                s.draftRoleId,
-                s.defaultGithubOrganization,
-            ],
+            (s) => [s.roles, s.draftTeamHandle, s.parsedDraftTeam, s.draftRoleId, s.defaultGithubOrganization],
             (
-                canManageMappings: boolean,
                 roles: RoleApi[] | null,
                 draftTeamHandle: string,
                 parsedDraftTeam: ParsedGitHubTeamInput | null,
                 draftRoleId: string | null,
                 defaultGithubOrganization: string | null
             ): string | null => {
-                if (!canManageMappings) {
-                    return 'Only organization admins can change role mappings'
-                }
                 if ((roles?.length ?? 0) === 0) {
                     return 'Create a PostHog role in organization settings first'
                 }
@@ -525,32 +466,32 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
             actions.loadRoles()
             actions.loadReferences()
         },
-        pollBackgroundSync: async () => {
-            if (values.currentTeamId == null) {
-                cache.disposables.dispose('githubSyncPoll')
-                actions.setBackgroundSyncActive(false)
-                return
-            }
-            try {
-                const statusResponse = await signalsGithubIdentityList(String(values.currentTeamId))
-                if (cache.disposables.isDisposed || statusResponse.sync_in_progress) {
-                    return
-                }
-                cache.disposables.dispose('githubSyncPoll')
-                actions.setBackgroundSyncActive(false)
-                actions.loadRoles()
-                actions.loadReferences()
-                githubMemberMappingsLogic.findMounted()?.actions.loadMappings()
-                lemonToast.success('Synced GitHub teams and member mappings')
-            } catch {
-                cache.disposables.dispose('githubSyncPoll')
-                actions.setBackgroundSyncActive(false)
+        pollBackgroundSync: () => {
+            if (!values.mappingsLoading) {
+                actions.loadMappings()
             }
         },
+        receivedSyncStatus: ({ active }) => {
+            if (active === values.backgroundSyncActive) {
+                return
+            }
+            actions.setBackgroundSyncActive(active)
+            if (active) {
+                cache.disposables.add(() => {
+                    const timer = setInterval(actions.pollBackgroundSync, BACKGROUND_SYNC_POLL_MS)
+                    return () => clearInterval(timer)
+                }, 'githubSyncPoll')
+            } else {
+                cache.disposables.dispose('githubSyncPoll')
+                actions.loadReferences()
+                lemonToast.success('Synced GitHub teams and member mappings')
+            }
+        },
+        loadMappingsFailure: () => {
+            cache.disposables.dispose('githubSyncPoll')
+            actions.setBackgroundSyncActive(false)
+        },
         syncGithubTeamsSuccess: ({ syncOutcome }) => {
-            actions.loadRoles()
-            actions.loadReferences()
-            githubMemberMappingsLogic.findMounted()?.actions.loadMappings()
             if (!syncOutcome) {
                 return
             }
@@ -559,18 +500,15 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                     'GitHub App lacks organization Members: Read permission. Grant it in GitHub to sync team rosters.'
                 )
             } else if (syncOutcome.sync_queued) {
-                actions.setBackgroundSyncActive(true)
-                cache.disposables.add(() => {
-                    const timerId = setInterval(() => actions.pollBackgroundSync(), BACKGROUND_SYNC_POLL_MS)
-                    return () => clearInterval(timerId)
-                }, 'githubSyncPoll')
+                actions.receivedSyncStatus(true)
                 lemonToast.info('Syncing GitHub teams and repository history in the background')
             } else {
+                actions.loadMappings()
                 lemonToast.info('Synced personal GitHub OAuth links. Connect a GitHub organization to sync teams.')
             }
             captureInboxSettingsChanged({
                 setting: 'github_teams_synced',
-                newValue: syncOutcome.sync_queued ? 1 : syncOutcome.created_roles + syncOutcome.updated_roles,
+                newValue: syncOutcome.sync_queued,
                 success: true,
                 scope: 'team',
             })
@@ -585,95 +523,50 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
             })
         },
         applyReferenceSync: async ({ row, mode }) => {
-            if (values.currentTeamId == null) {
-                actions.applyReferenceSyncFinished(row.key, null)
-                return
-            }
-            const currentRefs = values.references ?? []
-            try {
-                const applied = await signalsGithubIdentityApplyRoleSyncCreate(String(values.currentTeamId), {
-                    reference_id: row.reference.id,
+            if (values.currentTeamId != null) {
+                await saveMappingChange(
+                    'github_role_sync_mode_updated',
                     mode,
-                })
-                const updated: RoleExternalReferenceApi = {
-                    ...row.reference,
-                    provider_role_slug: applied.provider_role_slug ?? undefined,
-                    provider_role_name: applied.provider_role_name,
-                    role: applied.role_id,
-                    sync_mode: applied.sync_mode as SyncModeEnumApi,
-                    role_created_by_sync: applied.role_created_by_sync,
-                    match_reason: applied.match_reason,
-                    orphaned_at: applied.orphaned_at,
-                    last_synced_at: applied.last_synced_at,
-                }
-                actions.applyReferenceSyncFinished(row.key, upsertReferenceInList(currentRefs, updated))
-                lemonToast.success(toastForSyncMode(mode, row.handle))
-                captureInboxSettingsChanged({
-                    setting: 'github_role_sync_mode_updated',
-                    newValue: mode,
-                    success: true,
-                    scope: 'team',
-                })
-            } catch (error) {
-                actions.applyReferenceSyncFinished(row.key, null)
-                const detail = (error as { detail?: string })?.detail
-                lemonToast.error(detail || "Couldn't update role sync")
-                captureInboxSettingsChanged({
-                    setting: 'github_role_sync_mode_updated',
-                    newValue: mode,
-                    success: false,
-                    scope: 'team',
-                })
+                    "Couldn't update role sync",
+                    async () => {
+                        await signalsGithubIdentityApplyRoleSyncCreate(String(values.currentTeamId), {
+                            reference_id: row.id,
+                            mode,
+                            updated_at: row.updated_at,
+                        })
+                        lemonToast.success(toastForSyncMode(mode, row.handle))
+                    }
+                )
+                actions.loadReferences()
             }
+            actions.rowActionFinished(row.id)
         },
         setTeamRole: async ({ row, roleId }) => {
             const orgId = values.currentOrganization?.id
             if (!orgId) {
-                actions.setTeamRoleFinished(row.key, null)
+                actions.rowActionFinished(row.id)
                 return
             }
-            const currentRefs = values.references ?? []
-            try {
-                if (roleId === null) {
-                    await roleExternalReferencesDestroy(orgId, row.reference.id)
-                    actions.setTeamRoleFinished(
-                        row.key,
-                        currentRefs.filter((item) => item.id !== row.reference.id)
-                    )
-                    captureInboxSettingsChanged({
-                        setting: 'github_role_mapping_removed',
-                        newValue: false,
-                        success: true,
-                        scope: 'team',
-                    })
-                    return
+            const updated = await saveMappingChange(
+                roleId ? 'github_role_mapping_saved' : 'github_role_mapping_removed',
+                Boolean(roleId),
+                "Couldn't save role mapping",
+                async () => {
+                    if (roleId) {
+                        return roleExternalReferencesPartialUpdate(orgId, row.id, { role: roleId })
+                    }
+                    await roleExternalReferencesDestroy(orgId, row.id)
+                    return null
                 }
-                const updated = await roleExternalReferencesPartialUpdate(orgId, row.reference.id, { role: roleId })
-                actions.setTeamRoleFinished(row.key, upsertReferenceInList(currentRefs, updated))
-                captureInboxSettingsChanged({
-                    setting: 'github_role_mapping_saved',
-                    newValue: true,
-                    success: true,
-                    scope: 'team',
-                })
-            } catch (error) {
-                actions.setTeamRoleFinished(row.key, null)
-                const detail = (error as { detail?: string })?.detail
-                lemonToast.error(detail || "Couldn't save role mapping")
-                captureInboxSettingsChanged({
-                    setting: roleId === null ? 'github_role_mapping_removed' : 'github_role_mapping_saved',
-                    newValue: Boolean(roleId),
-                    success: false,
-                    scope: 'team',
-                })
-            }
+            )
+            actions.rowActionFinished(row.id, updated)
         },
         addManualMapping: async () => {
             const orgId = values.currentOrganization?.id
             const parsed = values.parsedDraftTeam
             const roleId = values.draftRoleId
             if (!orgId || !parsed || !roleId) {
-                actions.addManualMappingFinished(null, false)
+                actions.addManualMappingFinished()
                 return
             }
             const currentRefs = values.references ?? []
@@ -683,10 +576,10 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                     item.provider_organization_id.toLowerCase() === parsed.providerOrganizationId &&
                     (item.provider_role_slug || item.provider_role_id).toLowerCase() === parsed.teamSlug
             )
-            try {
-                const saved = existing
-                    ? await roleExternalReferencesPartialUpdate(orgId, existing.id, { role: roleId })
-                    : await roleExternalReferencesCreate(orgId, {
+            const saved = await saveMappingChange('github_role_mapping_saved', true, "Couldn't add role mapping", () =>
+                existing
+                    ? roleExternalReferencesPartialUpdate(orgId, existing.id, { role: roleId })
+                    : roleExternalReferencesCreate(orgId, {
                           provider: 'github',
                           provider_organization_id: parsed.providerOrganizationId,
                           provider_role_id: parsed.teamSlug,
@@ -694,24 +587,10 @@ export const githubRoleMappingsLogic = kea<githubRoleMappingsLogicType>([
                           provider_role_name: parsed.handle,
                           role: roleId,
                       })
-                actions.addManualMappingFinished(upsertReferenceInList(currentRefs, saved), true)
+            )
+            actions.addManualMappingFinished(saved)
+            if (saved) {
                 lemonToast.success(`Mapped ${parsed.handle}`)
-                captureInboxSettingsChanged({
-                    setting: 'github_role_mapping_saved',
-                    newValue: true,
-                    success: true,
-                    scope: 'team',
-                })
-            } catch (error) {
-                actions.addManualMappingFinished(null, false)
-                const detail = (error as { detail?: string })?.detail
-                lemonToast.error(detail || "Couldn't add role mapping")
-                captureInboxSettingsChanged({
-                    setting: 'github_role_mapping_saved',
-                    newValue: true,
-                    success: false,
-                    scope: 'team',
-                })
             }
         },
     })),

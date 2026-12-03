@@ -118,9 +118,9 @@ export interface OrganizationIntegrationApi {
  * * `proposed` - Proposed
  * * `auto` - Auto
  */
-export type SyncModeEnumApi = (typeof SyncModeEnumApi)[keyof typeof SyncModeEnumApi]
+export type RoleSyncModeEnumApi = (typeof RoleSyncModeEnumApi)[keyof typeof RoleSyncModeEnumApi]
 
-export const SyncModeEnumApi = {
+export const RoleSyncModeEnumApi = {
     Manual: 'manual',
     Proposed: 'proposed',
     Auto: 'auto',
@@ -161,9 +161,7 @@ export interface RoleExternalReferenceApi {
      * * `manual` - Manual
      * * `proposed` - Proposed
      * * `auto` - Auto */
-    readonly sync_mode: SyncModeEnumApi
-    /** Whether the linked PostHog role was originally created by external team ingestion. */
-    readonly role_created_by_sync: boolean
+    readonly sync_mode: RoleSyncModeEnumApi
     /**
      * Explanation for why an external team was proposed or matched to this PostHog role.
      * @nullable
@@ -180,7 +178,8 @@ export interface RoleExternalReferenceApi {
      */
     readonly last_synced_at: string | null
     readonly created_at: string
-    readonly created_by: UserBasicApi
+    readonly updated_at: string
+    readonly created_by: UserBasicApi | null
 }
 
 export interface PaginatedRoleExternalReferenceListApi {
@@ -227,9 +226,7 @@ export interface PatchedRoleExternalReferenceApi {
      * * `manual` - Manual
      * * `proposed` - Proposed
      * * `auto` - Auto */
-    readonly sync_mode?: SyncModeEnumApi
-    /** Whether the linked PostHog role was originally created by external team ingestion. */
-    readonly role_created_by_sync?: boolean
+    readonly sync_mode?: RoleSyncModeEnumApi
     /**
      * Explanation for why an external team was proposed or matched to this PostHog role.
      * @nullable
@@ -246,7 +243,8 @@ export interface PatchedRoleExternalReferenceApi {
      */
     readonly last_synced_at?: string | null
     readonly created_at?: string
-    readonly created_by?: UserBasicApi
+    readonly updated_at?: string
+    readonly created_by?: UserBasicApi | null
 }
 
 export interface RoleLookupResponseApi {

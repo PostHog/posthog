@@ -2,9 +2,6 @@
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { OrganizationMembershipLevel } from 'lib/constants'
-import { organizationLogic } from 'scenes/organizationLogic'
-
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -12,57 +9,19 @@ import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated
 
 import { githubMemberMappingsLogic, parseGitHubLoginInput } from './githubMemberMappingsLogic'
 
-const MEMBERS = [
-    {
-        id: '018f0000-0000-7000-8000-000000000301',
-        level: OrganizationMembershipLevel.Admin,
-        joined_at: '2026-01-01T00:00:00Z',
-        updated_at: '2026-01-01T00:00:00Z',
-        last_login: '2026-03-20T09:00:00Z',
-        is_2fa_enabled: true,
-        has_social_auth: false,
-        user: {
-            id: 1,
-            uuid: '018f0000-0000-7000-8000-0000000000aa',
-            distinct_id: 'ada-distinct-id',
-            first_name: 'Ada',
-            last_name: 'Lovelace',
-            email: 'ada@example.com',
-            hedgehog_config: null,
-        },
-    },
-    {
-        id: '018f0000-0000-7000-8000-000000000302',
-        level: OrganizationMembershipLevel.Member,
-        joined_at: '2026-01-05T00:00:00Z',
-        updated_at: '2026-01-05T00:00:00Z',
-        last_login: '2026-03-20T08:00:00Z',
-        is_2fa_enabled: false,
-        has_social_auth: false,
-        user: {
-            id: 2,
-            uuid: '018f0000-0000-7000-8000-0000000000bb',
-            distinct_id: 'grace-distinct-id',
-            first_name: 'Grace',
-            last_name: 'Hopper',
-            email: 'grace@example.com',
-            hedgehog_config: null,
-        },
-    },
-]
-
 function makeMapping(overrides: Partial<GitHubMemberMappingApi>): GitHubMemberMappingApi {
     return {
         id: '018f0000-0000-7000-8000-000000000401',
-        organization_member_id: MEMBERS[0].id,
-        user_id: MEMBERS[0].user.id,
-        user_uuid: MEMBERS[0].user.uuid,
-        user_email: MEMBERS[0].user.email,
-        user_first_name: MEMBERS[0].user.first_name,
-        user_last_name: MEMBERS[0].user.last_name,
+        organization_member_id: 'member-ada',
+        user_id: 1,
+        user_uuid: 'user-ada',
+        user_email: 'ada@example.com',
+        user_first_name: 'Ada',
+        user_last_name: 'Lovelace',
         github_login: 'ada-lovelace',
         github_user_id: 1001,
         status: 'proposed',
+        role_sync_approved: false,
         confidence: 0.95,
         reason: 'Commits in products/signals match Ada Lovelace activity.',
         last_evaluated_at: '2026-03-20T10:00:00Z',
@@ -74,30 +33,31 @@ function makeMapping(overrides: Partial<GitHubMemberMappingApi>): GitHubMemberMa
 const PROPOSED_ADA = makeMapping({})
 const PROPOSED_GRACE = makeMapping({
     id: '018f0000-0000-7000-8000-000000000402',
-    organization_member_id: MEMBERS[1].id,
-    user_id: MEMBERS[1].user.id,
-    user_uuid: MEMBERS[1].user.uuid,
-    user_email: MEMBERS[1].user.email,
-    user_first_name: MEMBERS[1].user.first_name,
-    user_last_name: MEMBERS[1].user.last_name,
+    organization_member_id: 'member-grace',
+    user_id: 2,
+    user_uuid: 'user-grace',
+    user_email: 'grace@example.com',
+    user_first_name: 'Grace',
+    user_last_name: 'Hopper',
     github_login: 'ghopper',
 })
 
 describe('githubMemberMappingsLogic', () => {
     let settingsLogic: ReturnType<typeof githubMemberMappingsLogic.build> | undefined
     let capturedEvents: Array<{ event: string; props: Record<string, unknown> }>
+    let reviewBodies: Record<string, unknown>
     let failConfirm: boolean
 
     beforeEach(() => {
         initKeaTests()
         capturedEvents = []
+        reviewBodies = {}
         failConfirm = false
         ;(posthog.capture as jest.Mock).mockImplementation((event: string, props: Record<string, unknown>) => {
             capturedEvents.push({ event, props })
         })
         useMocks({
             get: {
-                '/api/organizations/:organization_id/members/': { count: MEMBERS.length, results: MEMBERS, next: null },
                 '/api/projects/:team_id/signals/github_identity/': { mappings: [PROPOSED_ADA, PROPOSED_GRACE] },
             },
             post: {
@@ -110,20 +70,23 @@ describe('githubMemberMappingsLogic', () => {
                             github_login: body.github_login,
                             organization_member_id: body.organization_member_id,
                             status: 'confirmed',
+                            role_sync_approved: true,
                             confidence: 1,
                             reason: 'Manually linked by organization admin.',
                         }),
                     ]
                 },
-                '/api/projects/:team_id/signals/github_identity/:id/confirm/': ({ params }) => {
+                '/api/projects/:team_id/signals/github_identity/:id/confirm/': async ({ params, request }) => {
                     if (failConfirm) {
                         return [500, { detail: 'Server error' }]
                     }
                     const base = params.id === PROPOSED_GRACE.id ? PROPOSED_GRACE : PROPOSED_ADA
-                    return [200, { ...base, status: 'confirmed', confidence: 1 }]
+                    reviewBodies.confirm = await request.json()
+                    return [200, { ...base, status: 'confirmed', role_sync_approved: true, confidence: 1 }]
                 },
-                '/api/projects/:team_id/signals/github_identity/:id/reject/': ({ params }) => {
+                '/api/projects/:team_id/signals/github_identity/:id/reject/': async ({ params, request }) => {
                     const base = params.id === PROPOSED_GRACE.id ? PROPOSED_GRACE : PROPOSED_ADA
+                    reviewBodies.reject = await request.json()
                     return [
                         200,
                         {
@@ -139,13 +102,6 @@ describe('githubMemberMappingsLogic', () => {
                 '/api/projects/:team_id/signals/github_identity/:id/': [204, null],
             },
         })
-        organizationLogic.mount()
-        if (organizationLogic.values.currentOrganization) {
-            organizationLogic.actions.loadCurrentOrganizationSuccess({
-                ...organizationLogic.values.currentOrganization,
-                membership_level: OrganizationMembershipLevel.Admin,
-            })
-        }
     })
 
     afterEach(() => {
@@ -160,22 +116,27 @@ describe('githubMemberMappingsLogic', () => {
         expect(settingsLogic.values.mappings?.map((m) => m.github_login)).toEqual(['ada-lovelace', 'ghopper'])
 
         failConfirm = true
-        settingsLogic.actions.confirmMapping(PROPOSED_ADA.id)
+        settingsLogic.actions.reviewMapping(PROPOSED_ADA, 'confirm')
         await expectLogic(settingsLogic).toFinishAllListeners()
         expect(settingsLogic.values.mappings?.find((m) => m.id === PROPOSED_ADA.id)?.status).toEqual('proposed')
         expect(settingsLogic.values.savingMappingIds).toEqual({})
 
         failConfirm = false
-        settingsLogic.actions.confirmMapping(PROPOSED_ADA.id)
+        settingsLogic.actions.reviewMapping(PROPOSED_ADA, 'confirm')
+        settingsLogic.actions.reviewMapping(PROPOSED_GRACE, 'reject')
         await expectLogic(settingsLogic).toFinishAllListeners()
-        expect(settingsLogic.values.mappings?.find((m) => m.id === PROPOSED_ADA.id)?.status).toEqual('confirmed')
-
-        settingsLogic.actions.rejectMapping(PROPOSED_GRACE.id)
-        await expectLogic(settingsLogic).toFinishAllListeners()
+        expect(reviewBodies).toEqual({
+            confirm: { organization_member_id: PROPOSED_ADA.organization_member_id },
+            reject: { organization_member_id: PROPOSED_GRACE.organization_member_id },
+        })
+        expect(settingsLogic.values.mappings?.find((m) => m.id === PROPOSED_ADA.id)).toMatchObject({
+            status: 'confirmed',
+            role_sync_approved: true,
+        })
         expect(settingsLogic.values.mappings?.map((m) => m.github_login)).toEqual(['ada-lovelace'])
 
         settingsLogic.actions.setDraftGithubLogin('@Alan-Turing')
-        settingsLogic.actions.setDraftMemberId(MEMBERS[1].id)
+        settingsLogic.actions.setDraftMemberId('member-grace')
         settingsLogic.actions.addManualMemberMapping()
         await expectLogic(settingsLogic).toFinishAllListeners()
         expect(settingsLogic.values.draftGithubLogin).toEqual('')

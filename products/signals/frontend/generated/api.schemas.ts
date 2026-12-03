@@ -1186,6 +1186,8 @@ export interface GitHubMemberMappingApi {
      * * `proposed` - Proposed
      * * `unmatched` - Unmatched */
     readonly status: GitHubMemberMappingStatusEnumApi
+    /** Whether GitHub OAuth or an organization admin verified this mapping for role sync. */
+    readonly role_sync_approved: boolean
     /** Confidence score between 0.0 and 1.0. */
     readonly confidence: number
     /** Human-readable explanation for how this mapping was established or proposed. */
@@ -1207,18 +1209,23 @@ export interface GitHubMemberMappingListResponseApi {
 }
 
 export interface GitHubMemberMappingUpsertApi {
+    /** PostHog organization membership UUID shown in this mapping. */
+    organization_member_id: string
     /**
      * GitHub username to link (with or without leading `@`).
      * @maxLength 255
      */
     github_login: string
-    /** PostHog organization membership UUID to link to this GitHub username. */
-    organization_member_id: string
 }
 
 export interface GitHubIdentityErrorApi {
     /** Why the request failed. */
     detail: string
+}
+
+export interface GitHubMemberMappingReviewApi {
+    /** PostHog organization membership UUID shown in this mapping. */
+    organization_member_id: string
 }
 
 /**
@@ -1237,6 +1244,8 @@ export const RoleSyncActionModeEnumApi = {
 export interface ApplyRoleSyncRequestApi {
     /** UUID of the `RoleExternalReference` to update. */
     reference_id: string
+    /** Last modification time of the external role reference being reviewed. */
+    updated_at: string
     /** Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).
      *
      * * `once` - Sync once
@@ -1245,54 +1254,11 @@ export interface ApplyRoleSyncRequestApi {
     mode: RoleSyncActionModeEnumApi
 }
 
-export interface AppliedRoleSyncResponseApi {
-    /** UUID of the external role reference. */
-    readonly id: string
-    /** Integration provider kind (`github`). */
-    readonly provider: string
-    /** GitHub organization login. */
-    readonly provider_organization_id: string
-    /** GitHub team ID. */
-    readonly provider_role_id: string
-    /**
-     * GitHub team slug, or null when cleared.
-     * @nullable
-     */
-    readonly provider_role_slug: string | null
-    /** Display name of the GitHub team. */
-    readonly provider_role_name: string
-    /** Linked PostHog role UUID. */
-    readonly role_id: string
-    /** Display name of the linked PostHog role. */
-    readonly role_name: string
-    /** Updated sync mode (`manual`, `proposed`, or `auto`). */
-    readonly sync_mode: string
-    /** Whether the linked PostHog role was created by GitHub sync. */
-    readonly role_created_by_sync: boolean
-    /**
-     * Explanation recorded for a proposed match, if any.
-     * @nullable
-     */
-    readonly match_reason: string | null
-    /**
-     * Timestamp when the GitHub team disappeared, or null.
-     * @nullable
-     */
-    readonly orphaned_at: string | null
-    /**
-     * Timestamp of the most recent roster sync.
-     * @nullable
-     */
-    readonly last_synced_at: string | null
-}
-
 export interface GitHubIdentitySyncResponseApi {
     /** Members verified directly from GitHub OAuth connections. */
     readonly verified_members: number
     /** Unlinked GitHub handles matched as new member proposals. */
     readonly proposed_members: number
-    /** New PostHog roles created from GitHub teams. */
-    readonly created_roles: number
     /** Existing GitHub role references refreshed. */
     readonly updated_roles: number
     /** Pre-existing PostHog roles matched as sync proposals without mutating members. */

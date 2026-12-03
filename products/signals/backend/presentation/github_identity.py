@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-import dataclasses
 from typing import cast
 from uuid import UUID
+
+from django.db import transaction
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_serializer
@@ -18,23 +19,19 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.models.user import User
 from posthog.permissions import APIScopePermission, TimeSensitiveActionPermission
 
+from products.access_control.backend.facade.api import ExternalRoleReferenceNotFoundError, ExternalRoleSyncConflictError
+from products.access_control.backend.facade.subject_access_control import restricted_visible_membership_ids
 from products.signals.backend.facade.github_identity import (
-    ExternalRoleReferenceNotFoundError,
-    ExternalRoleSyncUnavailableError,
     GitHubMemberMappingNotFoundError,
-    GitHubMemberMappingRecord,
     GitHubMemberMappingStatus,
     InvalidGitHubMemberMappingError,
     RoleSyncActionMode,
     VerifiedGitHubMemberMappingError,
-    apply_role_external_reference_sync,
-    confirm_github_member_mapping,
+    confirm_member_mapping,
     delete_member_mapping,
-    is_organization_github_identity_sync_in_progress,
     list_github_member_mappings,
-    reject_github_member_mapping,
-    request_on_demand_organization_github_identity_sync,
-    upsert_manual_github_member_mapping,
+    reject_member_mapping,
+    upsert_manual_member_mapping,
     user_can_manage_organization_github_identity,
 )
 from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
@@ -90,6 +87,9 @@ class GitHubMemberMappingSerializer(serializers.Serializer):
         read_only=True,
         help_text="Verification state: `verified`, `confirmed`, `proposed`, or `unmatched`.",
     )
+    role_sync_approved = serializers.BooleanField(
+        read_only=True, help_text="Whether GitHub OAuth or an organization admin verified this mapping for role sync."
+    )
     confidence = serializers.FloatField(
         read_only=True,
         help_text="Confidence score between 0.0 and 1.0.",
@@ -123,13 +123,16 @@ class GitHubMemberMappingListResponseSerializer(serializers.Serializer):
     )
 
 
-class GitHubMemberMappingUpsertSerializer(serializers.Serializer):
+class GitHubMemberMappingReviewSerializer(serializers.Serializer):
+    organization_member_id = serializers.UUIDField(
+        help_text="PostHog organization membership UUID shown in this mapping.",
+    )
+
+
+class GitHubMemberMappingUpsertSerializer(GitHubMemberMappingReviewSerializer):
     github_login = serializers.CharField(
         max_length=255,
         help_text="GitHub username to link (with or without leading `@`).",
-    )
-    organization_member_id = serializers.UUIDField(
-        help_text="PostHog organization membership UUID to link to this GitHub username.",
     )
 
 
@@ -141,10 +144,6 @@ class GitHubIdentitySyncResponseSerializer(serializers.Serializer):
     proposed_members = serializers.IntegerField(
         read_only=True,
         help_text="Unlinked GitHub handles matched as new member proposals.",
-    )
-    created_roles = serializers.IntegerField(
-        read_only=True,
-        help_text="New PostHog roles created from GitHub teams.",
     )
     updated_roles = serializers.IntegerField(
         read_only=True,
@@ -173,40 +172,22 @@ class ApplyRoleSyncRequestSerializer(serializers.Serializer):
     reference_id = serializers.UUIDField(
         help_text="UUID of the `RoleExternalReference` to update.",
     )
+    updated_at = serializers.DateTimeField(
+        help_text="Last modification time of the external role reference being reviewed."
+    )
     mode = serializers.ChoiceField(
         choices=RoleSyncActionMode.choices,
         help_text="Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).",
     )
 
 
-class AppliedRoleSyncResponseSerializer(serializers.Serializer):
-    id = serializers.UUIDField(read_only=True, help_text="UUID of the external role reference.")
-    provider = serializers.CharField(read_only=True, help_text="Integration provider kind (`github`).")
-    provider_organization_id = serializers.CharField(read_only=True, help_text="GitHub organization login.")
-    provider_role_id = serializers.CharField(read_only=True, help_text="GitHub team ID.")
-    provider_role_slug = serializers.CharField(
-        allow_null=True, read_only=True, help_text="GitHub team slug, or null when cleared."
-    )
-    provider_role_name = serializers.CharField(read_only=True, help_text="Display name of the GitHub team.")
-    role_id = serializers.UUIDField(read_only=True, help_text="Linked PostHog role UUID.")
-    role_name = serializers.CharField(read_only=True, help_text="Display name of the linked PostHog role.")
-    sync_mode = serializers.CharField(read_only=True, help_text="Updated sync mode (`manual`, `proposed`, or `auto`).")
-    role_created_by_sync = serializers.BooleanField(
-        read_only=True, help_text="Whether the linked PostHog role was created by GitHub sync."
-    )
-    match_reason = serializers.CharField(
-        allow_null=True, read_only=True, help_text="Explanation recorded for a proposed match, if any."
-    )
-    orphaned_at = serializers.DateTimeField(
-        allow_null=True, read_only=True, help_text="Timestamp when the GitHub team disappeared, or null."
-    )
-    last_synced_at = serializers.DateTimeField(
-        allow_null=True, read_only=True, help_text="Timestamp of the most recent roster sync."
-    )
+def _refresh_memberships_on_commit(organization_id: UUID) -> None:
+    from products.signals.backend.facade.github_identity_sync import enqueue_github_identity_sync  # noqa: PLC0415
 
-
-def _serialize_mapping(record: GitHubMemberMappingRecord) -> dict[str, object]:
-    return GitHubMemberMappingSerializer(dataclasses.asdict(record)).data
+    transaction.on_commit(
+        lambda: enqueue_github_identity_sync(organization_id, allow_sandbox=False, reason="member_mapping_changed"),
+        robust=True,
+    )
 
 
 def _parse_uuid_pk(raw: object) -> UUID:
@@ -229,12 +210,13 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     requires_resource_level_access = True
     pagination_class = None
 
-    def _canonical_organization_id(self) -> UUID:
-        canonical_team = self.team.parent_team or self.team
-        return canonical_team.organization_id
+    def dangerously_get_required_scopes(self, request: Request, view: object) -> list[str] | None:
+        if self.action in ("create", "destroy"):
+            return ["inbox:write", "organization:write"]
+        return None
 
     def _require_org_admin(self, request: Request) -> UUID:
-        org_id = self._canonical_organization_id()
+        org_id = self.organization.id
         user = cast(User, request.user)
         if not user_can_manage_organization_github_identity(organization_id=org_id, user=user):
             raise PermissionDenied("Only organization admins can manage GitHub identity and role sync.")
@@ -247,11 +229,16 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         operation_id="signals_github_identity_list",
     )
     def list(self, request: Request, *args: object, **kwargs: object) -> Response:
-        org_id = self._canonical_organization_id()
-        records = list_github_member_mappings(organization_id=org_id, include_unmatched=False)
+        from products.signals.backend.facade.github_identity_sync import is_org_sync_in_progress  # noqa: PLC0415
+
+        org_id = self.organization.id
+        records = list_github_member_mappings(
+            organization_id=org_id,
+            visible_membership_ids=restricted_visible_membership_ids(self.organization, cast(User, request.user)),
+        )
         payload = {
-            "mappings": [dataclasses.asdict(record) for record in records],
-            "sync_in_progress": is_organization_github_identity_sync_in_progress(org_id),
+            "mappings": records,
+            "sync_in_progress": is_org_sync_in_progress(org_id),
         }
         return Response(GitHubMemberMappingListResponseSerializer(payload).data)
 
@@ -271,7 +258,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         serializer = GitHubMemberMappingUpsertSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            record = upsert_manual_github_member_mapping(
+            record = upsert_manual_member_mapping(
                 organization_id=org_id,
                 github_login=serializer.validated_data["github_login"],
                 organization_member_id=serializer.validated_data["organization_member_id"],
@@ -279,7 +266,8 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             )
         except (InvalidGitHubMemberMappingError, VerifiedGitHubMemberMappingError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(_serialize_mapping(record), status=status.HTTP_200_OK)
+        _refresh_memberships_on_commit(org_id)
+        return Response(GitHubMemberMappingSerializer(record).data)
 
     @extend_schema(
         summary="Delete a non-OAuth GitHub member mapping",
@@ -309,12 +297,13 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             raise NotFound() from exc
         except VerifiedGitHubMemberMappingError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        _refresh_memberships_on_commit(org_id)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
         summary="Confirm a proposed GitHub member mapping",
         description="Confirm a proposed GitHub handle mapping. Members may confirm their own proposal; admins may confirm any.",
-        request=None,
+        request=GitHubMemberMappingReviewSerializer,
         parameters=[
             OpenApiParameter(
                 name="id",
@@ -325,31 +314,35 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         ],
         responses={
             200: GitHubMemberMappingSerializer,
+            400: OpenApiResponse(response=GitHubIdentityErrorSerializer),
             404: OpenApiResponse(response=GitHubIdentityErrorSerializer),
         },
         operation_id="signals_github_identity_confirm_create",
     )
     @action(detail=True, methods=["POST"], url_path="confirm")
     def confirm(self, request: Request, pk: str | None = None, *args: object, **kwargs: object) -> Response:
-        org_id = self._canonical_organization_id()
+        org_id = self.organization.id
         user = cast(User, request.user)
-        is_admin = user_can_manage_organization_github_identity(organization_id=org_id, user=user)
+        serializer = GitHubMemberMappingReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         mapping_id = _parse_uuid_pk(pk)
         try:
-            record = confirm_github_member_mapping(
+            record = confirm_member_mapping(
                 organization_id=org_id,
                 mapping_id=mapping_id,
+                organization_member_id=serializer.validated_data["organization_member_id"],
                 actor_user=user,
-                require_self=not is_admin,
             )
         except GitHubMemberMappingNotFoundError as exc:
             raise NotFound() from exc
-        return Response(_serialize_mapping(record))
+        if record.role_sync_approved:
+            _refresh_memberships_on_commit(org_id)
+        return Response(GitHubMemberMappingSerializer(record).data)
 
     @extend_schema(
         summary="Reject a proposed GitHub member mapping",
         description="Reject a proposed GitHub handle mapping and record a negative constraint so it is not re-proposed.",
-        request=None,
+        request=GitHubMemberMappingReviewSerializer,
         parameters=[
             OpenApiParameter(
                 name="id",
@@ -367,22 +360,24 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     )
     @action(detail=True, methods=["POST"], url_path="reject")
     def reject(self, request: Request, pk: str | None = None, *args: object, **kwargs: object) -> Response:
-        org_id = self._canonical_organization_id()
+        org_id = self.organization.id
         user = cast(User, request.user)
-        is_admin = user_can_manage_organization_github_identity(organization_id=org_id, user=user)
+        serializer = GitHubMemberMappingReviewSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
         mapping_id = _parse_uuid_pk(pk)
         try:
-            record = reject_github_member_mapping(
+            record = reject_member_mapping(
                 organization_id=org_id,
                 mapping_id=mapping_id,
+                organization_member_id=serializer.validated_data["organization_member_id"],
                 actor_user=user,
-                require_self=not is_admin,
             )
         except GitHubMemberMappingNotFoundError as exc:
             raise NotFound() from exc
         except VerifiedGitHubMemberMappingError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(_serialize_mapping(record))
+        _refresh_memberships_on_commit(org_id)
+        return Response(GitHubMemberMappingSerializer(record).data)
 
     @extend_schema(
         summary="Sync GitHub teams and member mappings for the organization",
@@ -396,36 +391,48 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     )
     @action(detail=False, methods=["POST"], url_path="sync")
     def sync(self, request: Request, *args: object, **kwargs: object) -> Response:
+        from products.signals.backend.facade.github_identity_sync import (
+            request_on_demand_organization_github_identity_sync,  # noqa: PLC0415
+        )
+
         org_id = self._require_org_admin(request)
         outcome = request_on_demand_organization_github_identity_sync(organization_id=org_id)
-        return Response(GitHubIdentitySyncResponseSerializer(dataclasses.asdict(outcome)).data)
+        return Response(GitHubIdentitySyncResponseSerializer(outcome).data)
 
     @extend_schema(
         summary="Apply sync mode to a GitHub role reference",
         description="Sync role members once (`once`), keep the role in sync (`auto`), or pause automatic sync (`manual`).",
         request=ApplyRoleSyncRequestSerializer,
         responses={
-            200: AppliedRoleSyncResponseSerializer,
+            204: OpenApiResponse(description="Sync mode applied."),
             400: OpenApiResponse(response=GitHubIdentityErrorSerializer),
             403: OpenApiResponse(response=GitHubIdentityErrorSerializer),
             404: OpenApiResponse(response=GitHubIdentityErrorSerializer),
+            409: OpenApiResponse(response=GitHubIdentityErrorSerializer),
         },
         operation_id="signals_github_identity_apply_role_sync_create",
     )
     @action(detail=False, methods=["POST"], url_path="apply_role_sync")
     def apply_role_sync(self, request: Request, *args: object, **kwargs: object) -> Response:
+        from products.signals.backend.facade.github_identity_sync import (  # noqa: PLC0415
+            ExternalRoleSyncUnavailableError,
+            apply_role_external_reference_sync,
+        )
+
         org_id = self._require_org_admin(request)
         serializer = ApplyRoleSyncRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            updated = apply_role_external_reference_sync(
+            apply_role_external_reference_sync(
                 organization_id=org_id,
                 reference_id=serializer.validated_data["reference_id"],
+                updated_at=serializer.validated_data["updated_at"],
                 mode=RoleSyncActionMode(serializer.validated_data["mode"]),
             )
         except ExternalRoleReferenceNotFoundError as exc:
             raise NotFound() from exc
+        except ExternalRoleSyncConflictError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except ExternalRoleSyncUnavailableError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        payload = {**dataclasses.asdict(updated), "sync_mode": updated.sync_mode.value}
-        return Response(AppliedRoleSyncResponseSerializer(payload).data)
+        return Response(status=status.HTTP_204_NO_CONTENT)

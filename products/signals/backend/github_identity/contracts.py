@@ -77,6 +77,7 @@ class GitHubMemberMappingRecord:
     github_login: str
     github_user_id: int | None
     status: GitHubMemberMappingStatus
+    role_sync_approved: bool
     confidence: float
     reason: str
     last_evaluated_at: datetime | None
@@ -86,10 +87,9 @@ class GitHubMemberMappingRecord:
 @frozen
 class GitHubIdentitySyncOutcome:
     verified_members: int
-    proposed_members: int
-    created_roles: int
-    updated_roles: int
-    proposed_roles: int
-    orphaned_references: int
-    skipped_missing_members_permission: bool
+    proposed_members: int = 0
+    updated_roles: int = 0
+    proposed_roles: int = 0
+    orphaned_references: int = 0
+    skipped_missing_members_permission: bool = False
     sync_queued: bool = False

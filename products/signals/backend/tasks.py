@@ -1927,11 +1927,9 @@ def sync_organization_github_identity_task(
     from products.signals.backend.github_identity.service import sync_organization_github_identity  # noqa: PLC0415
     from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
         clear_org_sync_in_progress,
-        mark_org_sync_in_progress,
         release_org_sync_debounce_lock,
     )
 
-    mark_org_sync_in_progress(organization_id)
     try:
         sync_organization_github_identity(
             organization_id=organization_id,
@@ -1939,8 +1937,9 @@ def sync_organization_github_identity_task(
             allow_sandbox=allow_sandbox,
         )
     finally:
-        clear_org_sync_in_progress(organization_id)
-        if allow_sandbox:
+        if force:
+            clear_org_sync_in_progress(organization_id)
+        elif allow_sandbox:
             release_org_sync_debounce_lock(organization_id)
 
 

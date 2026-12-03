@@ -14,15 +14,6 @@ _TEAM_ACTIONS = frozenset({"created", "edited", "deleted"})
 _MEMBERSHIP_ACTIONS = frozenset({"added", "removed"})
 
 
-def _resolve_webhook_installation_id(delivery: WebhookDelivery) -> str | None:
-    from_context = delivery.context.get("installation_id")
-    if from_context:
-        return from_context
-    installation = delivery.payload.get("installation")
-    raw_inst_id = installation.get("id") if isinstance(installation, Mapping) else None
-    return str(raw_inst_id) if raw_inst_id is not None else None
-
-
 def _is_supported_identity_event(event_type: str, action: str, payload: Mapping[str, object]) -> bool:
     if event_type == "team":
         return action in _TEAM_ACTIONS
@@ -42,7 +33,7 @@ def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
     from products.signals.backend.facade.github_identity import enqueue_github_identity_webhook  # noqa: PLC0415
 
     payload = delivery.payload
-    installation_id = _resolve_webhook_installation_id(delivery)
+    installation_id = delivery.context.get("installation_id")
     action = payload.get("action")
     if not installation_id or not isinstance(action, str):
         return

@@ -18,20 +18,12 @@ function makeReference(overrides: Partial<RoleExternalReferenceApi> = {}): RoleE
         provider_role_name: 'Team Cymbal',
         role: 'role-1',
         sync_mode: 'proposed',
-        role_created_by_sync: false,
         match_reason: 'Owns products/error_tracking.',
         orphaned_at: null,
         last_synced_at: '2026-06-15T03:23:00Z',
         created_at: '2026-06-01T00:00:00Z',
-        created_by: {
-            type: 'human',
-            id: 1,
-            uuid: '018f0000-0000-7000-8000-000000000001',
-            distinct_id: 'user-1',
-            first_name: 'Ada',
-            email: 'ada@example.com',
-            hedgehog_config: null,
-        },
+        updated_at: '2026-06-15T03:23:00Z',
+        created_by: null,
         ...overrides,
     }
 }
@@ -74,7 +66,7 @@ describe('githubRoleMappingsLogic', () => {
                 makeReference({ id: 'ref-zeta', provider_role_slug: 'zeta' }),
                 makeReference({ id: 'ref-beta', provider_role_slug: 'beta' }),
             ])
-            expect(rows.map((row) => [row.key, row.handle])).toEqual([
+            expect(rows.map((row) => [row.id, row.handle])).toEqual([
                 ['ref-beta', '@posthog/beta'],
                 ['ref-zeta', '@posthog/zeta'],
                 ['ref-orphaned', '@posthog/alpha'],
@@ -86,6 +78,7 @@ describe('githubRoleMappingsLogic', () => {
         let appliedPayloads: unknown[] = []
         let createdPayloads: unknown[] = []
         let deletedIds: string[] = []
+        let reference: RoleExternalReferenceApi
         let syncInProgress = false
 
         beforeEach(() => {
@@ -93,6 +86,7 @@ describe('githubRoleMappingsLogic', () => {
             createdPayloads = []
             deletedIds = []
             syncInProgress = false
+            reference = makeReference()
             useMocks({
                 get: {
                     '/api/projects/:team_id/signals/github_identity/': () => [
@@ -113,29 +107,13 @@ describe('githubRoleMappingsLogic', () => {
                             },
                         ],
                     },
-                    '/api/organizations/:id/roles/': {
-                        count: 2,
-                        results: [
-                            {
-                                id: 'role-1',
-                                name: 'Error Tracking',
-                                members: [],
-                                created_at: '2026-06-01T00:00:00Z',
-                                created_by: null,
-                            },
-                            {
-                                id: 'role-2',
-                                name: 'Workflows',
-                                members: [],
-                                created_at: '2026-06-01T00:00:00Z',
-                                created_by: null,
-                            },
-                        ],
-                    },
-                    '/api/organizations/:id/role_external_references/': {
-                        count: 1,
-                        results: [makeReference()],
-                    },
+                    '/api/organizations/:id/roles/': ({ request }) => [
+                        200,
+                        new URL(request.url).searchParams.get('offset') === '0'
+                            ? { results: [{ id: 'role-1', name: 'Error Tracking' }], next: '?offset=1' }
+                            : { results: [{ id: 'role-2', name: 'Workflows' }], next: null },
+                    ],
+                    '/api/organizations/:id/role_external_references/': () => [200, { results: [reference] }],
                 },
                 post: {
                     '/api/projects/:team_id/signals/github_identity/sync/': () => [
@@ -143,7 +121,6 @@ describe('githubRoleMappingsLogic', () => {
                         {
                             verified_members: 2,
                             proposed_members: 0,
-                            created_roles: 0,
                             updated_roles: 0,
                             proposed_roles: 0,
                             orphaned_references: 0,
@@ -154,24 +131,8 @@ describe('githubRoleMappingsLogic', () => {
                     '/api/projects/:team_id/signals/github_identity/apply_role_sync/': async ({ request }) => {
                         const body = (await request.json()) as { reference_id: string; mode: string }
                         appliedPayloads.push(body)
-                        return [
-                            200,
-                            {
-                                id: 'ref-1',
-                                provider: 'github',
-                                provider_organization_id: 'posthog',
-                                provider_role_id: '1001',
-                                provider_role_slug: 'team-cymbal',
-                                provider_role_name: 'Team Cymbal',
-                                role_id: 'role-1',
-                                role_name: 'Error Tracking',
-                                sync_mode: body.mode === 'auto' ? 'auto' : 'manual',
-                                role_created_by_sync: false,
-                                match_reason: null,
-                                orphaned_at: null,
-                                last_synced_at: '2026-06-15T12:00:00Z',
-                            },
-                        ]
+                        reference = { ...reference, sync_mode: body.mode === 'auto' ? 'auto' : 'manual' }
+                        return [204, null]
                     },
                     '/api/organizations/:id/role_external_references/': async ({ request }) => {
                         const body = (await request.json()) as {
@@ -186,11 +147,7 @@ describe('githubRoleMappingsLogic', () => {
                             201,
                             makeReference({
                                 id: 'ref-created',
-                                provider_organization_id: body.provider_organization_id,
-                                provider_role_id: body.provider_role_id,
-                                provider_role_slug: body.provider_role_slug,
-                                provider_role_name: body.provider_role_name,
-                                role: body.role,
+                                ...body,
                                 sync_mode: 'manual',
                                 match_reason: null,
                             }),
@@ -213,12 +170,13 @@ describe('githubRoleMappingsLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.rows).toHaveLength(1)
-            expect(logic.values.rows[0].reference.sync_mode).toBe('proposed')
+            expect(logic.values.rows[0].sync_mode).toBe('proposed')
+            expect(logic.values.roleOptions.map(({ value }) => value)).toEqual(['role-1', 'role-2'])
 
             logic.actions.applyReferenceSync(logic.values.rows[0], 'auto')
             await expectLogic(logic).toFinishAllListeners()
-            expect(appliedPayloads).toEqual([{ reference_id: 'ref-1', mode: 'auto' }])
-            expect(logic.values.rows[0].reference.sync_mode).toBe('auto')
+            expect(appliedPayloads).toEqual([{ reference_id: 'ref-1', mode: 'auto', updated_at: reference.updated_at }])
+            expect(logic.values.rows[0].sync_mode).toBe('auto')
 
             logic.actions.setDraftTeamHandle('@posthog/team-workflows')
             logic.actions.setDraftRoleId('role-2')
@@ -231,7 +189,7 @@ describe('githubRoleMappingsLogic', () => {
             ])
             expect(logic.values.draftTeamHandle).toBe('')
 
-            const createdRow = logic.values.rows.find((row) => row.key === 'ref-created')!
+            const createdRow = logic.values.rows.find((row) => row.id === 'ref-created')!
             logic.actions.setTeamRole(createdRow, null)
             await expectLogic(logic).toFinishAllListeners()
             expect(deletedIds).toEqual(['ref-created'])

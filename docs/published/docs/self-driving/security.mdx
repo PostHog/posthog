@@ -37,7 +37,9 @@ Network access depends on the task environment. Restricted access is the default
 
 In **Settings → Self-driving → Code access**, you can see which GitHub usernames map to PostHog members and which GitHub teams map to roles. The GitHub App needs read access to organization members to sync team rosters.
 
-Self-driving can use repository history and CODEOWNERS in a sandbox to suggest matches. For an existing PostHog role, an organization admin can choose **Sync once** to replace its membership with mapped members of the GitHub team, or **Keep in sync** to apply future roster changes too. New roles created for GitHub teams sync automatically.
+Self-driving uses repository history and CODEOWNERS to suggest matches. Members can confirm their own GitHub username for lookup. To use a mapping for role membership, the member must connect their personal GitHub account or an organization admin or owner must approve the mapping.
+
+Organization admins and owners create roles in **Organization settings → Roles**. In **Code access**, they can link an existing role to a GitHub team. **Sync once** replaces the role’s membership with approved members of that team. **Keep in sync** also applies future roster changes.
 
 ## GitHub permissions
 

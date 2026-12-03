@@ -1,6 +1,6 @@
 from typing import Any
 
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import Q, QuerySet
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
@@ -15,6 +15,8 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminWritePermissions, TimeSensitiveActionPermission
 
+from products.access_control.backend.facade import api as access_control_api
+from products.access_control.backend.facade.contracts import RoleSyncMode
 from products.access_control.backend.models.role import Role
 from products.access_control.backend.models.role_external_reference import RoleExternalReference
 
@@ -24,7 +26,7 @@ class OrganizationRoleScopedPrimaryKeyRelatedField(OrgScopedPrimaryKeyRelatedFie
 
 
 class RoleExternalReferenceSerializer(serializers.ModelSerializer):
-    created_by = UserBasicSerializer(read_only=True)
+    created_by = UserBasicSerializer(read_only=True, allow_null=True)
     role = OrganizationRoleScopedPrimaryKeyRelatedField(
         queryset=Role.objects.all(),
         help_text="PostHog role UUID this external role maps to.",
@@ -41,21 +43,21 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "provider_role_name",
             "role",
             "sync_mode",
-            "role_created_by_sync",
             "match_reason",
             "orphaned_at",
             "last_synced_at",
             "created_at",
+            "updated_at",
             "created_by",
         ]
         read_only_fields = [
             "id",
             "sync_mode",
-            "role_created_by_sync",
             "match_reason",
             "orphaned_at",
             "last_synced_at",
             "created_at",
+            "updated_at",
             "created_by",
         ]
         extra_kwargs = {
@@ -67,9 +69,6 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "sync_mode": {
                 "help_text": "How membership updates from the external team apply (`manual`, `proposed`, or `auto`)."
             },
-            "role_created_by_sync": {
-                "help_text": "Whether the linked PostHog role was originally created by external team ingestion."
-            },
             "match_reason": {
                 "help_text": "Explanation for why an external team was proposed or matched to this PostHog role."
             },
@@ -79,70 +78,42 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "last_synced_at": {"help_text": "Timestamp of the most recent external team sync."},
         }
 
-    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
-        organization = self.context["view"].organization
-        provider = data.get("provider", self.instance.provider if self.instance else "")
-        provider_organization_id = data.get(
-            "provider_organization_id", self.instance.provider_organization_id if self.instance else ""
-        )
-
-        provider_role_slug = data.get("provider_role_slug", self.instance.provider_role_slug if self.instance else "")
-        if provider_role_slug:
-            slug_qs = RoleExternalReference.objects.filter(
-                organization=organization,
-                provider=provider,
-                provider_organization_id__iexact=provider_organization_id,
-                provider_role_slug__iexact=provider_role_slug,
-            )
-            if self.instance is not None:
-                slug_qs = slug_qs.exclude(pk=self.instance.pk)
-            if slug_qs.exists():
-                raise serializers.ValidationError(
-                    "A role external reference with this provider, organization, and role slug already exists."
-                )
-
-        provider_role_id = data.get("provider_role_id", self.instance.provider_role_id if self.instance else "")
-        if provider_role_id:
-            id_qs = RoleExternalReference.objects.filter(
-                organization=organization,
-                provider=provider,
-                provider_organization_id__iexact=provider_organization_id,
-                provider_role_id__iexact=provider_role_id,
-            )
-            if self.instance is not None:
-                id_qs = id_qs.exclude(pk=self.instance.pk)
-            if id_qs.exists():
-                raise serializers.ValidationError(
-                    "A role external reference with this provider, organization, and role ID already exists."
-                )
-
-        return data
-
     def update(self, instance: RoleExternalReference, validated_data: dict[str, Any]) -> RoleExternalReference:
-        if "role" in validated_data and validated_data["role"].id != instance.role_id:
-            validated_data["role_created_by_sync"] = False
-            validated_data["match_reason"] = None
-            if instance.sync_mode in (
-                RoleExternalReference.SyncMode.PROPOSED,
-                RoleExternalReference.SyncMode.AUTO,
-            ):
-                validated_data["sync_mode"] = RoleExternalReference.SyncMode.MANUAL
         try:
-            return super().update(instance, validated_data)
-        except IntegrityError as err:
-            raise serializers.ValidationError(
-                "A role external reference with this provider, organization, and role identifier already exists."
-            ) from err
+            access_control_api.lock_external_role_reference_for_edit(
+                organization_id=instance.organization_id, reference_id=instance.id, updated_at=instance.updated_at
+            )
+        except access_control_api.ExternalRoleSyncConflictError as error:
+            raise serializers.ValidationError(str(error)) from error
+        if any(
+            key in validated_data and validated_data[key] != getattr(instance, key)
+            for key in ("role", "provider", "provider_organization_id", "provider_role_id")
+        ):
+            validated_data.update(
+                sync_mode=RoleSyncMode.MANUAL, match_reason=None, last_synced_at=None, orphaned_at=None
+            )
+        return super().update(instance, validated_data)
 
     def create(self, validated_data: dict[str, Any]) -> RoleExternalReference:
         validated_data["organization"] = self.context["view"].organization
         validated_data["created_by"] = self.context["request"].user
+        return super().create(validated_data)
+
+    def save(self, **kwargs: Any) -> RoleExternalReference:
         try:
-            return super().create(validated_data)
-        except IntegrityError as err:
+            with transaction.atomic():
+                return super().save(**kwargs)
+        except IntegrityError as error:
+            field = access_control_api.external_role_reference_conflict_field(error)
+            if field is None:
+                raise
             raise serializers.ValidationError(
-                "A role external reference with this provider, organization, and role identifier already exists."
-            ) from err
+                {
+                    "non_field_errors": [
+                        f"A role external reference with this provider, organization, and role {field} already exists."
+                    ]
+                }
+            ) from error
 
 
 class RoleLookupQuerySerializer(serializers.Serializer):
@@ -229,7 +200,11 @@ class RoleExternalReferenceViewSet(
         if query.validated_data.get("provider_role_id"):
             match_q |= Q(provider_role_id__iexact=query.validated_data["provider_role_id"])
 
-        reference = RoleExternalReference.objects.filter(base_q & match_q).select_related("created_by", "role").first()
+        reference = (
+            self.queryset.filter(base_q & match_q, orphaned_at__isnull=True)
+            .exclude(sync_mode=RoleSyncMode.PROPOSED)
+            .first()
+        )
 
         serializer = self.get_serializer(reference) if reference else None
         return Response({"reference": serializer.data if serializer else None})

@@ -3,6 +3,7 @@ from posthog.test.base import BaseTest
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -13,18 +14,22 @@ from posthog.models.organization import Organization, OrganizationMembership
 
 from products.access_control.backend.facade import contracts
 from products.access_control.backend.facade.api import (
+    ExternalRoleSyncConflictError,
     InvalidObjectAccessControlError,
     bulk_set_object_access_controls,
     every_member_has_resource_access,
+    get_external_role_reference,
     object_ids_restricted_from_any_member,
     replace_object_access_rules,
     role_belongs_to_organization,
+    set_external_role_sync,
     set_object_access_control,
     valid_role_member_user_ids,
 )
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.role import Role, RoleMembership
+from products.access_control.backend.models.role_external_reference import RoleExternalReference
 from products.dashboards.backend.models.dashboard import Dashboard
 
 
@@ -481,3 +486,45 @@ class TestRoleReads(BaseTest):
         RoleMembership.objects.create(role=self.role, user=outsider, organization_member=outside_membership)
 
         assert valid_role_member_user_ids(role_id=self.role.id) == [self.user.id]
+
+
+class TestExternalRoleSync(BaseTest):
+    def test_only_one_reference_can_control_the_roster_until_paused(self) -> None:
+        role = Role.objects.create(name="Support", organization=self.organization)
+
+        def reference_for(provider_role_id: str) -> contracts.ExternalRoleReference:
+            row = RoleExternalReference.objects.create(
+                organization=self.organization,
+                role=role,
+                provider="github",
+                provider_organization_id="example",
+                provider_role_id=provider_role_id,
+                provider_role_name=provider_role_id,
+            )
+            return get_external_role_reference(organization_id=self.organization.id, reference_id=row.id)
+
+        def enable(reference: contracts.ExternalRoleReference, members: list[int]) -> contracts.ExternalRoleReference:
+            return set_external_role_sync(
+                organization_id=self.organization.id,
+                reference=reference,
+                sync_mode=contracts.RoleSyncMode.AUTO,
+                desired_user_ids=members,
+                synced_at=timezone.now(),
+            )
+
+        first, second = reference_for("123"), reference_for("456")
+        first = enable(first, [self.user.id])
+        first = enable(first, [self.user.id])
+        with pytest.raises(ExternalRoleSyncConflictError):
+            enable(second, [])
+        assert valid_role_member_user_ids(role_id=role.id) == [self.user.id]
+        for _ in range(2):
+            first = set_external_role_sync(
+                organization_id=self.organization.id,
+                reference=first,
+                sync_mode=contracts.RoleSyncMode.MANUAL,
+                desired_user_ids=None,
+                synced_at=None,
+            )
+        assert enable(second, []).sync_mode == contracts.RoleSyncMode.AUTO
+        assert valid_role_member_user_ids(role_id=role.id) == []

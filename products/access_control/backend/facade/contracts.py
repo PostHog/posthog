@@ -229,27 +229,11 @@ class ExternalRoleReference:
     provider_role_name: str
     role_id: UUID
     role_name: str
+    updated_at: datetime
     sync_mode: RoleSyncMode = RoleSyncMode.MANUAL
-    role_created_by_sync: bool = False
     match_reason: str | None = None
     orphaned_at: datetime | None = None
     last_synced_at: datetime | None = None
-
-
-@frozen
-class UpsertExternalRoleReferenceInput:
-    provider: str
-    provider_organization_id: str
-    provider_role_id: str
-    provider_role_slug: str | None
-    provider_role_name: str
-    role_id: UUID
-    sync_mode: RoleSyncMode = RoleSyncMode.MANUAL
-    role_created_by_sync: bool = False
-    match_reason: str | None = None
-    orphaned_at: datetime | None = None
-    last_synced_at: datetime | None = None
-    reference_id: UUID | None = None
 
 
 @frozen

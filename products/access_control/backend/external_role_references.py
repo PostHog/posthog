@@ -8,7 +8,7 @@ from uuid import UUID
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from posthog.models import OrganizationMembership
+from posthog.models import OrganizationMembership, User
 
 from products.access_control.backend.facade import contracts
 from products.access_control.backend.models.role import Role, RoleMembership
@@ -16,19 +16,40 @@ from products.access_control.backend.models.role_external_reference import RoleE
 
 
 class ExternalRoleReferenceNotFoundError(LookupError):
-    """Raised when an external role reference UUID is absent or belongs to another organization."""
+    """The external role reference does not exist in this organization."""
+
+
+class ExternalRoleSyncConflictError(ValueError):
+    def __init__(self, message: str = "This team mapping changed. Refresh it before syncing.") -> None:
+        super().__init__(message)
+
+
+def external_role_reference_conflict_field(error: IntegrityError) -> str | None:
+    constraint = getattr(getattr(error.__cause__, "diag", None), "constraint_name", None)
+    return {
+        "unique_role_ext_ref_slug_per_org": "slug",
+        "unique_role_ext_ref_id_per_org": "ID",
+    }.get(constraint or "")
+
+
+def lock_external_role_reference_for_edit(*, organization_id: UUID, reference_id: UUID, updated_at: datetime) -> None:
+    """Hold the validated revision until the caller's edit transaction commits."""
+    if (
+        not RoleExternalReference.objects.select_for_update()
+        .filter(organization_id=organization_id, id=reference_id, updated_at=updated_at)
+        .exists()
+    ):
+        raise ExternalRoleSyncConflictError()
 
 
 def valid_role_member_user_ids_by_role(*, role_ids: Collection[UUID]) -> dict[UUID, frozenset[int]]:
-    if not role_ids:
-        return {}
     members_by_role: dict[UUID, set[int]] = defaultdict(set)
     rows = (
         RoleMembership.objects.filter(role_id__in=role_ids).valid_for_authorization().values_list("role_id", "user_id")
     )
     for role_id, user_id in rows:
         members_by_role[role_id].add(user_id)
-    return {role_id: frozenset(members_by_role.get(role_id, set())) for role_id in role_ids}
+    return {role_id: frozenset(members_by_role[role_id]) for role_id in role_ids}
 
 
 def _to_external_role_reference_dto(row: RoleExternalReference) -> contracts.ExternalRoleReference:
@@ -41,8 +62,8 @@ def _to_external_role_reference_dto(row: RoleExternalReference) -> contracts.Ext
         provider_role_name=row.provider_role_name,
         role_id=row.role_id,
         role_name=row.role.name,
+        updated_at=row.updated_at,
         sync_mode=contracts.RoleSyncMode(row.sync_mode),
-        role_created_by_sync=row.role_created_by_sync,
         match_reason=row.match_reason,
         orphaned_at=row.orphaned_at,
         last_synced_at=row.last_synced_at,
@@ -50,14 +71,15 @@ def _to_external_role_reference_dto(row: RoleExternalReference) -> contracts.Ext
 
 
 def list_organization_roles(*, organization_id: UUID | str) -> list[contracts.OrganizationRole]:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    role_rows = list(Role.objects.filter(organization_id=org_id).order_by("name", "id").values_list("id", "name"))
+    role_rows = list(
+        Role.objects.filter(organization_id=organization_id).order_by("name", "id").values_list("id", "name")
+    )
     members_by_role = valid_role_member_user_ids_by_role(role_ids=[role_id for role_id, _ in role_rows])
     return [
         contracts.OrganizationRole(
             id=role_id,
             name=role_name,
-            member_user_ids=members_by_role.get(role_id, frozenset()),
+            member_user_ids=members_by_role[role_id],
         )
         for role_id, role_name in role_rows
     ]
@@ -68,8 +90,7 @@ def list_external_role_references(
     organization_id: UUID | str,
     provider: str | None = "github",
 ) -> list[contracts.ExternalRoleReference]:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    qs = RoleExternalReference.objects.filter(organization_id=org_id).select_related("role")
+    qs = RoleExternalReference.objects.filter(organization_id=organization_id).select_related("role")
     if provider is not None:
         qs = qs.filter(provider=provider)
     return [
@@ -83,241 +104,160 @@ def get_external_role_reference(
     organization_id: UUID | str,
     reference_id: UUID | str,
 ) -> contracts.ExternalRoleReference:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    ref_id = reference_id if isinstance(reference_id, UUID) else UUID(str(reference_id))
-    row = RoleExternalReference.objects.filter(organization_id=org_id, id=ref_id).select_related("role").first()
+    row = (
+        RoleExternalReference.objects.filter(organization_id=organization_id, id=reference_id)
+        .select_related("role")
+        .first()
+    )
     if row is None:
-        raise ExternalRoleReferenceNotFoundError(str(ref_id))
+        raise ExternalRoleReferenceNotFoundError(str(reference_id))
     return _to_external_role_reference_dto(row)
 
 
-def _clear_colliding_orphaned_slugs(
+def _clear_orphaned_slug(
     *,
-    org_id: UUID,
+    organization_id: UUID | str,
     provider: str,
     provider_organization_id: str,
-    provider_role_slug: str | None,
-    exclude_id: UUID | None = None,
-) -> None:
-    if not provider_role_slug:
-        return
-    qs = RoleExternalReference.objects.filter(
-        organization_id=org_id,
-        provider=provider,
-        provider_organization_id__iexact=provider_organization_id,
-        provider_role_slug__iexact=provider_role_slug,
-        orphaned_at__isnull=False,
-    )
-    if exclude_id is not None:
-        qs = qs.exclude(id=exclude_id)
-    qs.update(provider_role_slug=None)
-
-
-def upsert_external_role_reference(
-    *,
-    organization_id: UUID | str,
-    input: contracts.UpsertExternalRoleReferenceInput,
-) -> contracts.ExternalRoleReference:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    role = Role.objects.filter(organization_id=org_id, id=input.role_id).first()
-    if role is None:
-        raise ExternalRoleReferenceNotFoundError(str(input.role_id))
-
-    with transaction.atomic():
-        row: RoleExternalReference | None = None
-        if input.reference_id is not None:
-            row = (
-                RoleExternalReference.objects.select_for_update()
-                .filter(organization_id=org_id, id=input.reference_id)
-                .first()
-            )
-            if row is None:
-                raise ExternalRoleReferenceNotFoundError(str(input.reference_id))
-        else:
-            row = (
-                RoleExternalReference.objects.select_for_update()
-                .filter(
-                    organization_id=org_id,
-                    provider=input.provider,
-                    provider_organization_id__iexact=input.provider_organization_id,
-                    provider_role_id__iexact=input.provider_role_id,
-                )
-                .order_by("created_at", "id")
-                .first()
-            )
-
-        _clear_colliding_orphaned_slugs(
-            org_id=org_id,
-            provider=input.provider,
-            provider_organization_id=input.provider_organization_id,
-            provider_role_slug=input.provider_role_slug,
-            exclude_id=row.id if row is not None else None,
-        )
-
-        if row is None:
-            row = RoleExternalReference.objects.create(
-                organization_id=org_id,
-                role=role,
-                provider=input.provider,
-                provider_organization_id=input.provider_organization_id,
-                provider_role_id=input.provider_role_id,
-                provider_role_slug=input.provider_role_slug,
-                provider_role_name=input.provider_role_name,
-                sync_mode=RoleExternalReference.SyncMode(input.sync_mode.value),
-                role_created_by_sync=input.role_created_by_sync,
-                match_reason=input.match_reason,
-                orphaned_at=input.orphaned_at,
-                last_synced_at=input.last_synced_at,
-            )
-        else:
-            row.role = role
-            row.provider = input.provider
-            row.provider_organization_id = input.provider_organization_id
-            row.provider_role_id = input.provider_role_id
-            row.provider_role_slug = input.provider_role_slug
-            row.provider_role_name = input.provider_role_name
-            row.sync_mode = RoleExternalReference.SyncMode(input.sync_mode.value)
-            row.role_created_by_sync = input.role_created_by_sync
-            row.match_reason = input.match_reason
-            row.orphaned_at = input.orphaned_at
-            row.last_synced_at = input.last_synced_at
-            row.save(
-                update_fields=[
-                    "role",
-                    "provider",
-                    "provider_organization_id",
-                    "provider_role_id",
-                    "provider_role_slug",
-                    "provider_role_name",
-                    "sync_mode",
-                    "role_created_by_sync",
-                    "match_reason",
-                    "orphaned_at",
-                    "last_synced_at",
-                    "updated_at",
-                ]
-            )
-            row.role = role
-    return _to_external_role_reference_dto(row)
-
-
-def _unique_synced_role_name(
-    *,
-    org_id: UUID,
-    preferred_role_name: str,
-    provider_organization_id: str,
-    provider_role_slug: str | None,
+    slug: str | None,
     provider_role_id: str,
-) -> str:
-    base = (preferred_role_name.strip() or provider_role_slug or provider_role_id)[:180]
-    existing_lower = {
-        name.lower() for name in Role.objects.filter(organization_id=org_id).values_list("name", flat=True)
-    }
-    candidates = [
-        base,
-        f"{base} ({provider_organization_id})"[:200],
-        f"{base} ({provider_organization_id}/{provider_role_slug or provider_role_id})"[:200],
-    ]
-    for candidate in candidates:
-        if candidate.lower() not in existing_lower:
-            return candidate
-    suffix = 2
-    while True:
-        candidate = f"{base[:185]} ({suffix})"
-        if candidate.lower() not in existing_lower:
-            return candidate
-        suffix += 1
+) -> None:
+    if slug:
+        RoleExternalReference.objects.filter(
+            organization_id=organization_id,
+            provider=provider,
+            provider_organization_id__iexact=provider_organization_id,
+            provider_role_slug__iexact=slug,
+            orphaned_at__isnull=False,
+        ).exclude(provider_role_id__iexact=provider_role_id).update(provider_role_slug=None, updated_at=timezone.now())
 
 
-def create_synced_role_with_reference(
+def propose_external_role_reference(
     *,
     organization_id: UUID | str,
-    preferred_role_name: str,
+    role_id: UUID,
     provider: str,
     provider_organization_id: str,
     provider_role_id: str,
     provider_role_slug: str | None,
     provider_role_name: str,
-    match_reason: str | None = None,
-    synced_at: datetime | None = None,
-) -> contracts.ExternalRoleReference:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    effective_synced_at = synced_at if synced_at is not None else timezone.now()
-    with transaction.atomic():
-        _clear_colliding_orphaned_slugs(
-            org_id=org_id,
-            provider=provider,
-            provider_organization_id=provider_organization_id,
-            provider_role_slug=provider_role_slug,
-        )
-        role_name = _unique_synced_role_name(
-            org_id=org_id,
-            preferred_role_name=preferred_role_name,
-            provider_organization_id=provider_organization_id,
-            provider_role_slug=provider_role_slug,
-            provider_role_id=provider_role_id,
-        )
-        try:
-            with transaction.atomic():
-                role = Role.objects.create(organization_id=org_id, name=role_name)
-        except IntegrityError:
-            role_name = _unique_synced_role_name(
-                org_id=org_id,
-                preferred_role_name=f"{preferred_role_name} ({provider_role_id})",
+    match_reason: str | None,
+    synced_at: datetime,
+) -> bool:
+    try:
+        with transaction.atomic():
+            if not Role.objects.select_for_update().filter(organization_id=organization_id, id=role_id).exists():
+                return False
+            _clear_orphaned_slug(
+                organization_id=organization_id,
+                provider=provider,
                 provider_organization_id=provider_organization_id,
-                provider_role_slug=provider_role_slug,
+                slug=provider_role_slug,
                 provider_role_id=provider_role_id,
             )
-            role = Role.objects.create(organization_id=org_id, name=role_name)
+            RoleExternalReference.objects.create(
+                organization_id=organization_id,
+                role_id=role_id,
+                provider=provider,
+                provider_organization_id=provider_organization_id,
+                provider_role_id=provider_role_id,
+                provider_role_slug=provider_role_slug,
+                provider_role_name=provider_role_name,
+                sync_mode=contracts.RoleSyncMode.PROPOSED,
+                match_reason=match_reason,
+                last_synced_at=synced_at,
+            )
+    except IntegrityError as error:
+        if external_role_reference_conflict_field(error) is not None:
+            return False
+        raise
+    return True
 
-        reference = RoleExternalReference.objects.create(
-            organization_id=org_id,
-            role=role,
-            provider=provider,
-            provider_organization_id=provider_organization_id,
-            provider_role_id=provider_role_id,
-            provider_role_slug=provider_role_slug,
-            provider_role_name=provider_role_name,
-            sync_mode=RoleExternalReference.SyncMode.AUTO,
-            role_created_by_sync=True,
-            match_reason=match_reason,
-            orphaned_at=None,
-            last_synced_at=effective_synced_at,
+
+def _lock_current_reference(
+    organization_id: UUID | str, reference: contracts.ExternalRoleReference
+) -> RoleExternalReference | None:
+    # A GitHub request can finish after an admin pauses, repoints, or deletes the mapping.
+    return (
+        RoleExternalReference.objects.select_for_update()
+        .select_related("role")
+        .filter(
+            organization_id=organization_id,
+            id=reference.id,
+            role__organization_id=organization_id,
+            updated_at=reference.updated_at,
         )
-        reference.role = role
-    return _to_external_role_reference_dto(reference)
+        .first()
+    )
 
 
-def rename_synced_role(
+@transaction.atomic
+def refresh_external_role_reference(
     *,
     organization_id: UUID | str,
-    role_id: UUID | str,
-    preferred_role_name: str,
-    provider_organization_id: str,
-    provider_role_slug: str | None,
+    reference: contracts.ExternalRoleReference,
     provider_role_id: str,
-) -> str:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    target_role_id = role_id if isinstance(role_id, UUID) else UUID(str(role_id))
-    role = Role.objects.filter(organization_id=org_id, id=target_role_id).first()
-    if role is None:
-        raise ExternalRoleReferenceNotFoundError(str(target_role_id))
-    desired = preferred_role_name.strip()
-    if not desired or role.name == desired:
-        return role.name
-    if not Role.objects.filter(organization_id=org_id, name__iexact=desired).exclude(id=role.id).exists():
-        new_name = desired[:200]
-    else:
-        new_name = _unique_synced_role_name(
-            org_id=org_id,
-            preferred_role_name=desired,
-            provider_organization_id=provider_organization_id,
-            provider_role_slug=provider_role_slug,
-            provider_role_id=provider_role_id,
-        )
-    role.name = new_name
-    role.save(update_fields=["name"])
-    return new_name
+    provider_role_slug: str | None,
+    provider_role_name: str,
+    desired_user_ids: Collection[int],
+    synced_at: datetime,
+) -> bool:
+    row = _lock_current_reference(organization_id, reference)
+    if row is None or row.updated_at > synced_at:
+        return False
+    _clear_orphaned_slug(
+        organization_id=organization_id,
+        provider=row.provider,
+        provider_organization_id=row.provider_organization_id,
+        slug=provider_role_slug,
+        provider_role_id=provider_role_id,
+    )
+    row.provider_role_id = provider_role_id
+    row.provider_role_slug = provider_role_slug
+    row.provider_role_name = provider_role_name
+    row.orphaned_at = None
+    row.last_synced_at = synced_at
+    row.save(
+        update_fields=[
+            "provider_role_id",
+            "provider_role_slug",
+            "provider_role_name",
+            "orphaned_at",
+            "last_synced_at",
+            "updated_at",
+        ]
+    )
+    if row.sync_mode == contracts.RoleSyncMode.AUTO:
+        _reconcile_role_memberships(row.role, desired_user_ids)
+    return True
+
+
+@transaction.atomic
+def set_external_role_sync(
+    *,
+    organization_id: UUID | str,
+    reference: contracts.ExternalRoleReference,
+    sync_mode: contracts.RoleSyncMode,
+    desired_user_ids: Collection[int] | None,
+    synced_at: datetime | None,
+) -> contracts.ExternalRoleReference:
+    row = _lock_current_reference(organization_id, reference)
+    if row is None:
+        raise ExternalRoleSyncConflictError()
+    row.sync_mode = sync_mode
+    if synced_at is not None:
+        row.last_synced_at = synced_at
+    try:
+        row.save(update_fields=["sync_mode", "last_synced_at", "updated_at"])
+    except IntegrityError as error:
+        if getattr(getattr(error.__cause__, "diag", None), "constraint_name", None) == "unique_auto_sync_per_role":
+            raise ExternalRoleSyncConflictError(
+                "This role already syncs with another team. Pause automatic sync for that team first."
+            ) from error
+        raise
+    if desired_user_ids is not None:
+        _reconcile_role_memberships(row.role, desired_user_ids)
+    return _to_external_role_reference_dto(row)
 
 
 def mark_external_role_references_orphaned(
@@ -326,64 +266,30 @@ def mark_external_role_references_orphaned(
     reference_ids: Collection[UUID],
     orphaned_at: datetime | None = None,
 ) -> int:
-    if not reference_ids:
-        return 0
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    stamp = orphaned_at if orphaned_at is not None else timezone.now()
+    stamp = orphaned_at or timezone.now()
     return RoleExternalReference.objects.filter(
-        organization_id=org_id,
-        id__in=list(reference_ids),
+        updated_at__lte=stamp,
+        organization_id=organization_id,
+        id__in=reference_ids,
         orphaned_at__isnull=True,
-    ).update(orphaned_at=stamp, updated_at=stamp)
+    ).update(orphaned_at=stamp, updated_at=timezone.now())
 
 
-def reconcile_role_memberships(
-    *,
-    organization_id: UUID | str,
-    role_id: UUID | str,
-    desired_user_ids: Collection[int],
-) -> bool:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    target_role_id = role_id if isinstance(role_id, UUID) else UUID(str(role_id))
-    if not Role.objects.filter(organization_id=org_id, id=target_role_id).exists():
-        raise ExternalRoleReferenceNotFoundError(str(target_role_id))
-
-    org_memberships_by_user: dict[int, UUID] = dict(
+def _reconcile_role_memberships(role: Role, desired_user_ids: Collection[int]) -> None:
+    humans = User.objects.humans()
+    desired = dict(
         OrganizationMembership.objects.filter(
-            organization_id=org_id,
-            user_id__in=set(desired_user_ids),
-            user__is_active=True,
+            organization_id=role.organization_id,
+            user__in=humans.filter(id__in=desired_user_ids, is_active=True),
         ).values_list("user_id", "id")
     )
-    wanted_user_ids = set(org_memberships_by_user)
-
-    changed = False
-    with transaction.atomic():
-        existing_rows = list(
-            RoleMembership.objects.select_for_update().filter(
-                role_id=target_role_id,
-                role__organization_id=org_id,
+    memberships = RoleMembership.objects.filter(role=role, user__in=humans)
+    current = dict(memberships.values_list("user_id", "organization_member_id"))
+    removed = current.keys() - desired.keys()
+    if removed:
+        memberships.filter(user_id__in=removed).delete()
+    for user_id, member_id in desired.items():
+        if current.get(user_id) != member_id:
+            RoleMembership.objects.update_or_create(
+                role=role, user_id=user_id, defaults={"organization_member_id": member_id}
             )
-        )
-        existing_by_user: dict[int, RoleMembership] = {row.user_id: row for row in existing_rows}
-
-        for user_id, row in existing_by_user.items():
-            if user_id not in wanted_user_ids:
-                row.delete()
-                changed = True
-
-        for user_id, org_member_id in sorted(org_memberships_by_user.items()):
-            existing = existing_by_user.get(user_id)
-            if existing is None:
-                RoleMembership.objects.create(
-                    role_id=target_role_id,
-                    user_id=user_id,
-                    organization_member_id=org_member_id,
-                )
-                changed = True
-            elif existing.organization_member_id != org_member_id:
-                existing.organization_member_id = org_member_id
-                existing.save(update_fields=["organization_member", "updated_at"])
-                changed = True
-
-    return changed

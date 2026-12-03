@@ -18,7 +18,6 @@ import type {
     AnomalyPointsRequestApi,
     AnomalyPointsResponseApi,
     AnomalySearchResponseApi,
-    AppliedRoleSyncResponseApi,
     ApplyRoleSyncRequestApi,
     CancelReportCheckRequestApi,
     CommitDiffResponseApi,
@@ -35,6 +34,7 @@ import type {
     GitHubIdentitySyncResponseApi,
     GitHubMemberMappingApi,
     GitHubMemberMappingListResponseApi,
+    GitHubMemberMappingReviewApi,
     GitHubMemberMappingUpsertApi,
     InboxOnboardingDraftApi,
     InboxOnboardingExposureApi,
@@ -530,11 +530,14 @@ export const getSignalsGithubIdentityConfirmCreateUrl = (projectId: string, id: 
 export const signalsGithubIdentityConfirmCreate = async (
     projectId: string,
     id: string,
+    gitHubMemberMappingReviewApi: GitHubMemberMappingReviewApi,
     options?: RequestInit
 ): Promise<GitHubMemberMappingApi> => {
     return apiMutator<GitHubMemberMappingApi>(getSignalsGithubIdentityConfirmCreateUrl(projectId, id), {
         ...options,
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(gitHubMemberMappingReviewApi),
     })
 }
 
@@ -549,11 +552,14 @@ export const getSignalsGithubIdentityRejectCreateUrl = (projectId: string, id: s
 export const signalsGithubIdentityRejectCreate = async (
     projectId: string,
     id: string,
+    gitHubMemberMappingReviewApi: GitHubMemberMappingReviewApi,
     options?: RequestInit
 ): Promise<GitHubMemberMappingApi> => {
     return apiMutator<GitHubMemberMappingApi>(getSignalsGithubIdentityRejectCreateUrl(projectId, id), {
         ...options,
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(gitHubMemberMappingReviewApi),
     })
 }
 
@@ -569,8 +575,8 @@ export const signalsGithubIdentityApplyRoleSyncCreate = async (
     projectId: string,
     applyRoleSyncRequestApi: ApplyRoleSyncRequestApi,
     options?: RequestInit
-): Promise<AppliedRoleSyncResponseApi> => {
-    return apiMutator<AppliedRoleSyncResponseApi>(getSignalsGithubIdentityApplyRoleSyncCreateUrl(projectId), {
+): Promise<void> => {
+    return apiMutator<void>(getSignalsGithubIdentityApplyRoleSyncCreateUrl(projectId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
