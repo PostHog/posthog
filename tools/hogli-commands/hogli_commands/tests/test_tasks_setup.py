@@ -511,6 +511,22 @@ def test_plain_dry_run_output_is_stable_and_free_of_ansi(sandbox: Sandbox) -> No
     )
 
 
+@pytest.mark.parametrize(
+    "line,disabled",
+    [
+        ("OBJECT_STORAGE_PUBLIC_ENDPOINT=https://abc.ngrok-free.app\n", True),
+        ("OBJECT_STORAGE_PUBLIC_ENDPOINT=http://localhost:19000\n", False),
+        ("SANDBOX_API_URL=https://abc.ngrok-free.app\n", False),
+    ],
+)
+def test_ngrok_values_are_commented_out(sandbox: Sandbox, line: str, disabled: bool) -> None:
+    sandbox.write(".env", _CONFIGURED + line)
+
+    sandbox.run("--yes")
+
+    assert (f"{_shared.DISABLE_MARKER}{line}" in sandbox.read(".env")) is disabled
+
+
 @pytest.mark.parametrize("args,shows_kept", [((), False), (("--verbose",), True)])
 def test_unchanged_keys_collapse_unless_verbose(sandbox: Sandbox, args: tuple[str, ...], shows_kept: bool) -> None:
     sandbox.write(".env", _CONFIGURED)
