@@ -73,11 +73,12 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
         if not enabled[flow.team_id]:
             continue
         for step in flow.actions:
-            experiment_id = (step.get("config") or {}).get("experiment_id")
+            config = step.get("config") or {}
+            experiment_id = config.get("experiment_id")
             if step.get("type") != AB_TEST_ACTION_TYPE or not experiment_id:
                 continue
             try:
-                variant = _autoship(flow, experiment_id, bool(step["config"].get("holdout")), now)
+                variant = _autoship(flow, experiment_id, bool(config.get("holdout")), now)
             except Exception:
                 logger.exception("workflow_ab_test_autoship_failed", team_id=flow.team_id, experiment_id=experiment_id)
                 continue
@@ -94,15 +95,16 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
     experiment = get_experiment(team=flow.team, experiment_id=experiment_id)
     if experiment is None or experiment.status != "running" or not experiment.metrics or not experiment.start_date:
         return None
+    age, window = now - experiment.start_date, _judging_window(experiment.metrics[0])
+    # No floor passes before the youngest one, so skip the queries until then.
+    if age < max(min(min_age for min_age, _ in FLOORS), window):
+        return None
     primary = _result(flow.team, experiment_id, experiment.metrics[0])
+    variant = pick_winner(age=age, window=window, primary=primary, guardrails=[])
     # A holdout sends no email, so its unsubscribes, bounces and complaints say nothing about the email.
-    secondary = [] if holdout else (experiment.metrics_secondary or [])
-    variant = pick_winner(
-        age=now - experiment.start_date,
-        window=_judging_window(experiment.metrics[0]),
-        primary=primary,
-        guardrails=[_result(flow.team, experiment_id, metric) for metric in secondary],
-    )
+    if variant and not holdout and experiment.metrics_secondary:
+        guardrails = [_result(flow.team, experiment_id, metric) for metric in experiment.metrics_secondary]
+        variant = pick_winner(age=age, window=window, primary=primary, guardrails=guardrails)
     if variant is None or experiment.created_by_id is None:
         return None
     ship_variant(

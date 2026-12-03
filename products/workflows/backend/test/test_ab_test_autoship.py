@@ -61,8 +61,8 @@ class TestPickWinner(SimpleTestCase):
         assert winner == expected
 
 
-def _response(significant: bool, test_higher: bool) -> CachedExperimentQueryResponse:
-    interval = [0.1, 0.3] if test_higher else [-0.3, -0.1]
+def _response(significant: bool) -> CachedExperimentQueryResponse:
+    interval = [0.1, 0.3]
     # The runner answers from its cache in the mode the job uses.
     return CachedExperimentQueryResponse(
         cache_key="key",
@@ -179,7 +179,7 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
 
         def runner(*, query: Any, team: Any) -> MagicMock:
             worse = query.metric.name == "unsubscribes" and guardrail_worse
-            return MagicMock(run=MagicMock(return_value=_response(query.metric.name == "primary" or worse, True)))
+            return MagicMock(run=MagicMock(return_value=_response(query.metric.name == "primary" or worse)))
 
         with (
             patch(f"{MODULE}.ab_tests_enabled", return_value=flag_on),
