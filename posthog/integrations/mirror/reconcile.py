@@ -41,9 +41,9 @@ DEFAULT_SETTLE_SECONDS = 90
 # The service decrypts each secret of a page before it answers. A small page answers within the 5 s request
 # timeout of the transport, also with a cold key cache.
 PAGE_ROWS = 200
-# Per run. The confirm task gets the ids of the candidates as task arguments, and the worker keeps them in memory.
-# The scan counts each mismatch above the limit under its first category, unconfirmed. Use the backfill for a kind
-# with more missing rows than this.
+# Per run, over all its kinds. The confirm task gets the ids of the candidates as task arguments, and the worker
+# keeps them in memory. The scan counts each mismatch above the limit under its first category, unconfirmed.
+# Use the backfill for more missing rows than this.
 MAX_CANDIDATES = 10_000
 # The one Pushgateway group that holds the counts of every kind.
 PUSHGATEWAY_JOB = "integrations_mirror_reconcile"
@@ -223,26 +223,31 @@ def _scan(kind: str, client: DigestClient, page_size: int) -> Iterator[Finding]:
         after = upper
 
 
-def scan_kind(kind: str, *, client: DigestClient | None = None, page_size: int = PAGE_ROWS) -> ScanResult:
+def scan_kind(
+    kind: str,
+    *,
+    client: DigestClient | None = None,
+    page_size: int = PAGE_ROWS,
+    max_candidates: int | None = None,
+) -> ScanResult:
     """The first pass over every row of `kind` in both stores.
 
     Raises `IntegrationServiceUnavailable` when the service fails, so a failed run reports nothing.
     """
     client = client or DigestClient()
+    limit = MAX_CANDIDATES if max_candidates is None else max_candidates
     counts: Counter[Category] = Counter()
     candidates: list[int] = []
     unconfirmed = 0
     for finding in _scan(kind, client, page_size):
-        if finding.category in MISMATCHES and len(candidates) < MAX_CANDIDATES:
+        if finding.category in MISMATCHES and len(candidates) < limit:
             candidates.append(finding.legacy_id)
             continue
         counts[finding.category] += 1
         if finding.category in MISMATCHES:
             unconfirmed += 1
     if unconfirmed:
-        logger.warning(
-            "integrations_reconcile_candidates_capped", kind=kind, unconfirmed=unconfirmed, limit=MAX_CANDIDATES
-        )
+        logger.warning("integrations_reconcile_candidates_capped", kind=kind, unconfirmed=unconfirmed, limit=limit)
     return ScanResult(counts=dict(counts), candidates=candidates)
 
 
@@ -335,22 +340,41 @@ def confirm_kind(
     return report
 
 
-def push_counts(reports: Sequence[ReconcileReport]) -> None:
-    """Replaces the pushed counts of every kind with the counts of one hourly run.
+def push_counts(reports: Sequence[ReconcileReport], failed: int) -> None:
+    """Replaces the pushed counts with the counts of one hourly run, in one Pushgateway group.
 
-    All kinds share one Pushgateway group. Each push costs the gateway work for every group it holds, and the
-    gateway takes one push at a time, so a group per kind slowed every other client of the gateway.
+    Each push costs the gateway work for every series it holds, and the gateway takes one push at a time. So the
+    group holds a fixed set of series plus one series per confirmed mismatch, also when every kind is enrolled.
     """
+    totals: Counter[Category] = Counter()
     with pushed_metrics_registry(PUSHGATEWAY_JOB) as registry:
-        gauge = Gauge(
+        mismatches = Gauge(
             "integrations_mirror_reconcile_rows",
-            "Rows of the last reconcile run of an integration kind, by category, after the confirm pass.",
+            "Confirmed mismatches of the last hourly reconcile, by kind and category. Only non-zero counts.",
             labelnames=["kind", "category"],
             registry=registry,
         )
+        categories = Gauge(
+            "integrations_mirror_reconcile_category_rows",
+            "Rows of the last hourly reconcile, by category, summed over its kinds.",
+            labelnames=["category"],
+            registry=registry,
+        )
+        kinds = Gauge(
+            "integrations_mirror_reconcile_kinds",
+            "Kinds in the last hourly reconcile, by outcome. A failed kind has no counts in that run.",
+            labelnames=["outcome"],
+            registry=registry,
+        )
         for report in reports:
+            totals.update(report.counts)
             for category, count in report.counts.items():
-                gauge.labels(kind=report.kind, category=category.value).set(count)
+                if category in MISMATCHES and count:
+                    mismatches.labels(kind=report.kind, category=category.value).set(count)
+        for category in Category:
+            categories.labels(category=category.value).set(totals[category])
+        kinds.labels(outcome="reconciled").set(len(reports))
+        kinds.labels(outcome="failed").set(failed)
 
 
 def known_kinds() -> list[str]:
@@ -406,19 +430,23 @@ def reconcile_integration_kinds(
     if force and not repair:
         raise ValueError("force needs repair")
     scans: dict[str, dict[str, object]] = {}
+    failed: list[str] = []
+    budget = MAX_CANDIDATES
     for kind in kinds:
         try:
-            scan = scan_kind(kind)
+            scan = scan_kind(kind, max_candidates=budget)
         except Exception as error:
             logger.warning("integrations_reconcile_scan_failed", kind=kind, error_type=type(error).__name__)
+            failed.append(kind)
             continue
+        budget -= len(scan.candidates)
         scans[kind] = {
             "candidates": scan.candidates,
             "counts": {category.value: count for category, count in scan.counts.items()},
         }
     has_candidates = any(scan["candidates"] for scan in scans.values())
     confirm_integration_kinds.apply_async(
-        kwargs={"scans": scans, "repair": repair, "force": force, "push": push},
+        kwargs={"scans": scans, "failed": failed, "repair": repair, "force": force, "push": push},
         countdown=settle_seconds if has_candidates else 0,
     )
 
@@ -426,7 +454,11 @@ def reconcile_integration_kinds(
 @shared_task(ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value)
 @skip_team_scope_audit
 def confirm_integration_kinds(
-    scans: dict[str, dict[str, Any]], repair: bool = False, force: bool = False, push: bool = False
+    scans: dict[str, dict[str, Any]],
+    failed: list[str] | None = None,
+    repair: bool = False,
+    force: bool = False,
+    push: bool = False,
 ) -> None:
     """The second pass. With `push`, it replaces the pushed counts with the counts of these kinds.
 
@@ -436,14 +468,16 @@ def confirm_integration_kinds(
     if not settings.CREDENTIALS_SERVICE_URL:
         return
     reports: list[ReconcileReport] = []
+    failed_kinds = list(failed or [])
     for kind, scan in scans.items():
         first_pass = {Category(category): count for category, count in scan["counts"].items()}
         try:
             reports.append(confirm_kind(kind, scan["candidates"], first_pass, repair=repair, force=force))
         except Exception as error:
             logger.warning("integrations_reconcile_confirm_failed", kind=kind, error_type=type(error).__name__)
+            failed_kinds.append(kind)
     if push:
-        push_counts(reports)
+        push_counts(reports, failed=len(failed_kinds))
 
 
 @shared_task(ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value)
