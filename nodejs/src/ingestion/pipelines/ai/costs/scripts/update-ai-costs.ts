@@ -148,9 +148,8 @@ const generateCanonicalProviders = (rows: ExportedModelRow[]): void => {
         }
     }
 
-    // Alias targets are hand-written against this union. Seeding them keeps it stable
-    // when the export briefly lacks a key, which would otherwise fail typecheck in
-    // `provider-matching.ts`.
+    // Alias targets are hand-written against this union; seeding them keeps `provider-matching.ts`
+    // typechecking when the export briefly lacks a key.
     for (const target of Object.values(PROVIDER_ALIASES)) {
         keys.add(target)
     }

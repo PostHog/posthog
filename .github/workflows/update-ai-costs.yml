@@ -8,7 +8,6 @@ on:
                 type: boolean
                 default: false
     schedule:
-        # Run at 10am UTC on weekdays (Monday-Friday)
         - cron: '0 10 * * 1-5'
 
 permissions:
