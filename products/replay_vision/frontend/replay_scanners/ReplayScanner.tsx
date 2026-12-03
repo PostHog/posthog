@@ -24,6 +24,7 @@ import { formatCreditsRange } from '../utils/credits'
 import { quotaBannerState } from '../utils/quotaProjection'
 import { ScannerObservationsTable } from './components/ScannerObservationsTable'
 import { ScannerOverview } from './components/ScannerOverview'
+import { scannerExperimentScope, scannerScopeEnabled } from './experimentTargeting'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
@@ -60,18 +61,17 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     const { scanner, scannerLoading } = useValues(scannerLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
-    // Still the type, not `watchesAnExperiment`: the readout endpoint refuses every other type
-    // until the scope-aware gate lands, so offering the tab to a legacy-targeted or scope-carried
-    // scanner would land it on an error. It moves across with that gate.
-    const isExperimentScanner = experimentScanners && scanner?.scanner_type === 'experiment'
+    // The experiment it watches, not the type it is: the readout gates on the same thing, so any
+    // answer format carrying a scope has a readout to show.
+    const watchesAnExperiment = experimentScanners && !!scannerExperimentScope(scanner, scannerScopeEnabled())
     const loadedScannerId = scanner?.id ?? null
 
     // The scene logic can't see the scanner's type, so the page tells it which tab this scanner lands on.
     useEffect(() => {
         if (loadedScannerId) {
-            setDefaultTab(isExperimentScanner ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
+            setDefaultTab(watchesAnExperiment ? ReplayScannerTab.Variants : ReplayScannerTab.Overview)
         }
-    }, [loadedScannerId, isExperimentScanner, setDefaultTab])
+    }, [loadedScannerId, watchesAnExperiment, setDefaultTab])
 
     if (scannerLoading || !scanner) {
         return (
@@ -129,7 +129,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
             <LemonTabs
                 // Only an experiment scanner has a Variants tab, so a stale ?tab=variants falls back.
                 activeKey={
-                    activeTab === ReplayScannerTab.Variants && !isExperimentScanner
+                    activeTab === ReplayScannerTab.Variants && !watchesAnExperiment
                         ? ReplayScannerTab.Overview
                         : activeTab
                 }
@@ -141,7 +141,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
                         label: 'Overview',
                         content: <ScannerOverview scannerId={scannerId} />,
                     },
-                    ...(isExperimentScanner
+                    ...(watchesAnExperiment
                         ? [
                               {
                                   key: ReplayScannerTab.Variants,
