@@ -85,10 +85,19 @@ from products.alerts_platform.backend.logic import (
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every check one batch key owes, flattened as a source reads them, or only the named ones."""
-    return platform_lifecycle.due_checks(team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids)
+    return platform_lifecycle.due_checks(
+        team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids, chunk=chunk, chunks=chunks
+    )
 
 
 def due_check_ids(

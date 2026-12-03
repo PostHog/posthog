@@ -29,8 +29,14 @@ WEBHOOK_VERSION: Final = "2"
 _NOT_ENDED: Final = "0001-01-01T00:00:00Z"
 
 _BREACH_KINDS: Final = (AlertEventKind.FIRING, AlertEventKind.RESOLVED)
-# No data goes out ended too: no later notification closes it, because data returning clear announces nothing.
-_ENDED_KINDS: Final = (AlertEventKind.RESOLVED, AlertEventKind.VERDICT_CHANGED, AlertEventKind.NO_DATA)
+# No data and an appearance both go out ended: no later notification closes either. Data returning
+# clear announces nothing, and an appearance is a point in time, so a receiver must not hold it open.
+_ENDED_KINDS: Final = (
+    AlertEventKind.RESOLVED,
+    AlertEventKind.VERDICT_CHANGED,
+    AlertEventKind.NO_DATA,
+    AlertEventKind.APPEARED,
+)
 
 
 def _fingerprint(configuration_id: str, transition: AnnouncedTransition) -> str:
