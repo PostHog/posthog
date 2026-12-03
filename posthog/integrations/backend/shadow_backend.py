@@ -1,4 +1,4 @@
-"""Shadow reads: compare a sample of the team-scoped reads of the primary backend with the credentials service.
+"""Shadow reads: compare a sample of the reads of the primary backend with the credentials service.
 
 `ShadowReadBackend` wraps the primary backend. The caller always gets the primary result or the
 primary error. See "Shadow reads" in `posthog/integrations/README.md`.
@@ -15,6 +15,7 @@ import json
 import time
 import random
 import builtins
+import dataclasses
 from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import field
 from datetime import datetime
@@ -57,6 +58,7 @@ from posthog.integrations.shadow.compare import (
 )
 from posthog.integrations.shadow.outcomes import ShadowOutcome
 from posthog.integrations.shadow.sampler import (
+    CROSS_TEAM_INTERVAL_SECONDS,
     GET_INTERVAL_SECONDS,
     GET_JITTER_FRACTION,
     QUERY_INTERVAL_SECONDS,
@@ -68,6 +70,7 @@ from posthog.integrations.shadow.worker import ShadowJob, ShadowWorker
 logger = structlog.get_logger(__name__)
 
 MAX_TEAM_ROWS = 50
+MAX_CROSS_TEAM_ROWS = 200
 OFF_EVERYWHERE_REFRESH_SECONDS = 10.0
 SHADOW_TIMEOUT_SECONDS = 2.0
 SHADOW_ATTEMPTS = 1
@@ -96,6 +99,28 @@ class _Sample:
     too_large: bool = False
 
 
+@frozen
+class _TeamKind:
+    team_id: int
+    kind: str
+
+
+@frozen
+class _CrossTeamSample:
+    """One admitted primary read of the rows of many teams, copied into plain data for the job. It holds no secret."""
+
+    operation: str
+    # The service op of the read, for the log of a refused read. A missing policy entry names this op.
+    service_op: str
+    # The (team, kind) pairs that the flags must hold.
+    pairs: frozenset[_TeamKind]
+    # True when the result cannot be split by row (one row, or a value), so every pair must be enrolled.
+    every_pair_required: bool
+    expected: ExpectedResult = field(repr=False)
+    repeat: Callable[[StorageBackend], object] = field(repr=False)
+    too_large: bool = False
+
+
 def shadow_service_backend() -> ServiceBackend:
     """The service backend of the shadow reads. A short timeout, no retry, and no cache of decrypted secrets."""
     return ServiceBackend(
@@ -121,10 +146,11 @@ def shared_worker() -> ShadowWorker:
 
 
 class ShadowReadBackend:
-    """A `StorageBackend` that sends every operation to `primary`, and compares a sample of team reads with a shadow.
+    """A `StorageBackend` that sends every operation to `primary`, and compares a sample of reads with a shadow.
 
-    Shadowed: `get`, `get_many`, and `find`, `list`, `exists` and `count` with a `team_id`. Every other
-    operation goes to the primary only.
+    Shadowed: `get`, `get_many`, and `find`, `list`, `exists` and `count` with a `team_id`. Across
+    teams: `list`, `exists` and `count` without a `team_id`, `get_by_external_id`, and
+    `list_across_teams` without `after_id` and `limit`. Every other operation goes to the primary only.
     """
 
     def __init__(
@@ -146,6 +172,8 @@ class ShadowReadBackend:
             interval_seconds=GET_INTERVAL_SECONDS, jitter_fraction=GET_JITTER_FRACTION, clock=clock, rand=rand
         )
         self._query_limiter = RowLimiter(interval_seconds=QUERY_INTERVAL_SECONDS, clock=clock, rand=rand)
+        self._cross_team_limiter = RowLimiter(interval_seconds=CROSS_TEAM_INTERVAL_SECONDS, clock=clock, rand=rand)
+        self._shadow_without_secrets: StorageBackend | None = None
         self._bucket = TokenBucket(clock=clock)
         self._off_everywhere = False
         self._off_everywhere_checked_at: float | None = None
@@ -217,18 +245,49 @@ class ShadowReadBackend:
         self._offer_query("count", scope, row_filter, counted, lambda b: b.count(scope, row_filter))
         return counted
 
-    # Primary only
-
-    def count_by_external_ids(self, scope: RowScope, *, external_ids: Sequence[str]) -> dict[str, int]:
-        return self.primary.count_by_external_ids(scope, external_ids=external_ids)
-
     def get_by_external_id(self, scope: RowScope, *, external_id: str, id: int) -> IntegrationRecord:
-        return self.primary.get_by_external_id(scope, external_id=external_id, id=id)
+        # A not-found answer is not shadowed: it names no team, so the flags cannot gate it.
+        record = self.primary.get_by_external_id(scope, external_id=external_id, id=id)
+
+        def admit() -> bool:
+            return self._cross_team_limiter.admit(("get_by_external_id", scope, external_id, id))
+
+        self._offer_cross_team(
+            "get_by_external_id",
+            "read_by_external_id",
+            scope,
+            admit,
+            record,
+            lambda b: b.get_by_external_id(scope, external_id=external_id, id=id),
+        )
+        return record
 
     def list_across_teams(
         self, scope: RowScope, cross_team_filter: CrossTeamFilter
     ) -> builtins.list[IntegrationRecord]:
-        return self.primary.list_across_teams(scope, cross_team_filter)
+        records = self.primary.list_across_teams(scope, cross_team_filter)
+        # A paged read sees part of the rows, and the next page depends on the last id of this page.
+        if cross_team_filter.after_id is not None or cross_team_filter.limit is not None:
+            return records
+
+        def admit() -> bool:
+            where = json.dumps(dataclasses.asdict(cross_team_filter), sort_keys=True, default=str)
+            return self._cross_team_limiter.admit(("list_across_teams", scope, where))
+
+        self._offer_cross_team(
+            "list_across_teams",
+            "list_across_teams",
+            scope,
+            admit,
+            records,
+            lambda b: b.list_across_teams(scope, cross_team_filter),
+        )
+        return records
+
+    # Primary only
+
+    def count_by_external_ids(self, scope: RowScope, *, external_ids: Sequence[str]) -> dict[str, int]:
+        return self.primary.count_by_external_ids(scope, external_ids=external_ids)
 
     def create(self, new: NewIntegration) -> IntegrationRecord:
         return self.primary.create(new)
@@ -291,8 +350,9 @@ class ShadowReadBackend:
         newest_first: bool = False,
     ) -> None:
         team_id = row_filter.team_id
-        # A read of many teams or of every team is a cross-team read, which this wrapper does not shadow.
         if team_id is None:
+            if operation != "find":
+                self._offer_cross_team_query(operation, scope, row_filter, result, repeat, newest_first=newest_first)
             return
 
         def admit() -> bool:
@@ -301,6 +361,90 @@ class ShadowReadBackend:
             return self._query_limiter.admit(key)
 
         self._offer(operation, team_id, scope, admit, result, repeat)
+
+    def _offer_cross_team_query(
+        self,
+        operation: str,
+        scope: RowScope,
+        row_filter: RowFilter,
+        result: object,
+        repeat: Callable[[StorageBackend], object],
+        *,
+        newest_first: bool,
+    ) -> None:
+        def admit() -> bool:
+            where = json.dumps(dict(row_filter.where), sort_keys=True, default=str)
+            key: Hashable = (operation, scope, row_filter.team_ids, row_filter.external_id, where, newest_first)
+            return self._cross_team_limiter.admit(key)
+
+        self._offer_cross_team(
+            operation,
+            _service_op_of_query(row_filter),
+            scope,
+            admit,
+            result,
+            repeat,
+            value_team_ids=row_filter.team_ids,
+        )
+
+    def _offer_cross_team(
+        self,
+        operation: str,
+        service_op: str,
+        scope: RowScope,
+        admit: Callable[[], bool],
+        result: object,
+        repeat: Callable[[StorageBackend], object],
+        *,
+        value_team_ids: tuple[int, ...] | None = None,
+    ) -> None:
+        """`_offer` for a read of the rows of many teams. The flags gate each (team, kind) pair of the result."""
+        if _failed_or_false("off_everywhere", lambda: not self._flag_off_everywhere()):
+            return
+        candidate = _guarded("pairs", lambda: _cross_team_pairs(scope, result, value_team_ids))
+        if candidate is None or not candidate[0]:
+            return
+        pairs, every_pair_required = candidate
+        cached = _guarded("cached_flag", lambda: _cached_settings(pairs), default=_FAILED)
+        if cached is _FAILED or _failed_or_false(
+            "cached_flag", lambda: _possibly_enrolled(cached, pairs, every_pair_required)
+        ):
+            return
+        if _failed_or_false("row_limiter", admit):
+            return
+        if _failed_or_false("token_bucket", self._bucket.take):
+            return
+        expected = _guarded("snapshot", lambda: _cross_team_snapshot(result), default=_FAILED)
+        if expected is _FAILED:
+            return
+        too_large = expected is _TOO_LARGE
+        if too_large and all(settings is not None for settings in cached.values()):
+            # Every team has a cached flag value, so the count comes after the flag gate.
+            _guarded(
+                "skipped_large",
+                lambda: _count_each(_cached_kinds(cached, pairs), ShadowOutcome.SKIPPED_LARGE),
+            )
+            return
+        sample = _CrossTeamSample(
+            operation=operation,
+            service_op=service_op,
+            # The job of a large result evaluates the flags of at most as many pairs as a full result has rows.
+            pairs=_first_pairs(pairs, MAX_CROSS_TEAM_ROWS) if too_large else pairs,
+            every_pair_required=every_pair_required,
+            expected=() if too_large else expected,
+            repeat=repeat,
+            too_large=too_large,
+        )
+        _guarded(
+            "submit",
+            lambda: self._current_worker().submit(
+                ShadowJob(
+                    kind=min(pair.kind for pair in pairs),
+                    operation=operation,
+                    run=partial(self._run_cross_team, sample),
+                )
+            ),
+        )
 
     def _offer(
         self,
@@ -368,6 +512,13 @@ class ShadowReadBackend:
         if self._shadow_backend is None:
             self._shadow_backend = self._shadow_factory()
         return self._shadow_backend
+
+    def _shadow_secretless(self) -> StorageBackend:
+        # A read across teams compares no secret, so the shadow does not resolve them either.
+        if self._shadow_without_secrets is None:
+            shadow = self._shadow()
+            self._shadow_without_secrets = shadow.without_secrets() if isinstance(shadow, ServiceBackend) else shadow
+        return self._shadow_without_secrets
 
     def _run(self, sample: _Sample) -> None:
         settings = rollout.shadow_read_settings(sample.team_id)
@@ -442,6 +593,98 @@ class ShadowReadBackend:
             comparison = compare_rows(expected_rows, observed_rows, enrolled_kinds={kind})
             legacy_ids = [record.id for record in comparison.records if record.outcome != ShadowOutcome.MATCH]
             _report(sample, kind, comparison.outcome, comparison.reason, comparison.fields, legacy_ids)
+
+    def _run_cross_team(self, sample: _CrossTeamSample) -> None:
+        settings = {team_id: rollout.shadow_read_settings(team_id) for team_id in _teams(sample.pairs)}
+        flagged = frozenset(pair for pair in sample.pairs if settings[pair.team_id].includes(pair.kind))
+        if not flagged or (sample.every_pair_required and flagged != sample.pairs):
+            return
+        dual_write_off = frozenset(pair for pair in flagged if not rollout.dual_write_enabled(pair.team_id, pair.kind))
+        _count_each(_kinds(dual_write_off), ShadowOutcome.DUAL_WRITE_OFF)
+        enrolled = flagged - dual_write_off
+        if not enrolled or (sample.every_pair_required and dual_write_off):
+            return
+        # One sample decision covers every team of the read, so the lowest percent of its teams applies.
+        if self._rand() * 100 >= min(settings[team_id].sample_percent for team_id in _teams(enrolled)):
+            return
+        enrolled_kinds = _kinds(enrolled)
+        if sample.too_large:
+            _count_each(enrolled_kinds, ShadowOutcome.SKIPPED_LARGE)
+            return
+
+        expected = sample.expected
+        if isinstance(expected, tuple):
+            expected = _enrolled_rows(expected, enrolled)
+        lossy = _lossy_kinds(expected, enrolled_kinds)
+        if lossy:
+            _count_each(lossy, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
+            return
+
+        try:
+            with metrics.measure_duration():
+                answer = sample.repeat(self._shadow_secretless())
+        except Exception as error:
+            if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
+                answer = NOT_FOUND
+            else:
+                outcome = _service_error_outcome(error)
+                _count_each(enrolled_kinds, outcome)
+                # A `forbidden` line names the service op and the kinds that a policy entry of this deployment lacks.
+                logger.warning(
+                    "integrations_shadow_read_failed",
+                    team_ids=_teams(enrolled),
+                    kinds=sorted(enrolled_kinds),
+                    operation=sample.operation,
+                    service_op=sample.service_op,
+                    outcome=outcome.value,
+                    error_type=type(error).__name__,
+                    error_code=getattr(error, "code", None),
+                )
+                return
+
+        observed = _metadata_observed_result(answer)
+        if isinstance(observed, tuple):
+            observed = _enrolled_rows(observed, enrolled)
+        if isinstance(expected, tuple):
+            if not isinstance(observed, tuple):
+                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
+            team_of = {row.id: row.team_id for row in (*expected, *observed)}
+            for kind in sorted(enrolled_kinds):
+                comparison = compare_rows(expected, observed, enrolled_kinds={kind})
+                legacy_ids = [record.id for record in comparison.records if record.outcome != ShadowOutcome.MATCH]
+                _report_cross_team(
+                    sample,
+                    kind,
+                    comparison.outcome,
+                    comparison.reason,
+                    comparison.fields,
+                    legacy_ids,
+                    sorted({team_of[legacy_id] for legacy_id in legacy_ids}),
+                )
+        elif isinstance(expected, Expected):
+            if not isinstance(observed, Observed | NotFound):
+                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
+            comparison = compare_record(expected, observed)
+            rows = [row for row in (expected, observed) if not isinstance(row, NotFound)]
+            _report_cross_team(
+                sample,
+                expected.kind,
+                comparison.outcome,
+                comparison.reason,
+                comparison.fields,
+                [row.id for row in rows],
+                sorted({row.team_id for row in rows}),
+            )
+        elif isinstance(expected, bool | int):
+            if not isinstance(observed, bool | int):
+                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
+            comparison = compare_value(expected, observed)
+            for kind in sorted(enrolled_kinds):
+                _report_cross_team(
+                    sample, kind, comparison.outcome, comparison.reason, comparison.fields, [], _teams(enrolled)
+                )
+        else:
+            raise TypeError(f"{sample.operation} has no shadowed result of type {type(expected).__name__}")
 
 
 _FAILED: Any = object()
@@ -595,6 +838,150 @@ def _report(
     logger.warning(
         "integrations_shadow_read_differs",
         team_id=sample.team_id,
+        legacy_ids=legacy_ids,
+        kind=kind,
+        operation=sample.operation,
+        outcome=outcome.value,
+        reason=str(reason),
+        fields=builtins.list(fields),
+    )
+
+
+def _teams(pairs: frozenset[_TeamKind]) -> builtins.list[int]:
+    return sorted({pair.team_id for pair in pairs})
+
+
+def _kinds(pairs: frozenset[_TeamKind]) -> frozenset[str]:
+    return frozenset(pair.kind for pair in pairs)
+
+
+def _first_pairs(pairs: frozenset[_TeamKind], limit: int) -> frozenset[_TeamKind]:
+    return frozenset(sorted(pairs, key=lambda pair: (pair.team_id, pair.kind))[:limit])
+
+
+def _service_op_of_query(row_filter: RowFilter) -> str:
+    """The service op of a `list`, `exists` or `count` without a `team_id`, as `ServiceBackend._select` picks it."""
+    if row_filter.team_ids is not None:
+        return "read"
+    if row_filter.external_id is not None and not row_filter.where:
+        return "read_by_external_id"
+    return "list_across_teams"
+
+
+def _cross_team_pairs(
+    scope: RowScope, result: object, value_team_ids: tuple[int, ...] | None
+) -> tuple[frozenset[_TeamKind], bool]:
+    """The (team, kind) pairs that the flags must hold for the read, and True when every pair must be enrolled."""
+    # The service reads across teams only for named kinds.
+    if scope.kinds is None:
+        return frozenset(), False
+    if isinstance(result, bool | int):
+        # A value covers every team and kind that the read names. A read that names no team is not shadowed.
+        if value_team_ids is None:
+            return frozenset(), True
+        named = {kind.kind for kind in scope.kinds}
+        return frozenset(_TeamKind(team_id=team_id, kind=kind) for team_id in value_team_ids for kind in named), True
+    if isinstance(result, builtins.list):
+        return frozenset(_TeamKind(team_id=row.team_id, kind=row.kind) for row in result), False
+    if result is None or result is NOT_FOUND:
+        return frozenset(), True
+    return frozenset({_TeamKind(team_id=result.team_id, kind=result.kind)}), True  # type: ignore[attr-defined]
+
+
+def _cached_settings(pairs: frozenset[_TeamKind]) -> dict[int, rollout.ShadowReadSettings | None]:
+    return {team_id: rollout.cached_shadow_read_settings(team_id) for team_id in _teams(pairs)}
+
+
+def _possibly_enrolled(
+    cached: dict[int, rollout.ShadowReadSettings | None], pairs: frozenset[_TeamKind], every_pair_required: bool
+) -> bool:
+    # A cache miss can still be enrolled. Only a cached value without the kind rules a pair out.
+    possible = [(settings := cached[pair.team_id]) is None or settings.includes(pair.kind) for pair in pairs]
+    return all(possible) if every_pair_required else any(possible)
+
+
+def _cached_kinds(cached: dict[int, rollout.ShadowReadSettings | None], pairs: frozenset[_TeamKind]) -> frozenset[str]:
+    return frozenset(
+        pair.kind for pair in pairs if (settings := cached[pair.team_id]) is not None and settings.includes(pair.kind)
+    )
+
+
+def _cross_team_snapshot(result: object) -> ExpectedResult:
+    if isinstance(result, bool | int):
+        return result
+    if isinstance(result, builtins.list):
+        if len(result) > MAX_CROSS_TEAM_ROWS:
+            return _TOO_LARGE
+        return tuple(_metadata_expected(row) for row in result)
+    return _metadata_expected(result)  # type: ignore[arg-type]
+
+
+def _metadata_expected(record: IntegrationRecord) -> Expected:
+    # Never reads `sensitive_config`, so no secret of another team leaves the row.
+    config = record.config if isinstance(record.config, Mapping) else {}
+    return Expected(
+        id=record.id,
+        team_id=record.team_id,
+        kind=record.kind,
+        external_id=record.integration_id,
+        errors=record.errors or "",
+        created_by_id=record.created_by_id,
+        created_at=record.created_at,
+        auth_type=record.auth_type,
+        display_name=record.display_name,
+        config=copy.deepcopy(dict(config)),
+        secrets={},
+        row_version=_loaded_row_version(record),
+    )
+
+
+def _metadata_observed(record: IntegrationRecord) -> Observed:
+    return Observed(
+        id=record.id,
+        team_id=record.team_id,
+        kind=record.kind,
+        external_id=record.integration_id,
+        errors=record.errors or "",
+        created_by_id=record.created_by_id,
+        created_at=record.created_at,
+        auth_type=record.auth_type,
+        display_name=record.display_name,
+        config=dict(record.config),
+        secrets={},
+        source_version=record.source_version if isinstance(record, ServiceIntegrationRecord) else None,
+    )
+
+
+def _metadata_observed_result(answer: object) -> ObservedResult:
+    if answer is None or answer is NOT_FOUND:
+        return NOT_FOUND
+    if isinstance(answer, bool | int):
+        return answer
+    if isinstance(answer, builtins.list):
+        return tuple(_metadata_observed(record) for record in answer)
+    return _metadata_observed(answer)  # type: ignore[arg-type]
+
+
+def _enrolled_rows[R: Expected | Observed](rows: tuple[R, ...], enrolled: frozenset[_TeamKind]) -> tuple[R, ...]:
+    return tuple(row for row in rows if _TeamKind(team_id=row.team_id, kind=row.kind) in enrolled)
+
+
+def _report_cross_team(
+    sample: _CrossTeamSample,
+    kind: str,
+    outcome: ShadowOutcome,
+    reason: str,
+    fields: tuple[str, ...],
+    legacy_ids: builtins.list[int],
+    team_ids: builtins.list[int],
+) -> None:
+    metrics.count(kind, outcome)
+    if outcome == ShadowOutcome.MATCH:
+        return
+    # Names only. A value or a digest of a value never goes to a log.
+    logger.warning(
+        "integrations_shadow_read_differs",
+        team_ids=team_ids,
         legacy_ids=legacy_ids,
         kind=kind,
         operation=sample.operation,

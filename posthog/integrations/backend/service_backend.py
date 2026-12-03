@@ -9,6 +9,7 @@ repository cache operations have no route yet. They raise `NotImplementedError`,
 `test_backends.py` skips their cases for this backend.
 """
 
+import copy
 import json
 import time
 import uuid
@@ -96,11 +97,11 @@ class _UnreadableSecrets(_SecretsUnavailable):
 
 
 class _WithheldSecrets(_SecretsUnavailable):
-    """`list_across_teams` returns no secrets."""
+    """`list_across_teams` and a backend from `without_secrets` return no secrets."""
 
     def _error(self) -> Exception:
         return IntegrationServiceError(
-            "secrets_withheld", "list_across_teams returns rows without secrets. Read the row with get."
+            "secrets_withheld", "This read returns rows without secrets. Read the row with get."
         )
 
 
@@ -296,6 +297,17 @@ class ServiceBackend:
         self._cache = _ResolveCache(clock)
         # False keeps no decrypted secret in memory after a read, and every read sees the current row.
         self._cache_resolved = cache_resolved
+        self._return_secrets = True
+
+    def without_secrets(self) -> "ServiceBackend":
+        """A backend on the same transport whose `find`, `list` and `get_by_external_id` return rows without secrets.
+
+        It never calls `POST /resolve` for these reads. A read of the secrets of its rows raises, as for
+        `list_across_teams`. `get` and `get_many` still return the secrets.
+        """
+        backend = copy.copy(self)
+        backend._return_secrets = False
+        return backend
 
     @staticmethod
     def unreturned_secrets(record: IntegrationRecord) -> UnreturnedSecrets | None:
@@ -373,6 +385,8 @@ class ServiceBackend:
 
     def _with_secrets(self, rows: Iterable[Mapping[str, Any]]) -> builtins.list[IntegrationRecord]:
         rows = builtins.list(rows)
+        if not self._return_secrets:
+            return [_to_record(row, _WithheldSecrets()) for row in rows]
         refs_by_team: dict[int, builtins.list[str]] = {}
         for row in rows:
             refs_by_team.setdefault(int(row["team_id"]), []).append(str(row["reference"]))

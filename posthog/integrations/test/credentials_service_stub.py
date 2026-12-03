@@ -131,6 +131,8 @@ class CredentialsServiceStub:
         self.purge_bodies: list[dict[str, Any]] = []
         # Answers that the purge route gives in order instead of deleting rows.
         self.purge_answers: list[Any] = []
+        # Ops that the policy of the calling deployment lacks. A valid token for one of them gets `forbidden_op`.
+        self.refused_ops: set[str] = set()
 
     def request(
         self,
@@ -182,7 +184,7 @@ class CredentialsServiceStub:
         if not set(claims) <= ALLOWED_CLAIMS or claims["exp"] - claims["iat"] > 60 or claims["jti"] in self._jtis:
             raise StubError("unauthorized")
         self._jtis.add(claims["jti"])
-        if op not in claims["ops"]:
+        if op not in claims["ops"] or op in self.refused_ops:
             raise StubError("forbidden_op")
         if "owner" not in claims and not set(claims["ops"]) <= CROSS_TEAM_OPS:
             raise StubError("unauthorized")
