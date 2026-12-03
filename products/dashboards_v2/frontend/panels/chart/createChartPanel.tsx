@@ -16,8 +16,10 @@ import { chartMenuActions } from './chartMenuActions'
 import { type ChartBackgroundColor, ChartPanel, hasNoTimes, hasNoValues, shownFramesOf } from './ChartPanel'
 import { ChartSampleData } from './ChartSampleData'
 import { type ChartConfig, chartSpec } from './chartSpec'
+import { ChartTypePreview } from './ChartTypePreview'
 import { categoriesFromFrames, hasSlopeEnds } from './data/frameShapes'
 import { framesToCsv } from './data/framesToCsv'
+import { suggestedVizTypes } from './suggestedVizTypes'
 import { AreaLoading } from './viz/area/AreaLoading'
 import { areaSpec } from './viz/area/areaSpec'
 import { BarLoading } from './viz/bar/BarLoading'
@@ -277,7 +279,18 @@ export function createChartPanel({
             const offersCsv = !!runQuery && !sampleData
             const withChart = [
                 ...(offersCsv ? actions.map((action) => withCsv(action, context.panel)) : actions),
-                ...chartMenuActions(vizTypes, context, clickActions, defaultClick),
+                ...chartMenuActions(vizTypes, context, clickActions, defaultClick, {
+                    of: (spec) => {
+                        const viz = vizTypes.find((candidate) => candidate.type === spec.type)
+                        return viz && (() => <ChartTypePreview viz={viz} panel={context.panel} />)
+                    },
+                    suggested: () =>
+                        suggestedVizTypes(
+                            shownFramesOf(context.panel),
+                            context.panel.config.viz.type,
+                            vizTypes.map((viz) => viz.type)
+                        ),
+                }),
             ]
             return menuActions ? menuActions(withChart, context) : withChart
         },

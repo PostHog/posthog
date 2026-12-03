@@ -30,6 +30,7 @@ import {
 } from '@posthog/quill'
 
 import { MENU_GROUPS, type MenuAction } from './menuAction'
+import { PreviewChoices } from './PreviewChoices'
 
 /** Typed as the right-click parts; quill's dropdown parts take the same props. */
 export type MenuParts = {
@@ -223,10 +224,61 @@ function SwatchRow({
     )
 }
 
+/** The featured choices as previews, then a submenu of previews for each section. */
+function FeaturedChoices({
+    action,
+    choices,
+    parts,
+}: {
+    action: MenuAction
+    choices: MenuAction[]
+    parts: MenuParts
+}): JSX.Element {
+    const { Group, Label, Separator, Sub, SubTrigger, SubContent } = parts
+    if (!action.featured) {
+        return <PreviewChoices choices={choices} parts={parts} />
+    }
+    const keys = action.featured.keys()
+    const featured = keys.flatMap((key) => choices.find((choice) => choice.key === key) ?? [])
+    return (
+        <>
+            <Group>
+                <Label>{action.featured.label}</Label>
+                <PreviewChoices choices={featured} parts={parts} />
+            </Group>
+            <Separator />
+            {sectionsOf(choices).map((section) => (
+                <Sub key={section.label ?? 'all'}>
+                    <SubTrigger
+                        data-attr={`${action.dataAttr}-${(section.label ?? 'all').toLowerCase().replace(/\W+/g, '-')}`}
+                    >
+                        {section.label ?? action.label}
+                    </SubTrigger>
+                    <SubContent>
+                        <PreviewChoices choices={section.actions} parts={parts} />
+                    </SubContent>
+                </Sub>
+            ))}
+        </>
+    )
+}
+
 function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }): JSX.Element {
     const { Group, Label, Separator, Item, CheckboxItem, Sub, SubTrigger, SubContent } = parts
     if (action.submenu && action.choice && action.submenu.every((choice) => choice.swatch !== undefined)) {
         return <SwatchRow action={action} choices={action.submenu} parts={parts} />
+    }
+    if (action.submenu && action.choice && action.submenu.every((choice) => choice.preview)) {
+        return (
+            <Sub>
+                <SubTrigger data-attr={action.dataAttr} className={rowClass(action)} disabled={!!action.disabledReason}>
+                    <EntryLabel action={action} />
+                </SubTrigger>
+                <SubContent>
+                    <FeaturedChoices action={action} choices={action.submenu} parts={parts} />
+                </SubContent>
+            </Sub>
+        )
     }
     if (action.submenu && action.choice) {
         return (
