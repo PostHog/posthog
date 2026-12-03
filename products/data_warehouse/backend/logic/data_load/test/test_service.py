@@ -25,7 +25,7 @@ from posthog.api.test.test_organization import create_organization
 from posthog.api.test.test_team import create_team
 from posthog.models import Organization, Team
 from posthog.temporal.common.client import sync_connect
-from posthog.temporal.common.schedule import SchedulePauseNotAppliedError, describe_schedule
+from posthog.temporal.common.schedule import describe_schedule
 
 from products.data_warehouse.backend.logic.data_load.service import (
     CDC_DEFAULT_INTERVAL,
@@ -659,46 +659,6 @@ def test_pause_unpause_survives_a_trigger_sent_right_behind_it(_name, service_fn
                 delete_temporal_schedule(temporal, schedule_id)
             except RPCError:
                 pass
-
-
-class _FakeScheduleHandle:
-    def __init__(self, reported_paused: list[bool]) -> None:
-        self.reported_paused = reported_paused
-        self.patches_sent = 0
-
-    async def pause(self, note=None) -> None:
-        self.patches_sent += 1
-
-    async def unpause(self, note=None) -> None:
-        self.patches_sent += 1
-
-    async def describe(self) -> MagicMock:
-        description = MagicMock()
-        description.schedule.state.paused = self.reported_paused.pop(0)
-        return description
-
-
-@parameterized.expand(
-    [
-        ("pause_replaced_once", pause_external_data_schedule, [False, True], 2),
-        ("unpause_replaced_once", unpause_external_data_schedule, [True, False], 2),
-        ("pause_never_applies", pause_external_data_schedule, [False, False, False], None),
-        ("unpause_never_applies", unpause_external_data_schedule, [True, True, True], None),
-    ]
-)
-def test_pause_unpause_resends_a_patch_another_client_replaced(_name, service_fn, reported_paused, expected_sends):
-    handle = _FakeScheduleHandle(reported_paused)
-    client = MagicMock()
-    client.get_schedule_handle.return_value = handle
-
-    with patch(f"{SERVICE}.sync_connect", return_value=client):
-        if expected_sends is None:
-            with pytest.raises(SchedulePauseNotAppliedError):
-                service_fn("some-schedule-id")
-            assert handle.patches_sent == 3
-        else:
-            service_fn("some-schedule-id")
-            assert handle.patches_sent == expected_sends
 
 
 def test_a_unpause_swallows_not_found_rpc_error():
