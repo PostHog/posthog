@@ -473,13 +473,15 @@ mod integration_tests {
     }
 
     #[rstest::rstest]
-    #[case::without_a_span(BudgetLimits::new(NonZeroU64::new(10), None, 0.8), Some(Pause))]
-    #[case::with_a_span(
-        BudgetLimits::new(NonZeroU64::new(10), None, 0.8)
-            .and_then(|budget| budget.with_span(NonZeroU64::new(100), None)),
+    #[case::events_count_it(
+        BudgetLimits::new(NonZeroU64::new(10), NonZeroU64::new(1_000), 0.8),
+        Some(Pause)
+    )]
+    #[case::bytes_do_not(
+        BudgetLimits::new(NonZeroU64::new(1_000), NonZeroU64::new(100), 0.8),
         None
     )]
-    fn finished_work_behind_an_unfinished_offset_pauses_only_without_a_span(
+    fn finished_work_behind_an_unfinished_offset(
         #[case] limits: Result<BudgetLimits, String>,
         #[case] expected: Option<Pause>,
     ) {
@@ -488,11 +490,27 @@ mod integration_tests {
             HOUR,
             limits.expect("valid limits"),
         );
-        charge(&settlement, &p0(), 10, 1);
-        charge(&settlement, &p0(), 11, 8);
+        let charge = |offset: i64, events: u64| {
+            settlement
+                .charge(
+                    &p0(),
+                    0,
+                    &[(
+                        Offset(offset),
+                        Charge {
+                            events,
+                            bytes: events * 10,
+                        },
+                    )],
+                )
+                .expect("the ledger accepts the charge")
+                .pause
+        };
+        charge(10, 1);
+        charge(11, 8);
         settlement.settle_run(&p0(), 0, &[Offset(11)]).unwrap();
 
-        assert_eq!(charge(&settlement, &p0(), 12, 2), expected);
+        assert_eq!(charge(12, 2), expected);
     }
 
     enum HandOut {

@@ -663,13 +663,6 @@ fn make_kafka_consumer_with_context(
 }
 
 /// Each FakeWorker serves gRPC on its HTTP port + 1; a 10 s ack timeout (production: 60 s) so a stalled request fences quickly.
-/// Production pairs the partition span with a bounded in-flight span. The
-/// harness leaves it unbounded, so that only the partition limits stop a
-/// partition's reads.
-fn in_flight_span(partition_budget: &BudgetLimits) -> Option<ChargeLimit> {
-    partition_budget.has_span().then(ChargeLimit::unset)
-}
-
 fn test_transport() -> GrpcTransport {
     GrpcTransport::new(GrpcPort::OffsetFromHttp(1), Duration::from_secs(10))
 }
@@ -1042,8 +1035,7 @@ impl Harness {
                 revoke_drain_timeout,
             },
             handle,
-        )
-        .with_in_flight_span(in_flight_span(&partition_budget));
+        );
         let observer = consumer.batcher_observer();
         spawn_reaper(
             Arc::clone(&registry),
@@ -1161,8 +1153,7 @@ impl Harness {
                 revoke_drain_timeout: self.revoke_drain_timeout,
             },
             handle,
-        )
-        .with_in_flight_span(in_flight_span(&self.partition_budget));
+        );
         self.observer = consumer.batcher_observer();
         spawn_reaper(
             Arc::clone(&registry),
@@ -1255,8 +1246,7 @@ impl Harness {
                 revoke_drain_timeout: self.revoke_drain_timeout,
             },
             handle,
-        )
-        .with_in_flight_span(in_flight_span(&self.partition_budget));
+        );
         let task = tokio::spawn(async move { consumer.process().await });
         SecondConsumer {
             shutdown,
@@ -2848,7 +2838,7 @@ fn uncommitted_offsets(metrics: &Snapshotter, topic: &str, partition: i32) -> Op
         })
 }
 
-fn budget_pauses(metrics: &Snapshotter, topic: &str, partition: i32) -> u64 {
+fn budget_pauses(metrics: &Snapshotter, topic: &str, partition: i32, axis: &str) -> u64 {
     let partition = partition.to_string();
     metrics
         .snapshot()
@@ -2863,6 +2853,7 @@ fn budget_pauses(metrics: &Snapshotter, topic: &str, partition: i32) -> u64 {
             if key.name() != "ingestion_consumer_budget_pauses_total"
                 || !labeled("topic", topic)
                 || !labeled("partition", &partition)
+                || !labeled("axis", axis)
             {
                 return None;
             }
@@ -3060,13 +3051,12 @@ async fn a_partition_at_its_budget_does_not_pause_another() {
 }
 
 #[tokio::test]
-async fn a_partition_paused_on_open_charge_fetches_again_before_its_next_commit() {
+async fn a_partition_paused_on_open_bytes_fetches_again_before_its_next_commit() {
     let metrics = metrics();
-    let topic = format!("e2e-partition-span-{}", Uuid::new_v4());
-    let budget = BudgetLimits::new(NonZeroU64::new(5), NonZeroU64::new(UNBOUNDED_BYTES), 0.5)
-        .and_then(|budget| {
-            budget.with_span(NonZeroU64::new(1_000), NonZeroU64::new(UNBOUNDED_BYTES))
-        })
+    let topic = format!("e2e-open-bytes-pause-{}", Uuid::new_v4());
+    // Each message `produce` sends charges about 44 bytes, so the partition
+    // pauses with three of them open.
+    let budget = BudgetLimits::new(NonZeroU64::new(1_000), NonZeroU64::new(3 * 44), 0.5)
         .expect("a valid budget");
     let harness = Harness::start_with_an_hourly_commit_interval(&topic, budget).await;
     let producer = make_producer();
@@ -3085,8 +3075,8 @@ async fn a_partition_paused_on_open_charge_fetches_again_before_its_next_commit(
     }
     wait_until(
         Duration::from_secs(10),
-        "the open charge to pause the partition",
-        || budget_pauses(metrics, &topic, 0) == 1,
+        "the open bytes to pause the partition",
+        || budget_pauses(metrics, &topic, 0, "bytes") == 1,
     )
     .await;
     for seq in 6..11usize {

@@ -85,7 +85,6 @@ pub struct IngestionConsumer {
     batch_size_bytes: usize,
     batch_timeout: Duration,
     in_flight_limit: ChargeLimit,
-    in_flight_span: Option<ChargeLimit>,
     commit_tick: Duration,
     handle: Handle,
     group_id: String,
@@ -132,16 +131,10 @@ impl IngestionConsumer {
             batch_size_bytes: options.batch_size_bytes,
             batch_timeout: options.batch_timeout,
             in_flight_limit: options.in_flight_limit,
-            in_flight_span: None,
             commit_tick: commit_tick(options.commit_interval),
             handle,
             group_id: options.group_id,
         }
-    }
-
-    pub fn with_in_flight_span(mut self, in_flight_span: Option<ChargeLimit>) -> Self {
-        self.in_flight_span = in_flight_span;
-        self
     }
 
     pub fn new(
@@ -180,9 +173,6 @@ impl IngestionConsumer {
         let in_flight_limit = config
             .in_flight_limit()
             .map_err(|err| anyhow::anyhow!("invalid in-flight limit: {err}"))?;
-        let in_flight_span = config
-            .in_flight_span()
-            .map_err(|err| anyhow::anyhow!("invalid in-flight span: {err}"))?;
         let revoke_drain_timeout = config
             .revoke_drain_timeout()
             .map_err(|err| anyhow::anyhow!("invalid revoke drain timeout: {err}"))?;
@@ -204,7 +194,6 @@ impl IngestionConsumer {
             batch_size = config.consumer_batch_size,
             batch_size_kb = config.consumer_batch_size_kb,
             in_flight_limit = ?in_flight_limit,
-            in_flight_span = ?in_flight_span,
             "Kafka consumer subscribed"
         );
 
@@ -224,7 +213,6 @@ impl IngestionConsumer {
             batch_size_bytes: config.consumer_batch_size_kb.saturating_mul(1024),
             batch_timeout: Duration::from_millis(config.consumer_batch_timeout_ms),
             in_flight_limit,
-            in_flight_span,
             commit_tick: commit_tick(commit_interval),
             handle,
             group_id: config.ingestion_consumer_group_id.clone(),
@@ -269,8 +257,7 @@ impl IngestionConsumer {
             group_id: self.group_id.clone(),
             debug_recorder: self.debug_recorder.clone(),
         };
-        let poller = ContinuousPolling::new(parts, self.in_flight_limit)
-            .with_in_flight_span(self.in_flight_span);
+        let poller = ContinuousPolling::new(parts, self.in_flight_limit);
         self.run(poller, outputs).await;
         self.commit_on_exit().await;
         info!("Consumer loop stopped");

@@ -2,6 +2,21 @@ use std::num::NonZeroU64;
 
 use common_kafka_consumer::Charge;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Axis {
+    Events,
+    Bytes,
+}
+
+impl Axis {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Axis::Events => "events",
+            Axis::Bytes => "bytes",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChargeLimit {
     events: Option<u64>,
@@ -29,18 +44,17 @@ impl ChargeLimit {
     }
 
     pub(crate) fn reached(&self, charge: Charge) -> bool {
-        self.events.is_some_and(|limit| charge.events >= limit)
-            || self.bytes.is_some_and(|limit| charge.bytes >= limit)
+        self.reached_axis(charge).is_some()
     }
 
-    /// An unset axis has no limit, so it is at least any other.
-    pub(crate) fn at_least(&self, other: &ChargeLimit) -> bool {
-        let axis_at_least = |this: Option<u64>, other: Option<u64>| match (this, other) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(this), Some(other)) => this >= other,
-        };
-        axis_at_least(self.events, other.events) && axis_at_least(self.bytes, other.bytes)
+    pub(crate) fn reached_axis(&self, charge: Charge) -> Option<Axis> {
+        if self.events.is_some_and(|limit| charge.events >= limit) {
+            Some(Axis::Events)
+        } else if self.bytes.is_some_and(|limit| charge.bytes >= limit) {
+            Some(Axis::Bytes)
+        } else {
+            None
+        }
     }
 
     pub(crate) fn scaled(&self, fraction: f64) -> Self {

@@ -7,11 +7,10 @@ use metrics::{counter, gauge, histogram};
 use tracing::info;
 
 use super::{Admission, HandedOut, Pause, Resume};
-use crate::partition_budget::{BudgetLimits, Outstanding, PauseCause};
+use crate::partition_budget::{BudgetLimits, Outstanding};
 
 const PAUSED_PARTITIONS: &str = "ingestion_consumer_budget_paused_partitions";
 const PAUSES: &str = "ingestion_consumer_budget_pauses_total";
-const SPAN_PAUSES: &str = "ingestion_consumer_span_pauses_total";
 const PAUSE_SECONDS: &str = "ingestion_consumer_budget_pause_seconds";
 
 type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
@@ -23,10 +22,6 @@ type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 struct Paused {
     since: Instant,
     outstanding: Outstanding,
-    /// A budget pause becomes a span pause when its open charge is back under
-    /// the budget and the span still holds it, so that the span pause counter
-    /// shows every pause the span keeps.
-    held_by: PauseCause,
 }
 
 pub(crate) struct PartitionBudget {
@@ -73,41 +68,35 @@ impl Admission for PartitionBudget {
             partition.outstanding = outstanding;
             return None;
         }
-        let cause = self.limits.pause_cause(outstanding)?;
+        let axis = self.limits.pause_axis(outstanding.counted())?;
         paused.insert(
             topic_partition.clone(),
             Paused {
                 since: (self.clock)(),
                 outstanding,
-                held_by: cause,
             },
         );
         gauge!(PAUSED_PARTITIONS).set(paused.len() as f64);
-        count_pause(topic_partition, cause);
-        let transition = match cause {
-            PauseCause::Budget => "pause",
-            PauseCause::Span => "span_pause",
-        };
-        log_transition(topic_partition, transition, outstanding);
+        let topic: Arc<str> = Arc::from(topic_partition.topic.as_str());
+        let partition: Arc<str> = Arc::from(topic_partition.partition.to_string());
+        counter!(
+            PAUSES,
+            "topic" => topic,
+            "partition" => partition,
+            "axis" => axis.as_str()
+        )
+        .increment(1);
+        log_transition(topic_partition, "pause", outstanding);
         Some(Pause)
     }
 
-    /// Without a span a completion never resumes a partition, because the
-    /// budget then bounds the uncommitted charge and a completion does not
-    /// change it.
+    /// A completion lowers only the bytes the budget counts, so it resumes a
+    /// partition only when its events are already under the watermark.
     fn completed(&self, topic_partition: &TopicPartition, open: Charge) -> Option<Resume> {
-        if !self.limits.has_span() {
-            return None;
-        }
         let mut paused = self.paused.lock().unwrap();
         let partition = paused.get_mut(topic_partition)?;
         partition.outstanding.open = open;
-        if !self.limits.resumes_with(partition.outstanding) {
-            if partition.held_by == PauseCause::Budget && self.limits.resumes(open) {
-                partition.held_by = PauseCause::Span;
-                count_pause(topic_partition, PauseCause::Span);
-                log_transition(topic_partition, "span_hold", partition.outstanding);
-            }
+        if !self.limits.resumes(partition.outstanding.counted()) {
             return None;
         }
         self.resume(&mut paused, topic_partition);
@@ -123,7 +112,7 @@ impl Admission for PartitionBudget {
                 continue;
             };
             partition.outstanding.uncommitted = handed_out.remaining.charge;
-            if self.limits.resumes_with(partition.outstanding) {
+            if self.limits.resumes(partition.outstanding.counted()) {
                 self.resume(&mut paused, topic_partition);
                 resume.push(topic_partition.clone());
             }
@@ -143,16 +132,6 @@ impl Admission for PartitionBudget {
         }
         gauge!(PAUSED_PARTITIONS).set(paused.len() as f64);
     }
-}
-
-fn count_pause(topic_partition: &TopicPartition, cause: PauseCause) {
-    let topic: Arc<str> = Arc::from(topic_partition.topic.as_str());
-    let partition: Arc<str> = Arc::from(topic_partition.partition.to_string());
-    let pauses = match cause {
-        PauseCause::Budget => PAUSES,
-        PauseCause::Span => SPAN_PAUSES,
-    };
-    counter!(pauses, "topic" => topic, "partition" => partition).increment(1);
 }
 
 fn record_pause(paused_at: Instant, ended_at: Instant) {
@@ -366,83 +345,54 @@ mod tests {
         );
     }
 
-    fn budget_of_10_events_with_a_span_of_20() -> BudgetLimits {
-        BudgetLimits::new(NonZeroU64::new(10), None, 0.8)
-            .and_then(|limits| limits.with_span(NonZeroU64::new(20), None))
-            .expect("valid limits")
+    fn budget_of_10_events_and_100_bytes() -> BudgetLimits {
+        BudgetLimits::new(NonZeroU64::new(10), NonZeroU64::new(100), 0.8).expect("valid limits")
     }
 
-    fn outstanding(open: u64, uncommitted: u64) -> Outstanding {
+    fn holding(uncommitted_events: u64, open_bytes: u64) -> Outstanding {
         Outstanding {
-            open: events(open),
-            uncommitted: events(uncommitted),
+            open: Charge {
+                events: 0,
+                bytes: open_bytes,
+            },
+            uncommitted: Charge {
+                events: uncommitted_events,
+                bytes: open_bytes,
+            },
         }
     }
 
     enum Then {
         Charged(Outstanding),
-        Completed { open: u64 },
-        HandedOut { remaining: u64 },
-    }
-
-    struct ResumeCase {
-        limits: BudgetLimits,
-        paused_at: Outstanding,
-        then: Vec<Then>,
-        expected_resume: bool,
+        Completed { open_bytes: u64 },
+        HandedOut { remaining_events: u64 },
     }
 
     #[rstest::rstest]
-    #[case::a_completion_under_the_budget_watermark(ResumeCase {
-        limits: budget_of_10_events_with_a_span_of_20(),
-        paused_at: outstanding(10, 10),
-        then: vec![Then::Completed { open: 7 }],
-        expected_resume: true,
-    })]
-    #[case::a_completion_while_uncommitted_is_at_the_span(ResumeCase {
-        limits: budget_of_10_events_with_a_span_of_20(),
-        paused_at: outstanding(1, 20),
-        then: vec![Then::Completed { open: 0 }],
-        expected_resume: false,
-    })]
-    #[case::a_hand_out_under_the_span_watermark(ResumeCase {
-        limits: budget_of_10_events_with_a_span_of_20(),
-        paused_at: outstanding(1, 20),
-        then: vec![Then::HandedOut { remaining: 15 }],
-        expected_resume: true,
-    })]
-    #[case::a_hand_out_while_open_is_at_the_budget(ResumeCase {
-        limits: budget_of_10_events_with_a_span_of_20(),
-        paused_at: outstanding(10, 12),
-        then: vec![Then::HandedOut { remaining: 10 }],
-        expected_resume: false,
-    })]
-    #[case::a_completion_after_a_charge_while_paused_raised_uncommitted_to_the_span_watermark(ResumeCase {
-        limits: budget_of_10_events_with_a_span_of_20(),
-        paused_at: outstanding(10, 15),
-        then: vec![Then::Charged(outstanding(12, 17)), Then::Completed { open: 3 }],
-        expected_resume: false,
-    })]
-    #[case::a_hand_out_after_a_charge_while_paused_raised_open_to_the_budget_watermark(ResumeCase {
-        limits: budget_of_10_events_with_a_span_of_20(),
-        paused_at: outstanding(1, 20),
-        then: vec![Then::Charged(outstanding(9, 28)), Then::HandedOut { remaining: 15 }],
-        expected_resume: false,
-    })]
-    #[case::a_completion_without_a_span(ResumeCase {
-        limits: BudgetLimits::new(NonZeroU64::new(10), None, 0.8).expect("valid limits"),
-        paused_at: outstanding(10, 10),
-        then: vec![Then::Completed { open: 0 }],
-        expected_resume: false,
-    })]
-    fn a_paused_partition_resumes_once_both_charges_are_under_their_limits(
-        #[case] case: ResumeCase,
+    #[case::a_completion_under_the_byte_watermark(holding(2, 100), vec![Then::Completed { open_bytes: 70 }], true)]
+    #[case::a_completion_while_events_are_at_the_limit(holding(10, 50), vec![Then::Completed { open_bytes: 0 }], false)]
+    #[case::a_hand_out_under_the_event_watermark(holding(10, 50), vec![Then::HandedOut { remaining_events: 7 }], true)]
+    #[case::a_hand_out_while_open_bytes_are_at_the_limit(holding(10, 100), vec![Then::HandedOut { remaining_events: 7 }], false)]
+    #[case::a_completion_after_a_charge_while_paused_raised_events_to_the_watermark(
+        holding(2, 100),
+        vec![Then::Charged(holding(8, 100)), Then::Completed { open_bytes: 0 }],
+        false
+    )]
+    #[case::a_hand_out_after_a_charge_while_paused_raised_open_bytes_to_the_watermark(
+        holding(10, 50),
+        vec![Then::Charged(holding(12, 80)), Then::HandedOut { remaining_events: 7 }],
+        false
+    )]
+    fn a_paused_partition_resumes_once_both_axes_are_under_the_watermark(
+        #[case] paused_at: Outstanding,
+        #[case] then: Vec<Then>,
+        #[case] expected_resume: bool,
     ) {
-        let budget = PartitionBudget::new(case.limits);
-        assert_eq!(budget.charged(&p0(), case.paused_at), Some(Pause));
+        let budget = PartitionBudget::new(budget_of_10_events_and_100_bytes());
+        assert_eq!(budget.charged(&p0(), paused_at), Some(Pause));
 
         let mut resumed = false;
-        for step in case.then {
+        for step in then {
             resumed = match step {
                 Then::Charged(outstanding) => {
                     assert_eq!(
@@ -452,86 +402,67 @@ mod tests {
                     );
                     false
                 }
-                Then::Completed { open } => budget.completed(&p0(), events(open)).is_some(),
-                Then::HandedOut { remaining } => {
-                    hand_out_leaving(&budget, remaining).contains(&p0())
+                Then::Completed { open_bytes } => budget
+                    .completed(
+                        &p0(),
+                        Charge {
+                            events: 0,
+                            bytes: open_bytes,
+                        },
+                    )
+                    .is_some(),
+                Then::HandedOut { remaining_events } => {
+                    hand_out_leaving(&budget, remaining_events).contains(&p0())
                 }
             };
         }
-        assert_eq!(resumed, case.expected_resume);
+        assert_eq!(resumed, expected_resume);
     }
 
-    fn pause_counts(snapshotter: &Snapshotter) -> HashMap<(String, String), u64> {
+    fn pauses_by_axis(snapshotter: &Snapshotter) -> HashMap<(String, String), u64> {
         let mut counts = HashMap::new();
         for (key, _, _, value) in snapshotter.snapshot().into_vec() {
-            let DebugValue::Counter(count) = value else {
+            let (PAUSES, DebugValue::Counter(count)) = (key.key().name(), value) else {
                 continue;
             };
-            let partition = key
-                .key()
-                .labels()
-                .find(|label| label.key() == "partition")
-                .map(|label| label.value().to_string());
-            if let Some(partition) = partition {
-                counts.insert((key.key().name().to_string(), partition), count);
-            }
+            let label = |name: &str| {
+                key.key()
+                    .labels()
+                    .find(|label| label.key() == name)
+                    .map(|label| label.value().to_string())
+                    .unwrap_or_default()
+            };
+            counts.insert((label("partition"), label("axis")), count);
         }
         counts
     }
 
     #[test]
-    fn with_a_span_a_pause_counts_under_its_limit_and_a_completion_ends_it() {
+    fn a_pause_counts_under_the_axis_that_reached_its_limit_and_a_completion_ends_it() {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let _guard = metrics::set_default_local_recorder(&recorder);
         let now = Arc::new(Mutex::new(Instant::now()));
         let clock = Arc::clone(&now);
         let budget = PartitionBudget::with_clock(
-            budget_of_10_events_with_a_span_of_20(),
+            budget_of_10_events_and_100_bytes(),
             Arc::new(move || *clock.lock().unwrap()),
         );
 
-        budget.charged(&p0(), outstanding(10, 10));
-        budget.charged(&p1(), outstanding(1, 20));
+        budget.charged(&p0(), holding(2, 100));
+        budget.charged(&p1(), holding(10, 50));
         assert_eq!(
-            pause_counts(&snapshotter),
+            pauses_by_axis(&snapshotter),
             HashMap::from([
-                ((PAUSES.to_string(), "0".to_string()), 1),
-                ((SPAN_PAUSES.to_string(), "1".to_string()), 1),
+                (("0".to_string(), "bytes".to_string()), 1),
+                (("1".to_string(), "events".to_string()), 1),
             ])
         );
 
         *now.lock().unwrap() += Duration::from_secs(5);
-        budget.completed(&p0(), events(0));
+        budget.completed(&p0(), Charge::ZERO);
         let after_resume = recorded(&snapshotter);
         assert_eq!(after_resume.paused_partitions, 1.0);
         assert_eq!(after_resume.pause_seconds, vec![5.0]);
-    }
-
-    #[test]
-    fn a_budget_pause_the_span_holds_once_open_charge_drops_counts_once_as_a_span_pause() {
-        let recorder = DebuggingRecorder::new();
-        let snapshotter = recorder.snapshotter();
-        let _guard = metrics::set_default_local_recorder(&recorder);
-        let budget = PartitionBudget::new(budget_of_10_events_with_a_span_of_20());
-        let counted = |span_pauses: u64| {
-            let mut counts = HashMap::from([((PAUSES.to_string(), "0".to_string()), 1)]);
-            if span_pauses > 0 {
-                counts.insert((SPAN_PAUSES.to_string(), "0".to_string()), span_pauses);
-            }
-            counts
-        };
-        budget.charged(&p0(), outstanding(10, 18));
-
-        budget.completed(&p0(), events(9));
-        assert_eq!(
-            pause_counts(&snapshotter),
-            counted(0),
-            "open charge above the budget watermark still holds it"
-        );
-
-        assert_eq!(budget.completed(&p0(), events(1)), None);
-        budget.completed(&p0(), events(0));
-        assert_eq!(pause_counts(&snapshotter), counted(1));
     }
 }

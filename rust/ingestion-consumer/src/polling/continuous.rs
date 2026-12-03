@@ -11,7 +11,10 @@ use super::completed_polls::CompletedPolls;
 use super::poll::InFlightPoll;
 use super::{report_revoked, Collector, Parts, PollingStrategy, Step};
 use crate::charge_limit::ChargeLimit;
+use crate::partition_budget::Outstanding;
 use crate::settlement::{Commit, GroupSettlement, RunOutcome, Settlement};
+
+const IN_FLIGHT_LIMIT_REACHED: &str = "ingestion_consumer_in_flight_limit_reached_total";
 
 /// Nothing waits on a submitted poll: the partition budget and the in-flight
 /// limit bound admission.
@@ -19,11 +22,7 @@ pub(crate) struct ContinuousPolling {
     collector: Collector,
     settlement: Arc<GroupSettlement>,
     uncommitted: UncommittedCharges,
-    /// Set with the partition span. The in-flight limit then counts the open
-    /// charge, so finished work held behind an unfinished offset does not stop
-    /// reading, and the in-flight span bounds the uncommitted charge, which a
-    /// restart replays.
-    span: Option<InFlightSpan>,
+    open: OpenCharges,
     commit_progress: CommitProgress,
     completed_polls: CompletedPolls,
     limits: ChargeLimit,
@@ -36,9 +35,9 @@ impl ContinuousPolling {
     pub(crate) fn new(parts: Parts, limits: ChargeLimit) -> Self {
         Self {
             collector: Collector::new(parts.limits),
-            span: None,
             settlement: parts.settlement,
             uncommitted: UncommittedCharges::default(),
+            open: OpenCharges::default(),
             commit_progress: CommitProgress::new(parts.group_id),
             completed_polls: CompletedPolls::new(parts.debug_recorder),
             limits,
@@ -47,32 +46,25 @@ impl ContinuousPolling {
             commit_due: false,
         }
     }
-
-    pub(crate) fn with_in_flight_span(mut self, limit: Option<ChargeLimit>) -> Self {
-        self.span = limit.map(InFlightSpan::new);
-        self
-    }
 }
 
 impl PollingStrategy for ContinuousPolling {
     /// The poll in progress is not counted, so the counted charge can pass
     /// the limit by one poll.
     fn reading(&mut self) -> bool {
-        let uncommitted = self.uncommitted.total();
-        let in_flight = self
-            .span
-            .as_ref()
-            .map_or(uncommitted, |span| span.open.total());
-        let at_limit = self.limits.reached(in_flight);
-        if at_limit && !self.at_limit {
-            counter!("ingestion_consumer_in_flight_limit_reached_total").increment(1);
+        let counted = Outstanding {
+            open: self.open.total(),
+            uncommitted: self.uncommitted.total(),
         }
-        self.at_limit = at_limit;
-        let at_span = self
-            .span
-            .as_mut()
-            .is_some_and(|span| span.reached(uncommitted));
-        self.accepting_new_batches && !at_limit && !at_span
+        .counted();
+        let reached = self.limits.reached_axis(counted);
+        if let Some(axis) = reached {
+            if !self.at_limit {
+                counter!(IN_FLIGHT_LIMIT_REACHED, "axis" => axis.as_str()).increment(1);
+            }
+        }
+        self.at_limit = reached.is_some();
+        self.accepting_new_batches && !self.at_limit
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -105,9 +97,7 @@ impl PollingStrategy for ContinuousPolling {
         let RunOutcome::Settled { resume, open } = outcome else {
             return Ok(None);
         };
-        if let Some(span) = &mut self.span {
-            span.open.set(completion.partition, open);
-        }
+        self.open.set(completion.partition, open);
         self.completed_polls
             .record_settled(topic_partition, &completion.offsets);
         counter!("ingestion_consumer_messages_processed_total")
@@ -148,13 +138,11 @@ impl PollingStrategy for ContinuousPolling {
     }
 
     fn on_submitted(&mut self, poll: InFlightPoll) {
-        if let Some(span) = &mut self.span {
-            for topic_partition in poll.uncommitted.keys() {
-                span.open.set(
-                    Partition(topic_partition.partition),
-                    self.settlement.open(topic_partition),
-                );
-            }
+        for topic_partition in poll.uncommitted.keys() {
+            self.open.set(
+                Partition(topic_partition.partition),
+                self.settlement.open(topic_partition),
+            );
         }
         self.uncommitted.record_poll(&poll);
         self.commit_progress.record_poll(&poll);
@@ -191,9 +179,7 @@ impl ContinuousPolling {
     fn forget_partitions(&mut self, topic_partitions: &[TopicPartition]) {
         let building = self.collector.remove_partitions(topic_partitions) as u64;
         self.uncommitted.forget(topic_partitions);
-        if let Some(span) = &mut self.span {
-            span.open.forget(topic_partitions);
-        }
+        self.open.forget(topic_partitions);
         self.commit_progress.forget(topic_partitions);
         self.completed_polls.forget(topic_partitions);
         report_revoked(building);
@@ -370,33 +356,6 @@ impl UncommittedCharges {
     }
 }
 
-const IN_FLIGHT_SPAN_REACHED: &str = "ingestion_consumer_in_flight_span_reached_total";
-
-struct InFlightSpan {
-    limit: ChargeLimit,
-    open: OpenCharges,
-    reached: bool,
-}
-
-impl InFlightSpan {
-    fn new(limit: ChargeLimit) -> Self {
-        Self {
-            limit,
-            open: OpenCharges::default(),
-            reached: false,
-        }
-    }
-
-    fn reached(&mut self, uncommitted: Charge) -> bool {
-        let reached = self.limit.reached(uncommitted);
-        if reached && !self.reached {
-            counter!(IN_FLIGHT_SPAN_REACHED).increment(1);
-        }
-        self.reached = reached;
-        reached
-    }
-}
-
 #[derive(Default)]
 struct OpenCharges {
     partitions: HashMap<Partition, Charge>,
@@ -468,27 +427,6 @@ mod tests {
         assert!(harness.poller.reading());
     }
 
-    fn continuous_with_a_span(
-        in_flight_events: u64,
-        budget_events: u64,
-        span_events: u64,
-        in_flight_span_events: u64,
-    ) -> Harness<ContinuousPolling> {
-        let budget = BudgetLimits::new(NonZeroU64::new(budget_events), None, 0.8)
-            .and_then(|budget| budget.with_span(NonZeroU64::new(span_events), None))
-            .expect("valid limits");
-        Harness::with_budget(budget, |parts| {
-            ContinuousPolling::new(
-                parts,
-                ChargeLimit::new(NonZeroU64::new(in_flight_events), None),
-            )
-            .with_in_flight_span(Some(ChargeLimit::new(
-                NonZeroU64::new(in_flight_span_events),
-                None,
-            )))
-        })
-    }
-
     enum RoomFreedBy {
         ACompletionBehindTheFrontier,
         ARevoke,
@@ -497,8 +435,10 @@ mod tests {
     #[rstest::rstest]
     #[case::a_completion_behind_the_frontier(RoomFreedBy::ACompletionBehindTheFrontier)]
     #[case::a_revoke(RoomFreedBy::ARevoke)]
-    fn with_a_span_the_in_flight_limit_counts_open_charge(#[case] freed_by: RoomFreedBy) {
-        let mut harness = continuous_with_a_span(3, 1_000, 10_000, 100_000);
+    fn the_in_flight_byte_limit_counts_only_open_messages(#[case] freed_by: RoomFreedBy) {
+        let mut harness = Harness::new(|parts| {
+            ContinuousPolling::new(parts, ChargeLimit::new(None, NonZeroU64::new(60)))
+        });
         harness.receive(0, &[0, 1, 2, 3]);
         harness.after_the_batch_timeout();
         harness.submit();
@@ -506,7 +446,7 @@ mod tests {
         harness.complete(0, &[3]);
         assert!(
             !harness.poller.reading(),
-            "the open charge is still at the limit"
+            "the open bytes are still at the limit"
         );
 
         match freed_by {
@@ -517,52 +457,18 @@ mod tests {
         assert!(harness.step().is_none(), "no commit freed the room");
     }
 
-    #[test]
-    fn with_a_span_finished_work_holds_the_in_flight_span_until_its_commit() {
-        let recorder = DebuggingRecorder::new();
-        let snapshotter = recorder.snapshotter();
-        let _guard = metrics::set_default_local_recorder(&recorder);
-        let span_reached = || {
-            snapshotter
-                .snapshot()
-                .into_vec()
-                .into_iter()
-                .find_map(|(key, _, _, value)| match value {
-                    DebugValue::Counter(count) if key.key().name() == IN_FLIGHT_SPAN_REACHED => {
-                        Some(count)
-                    }
-                    _ => None,
-                })
-                .unwrap_or_default()
-        };
-        let mut harness = continuous_with_a_span(1_000, 1_000, 10_000, 4);
-        harness.receive(0, &[0, 1, 2, 3]);
-        harness.after_the_batch_timeout();
-        harness.submit();
-
-        harness.complete(0, &[1, 2, 3]);
-        assert!(
-            !harness.poller.reading(),
-            "finished work behind offset 0 still counts toward the in-flight span"
-        );
-        harness.complete(0, &[0]);
-        assert!(
-            !harness.poller.reading(),
-            "a completion frees no room before its commit"
-        );
-        assert_eq!(harness.commit(), HashMap::from([(p(0), Offset(4))]));
-        assert!(harness.poller.reading());
-        assert_eq!(span_reached(), 1);
-    }
-
     #[rstest::rstest]
-    #[case::open_charge_under_the_watermark(&[1, 2], Some(p(0)))]
-    #[case::open_charge_at_the_watermark(&[2], None)]
-    fn a_completion_behind_an_unfinished_offset_resumes_a_partition_paused_on_open_charge(
+    #[case::open_bytes_under_the_watermark(&[1, 2], Some(p(0)))]
+    #[case::open_bytes_at_the_watermark(&[2], None)]
+    fn a_completion_behind_an_unfinished_offset_resumes_a_partition_paused_on_bytes(
         #[case] completed: &[i64],
         #[case] expected_resume: Option<TopicPartition>,
     ) {
-        let mut harness = continuous_with_a_span(1_000, 3, 100, 100_000);
+        let budget = BudgetLimits::new(NonZeroU64::new(1_000), NonZeroU64::new(50), 0.8)
+            .expect("valid limits");
+        let mut harness = Harness::with_budget(budget, |parts| {
+            ContinuousPolling::new(parts, ChargeLimit::unset())
+        });
         harness.receive(0, &[0, 1, 2]);
         harness.after_the_batch_timeout();
         harness.submit();
