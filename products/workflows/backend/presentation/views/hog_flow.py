@@ -1510,8 +1510,10 @@ def _always_true(expr: ast.Expr) -> bool:
 
 
 def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
-    """Refuse to launch a conversion A/B test whose goal is malformed or counts every event as a conversion."""
-    for step_action in actions:
+    """Refuse to launch a conversion A/B test whose goal is malformed or counts every event as a conversion.
+
+    A step that passes launches with the compiled goal, so the experiment measures what was checked."""
+    for index, step_action in enumerate(actions):
         config = step_action.get("config") or {}
         if (
             step_action.get("type") != AB_TEST_ACTION_TYPE
@@ -1520,15 +1522,19 @@ def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: li
             or not config.get("goal")
         ):
             continue
-        step = str(step_action.get("id"))
         compiled = deepcopy(config["goal"])
         try:
             _compile_conversion(compiled, context, strict=True)
         except serializers.ValidationError as error:
-            raise serializers.ValidationError({"actions": {step: {"goal": error.detail}}})
+            # Keyed by index, as the serializer keys step errors, so publish can name the step.
+            raise serializers.ValidationError({"actions": cast(Any, {index: {"goal": error.detail}})})
         if not (compiled["events"] or compiled.get("filters")):
             raise serializers.ValidationError(
-                {"actions": {step: {"goal": "A conversion metric needs a goal with an event or a property."}}}
+                {
+                    "actions": cast(
+                        Any, {index: {"goal": "A conversion metric needs a goal with an event or a property."}}
+                    )
+                }
             )
         # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
         parts = [entry["filters"] for entry in compiled["events"]]
@@ -1537,13 +1543,17 @@ def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: li
         if any(_always_true(compile_filters_expr(part, team)) for part in parts):
             raise serializers.ValidationError(
                 {
-                    "actions": {
-                        step: {
-                            "goal": "This goal matches every event. Pick an event or action, or a property to match on."
-                        }
-                    }
+                    "actions": cast(
+                        Any,
+                        {
+                            index: {
+                                "goal": "This goal matches every event. Pick an event or action, or a property to match on."
+                            }
+                        },
+                    )
                 }
             )
+        config["goal"] = compiled
 
 
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:

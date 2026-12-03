@@ -4,8 +4,10 @@ from typing import Any
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
+import responses
 from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
@@ -19,7 +21,6 @@ from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.presentation.views.hog_flow import set_workflow_enabled
 from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days
-from products.workflows.backend.services.hog_flow_writes import _save_live
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
@@ -283,8 +284,20 @@ class TestABTestSteps(APIBaseTest):
             assert response.status_code == 200, response.json()
         else:
             assert response.status_code == 400, response.json()
-            assert error in str(response.json()) and STEP_ID in str(response.json())
+            assert error in str(response.json())
             assert HogFlow.objects.get(id=flow_id).status == "draft"
+
+    def test_publishing_measures_the_goal_it_checked(self):
+        goal = {
+            "events": [{"filters": {"source": "person-updates", "events": [SIGNED_UP], "properties": [PAID_PERSON]}}]
+        }
+        flow_id, response = self._publish(_with(lambda g, c: c.update(metric="conversion", goal=goal)))
+
+        assert response.status_code == 200, response.json()
+        experiment = Experiment.objects.get(id=HogFlow.objects.get(id=flow_id).actions[1]["config"]["experiment_id"])
+        series = (experiment.metrics or [{}])[0]["series"][0]
+        assert series["event"] is None
+        assert [prop["key"] for prop in series["properties"]] == ["plan"]
 
     @parameterized.expand(
         [
@@ -359,14 +372,58 @@ class TestABTestSteps(APIBaseTest):
         assert draft is not None
         assert "ab_test" in [action["type"] for action in draft["actions"]]
 
-    def test_a_save_validated_before_a_publish_keeps_the_launched_experiment(self):
-        published = _graph()
-        published["actions"][1]["config"] = {"experiment_id": 42}
-        flow = HogFlow.objects.create(team=self.team, name="A/B flow", status="active", **published)
+    def test_publishing_a_staged_test_names_the_step_whose_goal_matches_every_event(self):
+        graph = _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": [{}]}}]}))
+        trigger, ab_test, exit_a, exit_b = graph["actions"]
+        live_edge = {"from": "trigger_node", "to": "exit_a", "type": "continue"}
+        flow = HogFlow.objects.create(
+            team=self.team, name="A/B flow", status="active", actions=[trigger, exit_a], edges=[live_edge]
+        )
+        operations = [
+            {"op": "add_action", "action": ab_test},
+            {"op": "add_action", "action": exit_b},
+            {"op": "remove_edge", "edge": live_edge},
+            *({"op": "add_edge", "edge": edge} for edge in graph["edges"]),
+        ]
+        url = f"/api/projects/{self.team.id}/hog_flows/{flow.id}"
 
-        _save_live(flow, {"actions": _graph()["actions"]}, user_id=self.user.id)
+        with _flag(True), responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
+            cdp.get(
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow.id}/in_flight_count",
+                json={"count": 0},
+            )
+            staged = self.client.patch(
+                f"{url}/graph", {"operations": operations}, format="json", HTTP_X_POSTHOG_CLIENT="mcp"
+            )
+            preview = self.client.post(f"{url}/publish", {}, format="json")
+            response = self.client.post(
+                f"{url}/publish", {"confirm": True, "confirm_token": preview.json()["confirm_token"]}, format="json"
+            )
 
-        assert HogFlow.objects.get(id=flow.id).actions[1]["config"] == {"experiment_id": 42}
+        assert staged.status_code == 200, staged.json()
+        assert response.status_code == 400, response.json()
+        assert "Step 'Subject test': This goal matches every event" in str(response.json())
+
+    def test_a_publish_validated_before_another_launch_is_refused(self):
+        def launch_elsewhere(*_args: Any) -> None:
+            # Another request launches the test after this one validated, before it takes the row lock.
+            flow = HogFlow.objects.get(id=flow_id)
+            flow.actions[1]["config"] = {"experiment_id": 42}
+            flow.status = "active"
+            flow.save(update_fields=["actions", "status"])
+
+        with _flag(True):
+            flow_id = self._create(_graph()).json()["id"]
+            with patch(
+                "products.workflows.backend.presentation.views.hog_flow._refuse_vague_ab_test_goals",
+                side_effect=launch_elsewhere,
+            ):
+                response = self.client.patch(
+                    f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"}, format="json"
+                )
+
+        assert response.status_code == 409, response.json()
+        assert HogFlow.objects.get(id=flow_id).actions[1]["config"] == {"experiment_id": 42}
         assert not Experiment.objects.filter(team=self.team).exists()
 
     def test_a_failed_launch_leaves_the_workflow_a_draft_with_no_experiment(self):

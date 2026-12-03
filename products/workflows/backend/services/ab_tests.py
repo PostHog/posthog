@@ -13,6 +13,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
 
+from products.workflows.backend.facade.contracts import WorkflowStale
 from products.workflows.backend.facade.enums import HogFlowABTestMetric
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
 from products.workflows.backend.utils.durations import duration_minutes
@@ -207,6 +208,12 @@ def _goal_series(goal: dict[str, Any]) -> dict[str, Any]:
         for kind in ("events", "actions")
         for target in ((event_config.get("filters") or {}).get(kind) or [])
     ]
+    # A compiled person-updates entry keeps only its properties, which match any event by such a person.
+    targets += [
+        ("events", {"id": None}, filters["properties"])
+        for filters in ((event_config.get("filters") or {}) for event_config in goal.get("events") or [])
+        if filters.get("properties") and not (filters.get("events") or filters.get("actions"))
+    ]
     if len(targets) > 1:
         raise serializers.ValidationError(
             {"actions": "An A/B test goal can have one event or action to go live. Keep one in the test's goal."}
@@ -260,11 +267,15 @@ def launch_ab_tests(
     """Create and launch an experiment for each draft ab_test step, and leave the step only its id.
 
     Runs inside the publish save, so a failure rolls back both the experiments and the publish.
-    `published` holds the steps the stored workflow already launched: a request validated before
-    an earlier publish still carries their drafts, and they keep their experiment instead."""
+    `published` holds the steps the stored workflow already launched. A request that still carries
+    one of them as a draft was validated before that launch, so it is refused rather than launched twice."""
     for action in actions:
-        if action.get("type") == AB_TEST_ACTION_TYPE and action.get("id") in (published or {}):
-            action["config"] = (published or {})[action["id"]]
+        if (
+            action.get("type") == AB_TEST_ACTION_TYPE
+            and action.get("id") in (published or {})
+            and "experiment_id" not in (action.get("config") or {})
+        ):
+            raise WorkflowStale()
     drafts = [
         action
         for action in actions
