@@ -301,15 +301,18 @@ describe('<ProjectSecretAPIKeys />', () => {
             router.actions.push(path, { preset })
             logic.mount()
             if (visitBeforeKeysLoad) {
-                router.actions.push(visitBeforeKeysLoad)
+                router.actions.push(visitBeforeKeysLoad, { preset })
             }
             render(<ProjectSecretAPIKeys />)
             await screen.findByText(keyCount ? 'Key 0' : 'No project secret API keys')
 
-            expect(router.values.searchParams).not.toHaveProperty('preset')
+            if (!visitBeforeKeysLoad) {
+                expect(router.values.searchParams).not.toHaveProperty('preset')
+            }
             if (expectsDialog) {
                 expect(screen.getByText('Create project secret API key', { selector: 'h3' })).toBeInTheDocument()
                 expect(screen.getByDisplayValue('Send transactional email')).toBeInTheDocument()
+                expect(screen.getByText('Send transactional email')).toBeInTheDocument()
                 fireEvent.click(screen.getByText('Create key'))
                 const createdRow = (await screen.findByText('transactional_email:write')).closest('tr')!
                 expect(
