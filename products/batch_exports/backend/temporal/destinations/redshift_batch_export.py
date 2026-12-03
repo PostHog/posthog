@@ -39,6 +39,13 @@ from posthog.models.integration import (
     parse_redshift_host,
     redshift_integration_from_record,
 )
+from posthog.storage.customer_s3 import (
+    AWSCredentials,
+    PolicyStatement,
+    RefreshCoroutine,
+    get_credentials_using_user_aws_role,
+    s3_client,
+)
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_logger, get_write_only_logger
@@ -46,7 +53,6 @@ from posthog.temporal.common.logger import get_logger, get_write_only_logger
 from products.batch_exports.backend.facade.enums import IncrementalMode
 from products.batch_exports.backend.service import (
     AnyBatchExportModel,
-    AWSCredentials,
     BatchExportField,
     BatchExportInsertInputs,
     IAMRole,
@@ -67,13 +73,7 @@ from products.batch_exports.backend.temporal.destinations.postgres_batch_export 
     PostgreSQLField,
     _PostgreSQLClientInputsProtocol,
 )
-from products.batch_exports.backend.temporal.destinations.s3_batch_export import (
-    ConcurrentS3Consumer,
-    PolicyStatement,
-    RefreshCoroutine,
-    get_credentials_using_user_aws_role,
-    s3_client,
-)
+from products.batch_exports.backend.temporal.destinations.s3_batch_export import ConcurrentS3Consumer
 from products.batch_exports.backend.temporal.destinations.utils import get_absolute_key_prefix, get_manifest_key
 from products.batch_exports.backend.temporal.errors import ColumnTypeMappingError, MissingRequiredInputsError
 from products.batch_exports.backend.temporal.pipeline.consumer import Consumer, run_consumer_from_stage
