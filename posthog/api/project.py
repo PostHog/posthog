@@ -954,9 +954,7 @@ class ProjectBackwardCompatSerializer(
                 "help_text": "Skip saving sessions shorter than this many milliseconds."
             },
             "session_recording_retention_period": {
-                "help_text": (
-                    "Retention for new recordings: `30d`, `90d`, `180d`, `1y`, or `5y` (plan limits apply)."
-                )
+                "help_text": ("Retention for new recordings: `30d`, `90d`, `180d`, `1y`, or `5y` (plan limits apply).")
             },
             "data_attributes": {
                 "help_text": (
