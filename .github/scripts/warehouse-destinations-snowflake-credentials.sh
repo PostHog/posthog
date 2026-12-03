@@ -5,8 +5,13 @@
 # Empty variables are unset, so the test gate names them as missing instead of the connector failing later.
 
 if [ -n "${SNOWFLAKE_PRIVATE_KEY_B64:-}" ]; then
-    if ! SNOWFLAKE_PRIVATE_KEY="$(printf '%s' "$SNOWFLAKE_PRIVATE_KEY_B64" | base64 --decode)"; then
-        echo "::error::SNOWFLAKE_PRIVATE_KEY_B64 is not valid base64"
+    # Whitespace from a copy and paste is not part of the value.
+    if ! SNOWFLAKE_PRIVATE_KEY="$(printf '%s' "$SNOWFLAKE_PRIVATE_KEY_B64" | tr -d '[:space:]' | base64 --decode 2>/dev/null)"; then
+        echo "::error::WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 is not valid base64. Encode the rsa_key.p8 file as one base64 line."
+        return 1
+    fi
+    if [[ "$SNOWFLAKE_PRIVATE_KEY" != "-----BEGIN "* ]]; then
+        echo "::error::WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 does not decode to a PEM key. Encode the rsa_key.p8 file once, not its base64."
         return 1
     fi
     while IFS= read -r line; do
