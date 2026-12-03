@@ -1,5 +1,6 @@
 import { slugify } from 'lib/utils/strings'
 
+import { MAX_TILE_ROWS } from '../../dashboard/document/dashboardSchema'
 import { type Dashboard, GRID, type TilePlace, type Tile } from '../../dashboard/document/dashboardTypes'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import type { ChartConfig, ChartTarget } from '../../panels/chart/chartSpec'
@@ -11,7 +12,7 @@ import type { ContentPanel, SavedPanel } from '../../panels/core/panelSchema'
 import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import type { PanelQuery } from '../../query/querySchema'
 
-export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic'
+export type ImportSource = 'grafana' | 'grafana-v2' | 'newrelic' | 'dashboards-v2'
 
 /**
  * - `mapped`: the tile shows what it showed before.
@@ -211,18 +212,19 @@ const MIN_SIZES: Record<string, { minW: number; minH: number }> = {
 }
 
 /**
- * A tile at least as big as its panel allows. Growing a tile can make it overlap the next one, which loading the
- * board settles by moving tiles down.
+ * A tile at least as big as its panel allows, and no taller than a board allows. Growing a tile can make it overlap
+ * the next one, which loading the board settles by moving tiles down.
  */
 export function importedTile(id: string, place: TilePlace, panel: Tile['panel']): Tile {
     const kind = panel.type === 'chart' ? (panel as ContentPanel<ChartConfig>).config.viz.type : panel.type
     const min = MIN_SIZES[kind]
     if (!min) {
-        return { id, place, panel }
+        return { id, place: { ...place, h: Math.min(place.h, MAX_TILE_ROWS) }, panel }
     }
     const w = Math.max(place.w, min.minW)
     const x = Math.min(place.x, GRID.columns - w)
-    return { id, place: { x, y: place.y, w, h: Math.max(place.h, min.minH) }, panel }
+    const h = Math.min(Math.max(place.h, min.minH), MAX_TILE_ROWS)
+    return { id, place: { x, y: place.y, w, h }, panel }
 }
 
 /** A record lookup that ignores inherited names such as `constructor`, since keys come from untrusted exports. */
