@@ -613,6 +613,32 @@ class TestExports(APIBaseTest):
 
         assert response.status_code == expected_status
 
+    @parameterized.expand([("dashboard", "dashboard:read"), ("insight", "insight:read")])
+    @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
+    def test_an_empty_target_does_not_create_an_image_on_a_read_scope(
+        self, target: str, scope: str, mock_exporter_task
+    ) -> None:
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="read key", secure_value=hash_key_value(token), scopes=[scope]
+        )
+        assets_before = ExportedAsset.objects.filter(team=self.team).count()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports/",
+            {
+                "export_format": ExportedAsset.ExportFormat.PNG,
+                target: "",
+                "export_context": {"image_size": {"width": 800}},
+            },
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert ExportedAsset.objects.filter(team=self.team).count() == assets_before
+        mock_exporter_task.assert_not_called()
+
     @parameterized.expand([("automatic", None), ("custom", {"image_size": {"width": 1200, "height": 630}})])
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
     def test_can_create_new_valid_export_dashboard(self, _name, export_context, mock_exporter_task) -> None:
