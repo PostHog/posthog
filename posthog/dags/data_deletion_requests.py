@@ -431,46 +431,37 @@ def _event_removal_context(request: DataDeletionRequest) -> DeletionRequestConte
     )
 
 
-@dagster.op(tags=OWNER_TAG)
-def load_hogql_event_removal_request(
-    context: dagster.OpExecutionContext,
-    config: DataDeletionRequestConfig,
-) -> HogQLEventRemovalContext:
-    from django.db import transaction
+def _claim_hogql_event_removal(
+    request_id: str, run_id: str, retry_of_run_id: str | None
+) -> HogQLEventRemovalContext | None:
+    """Lock an approved HogQL event removal and mark it IN_PROGRESS for this run.
 
-    failure_message: str | None = None
+    A re-execution of a batch (`retry_of_run_id`) also claims the requests its parent run left FAILED,
+    or IN_PROGRESS after a cancel or a crash, so re-executing the run recovers them. A request without
+    a creator is marked FAILED without counting an attempt, because its query runs with the creator's
+    permissions.
+    """
+    claimable = Q(status=RequestStatus.APPROVED)
+    if retry_of_run_id is not None:
+        claimable |= Q(
+            status__in=[RequestStatus.FAILED, RequestStatus.IN_PROGRESS], last_dagster_run_id=retry_of_run_id
+        )
     with transaction.atomic():
         request = (
             DataDeletionRequest.objects.select_for_update()
-            .filter(
-                pk=config.request_id,
-                status=RequestStatus.APPROVED,
-                request_type=RequestType.HOGQL_EVENT_REMOVAL,
-            )
+            .filter(claimable, pk=request_id, request_type=RequestType.HOGQL_EVENT_REMOVAL)
             .first()
         )
-
         if request is None:
-            raise dagster.Failure(
-                f"Request {config.request_id} is not an approved hogql_event_removal request.",
-            )
+            return None
         if request.created_by_id is None:
             request.status = RequestStatus.FAILED
             request.save(update_fields=["status", "updated_at"])
-            failure_message = f"Request {config.request_id} has no creator whose query permissions can be enforced."
         else:
-            _record_execution_attempt(request, context.run_id)
+            _record_execution_attempt(request, run_id)
 
-    if failure_message is not None:
-        raise dagster.Failure(failure_message)
-
-    assert request.created_by_id is not None
-    context.add_output_metadata(
-        {
-            "team_id": dagster.MetadataValue.int(request.team_id),
-            "created_by_id": dagster.MetadataValue.int(request.created_by_id),
-        }
-    )
+    if request.created_by_id is None:
+        raise dagster.Failure(f"Request {request_id} has no creator whose query permissions can be enforced.")
     return HogQLEventRemovalContext(
         request_id=str(request.pk),
         team_id=request.team_id,
@@ -526,16 +517,6 @@ class HogQLEventDeletionExecutor:
             external_tables=list(selected.context.external_tables.values()) or None,
         )
         return result if isinstance(result, int) else 0
-
-
-@dagster.op(tags=OWNER_TAG)
-def execute_hogql_event_deletion(
-    context: dagster.OpExecutionContext,
-    deletion_request: HogQLEventRemovalContext,
-) -> HogQLEventRemovalContext:
-    queued_rows = HogQLEventDeletionExecutor(deletion_request).execute()
-    context.add_output_metadata({"queued_rows": dagster.MetadataValue.int(queued_rows)})
-    return deletion_request
 
 
 _HOGQL_UNSWEEPABLE_REASON = (
@@ -877,14 +858,14 @@ def complete_event_deletion(
     return deletion_request
 
 
-# A deferred event removal only queues UUIDs, so one run can take many of them. Automatic requests,
+# Deferred and HogQL event removals only queue UUIDs, so one run can take many of them. Automatic requests,
 # such as conversations ticket purges, arrive by the hundred, and Dagster+ bills a credit per op.
-DEFERRED_EVENT_REMOVAL_BATCH_SIZE = 25
+QUEUEING_BATCH_SIZE = 25
 
 
-class DeferredEventRemovalBatchConfig(dagster.Config):
+class QueueingBatchConfig(dagster.Config):
     request_ids: list[str] = pydantic.Field(
-        description="UUIDs of approved deferred event_removal requests, in pickup order."
+        description="UUIDs of approved requests of the job's kind, in pickup order."
     )
 
 
@@ -915,29 +896,32 @@ def _claim_deferred_event_removal(
     return _event_removal_context(request)
 
 
-@dagster.op(tags=OWNER_TAG)
-def queue_deferred_event_removals(
+RequestT = TypeVar("RequestT", DeletionRequestContext, HogQLEventRemovalContext)
+
+
+def _queue_batch(
     context: dagster.OpExecutionContext,
-    cluster: dagster.ResourceParam[ClickhouseCluster],
-    config: DeferredEventRemovalBatchConfig,
+    request_ids: list[str],
+    claim: Callable[[str, str, str | None], RequestT | None],
+    queue: Callable[[RequestT], int],
 ) -> None:
-    """Queue the event UUIDs of each request in the batch, one request after another.
+    """Claim and queue each request in the batch, one request after another.
 
     Each request moves from APPROVED to IN_PROGRESS to QUEUED on its own. A request that fails is
-    marked FAILED and the batch continues, so one bad request does not hold the others back.
+    marked FAILED and the batch continues, so one bad request does not hold the others back. The op
+    still fails at the end, so the run shows red.
     """
     queued: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
-    for request_id in config.request_ids:
-        deletion_request = _claim_deferred_event_removal(request_id, context.run_id, context.run.parent_run_id)
-        if deletion_request is None:
-            context.log.info(f"Request {request_id} is not a claimable deferred event_removal request. Skipped.")
-            skipped.append(request_id)
-            continue
-
+    for request_id in request_ids:
         try:
-            queueing = _queue_events_for_deferred_deletion(context, cluster, deletion_request)
+            deletion_request = claim(request_id, context.run_id, context.run.parent_run_id)
+            if deletion_request is None:
+                context.log.info(f"Request {request_id} is not a claimable request for this job. Skipped.")
+                skipped.append(request_id)
+                continue
+            queued_rows = queue(deletion_request)
         except Exception:
             context.log.exception(f"Could not queue deletion request {request_id}. Marked as failed.")
             DataDeletionRequest.objects.filter(pk=request_id, status=RequestStatus.IN_PROGRESS).update(
@@ -949,7 +933,7 @@ def queue_deferred_event_removals(
         DataDeletionRequest.objects.filter(pk=request_id, status=RequestStatus.IN_PROGRESS).update(
             status=RequestStatus.QUEUED, updated_at=timezone.now()
         )
-        context.log.info(f"Deletion request {request_id} queued ~{queueing.queued_rows} rows and is marked as queued.")
+        context.log.info(f"Deletion request {request_id} queued ~{queued_rows} rows and is marked as queued.")
         queued.append(request_id)
 
     context.add_output_metadata(
@@ -960,9 +944,33 @@ def queue_deferred_event_removals(
         }
     )
     if failed:
-        raise dagster.Failure(
-            f"{len(failed)} of {len(config.request_ids)} deferred event removals failed: {', '.join(failed)}"
-        )
+        raise dagster.Failure(f"{len(failed)} of {len(request_ids)} requests failed: {', '.join(failed)}")
+
+
+@dagster.op(tags=OWNER_TAG)
+def queue_deferred_event_removals(
+    context: dagster.OpExecutionContext,
+    cluster: dagster.ResourceParam[ClickhouseCluster],
+    config: QueueingBatchConfig,
+) -> None:
+    """Queue the event UUIDs of each deferred event removal in the batch."""
+    _queue_batch(
+        context,
+        config.request_ids,
+        _claim_deferred_event_removal,
+        lambda request: _queue_events_for_deferred_deletion(context, cluster, request).queued_rows,
+    )
+
+
+@dagster.op(tags=OWNER_TAG)
+def queue_hogql_event_removals(context: dagster.OpExecutionContext, config: QueueingBatchConfig) -> None:
+    """Queue the event UUIDs that each HogQL event removal in the batch selects."""
+    _queue_batch(
+        context,
+        config.request_ids,
+        _claim_hogql_event_removal,
+        lambda request: HogQLEventDeletionExecutor(request).execute(),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2411,21 +2419,6 @@ def finalize_deletion_request(
 
 
 @dagster.op(tags=OWNER_TAG)
-def finalize_hogql_event_removal(
-    context: dagster.OpExecutionContext,
-    deletion_request: HogQLEventRemovalContext,
-) -> None:
-    from django.utils import timezone
-
-    DataDeletionRequest.objects.filter(
-        pk=deletion_request.request_id,
-        status__in=[RequestStatus.IN_PROGRESS, RequestStatus.FAILED],
-    ).update(status=RequestStatus.QUEUED, updated_at=timezone.now())
-
-    context.log.info(f"Deletion request {deletion_request.request_id} marked as queued.")
-
-
-@dagster.op(tags=OWNER_TAG)
 def finalize_person_removal(
     context: dagster.OpExecutionContext,
     person_removal: PersonRemovalContext,
@@ -2458,19 +2451,20 @@ def mark_deletion_failed(context: dagster.HookContext) -> None:
 
     ops_config = run_config.get("ops", {})
 
-    batch_request_ids = ops_config.get("queue_deferred_event_removals", {}).get("config", {}).get("request_ids")
+    batch_request_ids = ops_config.get("queue_deferred_event_removals", {}).get("config", {}).get(
+        "request_ids"
+    ) or ops_config.get("queue_hogql_event_removals", {}).get("config", {}).get("request_ids")
     if batch_request_ids:
         # The op resolves each request it reaches, so only a crash mid-request leaves one IN_PROGRESS.
         DataDeletionRequest.objects.filter(
             pk__in=batch_request_ids, status=RequestStatus.IN_PROGRESS, last_dagster_run_id=context.run_id
         ).update(status=RequestStatus.FAILED, updated_at=timezone.now())
-        context.log.error(f"Deferred event removal batch {context.run_id} failed.")
+        context.log.error(f"Deletion request batch {context.run_id} failed.")
         return
 
     # Check all job types
     request_id = (
         ops_config.get("load_deletion_request", {}).get("config", {}).get("request_id")
-        or ops_config.get("load_hogql_event_removal_request", {}).get("config", {}).get("request_id")
         or ops_config.get("load_property_removal_request", {}).get("config", {}).get("request_id")
         or ops_config.get("load_person_removal_request", {}).get("config", {}).get("request_id")
     )
@@ -2525,10 +2519,12 @@ def data_deletion_request_deferred_event_removal():
 
 @dagster.job(tags=OWNER_TAG, hooks={mark_deletion_failed})
 def data_deletion_request_hogql_event_removal():
-    """Queue event UUIDs selected by an approved, team-scoped HogQL query."""
-    request = load_hogql_event_removal_request()
-    result = execute_hogql_event_deletion(request)
-    finalize_hogql_event_removal(result)
+    """Queue the event UUIDs that each approved, team-scoped HogQL query in a batch selects, in one op.
+
+    The pickup sensor sends a batch of HogQL event removals here, so a backlog of them costs one run
+    instead of one per request. The scheduled deletes_job drains the queue later.
+    """
+    queue_hogql_event_removals()
 
 
 @dagster.job(tags=OWNER_TAG, hooks={mark_deletion_failed})
@@ -2591,29 +2587,49 @@ DELETION_JOB_NAMES = [
 _PICKUP_ORDER = (F("created_by_staff").desc(nulls_last=True), "approved_at")
 
 
-def _deferred_event_removal_run_request(
-    context: dagster.SensorEvaluationContext, head: DataDeletionRequest
-) -> dagster.RunRequest:
-    # The batch takes deferred requests from further back in the queue. A request of another kind
-    # between them waits for this one run.
-    others = (
-        DataDeletionRequest.objects.filter(
-            status=RequestStatus.APPROVED,
-            request_type=RequestType.EVENT_REMOVAL,
-            execution_mode=ExecutionMode.DEFERRED,
+@frozen
+class _QueueingBatch:
+    job: dagster.JobDefinition
+    op_name: str
+    same_kind: Q
+
+
+def _queueing_batch_for(head: DataDeletionRequest) -> _QueueingBatch | None:
+    """The batch job that ``head`` runs in, or None when its job takes one request per run."""
+    if head.request_type == RequestType.EVENT_REMOVAL and head.execution_mode == ExecutionMode.DEFERRED:
+        return _QueueingBatch(
+            job=data_deletion_request_deferred_event_removal,
+            op_name="queue_deferred_event_removals",
+            same_kind=Q(request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED),
         )
+    if head.request_type == RequestType.HOGQL_EVENT_REMOVAL:
+        return _QueueingBatch(
+            job=data_deletion_request_hogql_event_removal,
+            op_name="queue_hogql_event_removals",
+            same_kind=Q(request_type=RequestType.HOGQL_EVENT_REMOVAL),
+        )
+    return None
+
+
+def _queueing_batch_run_request(
+    context: dagster.SensorEvaluationContext, head: DataDeletionRequest, batch: _QueueingBatch
+) -> dagster.RunRequest:
+    # The batch takes requests of the same kind from further back in the queue. A request of another
+    # kind between them waits for this one run.
+    others = (
+        DataDeletionRequest.objects.filter(batch.same_kind, status=RequestStatus.APPROVED)
         .exclude(pk=head.pk)
         .order_by(*_PICKUP_ORDER)
-        .values_list("pk", flat=True)[: DEFERRED_EVENT_REMOVAL_BATCH_SIZE - 1]
+        .values_list("pk", flat=True)[: QUEUEING_BATCH_SIZE - 1]
     )
     request_ids = [str(head.pk), *(str(pk) for pk in others)]
-    context.log.info(f"Launching {data_deletion_request_deferred_event_removal.name} for {len(request_ids)} requests")
+    context.log.info(f"Launching {batch.job.name} for {len(request_ids)} requests")
 
     prior_runs = context.instance.get_runs_count(dagster.RunsFilter(tags={"deletion_request_id": str(head.pk)}))
     return dagster.RunRequest(
         run_key=f"{head.pk}:{head.attempt_count}:{prior_runs}",
-        job_name=data_deletion_request_deferred_event_removal.name,
-        run_config={"ops": {"queue_deferred_event_removals": {"config": {"request_ids": request_ids}}}},
+        job_name=batch.job.name,
+        run_config={"ops": {batch.op_name: {"config": {"request_ids": request_ids}}}},
         tags={"deletion_request_id": str(head.pk), "deletion_request_count": str(len(request_ids))},
     )
 
@@ -2670,13 +2686,12 @@ def data_deletion_request_pickup_sensor(context: dagster.SensorEvaluationContext
     if next_request is None:
         return dagster.SkipReason("No approved deletion requests to process.")
 
-    if next_request.request_type == RequestType.EVENT_REMOVAL and next_request.execution_mode == ExecutionMode.DEFERRED:
-        return _deferred_event_removal_run_request(context, next_request)
+    batch = _queueing_batch_for(next_request)
+    if batch is not None:
+        return _queueing_batch_run_request(context, next_request, batch)
 
     if next_request.request_type == RequestType.EVENT_REMOVAL:
         job, load_op = data_deletion_request_event_removal, "load_deletion_request"
-    elif next_request.request_type == RequestType.HOGQL_EVENT_REMOVAL:
-        job, load_op = data_deletion_request_hogql_event_removal, "load_hogql_event_removal_request"
     elif next_request.request_type == RequestType.PROPERTY_REMOVAL:
         job, load_op = data_deletion_request_property_removal, "load_property_removal_request"
     elif next_request.request_type == RequestType.PERSON_REMOVAL:

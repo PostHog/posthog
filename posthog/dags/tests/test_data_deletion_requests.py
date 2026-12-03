@@ -39,6 +39,7 @@ from posthog.dags.data_deletion_requests import (
     PersonRemovalContext,
     PropertyRemovalTarget,
     _claim_deferred_event_removal,
+    _claim_hogql_event_removal,
     _cleaned_select_list,
     _event_removal_placements,
     _json_drop_keys_expr,
@@ -68,7 +69,6 @@ from posthog.dags.data_deletion_requests import (
     get_event_removal_shards,
     get_property_removal_shards,
     load_deletion_request,
-    load_hogql_event_removal_request,
     load_person_removal_request,
     load_property_removal_request,
     reingest_property_removal_shard,
@@ -312,7 +312,7 @@ def test_load_deletion_request_rejects_property_removal():
 
 
 @pytest.mark.django_db
-def test_load_hogql_event_removal_request_snapshots_query_and_creator(user):
+def test_claim_hogql_event_removal_snapshots_query_and_creator(user):
     request = DataDeletionRequest.objects.create(
         team_id=user.current_team_id,
         request_type=RequestType.HOGQL_EVENT_REMOVAL,
@@ -323,10 +323,9 @@ def test_load_hogql_event_removal_request_snapshots_query_and_creator(user):
         status=RequestStatus.APPROVED,
     )
 
-    context = build_op_context()
-    loaded = load_hogql_event_removal_request(context, DataDeletionRequestConfig(request_id=str(request.pk)))
+    claimed = _claim_hogql_event_removal(str(request.pk), "run-1", None)
 
-    assert loaded == HogQLEventRemovalContext(
+    assert claimed == HogQLEventRemovalContext(
         request_id=str(request.pk),
         team_id=user.current_team_id,
         created_by_id=user.pk,
@@ -335,40 +334,40 @@ def test_load_hogql_event_removal_request_snapshots_query_and_creator(user):
     )
     request.refresh_from_db()
     assert request.status == RequestStatus.IN_PROGRESS
-    assert request.last_dagster_run_id == context.run_id
+    assert request.last_dagster_run_id == "run-1"
 
 
 @pytest.mark.django_db
-def test_creatorless_hogql_request_fails_and_does_not_block_pickup(user):
-    creatorless = DataDeletionRequest.objects.create(
-        team_id=user.current_team_id,
-        request_type=RequestType.HOGQL_EVENT_REMOVAL,
-        execution_mode=ExecutionMode.DEFERRED,
-        hogql_query="SELECT uuid FROM events",
-        status=RequestStatus.APPROVED,
-        approved_at=datetime.now() - timedelta(minutes=1),
-    )
-    next_request = DataDeletionRequest.objects.create(
-        team_id=user.current_team_id,
-        request_type=RequestType.HOGQL_EVENT_REMOVAL,
-        execution_mode=ExecutionMode.DEFERRED,
-        hogql_query="SELECT uuid FROM events",
-        created_by=user,
-        status=RequestStatus.APPROVED,
-        approved_at=datetime.now(),
-    )
+def test_hogql_batch_fails_a_creatorless_request_and_queues_the_rest(user):
+    def approved_request(**fields) -> DataDeletionRequest:
+        return DataDeletionRequest.objects.create(
+            team_id=user.current_team_id,
+            request_type=RequestType.HOGQL_EVENT_REMOVAL,
+            execution_mode=ExecutionMode.DEFERRED,
+            hogql_query="SELECT uuid FROM events",
+            status=RequestStatus.APPROVED,
+            **fields,
+        )
 
-    with pytest.raises(dagster.Failure, match="has no creator"):
-        load_hogql_event_removal_request(build_op_context(), DataDeletionRequestConfig(request_id=str(creatorless.pk)))
+    creatorless = approved_request()
+    queued = approved_request(created_by=user)
 
+    with patch("posthog.dags.data_deletion_requests.sync_execute", return_value=0):
+        result = data_deletion_request_hogql_event_removal.execute_in_process(
+            run_config={
+                "ops": {
+                    "queue_hogql_event_removals": {"config": {"request_ids": [str(creatorless.pk), str(queued.pk)]}}
+                }
+            },
+            raise_on_error=False,
+        )
+
+    assert not result.success
     creatorless.refresh_from_db()
+    queued.refresh_from_db()
     assert creatorless.status == RequestStatus.FAILED
     assert creatorless.attempt_count == 0
-    result = data_deletion_request_pickup_sensor(
-        dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())
-    )
-    assert isinstance(result, dagster.RunRequest)
-    assert result.run_key == f"{next_request.pk}:{next_request.attempt_count}:0"
+    assert queued.status == RequestStatus.QUEUED
 
 
 @pytest.mark.django_db
@@ -462,16 +461,27 @@ def test_hogql_event_deletion_executor_rejects_invalid_output_before_insert(team
 
 
 @pytest.mark.django_db
-def test_pickup_sensor_routes_hogql_event_removal_request(user):
-    request = DataDeletionRequest.objects.create(
-        team_id=user.current_team_id,
-        request_type=RequestType.HOGQL_EVENT_REMOVAL,
-        execution_mode=ExecutionMode.DEFERRED,
-        hogql_query="SELECT uuid FROM events",
-        created_by=user,
-        status=RequestStatus.APPROVED,
-        approved_at=datetime.now(),
-    )
+def test_pickup_sensor_launches_hogql_event_removals_as_one_batch(user):
+    now = timezone.now()
+
+    def approved_request(request_type: RequestType, approved_days_ago: int) -> DataDeletionRequest:
+        fields: dict = (
+            {"hogql_query": "SELECT uuid FROM events", "execution_mode": ExecutionMode.DEFERRED}
+            if request_type == RequestType.HOGQL_EVENT_REMOVAL
+            else {"events": ["$pageview"], "start_time": now - timedelta(days=7), "end_time": now}
+        )
+        return DataDeletionRequest.objects.create(
+            team_id=user.current_team_id,
+            request_type=request_type,
+            created_by=user,
+            status=RequestStatus.APPROVED,
+            approved_at=now - timedelta(days=approved_days_ago),
+            **fields,
+        )
+
+    first = approved_request(RequestType.HOGQL_EVENT_REMOVAL, approved_days_ago=3)
+    approved_request(RequestType.EVENT_REMOVAL, approved_days_ago=2)
+    second = approved_request(RequestType.HOGQL_EVENT_REMOVAL, approved_days_ago=1)
 
     result = data_deletion_request_pickup_sensor(
         dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())
@@ -479,8 +489,11 @@ def test_pickup_sensor_routes_hogql_event_removal_request(user):
 
     assert isinstance(result, dagster.RunRequest)
     assert result.job_name == data_deletion_request_hogql_event_removal.name
-    assert "load_hogql_event_removal_request" in result.run_config["ops"]
-    assert result.run_key == f"{request.pk}:{request.attempt_count}:0"
+    assert result.run_config["ops"]["queue_hogql_event_removals"]["config"]["request_ids"] == [
+        str(first.pk),
+        str(second.pk),
+    ]
+    assert result.run_key == f"{first.pk}:{first.attempt_count}:0"
 
 
 @pytest.mark.django_db
@@ -1104,7 +1117,7 @@ def test_auto_approve_job_leaves_oversized_request_pending_but_refreshes_its_sta
     cluster.any_host(partial(_insert_events, events)).result()
     request = _pending_event_removal()
 
-    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_EVENTS", 2):
+    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_TEAM_UUIDS", 3):
         result = auto_approve_deletion_requests_job.execute_in_process()
     assert result.success
 
@@ -1156,7 +1169,7 @@ def test_auto_approve_sweep_does_not_let_stuck_requests_starve_new_ones(cluster:
     DataDeletionRequest.objects.filter(pk=stuck.pk).update(created_at=timezone.now() - timedelta(days=1))
 
     # One slot per tick, and a limit that keeps `stuck` permanently over it.
-    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_EVENTS", 2):
+    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_TEAM_UUIDS", 3):
         auto_approve_pending_requests(max_requests=1)
     # Second tick: the slot must go to the request that has never been looked at.
     auto_approve_pending_requests(max_requests=1)
@@ -1167,6 +1180,42 @@ def test_auto_approve_sweep_does_not_let_stuck_requests_starve_new_ones(cluster:
     assert newer.status == RequestStatus.APPROVED
 
     cluster.any_host(_truncate_writable_events).result()
+
+
+@pytest.mark.django_db
+def test_auto_approve_sweep_counts_queued_uuids_and_its_own_approvals_against_the_team_limit(
+    cluster: ClickhouseCluster,
+):
+    cluster.any_host(_truncate_writable_events).result()
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+    now = datetime.now()
+    events = [(AUTO_APPROVE_TEAM_ID, "$pageview", uuid4(), now - timedelta(hours=i + 1)) for i in range(3)]
+    cluster.any_host(partial(_insert_events, events)).result()
+    cluster.any_host(
+        lambda client: client.execute(
+            f"INSERT INTO {ADHOC_EVENTS_DELETION_TABLE} (team_id, uuid) VALUES", [(AUTO_APPROVE_TEAM_ID, uuid4())]
+        )
+    ).result()
+    for status, execution_mode in [
+        (RequestStatus.APPROVED, ExecutionMode.IMMEDIATE),
+        (RequestStatus.QUEUED, ExecutionMode.DEFERRED),
+    ]:
+        _pending_event_removal(status=status, execution_mode=execution_mode, count=1_000)
+    first = _pending_event_removal()
+    second = _pending_event_removal()
+    DataDeletionRequest.objects.filter(pk=first.pk).update(created_at=timezone.now() - timedelta(minutes=1))
+
+    # 1 queued uuid + 3 for the first request stays under 7. The second request's 3 would reach it.
+    with patch("posthog.models.data_deletion_request.AUTO_APPROVE_MAX_TEAM_UUIDS", 7):
+        outcome = auto_approve_pending_requests(max_requests=10)
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert (first.status, second.status) == (RequestStatus.APPROVED, RequestStatus.PENDING)
+    assert outcome.approved == 1
+
+    cluster.any_host(_truncate_writable_events).result()
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
 
 
 def test_auto_approve_job_registered_in_clickhouse_location():

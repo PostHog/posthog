@@ -24,7 +24,8 @@ from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Ta
 from posthog.dataclasses import frozen
 from posthog.models.data_deletion_request import (
     AUTO_APPROVE_INTERVAL_MINUTES,
-    AUTO_APPROVE_MAX_EVENTS,
+    AUTO_APPROVE_MAX_TEAM_UUIDS,
+    AUTO_APPROVE_MAX_TOTAL_UUIDS,
     EDITABLE_STATUSES,
     DataDeletionRequest,
     ExecutionMode,
@@ -294,7 +295,8 @@ def submit(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRes
         messages.success(
             request,
             f"Request submitted. The auto-approval job checks it within {AUTO_APPROVE_INTERVAL_MINUTES} minutes and "
-            f"approves it if it matches fewer than {AUTO_APPROVE_MAX_EVENTS:,} events.",
+            f"approves it if the events waiting for deletion stay under {AUTO_APPROVE_MAX_TEAM_UUIDS:,} for the team "
+            f"and {AUTO_APPROVE_MAX_TOTAL_UUIDS:,} in total, counting this request.",
         )
     return None
 
@@ -686,9 +688,9 @@ class DeletionRequestWorkflowPanel(Panel):
                 ),
                 description=(
                     f"Moves the request to pending. Every {AUTO_APPROVE_INTERVAL_MINUTES} minutes a job refreshes "
-                    f"the stats of pending event removals, and approves those that match fewer than "
-                    f"{AUTO_APPROVE_MAX_EVENTS:,} events and whose time range has ended. The rest wait for the "
-                    "ClickHouse Team."
+                    "the stats of pending event removals and approves those whose time range has ended, while the "
+                    f"events waiting for deletion stay under {AUTO_APPROVE_MAX_TEAM_UUIDS:,} for the team and "
+                    f"{AUTO_APPROVE_MAX_TOTAL_UUIDS:,} in total. The rest wait for the ClickHouse Team."
                 ),
             )
         return Operation(
