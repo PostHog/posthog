@@ -526,6 +526,12 @@ def remove_reviewer_from_slack(
         # The removal raises DRF's NotFound for a missing report, which this facade must not import.
         logger.exception("signals_remove_reviewer_from_slack_failed", report_id=report_id, team_id=team_id)
         return "failed"
+    if removed:
+        from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 — keep Slack imports off facade startup
+            retire_personal_slack_cards_for_user,
+        )
+
+        retire_personal_slack_cards_for_user(team_id=team_id, report_id=report_id, user_id=user_id)
     return "removed" if removed else "not_reviewer"
 
 

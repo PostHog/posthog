@@ -176,7 +176,6 @@ _PERSONAL_SLACK_CARD_SYNC_STATUSES = frozenset(
         SignalReport.Status.RESOLVED,
         SignalReport.Status.CLOSED,
         SignalReport.Status.SUPPRESSED,
-        SignalReport.Status.DELETED,
     }
 )
 

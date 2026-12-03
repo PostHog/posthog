@@ -441,12 +441,10 @@ def update_pull_request_review_decision(
 ) -> int:
     if review_decision is not None and review_decision not in SignalReportPullRequest.ReviewDecision.values:
         return 0
-    updated = (
-        SignalReportPullRequest.objects.for_team(team_id)
-        .filter(repository=repository.lower(), number=number)
-        .update(review_decision=review_decision, updated_at=timezone.now())
-    )
-    if updated:
+    matching = SignalReportPullRequest.objects.for_team(team_id).filter(repository=repository.lower(), number=number)
+    decision_changed = matching.exclude(review_decision=review_decision).exists()
+    updated = matching.update(review_decision=review_decision, updated_at=timezone.now())
+    if updated and decision_changed:
         from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
             schedule_personal_slack_report_card_sync,
         )

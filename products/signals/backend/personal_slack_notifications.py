@@ -25,10 +25,17 @@ from posthog.models.integration import SlackIntegration
 from posthog.ph_client import feature_enabled_or_false
 from posthog.slack.formatting import escape_slack_mrkdwn as _escape_mrkdwn
 
+from products.signals.backend.assignment_flags import assignment_side_effects_allowed
 from products.signals.backend.implementation_pr import ImplementationPr, fetch_implementation_prs_for_reports
-from products.signals.backend.models import SignalReport, SignalReportPullRequest, SignalReportSlackThread
+from products.signals.backend.models import (
+    SignalReport,
+    SignalReportPullRequest,
+    SignalReportSlackThread,
+    SignalUserAutonomyConfig,
+)
 from products.signals.backend.report_access import may_read_reports
 from products.signals.backend.report_urls import ReportLinkSource, build_report_url
+from products.signals.backend.scout_authorship import report_is_hidden_from_inbox
 from products.signals.backend.slack_formatting import (
     is_safe_slack_http_url,
     prepare_slack_markdown as _prepare_markdown,
@@ -37,6 +44,7 @@ from products.signals.backend.slack_formatting import (
 from products.signals.backend.slack_inbox_notifications import (
     _INBOX_INVITE_UTM_TAGS,
     _PRIORITY_EMOJI,
+    _channel_id_from_target,
     _display_title,
     _impact_excerpt,
     _latest_actionability_judgment,
@@ -92,6 +100,41 @@ _REVIEW_DECISION_LABELS: dict[str, str] = {
     SignalReportPullRequest.ReviewDecision.CHANGES_REQUESTED: "Changes requested",
     SignalReportPullRequest.ReviewDecision.REVIEW_REQUIRED: "Review required",
 }
+
+
+_TRANSIENT_SLACK_ERROR_CODES = frozenset(
+    {
+        "ratelimited",
+        "internal_error",
+        "request_timeout",
+        "service_unavailable",
+    }
+)
+
+
+class PersonalSlackCardSyncRetry(Exception):
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("Personal Slack card sync needs a retry")
+        self.retry_after = retry_after
+
+
+def _transient_retry_after(error: Exception) -> int | None:
+    if isinstance(error, SlackApiError):
+        status = error.response.status_code
+        error_code = error.response.get("error") if error.response else None
+        if status != 429 and status < 500 and error_code not in _TRANSIENT_SLACK_ERROR_CODES:
+            return None
+        wait = str(error.response.headers.get("Retry-After", "0"))
+        return int(wait) if wait.isdigit() else 0
+    if isinstance(error, TimeoutError | OSError):
+        return 0
+    return None
+
+
+@frozen
+class _CardUpdateResult:
+    updated: bool
+    retry_after: int | None = None
 
 
 @frozen
@@ -502,6 +545,38 @@ def deliver_personal_slack_card(
     return True
 
 
+def retire_personal_slack_cards_for_user(*, team_id: int, report_id: str, user_id: int) -> None:
+    """Stop refreshing personal DM cards for a reviewer who clicked Remove me."""
+    threads = SignalReportSlackThread.objects.for_team(team_id).filter(
+        report_id=report_id,
+        kind=SignalReportSlackThread.Kind.PERSONAL_DM,
+        recipient_user_ids__contains=[user_id],
+    )
+    for thread in threads:
+        remaining = [uid for uid in (thread.recipient_user_ids or []) if uid != user_id]
+        if not remaining:
+            thread.delete()
+        else:
+            thread.recipient_user_ids = remaining
+            thread.save(update_fields=["recipient_user_ids"])
+
+
+def _recipient_still_opted_in(user: User, thread: SignalReportSlackThread, team: Team) -> bool:
+    if not user_personal_slack_notifications_enabled(user, team.organization_id):
+        return False
+    config = (
+        SignalUserAutonomyConfig.objects.filter(user_id=user.id)
+        .values("slack_notification_integration_id", "slack_notification_channel")
+        .first()
+    )
+    if config is None or not config["slack_notification_channel"]:
+        return False
+    if thread.integration_id is not None and config["slack_notification_integration_id"] != thread.integration_id:
+        return False
+    target_id = _channel_id_from_target(config["slack_notification_channel"])
+    return bool(thread.target) and target_id == thread.target
+
+
 def _thread_recipient_has_access(slack: SlackIntegration, thread: SignalReportSlackThread, team: Team) -> bool:
     if thread.target and slack.get_user_by_id(thread.target) is None:
         return False
@@ -513,7 +588,10 @@ def _thread_recipient_has_access(slack: SlackIntegration, thread: SignalReportSl
     ]
     if not user_uuids:
         return False
-    return any(may_read_reports(user=user, team=team) for user in team.all_users_with_access(user_uuids=user_uuids))
+    return any(
+        may_read_reports(user=user, team=team) and _recipient_still_opted_in(user, thread, team)
+        for user in team.all_users_with_access(user_uuids=user_uuids)
+    )
 
 
 def _project_slack_integrations(team: Team, integration_ids: set[int]) -> dict[int, IntegrationRecord]:
@@ -532,10 +610,10 @@ def _update_personal_dm_thread(
     priority: str | None,
     pull_requests: Sequence[ImplementationPr],
     offer_implementation: bool,
-) -> bool:
+) -> _CardUpdateResult:
     try:
         if not _thread_recipient_has_access(slack, thread, report.team):
-            return False
+            return _CardUpdateResult(updated=False)
         payload = _build_card_for_report(
             report,
             integration=integration,
@@ -550,7 +628,7 @@ def _update_personal_dm_thread(
             blocks=[],
             attachments=payload.attachments,
         )
-        return True
+        return _CardUpdateResult(updated=True)
     except SlackApiError as exc:
         error_code = exc.response.get("error") if exc.response else None
         if error_code in _STALE_UPDATE_ERROR_CODES:
@@ -563,7 +641,7 @@ def _update_personal_dm_thread(
                     "error": error_code,
                 },
             )
-            return False
+            return _CardUpdateResult(updated=False)
         logger.warning(
             "signals_personal_slack_card_update_failed",
             extra={
@@ -574,18 +652,20 @@ def _update_personal_dm_thread(
             },
             exc_info=True,
         )
-        return False
-    except Exception:
+        return _CardUpdateResult(updated=False, retry_after=_transient_retry_after(exc))
+    except Exception as exc:
         logger.warning(
             "signals_personal_slack_card_update_failed",
             extra={"report_id": str(report.id), "team_id": report.team_id, "thread_id": str(thread.id)},
             exc_info=True,
         )
-        return False
+        return _CardUpdateResult(updated=False, retry_after=_transient_retry_after(exc))
 
 
-def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
+def sync_personal_slack_report_cards(*, team_id: int, report_id: str, raise_on_transient: bool = False) -> int:
     """Update existing personal Slack bot DM cards for a report in place. Never posts new messages."""
+    if not assignment_side_effects_allowed(team_id=team_id, report_id=report_id):
+        return 0
     threads = list(
         SignalReportSlackThread.objects.for_team(team_id)
         .filter(
@@ -599,7 +679,12 @@ def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
         return 0
 
     report = SignalReport.objects.select_related("team__organization").filter(id=report_id, team_id=team_id).first()
-    if report is None or not report.team.organization.is_active:
+    if (
+        report is None
+        or not report.team.organization.is_active
+        or report.status == SignalReport.Status.DELETED
+        or report_is_hidden_from_inbox(team_id, report_id)
+    ):
         return 0
 
     integration_ids = {thread.integration_id for thread in threads if thread.integration_id is not None}
@@ -615,13 +700,14 @@ def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
     offer_implementation = _should_offer_implementation(report, actionability)
     slack_clients: dict[int, SlackIntegration] = {}
     updated = 0
+    retry_after: int | None = None
 
     for thread in threads:
         integration = integrations.get(thread.integration_id) if thread.integration_id is not None else None
         if integration is None or integration.integration_id != thread.slack_workspace_id:
             continue
         slack = _slack_client_for(integration, slack_clients)
-        if _update_personal_dm_thread(
+        result = _update_personal_dm_thread(
             report,
             thread,
             integration,
@@ -629,9 +715,14 @@ def sync_personal_slack_report_cards(*, team_id: int, report_id: str) -> int:
             priority=priority,
             pull_requests=pull_requests,
             offer_implementation=offer_implementation,
-        ):
+        )
+        if result.updated:
             updated += 1
+        elif result.retry_after is not None:
+            retry_after = max(retry_after or 0, result.retry_after)
 
+    if retry_after is not None and raise_on_transient:
+        raise PersonalSlackCardSyncRetry(retry_after)
     return updated
 
 

@@ -6,6 +6,9 @@ from unittest.mock import patch
 
 from django.apps import apps
 
+from slack_sdk.errors import SlackApiError
+from slack_sdk.web.slack_response import SlackResponse
+
 from posthog.models import Organization, Team, User
 from posthog.models.integration import Integration
 from posthog.models.organization import OrganizationMembership
@@ -25,8 +28,10 @@ from products.signals.backend.models import (
 )
 from products.signals.backend.personal_slack_notifications import (
     PersonalSlackCardInput,
+    PersonalSlackCardSyncRetry,
     build_personal_slack_card,
     resolve_personal_card_status,
+    retire_personal_slack_cards_for_user,
     sync_personal_slack_report_cards,
 )
 from products.signals.backend.pull_requests import update_pull_request_review_decision, update_pull_request_state
@@ -392,6 +397,11 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
         default_slack_notification_channel="C111111|#inbox",
         default_slack_notification_integration_id=integration.id,
     )
+    SignalUserAutonomyConfig.objects.create(
+        user=user,
+        slack_notification_integration=integration,
+        slack_notification_channel="U123456|@sam",
+    )
     report = _create_ready_report_with_reviewer(team, user)
     task_model = apps.get_model("tasks", "Task")
     task = task_model.objects.create(team=team, title="Fix checkout", repository="posthog/posthog")
@@ -430,7 +440,13 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
     )
 
     fake_client = _FakeSlackClient()
-    with patch("posthog.models.integration.slack.WebClient", return_value=fake_client):
+    with (
+        patch("posthog.models.integration.slack.WebClient", return_value=fake_client),
+        patch(
+            "products.signals.backend.personal_slack_notifications.feature_enabled_or_false",
+            return_value=True,
+        ),
+    ):
         updated = dispatch_implementation_pr_notifications(
             team_id=team.id,
             task_id=str(task.id),
@@ -446,26 +462,36 @@ def test_pr_opened_and_state_changes_update_personal_dm_in_place_without_thread_
         assert "PR ready for review" in update_kwargs["text"]
 
         scheduled_syncs: list[tuple[int, str]] = []
-        with (
-            patch(
-                "products.signals.backend.tasks.sync_personal_slack_report_cards_task.delay",
-                side_effect=lambda *, team_id, report_id: scheduled_syncs.append((team_id, report_id)),
-            ),
-            django_capture_on_commit_callbacks(execute=True),
+        with patch(
+            "products.signals.backend.tasks.sync_personal_slack_report_cards_task.delay",
+            side_effect=lambda *, team_id, report_id: scheduled_syncs.append((team_id, report_id)),
         ):
-            update_pull_request_review_decision(
-                team_id=team.id,
-                repository="posthog/posthog",
-                number=42,
-                review_decision=SignalReportPullRequest.ReviewDecision.APPROVED,
-            )
-            update_pull_request_state(
-                team_id=team.id,
-                repository="posthog/posthog",
-                number=42,
-                state=SignalReportPullRequest.State.MERGED,
-            )
+            with django_capture_on_commit_callbacks(execute=True):
+                update_pull_request_review_decision(
+                    team_id=team.id,
+                    repository="posthog/posthog",
+                    number=42,
+                    review_decision=SignalReportPullRequest.ReviewDecision.APPROVED,
+                )
+            assert len(scheduled_syncs) == 1
+            # Repeating an unchanged review decision does not schedule a redundant Slack update.
+            with django_capture_on_commit_callbacks(execute=True):
+                update_pull_request_review_decision(
+                    team_id=team.id,
+                    repository="posthog/posthog",
+                    number=42,
+                    review_decision=SignalReportPullRequest.ReviewDecision.APPROVED,
+                )
+            assert len(scheduled_syncs) == 1
+            with django_capture_on_commit_callbacks(execute=True):
+                update_pull_request_state(
+                    team_id=team.id,
+                    repository="posthog/posthog",
+                    number=42,
+                    state=SignalReportPullRequest.State.MERGED,
+                )
         assert (team.id, str(report.id)) in scheduled_syncs
+        assert len(scheduled_syncs) >= 2
 
         fake_client.updated.clear()
         assert sync_personal_slack_report_cards(team_id=team.id, report_id=str(report.id)) == 1
@@ -543,3 +569,156 @@ def test_reviewer_added_sends_living_card_for_flagged_dm_user() -> None:
         assert len(fake_client.posted) == 1
         assert "attachments" in fake_client.posted[0]
         assert "blocks" not in fake_client.posted[0]
+
+
+@pytest.mark.django_db
+def test_initial_delivery_enforces_may_read_reports() -> None:
+    org = Organization.objects.create(name="RBAC Org")
+    team = Team.objects.create(organization=org, name="RBAC Team")
+    user = User.objects.create_and_join(org, "restricted@example.com", "password123")
+    integration = Integration.objects.create(
+        team=team,
+        kind="slack",
+        integration_id="T123",
+        config={"scope": "chat:write,users:read,users:read.email"},
+        sensitive_config={"access_token": "xoxb-test"},
+    )
+    SignalUserAutonomyConfig.objects.create(
+        user=user,
+        slack_notification_integration=integration,
+        slack_notification_channel="U123456|@sam",
+    )
+    report = _create_ready_report_with_reviewer(team, user)
+
+    fake_client = _FakeSlackClient()
+    with (
+        patch("posthog.models.integration.slack.WebClient", return_value=fake_client),
+        patch(
+            "products.signals.backend.personal_slack_notifications.feature_enabled_or_false",
+            return_value=True,
+        ),
+        patch("products.signals.backend.report_access.may_read_reports", return_value=False),
+        patch("products.signals.backend.slack_inbox_notifications.ph_scoped_capture"),
+    ):
+        assert dispatch_inbox_item_notifications(str(report.id), team.id) == 0
+        assert fake_client.posted == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "block_reason",
+    ["side_effects_disabled", "report_deleted", "flag_disabled", "dm_disabled", "reviewer_removed"],
+)
+def test_sync_stops_when_gates_opt_out_or_reviewer_removed(block_reason: str) -> None:
+    org = Organization.objects.create(name="Stop Org")
+    team = Team.objects.create(organization=org, name="Stop Team")
+    user = User.objects.create_and_join(org, "stop@example.com", "password123")
+    integration = Integration.objects.create(
+        team=team,
+        kind="slack",
+        integration_id="T123",
+        config={"scope": "chat:write,users:read,users:read.email"},
+        sensitive_config={"access_token": "xoxb-test"},
+    )
+    autonomy = SignalUserAutonomyConfig.objects.create(
+        user=user,
+        slack_notification_integration=integration,
+        slack_notification_channel="U123456|@sam",
+    )
+    report = _create_ready_report_with_reviewer(team, user)
+    SignalReportSlackThread.objects.for_team(team.id).create(
+        team=team,
+        report=report,
+        integration=integration,
+        slack_workspace_id="T123",
+        channel="D999999",
+        thread_ts="1700000000.000100",
+        kind=SignalReportSlackThread.Kind.PERSONAL_DM,
+        target="U123456",
+        recipient_user_ids=[user.id],
+    )
+
+    flag_enabled = True
+    side_effects_allowed = True
+    if block_reason == "side_effects_disabled":
+        side_effects_allowed = False
+    elif block_reason == "report_deleted":
+        report.status = SignalReport.Status.DELETED
+        report.save(update_fields=["status"])
+    elif block_reason == "flag_disabled":
+        flag_enabled = False
+    elif block_reason == "dm_disabled":
+        autonomy.slack_notification_channel = "C222222|#other"
+        autonomy.save(update_fields=["slack_notification_channel"])
+    elif block_reason == "reviewer_removed":
+        retire_personal_slack_cards_for_user(team_id=team.id, report_id=str(report.id), user_id=user.id)
+
+    fake_client = _FakeSlackClient()
+    with (
+        patch("posthog.models.integration.slack.WebClient", return_value=fake_client),
+        patch(
+            "products.signals.backend.personal_slack_notifications.feature_enabled_or_false",
+            return_value=flag_enabled,
+        ),
+        patch(
+            "products.signals.backend.personal_slack_notifications.assignment_side_effects_allowed",
+            return_value=side_effects_allowed,
+        ),
+    ):
+        assert sync_personal_slack_report_cards(team_id=team.id, report_id=str(report.id)) == 0
+        assert fake_client.updated == []
+
+
+@pytest.mark.django_db
+def test_sync_raises_retry_with_retry_after_on_slack_rate_limit() -> None:
+    org = Organization.objects.create(name="Retry Org")
+    team = Team.objects.create(organization=org, name="Retry Team")
+    user = User.objects.create_and_join(org, "retry@example.com", "password123")
+    integration = Integration.objects.create(
+        team=team,
+        kind="slack",
+        integration_id="T123",
+        config={"scope": "chat:write,users:read,users:read.email"},
+        sensitive_config={"access_token": "xoxb-test"},
+    )
+    SignalUserAutonomyConfig.objects.create(
+        user=user,
+        slack_notification_integration=integration,
+        slack_notification_channel="U123456|@sam",
+    )
+    report = _create_ready_report_with_reviewer(team, user)
+    SignalReportSlackThread.objects.for_team(team.id).create(
+        team=team,
+        report=report,
+        integration=integration,
+        slack_workspace_id="T123",
+        channel="D999999",
+        thread_ts="1700000000.000100",
+        kind=SignalReportSlackThread.Kind.PERSONAL_DM,
+        target="U123456",
+        recipient_user_ids=[user.id],
+    )
+
+    class _RateLimitedSlackClient(_FakeSlackClient):
+        def chat_update(self, **kwargs: Any) -> dict[str, Any]:
+            response = SlackResponse(
+                client=None,
+                http_verb="POST",
+                api_url="https://slack.com/api/chat.update",
+                req_args={},
+                data={"ok": False, "error": "ratelimited"},
+                headers={"Retry-After": "45"},
+                status_code=429,
+            )
+            raise SlackApiError("ratelimited", response)
+
+    with (
+        patch("posthog.models.integration.slack.WebClient", return_value=_RateLimitedSlackClient()),
+        patch(
+            "products.signals.backend.personal_slack_notifications.feature_enabled_or_false",
+            return_value=True,
+        ),
+        pytest.raises(PersonalSlackCardSyncRetry) as exc_info,
+    ):
+        sync_personal_slack_report_cards(team_id=team.id, report_id=str(report.id), raise_on_transient=True)
+    assert exc_info.value.retry_after == 45

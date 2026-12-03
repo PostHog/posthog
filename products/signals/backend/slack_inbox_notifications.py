@@ -720,13 +720,20 @@ def _deliver_route_notification(
             from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - avoids circular import with personal_slack_notifications
                 deliver_personal_slack_card,
             )
+            from products.signals.backend.report_access import (  # noqa: PLC0415 - avoids circular import on startup
+                may_read_reports,
+            )
 
+            eligible_user_ids = [user.id for user in route.users if may_read_reports(user=user, team=report.team)]
+            if not eligible_user_ids:
+                _capture_notification_delivered(report, route, trigger=trigger, delivered=False)
+                return False
             delivered = deliver_personal_slack_card(
                 report=report,
                 integration=route.integration,
                 slack=slack,
                 slack_user_id=channel_id,
-                recipient_user_ids=[user.id for user in route.users],
+                recipient_user_ids=eligible_user_ids,
                 priority=priority,
                 offer_implementation=offer_implementation,
             )

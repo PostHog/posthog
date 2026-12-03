@@ -1056,20 +1056,26 @@ def send_reviewer_added_slack_notifications(
 
 
 @shared_task(
+    bind=True,
     name="products.signals.backend.tasks.sync_personal_slack_report_cards_task",
     ignore_result=True,
     soft_time_limit=60,
     time_limit=90,
-    max_retries=0,
+    max_retries=3,
 )
 @with_team_scope()
-def sync_personal_slack_report_cards_task(team_id: int, report_id: str) -> None:
+def sync_personal_slack_report_cards_task(self: Task, team_id: int, report_id: str) -> None:
     """Update existing personal Slack bot DM cards for a report in place."""
     from products.signals.backend.personal_slack_notifications import (  # noqa: PLC0415 - keep task imports lazy
+        PersonalSlackCardSyncRetry,
         sync_personal_slack_report_cards,
     )
 
-    sync_personal_slack_report_cards(team_id=team_id, report_id=report_id)
+    try:
+        sync_personal_slack_report_cards(team_id=team_id, report_id=report_id, raise_on_transient=True)
+    except PersonalSlackCardSyncRetry as exc:
+        countdown = max(exc.retry_after, 10 * (2**self.request.retries))
+        raise self.retry(exc=exc, countdown=countdown)
 
 
 # Bounded recovery for a transient GitHub failure on the first shared assignment: 1m, 2m, 4m, 8m,
