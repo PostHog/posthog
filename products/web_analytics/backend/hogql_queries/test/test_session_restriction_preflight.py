@@ -47,6 +47,16 @@ class _Counter:
         return self.result
 
 
+class _SlowClock:
+    def __init__(self, seconds_per_reading: float) -> None:
+        self.seconds_per_reading = seconds_per_reading
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += self.seconds_per_reading
+        return self.now
+
+
 class TestSessionRestrictionPreflight(SimpleTestCase):
     def setUp(self) -> None:
         redis.get_client().flushdb()
@@ -177,7 +187,11 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
             client.delete(f"{KEY}:lock")
 
         def count_with_another_read_waiting() -> Optional[SessionCounts]:
-            other_waiters.append(lookup_session_counts(KEY, _Counter(None), sleep=lambda _seconds: None))
+            other_waiters.append(
+                lookup_session_counts(
+                    KEY, _Counter(None), sleep=lambda _seconds: None, clock=_SlowClock(seconds_per_reading=5.0)
+                )
+            )
             return COUNTS
 
         lookup = lookup_session_counts(KEY, count_with_another_read_waiting, sleep=first_read_fails)
@@ -191,10 +205,43 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
         redis.get_client().set(f"{KEY}:lock", "1")
         count = _Counter(COUNTS)
 
-        lookup = lookup_session_counts(KEY, count, sleep=lambda _seconds: None)
+        # Each look at the clock is five seconds later, as it is when Redis answers slowly.
+        clock = _SlowClock(seconds_per_reading=5.0)
+        sleeps: list[float] = []
+
+        lookup = lookup_session_counts(KEY, count, sleep=sleeps.append, clock=clock)
 
         assert (lookup.counts, lookup.cached, lookup.count_in_flight) == (None, False, True)
         assert count.runs == 0
+        assert len(sleeps) <= 3
+
+    def test_read_reuses_counts_stored_just_before_it_took_the_lock(self) -> None:
+        client = redis.get_client()
+        count = _Counter(SessionCounts(matching=1, in_range=1))
+
+        class _OtherReadFinishesAfterTheFirstMiss:
+            def __init__(self) -> None:
+                self.missed = False
+
+            def get(self, key: str) -> Optional[bytes]:
+                value = client.get(key)
+                if not self.missed:
+                    self.missed = True
+                    client.set(KEY, json.dumps({"matching": COUNTS.matching, "in_range": COUNTS.in_range}))
+                return value
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(client, name)
+
+        with patch(
+            "products.web_analytics.backend.hogql_queries.session_restriction_preflight._client",
+            return_value=_OtherReadFinishesAfterTheFirstMiss(),
+        ):
+            lookup = lookup_session_counts(KEY, count)
+
+        assert (lookup.counts, lookup.cached) == (COUNTS, True)
+        assert count.runs == 0
+        assert not client.exists(f"{KEY}:lock")
 
     def test_failed_count_leaves_a_lock_that_another_read_took_over(self) -> None:
         client = redis.get_client()

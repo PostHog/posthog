@@ -160,6 +160,7 @@ def lookup_session_counts(
     count: Callable[[], Optional[SessionCounts]],
     *,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> CountsLookup:
     """Return the session counts for `key`: from the cache, from a concurrent read's count, or from `count`.
 
@@ -173,11 +174,11 @@ def lookup_session_counts(
         # The lock carries a token, so a read whose lease expired cannot release the lock of the read that took over.
         lock = client.lock(f"{key}:lock", timeout=COUNT_LOCK_TTL_SECONDS)
         is_leader = bool(lock.acquire(blocking=False))
-        polls_left = int(COUNT_WAIT_SECONDS / COUNT_POLL_SECONDS)
+        # A deadline, and not a number of polls, so that slow Redis calls count against the wait as well.
+        deadline = clock() + COUNT_WAIT_SECONDS
         while not is_leader:
-            if polls_left <= 0:
+            if clock() >= deadline:
                 return CountsLookup(counts=None, cached=False, count_in_flight=True)
-            polls_left -= 1
             sleep(COUNT_POLL_SECONDS)
             cached = _decode(client.get(key))
             if cached is not None:
@@ -185,6 +186,12 @@ def lookup_session_counts(
             # A free lock without a result means the leader's count failed. The waiter that takes the lock counts
             # next, and the other waiters keep waiting for it.
             is_leader = bool(lock.acquire(blocking=False))
+        # Another read can store its result and release the lock between this read's last look at the cache and
+        # its acquisition of the lock.
+        cached = _decode(client.get(key))
+        if cached is not None:
+            _release(lock)
+            return CountsLookup(counts=cached, cached=True)
     except Exception:
         logger.exception("web_analytics_session_restriction_counts_cache_read_failed")
         return CountsLookup(counts=count(), cached=False)
