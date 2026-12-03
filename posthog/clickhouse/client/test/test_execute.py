@@ -6,7 +6,12 @@ from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
+from clickhouse_connect.driver.exceptions import DatabaseError as HttpClientDatabaseError
 from clickhouse_driver.columns.datecolumn import DateColumn
+from clickhouse_driver.errors import ServerException
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from posthog.hogql.query_stats import query_stats_scope
 
@@ -17,9 +22,10 @@ from posthog.clickhouse.client.connection import (
     Workload,
     get_default_clickhouse_workload_type,
 )
-from posthog.clickhouse.client.execute import query_with_columns, sync_execute
+from posthog.clickhouse.client.execute import clickhouse_query_counter, query_with_columns, sync_execute
 from posthog.clickhouse.client.limit import ConcurrencySlot, RateLimit, get_llm_analytics_rate_limiter
-from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, tags_context
+from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, QueryCounter, tags_context
+from posthog.errors import InternalCHQueryError
 
 
 @pytest.fixture
@@ -51,6 +57,7 @@ def llm_analytics_slots():
         (Workload.DEFAULT, AccessMethod.PERSONAL_API_KEY, Workload.OFFLINE, ClickHouseUser.API),
         (Workload.ONLINE, AccessMethod.PROJECT_SECRET_API_KEY, Workload.OFFLINE, ClickHouseUser.API),
         (Workload.LOGS, AccessMethod.PERSONAL_API_KEY, Workload.LOGS, ClickHouseUser.API),
+        (Workload.METRICS, None, Workload.METRICS, ClickHouseUser.APP),
     ],
 )
 def test_process_query_task_workload_routing(
@@ -58,7 +65,7 @@ def test_process_query_task_workload_routing(
 ):
     # The async query worker forces app traffic onto the online cluster while API-key traffic
     # keeps the offline routing it gets when run synchronously. Neither may override
-    # cluster-pinned workloads: LOGS-workload tables only exist on the logs cluster.
+    # cluster-pinned workloads: logs and metrics tables only exist on their own clusters.
     with tags_context(kind="celery", id="posthog.tasks.tasks.process_query_task", access_method=access_method):
         sync_execute("SELECT 1", workload=workload, flush=False)
 
@@ -86,11 +93,12 @@ def test_celery_cache_warming_workload_routing(client_from_pool, access_method, 
     [
         (Workload.DEFAULT, Workload.ENDPOINTS),
         (Workload.LOGS, Workload.LOGS),
+        (Workload.METRICS, Workload.METRICS),
     ],
 )
 def test_endpoints_tag_workload_routing(client_from_pool, workload, expected_workload):
     # The ENDPOINTS tag reroutes queries to the endpoints cluster, but must not override
-    # the LOGS cluster pin either.
+    # a logs or metrics cluster pin either.
     with tags_context(kind="request", id="api/endpoint", workload=Workload.ENDPOINTS):
         sync_execute("SELECT 1", workload=workload, flush=False)
 
@@ -245,16 +253,90 @@ def test_sync_execute_records_what_clickhouse_read(make_client, raises, tags, ex
     with patch("posthog.clickhouse.client.execute.get_client_from_pool") as pool, tags_context(**tags):
         pool.return_value.__enter__.return_value = make_client()
         with query_stats_scope() as stats:
+            starts: list[bool] = []
+            stats.query_start_listeners.append(lambda: starts.append(True))
             if raises:
                 with pytest.raises(ValueError):
                     sync_execute("SELECT 1", flush=False)
             else:
                 sync_execute("SELECT 1", flush=False)
 
+    assert starts == [True]
     assert (stats.rows_read, stats.duration_ms) == expected
     if expected_workload == "default":
         expected_workload = get_default_clickhouse_workload_type().value
     assert stats.workload() == expected_workload
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_sync_execute_records_query_counts_and_durations(client_from_pool, fails: bool) -> None:
+    counter = QueryCounter()
+    client = client_from_pool.return_value.__enter__.return_value
+    durations = iter([0.01, 0.125])
+
+    with patch("posthog.clickhouse.client.execute.perf_counter", return_value=0.0) as clock:
+
+        def execute(*args: Any, **kwargs: Any) -> list[tuple[int]]:
+            clock.return_value += next(durations)
+            if fails:
+                raise ValueError("Query failed")
+            return [(1,)]
+
+        client.execute.side_effect = execute
+        with clickhouse_query_counter(counter):
+            for _ in range(2):
+                if fails:
+                    with pytest.raises(ValueError, match="Query failed"):
+                        sync_execute("SELECT 1", workload=Workload.ONLINE, flush=False)
+                else:
+                    assert sync_execute("SELECT 1", workload=Workload.ONLINE, flush=False) == [(1,)]
+
+    assert counter.count == 2
+    assert counter.query_time_ms == pytest.approx(135.0)
+    assert counter.max_query_time_ms == pytest.approx(125.0)
+    assert counter.slow_count == 1
+
+
+@pytest.mark.parametrize(
+    "raw_error,expected_code",
+    [
+        (ServerException("DB::Exception: Query failed near secret-id", code=62), 62),
+        (
+            HttpClientDatabaseError(
+                "Received ClickHouse exception, code: 394, server response: "
+                "Code: 394. DB::Exception: Query failed near secret-id (QUERY_WAS_CANCELLED) "
+                "(for url https://clickhouse.example.com:8443)"
+            ),
+            394,
+        ),
+        (HttpClientDatabaseError("HTTP driver failed near secret-id"), None),
+    ],
+)
+def test_sync_execute_sanitize_errors_preserves_code_and_hides_details(
+    client_from_pool, raw_error: Exception, expected_code: int | None
+) -> None:
+    client = client_from_pool.return_value.__enter__.return_value
+    client.last_query = None
+    client.execute.side_effect = raw_error
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        with (
+            patch("posthog.clickhouse.client.tracing.trace.get_tracer", return_value=provider.get_tracer(__name__)),
+            pytest.raises(InternalCHQueryError) as raised,
+        ):
+            sync_execute("SELECT 1", flush=False, sanitize_errors=True)
+    finally:
+        spans = exporter.get_finished_spans()
+        provider.shutdown()
+
+    assert raised.value.code == expected_code
+    assert raised.value.__cause__ is None
+    assert raised.value.__suppress_context__ is True
+    assert "secret-id" not in str(raised.value)
+    assert spans
+    assert all("secret-id" not in span.to_json() for span in spans)
 
 
 @pytest.mark.parametrize(
@@ -286,6 +368,7 @@ def test_query_with_columns_removes_columns_by_type(types, row, expected):
     assert rows == [expected]
 
 
+@pytest.mark.usefixtures("clickhouse_database")
 @pytest.mark.parametrize(
     "raw_day_number_hex,expected",
     [
@@ -303,3 +386,23 @@ def test_sync_execute_decodes_date32_outside_driver_default_range(raw_day_number
     assert rows == [(expected,)]
     # The lookup is shared by every query in the process, so out-of-range days must not be cached in it.
     assert len(DateColumn.date_lut) == lookup_size
+
+
+@pytest.mark.usefixtures("clickhouse_database")
+@pytest.mark.parametrize(
+    "select_expression,expected",
+    [
+        (
+            "if(number % 2 = 0, NULL, tuple('a', number))",
+            [(None, 0), (("a", 1), 1), (None, 2), (("a", 3), 3)],
+        ),
+        (
+            "[if(number % 2 = 0, NULL, tuple('a', number))]",
+            [([None], 0), ([("a", 1)], 1), ([None], 2), ([("a", 3)], 3)],
+        ),
+    ],
+)
+def test_sync_execute_decodes_nullable_tuple_columns(select_expression, expected):
+    rows = sync_execute(f"SELECT {select_expression}, number FROM numbers(4)", flush=False)
+
+    assert rows == expected

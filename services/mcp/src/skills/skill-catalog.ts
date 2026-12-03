@@ -1,5 +1,8 @@
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8, type UnzipFileInfo, type Unzipped, unzipSync } from 'fflate'
 import { parse as parseYaml } from 'yaml'
+
+export const PRODUCT_SKILL_ARCHIVE_URL =
+    'https://github.com/PostHog/posthog/releases/download/agent-skills-latest/skills.zip'
 
 export const LEARN_OUTPUT_CHAR_LIMIT = 44_000
 
@@ -8,9 +11,11 @@ export const MAX_GLOBAL_SKILLS = 10
 const MAX_GLOBAL_SNIPPETS = 2
 const MAX_SCOPED_MATCHES = 50
 const SEARCH_CONTEXT_LINES = 2
-export const MAX_ARCHIVE_FILES = 5_000
-export const MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024
-export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+const MAX_ARCHIVE_FILES = 5_000
+const MAX_ARCHIVE_FILE_BYTES = 8 * 1024 * 1024
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+/** The largest skills release a download accepts, before it is unzipped. */
+export const MAX_SKILL_ARCHIVE_BYTES = 32 * 1024 * 1024
 const EXACT_NAME_SCORE_BONUS = 5_000
 // context-mill's omnibus skills ship docs snapshots and example apps as references, and
 // snippet matches in those would crowd the workflow skills out of the result limit. Search
@@ -27,10 +32,17 @@ export interface SkillFile {
     kind: SkillFileKind
 }
 
-export interface SkillDefinition {
-    name: string
+export interface SkillDefinition extends SkillHeader {
     description: string
     files: readonly SkillFile[]
+}
+
+// What a SKILL.md header says about who the skill is for. Absent when the header does not say.
+export interface SkillHeader {
+    name: string
+    audience?: string
+    featureFlag?: string
+    consumers?: readonly string[]
 }
 
 export interface SkillManifestEntry {
@@ -60,10 +72,47 @@ interface RankedSkill {
     snippets: LearnSearchSnippet[]
 }
 
+export class LearnLookupError extends Error {
+    constructor(
+        readonly code: 'unknown_skill' | 'unknown_file' | 'unknown_topic',
+        message: string
+    ) {
+        super(message)
+        this.name = 'LearnLookupError'
+    }
+}
+
 /**
  * Runtime view of the published product skill bundle. The bundle is parsed
  * once per refresh; all learn operations use this in-memory representation.
  */
+/**
+ * The commands that the text around a skill tells the reader to run. The MCP `learn` command takes a file as
+ * the word after the skill. A CLI with its own commands passes them instead.
+ */
+export interface LearnCommands {
+    /** Reads a skill, one file in it, or a line range of that file. */
+    read(identifier: string, path?: string, lines?: string): string
+    /** Finds skills by keywords. */
+    search(query: string): string
+    /** Searches one file. Without it, a file too large to show points to a line range only. */
+    searchFile?(identifier: string, path: string, query: string): string
+    /** Follows "Read a file with ..." in a skill's file list, such as how to separate the words. */
+    fileNote?: string
+}
+
+export function learnCommands(command = 'learn'): LearnCommands {
+    return {
+        read: (identifier, path, lines) =>
+            `${command} ${identifier}${path === undefined ? '' : ` ${path}`}${lines === undefined ? '' : ` --lines ${lines}`}`,
+        search: (query) => `${command} -s ${query}`,
+        searchFile: (identifier, path, query) => `${command} ${identifier} ${path} -s ${query}`,
+        fileNote: 'Separate the skill name and path with a space; do not use --file.',
+    }
+}
+
+const LINE_RANGE = '<start>:<end>'
+
 export class SkillCatalog {
     private readonly skillsByName: Map<string, SkillDefinition>
 
@@ -77,19 +126,41 @@ export class SkillCatalog {
         }
     }
 
-    static fromZip(bytes: Uint8Array, overlayBytes?: Uint8Array): SkillCatalog {
-        const skillsByName = indexSkillsByName(parseSkillArchive(bytes))
-        if (overlayBytes) {
-            for (const [name, skill] of indexSkillsByName(parseSkillArchive(overlayBytes))) {
-                if (skillsByName.has(name)) {
-                    // The product archive can be sha-pinned and the overlay is not, so the overlay never replaces a product skill.
-                    console.warn(`[SkillCatalog] overlay skill "${name}" ignored: a product skill has that name`)
-                    continue
-                }
-                skillsByName.set(name, skill)
+    static fromZip(bytes: Uint8Array): SkillCatalog {
+        return SkillCatalog.fromFiles(unzipUntrusted(bytes, 'Skill archive'))
+    }
+
+    static fromFiles(files: Unzipped): SkillCatalog {
+        return new SkillCatalog(parseSkillFiles(files))
+    }
+
+    withOverlay(overlay: SkillCatalog): SkillCatalog {
+        const skillsByName = new Map(this.skillsByName)
+
+        for (const [name, skill] of overlay.skillsByName) {
+            if (skillsByName.has(name)) {
+                // The product archive can be sha-pinned and the overlay is not, so the overlay never replaces a product skill.
+                console.warn(`[SkillCatalog] overlay skill "${name}" ignored: a product skill has that name`)
+                continue
             }
+            skillsByName.set(name, skill)
         }
-        return new SkillCatalog([...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name)))
+
+        return new SkillCatalog([...skillsByName.values()])
+    }
+
+    filter(keep: (name: string) => boolean): SkillCatalog {
+        return new SkillCatalog([...this.skillsByName.values()].filter((skill) => keep(skill.name)))
+    }
+
+    mapText(rewrite: (text: string) => string): SkillCatalog {
+        return new SkillCatalog(
+            [...this.skillsByName.values()].map((skill) => ({
+                ...skill,
+                description: rewrite(skill.description),
+                files: skill.files.map((file) => makeSkillFile(file.path, rewrite(file.content))),
+            }))
+        )
     }
 
     get size(): number {
@@ -100,12 +171,25 @@ export class SkillCatalog {
         return [...this.skillsByName.keys()].sort((left, right) => left.localeCompare(right))
     }
 
+    listHeaders(): SkillHeader[] {
+        return [...this.skillsByName.values()].map(({ name, audience, featureFlag, consumers }) => ({
+            name,
+            audience,
+            featureFlag,
+            consumers,
+        }))
+    }
+
     has(name: string): boolean {
         return this.skillsByName.has(name)
     }
 
     describe(name: string): string | undefined {
         return this.skillsByName.get(name)?.description
+    }
+
+    get(name: string): SkillDefinition | undefined {
+        return this.skillsByName.get(name)
     }
 
     searchResults(query: string, namespace = ''): LearnSearchResult[] {
@@ -132,52 +216,68 @@ export class SkillCatalog {
         return formatLearnSearchResults(results)
     }
 
-    read(name: string, path?: string, identifier = name): string {
-        const skill = this.requireSkill(name)
+    read(name: string, path?: string, identifier = name, commands = learnCommands()): string {
+        const skill = this.requireSkill(name, commands)
+
         if (path) {
-            const file = this.requireFile(skill, path, identifier)
-            return formatLearnFile(identifier, file)
+            const file = this.requireFile(skill, path, identifier, commands)
+            return formatLearnFile(identifier, file, commands)
         }
 
-        const skillFile = this.requireFile(skill, 'SKILL.md')
-        return formatLearnDocument(identifier, skill.description, skillFile, skill.files)
+        const skillFile = this.requireFile(skill, 'SKILL.md', identifier, commands)
+        return formatLearnDocument(identifier, skill.description, skillFile, skill.files, commands)
     }
 
-    searchFile(name: string, path: string, query: string, identifier = name): string {
-        const skill = this.requireSkill(name)
-        const file = this.requireFile(skill, path, identifier)
-        return searchLearnFile(identifier, file, query)
+    searchFile(name: string, path: string, query: string, identifier = name, commands = learnCommands()): string {
+        const skill = this.requireSkill(name, commands)
+        const file = this.requireFile(skill, path, identifier, commands)
+        return searchLearnFile(identifier, file, query, commands)
     }
 
-    readLines(name: string, path: string, start: number, end: number, identifier = name): string {
-        const skill = this.requireSkill(name)
-        const file = this.requireFile(skill, path, identifier)
+    readLines(
+        name: string,
+        path: string,
+        start: number,
+        end: number,
+        identifier = name,
+        commands = learnCommands()
+    ): string {
+        const skill = this.requireSkill(name, commands)
+        const file = this.requireFile(skill, path, identifier, commands)
         return readLearnLines(identifier, file, start, end)
     }
 
-    private requireSkill(name: string): SkillDefinition {
+    private requireSkill(name: string, commands: LearnCommands): SkillDefinition {
         const skill = this.skillsByName.get(name)
+
         if (!skill) {
-            throw new Error(`Unknown skill: "${name}". Use \`learn -s <query>\` to find a skill.`)
+            throw new LearnLookupError(
+                'unknown_skill',
+                `Unknown skill: "${name}". Use \`${commands.search('<query>')}\` to find a skill.`
+            )
         }
+
         return skill
     }
 
-    private requireFile(skill: SkillDefinition, path: string, identifier = skill.name): SkillFile {
+    private requireFile(skill: SkillDefinition, path: string, identifier: string, commands: LearnCommands): SkillFile {
         validateRelativePath(path)
         const file = skill.files.find((candidate) => candidate.path === path)
+
         if (!file) {
-            throw new Error(
-                `Unknown file: "${path}" in skill "${identifier}". Run \`learn ${identifier}\` for its manifest.`
+            throw new LearnLookupError(
+                'unknown_file',
+                `Unknown file: "${path}" in skill "${identifier}". Run \`${commands.read(identifier)}\` for its manifest.`
             )
         }
+
         return file
     }
 }
 
 const FRONTMATTER_PATTERN = /^---\n([\s\S]*?)\n---(?:\n|$)/
 
-export function parseFrontmatter(content: string, source: string): { name: string; description: string } {
+export function parseFrontmatter(content: string, source: string): SkillHeader & { description: string } {
     const match = content.match(FRONTMATTER_PATTERN)
     if (!match?.[1]) {
         throw new Error(`Missing YAML frontmatter in "${source}"`)
@@ -191,7 +291,27 @@ export function parseFrontmatter(content: string, source: string): { name: strin
     if (!name || !description || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
         throw new Error(`Invalid skill metadata in "${source}"`)
     }
-    return { name, description }
+    const metadata = isRecord(parsed.metadata) ? parsed.metadata : {}
+    const flag = metadata.feature_flag
+    const hasFlag = typeof flag === 'string' && flag !== ''
+    const consumers =
+        typeof metadata.consumers === 'string'
+            ? metadata.consumers
+                  .split(',')
+                  .map((consumer) => consumer.trim())
+                  .filter(Boolean)
+            : []
+    // A flag or consumer limit that is present but unreadable must not read as "no limit", which would
+    // serve a gated skill to everyone. Dropping the audience leaves the skill unserved instead.
+    const limitIsUnreadable =
+        ('feature_flag' in metadata && !hasFlag) || ('consumers' in metadata && consumers.length === 0)
+    return {
+        name,
+        description,
+        ...(typeof metadata.audience === 'string' && !limitIsUnreadable ? { audience: metadata.audience } : {}),
+        ...(hasFlag ? { featureFlag: flag } : {}),
+        ...(consumers.length > 0 ? { consumers } : {}),
+    }
 }
 
 function validateArchivePath(path: string): string[] {
@@ -205,12 +325,18 @@ function validateArchivePath(path: string): string[] {
     return parts
 }
 
+function isSafeRelativePath(path: string): boolean {
+    return (
+        !!path &&
+        !path.startsWith('/') &&
+        !path.includes('\\') &&
+        !path.includes('\0') &&
+        path.split('/').every((part) => part && part !== '.' && part !== '..')
+    )
+}
+
 function validateRelativePath(path: string): void {
-    if (!path || path.startsWith('/') || path.includes('\\') || path.includes('\0')) {
-        throw new Error(`Unsafe skill path: "${path}"`)
-    }
-    const parts = path.split('/')
-    if (parts.some((part) => !part || part === '.' || part === '..')) {
+    if (!isSafeRelativePath(path)) {
         throw new Error(`Unsafe skill path: "${path}"`)
     }
 }
@@ -260,30 +386,36 @@ export function formatLearnDocument(
     identifier: string,
     description: string,
     skillFile: SkillFile,
-    manifestFiles: readonly SkillManifestEntry[]
+    manifestFiles: readonly SkillManifestEntry[],
+    commands = learnCommands()
 ): string {
-    const manifest = `${formatManifest(manifestFiles)}\nRead a file with \`learn ${identifier} <path>\`. Separate the skill name and path with a space; do not use --file.`
+    const note = commands.fileNote === undefined ? '' : ` ${commands.fileNote}`
+    const manifest = `${formatManifest(manifestFiles)}\nRead a file with \`${commands.read(identifier, '<path>')}\`.${note}`
     const full = `Skill: ${identifier}\nDescription: ${description}\n\n${manifest}\n\nSKILL.md content (frontmatter omitted):\n\n${stripFrontmatter(skillFile.content)}`
     if (full.length <= LEARN_OUTPUT_CHAR_LIMIT) {
         return full
     }
-    return formatOversizedFile(identifier, skillFile, manifest)
+    return formatOversizedFile(identifier, skillFile, commands, manifest)
 }
 
-export function formatLearnFile(identifier: string, file: SkillFile): string {
+export function formatLearnFile(identifier: string, file: SkillFile, commands = learnCommands()): string {
     const header = `File: ${identifier}/${file.path} (${file.lineCount} lines, ${file.charCount} chars)`
     const full = `${header}\n\n${file.content}`
     if (full.length <= LEARN_OUTPUT_CHAR_LIMIT) {
         return full
     }
-    return formatOversizedFile(identifier, file)
+    return formatOversizedFile(identifier, file, commands)
 }
 
-function formatOversizedFile(identifier: string, file: SkillFile, manifest?: string): string {
+function formatOversizedFile(identifier: string, file: SkillFile, commands: LearnCommands, manifest?: string): string {
     const scope = manifest ? `${manifest}\n\n` : ''
+    const lines = commands.read(identifier, file.path, LINE_RANGE)
+    const next = commands.searchFile
+        ? `Use \`${commands.searchFile(identifier, file.path, '<query>')}\` or \`${lines}\`.`
+        : `Read part of it with \`${lines}\`, using the line numbers in the heading outline.`
     let output = appendLearnOutput(
         '',
-        `File: ${identifier}/${file.path} (${file.lineCount} lines, ${file.charCount} chars)\nThis file is too large to return in full. Use \`learn ${identifier} ${file.path} -s <query>\` or \`learn ${identifier} ${file.path} --lines <start>:<end>\`.\n\n${scope}Heading outline:\n`
+        `File: ${identifier}/${file.path} (${file.lineCount} lines, ${file.charCount} chars)\nThis file is too large to return in full. ${next}\n\n${scope}Heading outline:\n`
     )
     let hasHeadings = false
     for (const line of scanLines(file.content)) {
@@ -300,7 +432,12 @@ function formatOversizedFile(identifier: string, file: SkillFile, manifest?: str
     return fitLearnOutput(hasHeadings ? output : appendLearnOutput(output, '(No Markdown headings found.)'))
 }
 
-export function searchLearnFile(identifier: string, file: SkillFile, query: string): string {
+export function searchLearnFile(
+    identifier: string,
+    file: SkillFile,
+    query: string,
+    commands = learnCommands()
+): string {
     if (file.kind !== 'markdown') {
         throw new Error('Only Markdown contents are searchable. Read the file directly or use --lines instead.')
     }
@@ -336,7 +473,7 @@ export function searchLearnFile(identifier: string, file: SkillFile, query: stri
     if (matches === 0) {
         return (
             `No matches for "${query}" in ${identifier}/${file.path}.\n` +
-            `Read it with \`learn ${identifier} ${file.path}\` (${file.lineCount} lines, ${file.charCount} chars) or \`learn ${identifier} ${file.path} --lines <start>:<end>\`.`
+            `Read it with \`${commands.read(identifier, file.path)}\` (${file.lineCount} lines, ${file.charCount} chars) or \`${commands.read(identifier, file.path, LINE_RANGE)}\`.`
         )
     }
 
@@ -378,38 +515,46 @@ export function formatLearnSearchResults(results: readonly LearnSearchResult[]):
     return fitLearnOutput(sections.join('\n\n'))
 }
 
-function indexSkillsByName(skills: readonly SkillDefinition[]): Map<string, SkillDefinition> {
-    const byName = new Map<string, SkillDefinition>()
-    for (const skill of skills) {
-        if (byName.has(skill.name)) {
-            throw new Error(`Duplicate skill name: "${skill.name}"`)
-        }
-        byName.set(skill.name, skill)
-    }
-    return byName
+export interface ExtractionBudget {
+    files: number
+    bytes: number
 }
 
-function parseSkillArchive(bytes: Uint8Array): SkillDefinition[] {
-    let fileCount = 0
-    let totalUncompressedBytes = 0
-    const archive = unzipSync(bytes, {
+// Checks each file before it is inflated, so a crafted archive fails before it allocates. Only the
+// files `filter` keeps count against the limits.
+export function unzipUntrusted(
+    bytes: Uint8Array,
+    label: string,
+    filter: (file: UnzipFileInfo) => boolean = () => true,
+    budget: ExtractionBudget = { files: 0, bytes: 0 }
+): Unzipped {
+    return unzipSync(bytes, {
         filter: (file) => {
-            if (file.name.endsWith('/')) {
+            if (file.name.endsWith('/') || !filter(file)) {
                 return false
             }
-            validateArchivePath(file.name)
-            fileCount += 1
-            totalUncompressedBytes += file.originalSize
-            if (
-                fileCount > MAX_ARCHIVE_FILES ||
-                file.originalSize > MAX_ARCHIVE_FILE_BYTES ||
-                totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES
-            ) {
-                throw new Error('Skill archive exceeds the extraction limit')
+
+            if (!isSafeRelativePath(file.name)) {
+                throw new Error(`${label} has an unsafe path: "${file.name}"`)
             }
+
+            budget.files += 1
+            budget.bytes += file.originalSize
+
+            if (
+                budget.files > MAX_ARCHIVE_FILES ||
+                file.originalSize > MAX_ARCHIVE_FILE_BYTES ||
+                budget.bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES
+            ) {
+                throw new Error(`${label} exceeds the extraction limit`)
+            }
+
             return true
         },
     })
+}
+
+function parseSkillFiles(archive: Unzipped): SkillDefinition[] {
     const filesByDirectory = new Map<string, SkillFile[]>()
 
     for (const [archivePath, fileBytes] of Object.entries(archive)) {
@@ -441,11 +586,7 @@ function parseSkillArchive(bytes: Uint8Array): SkillDefinition[] {
         if (metadata.name === 'skills') {
             throw new Error('Skill name "skills" is reserved by the learn command')
         }
-        return {
-            name: metadata.name,
-            description: metadata.description,
-            files: files.sort((left, right) => compareSkillPaths(left.path, right.path)),
-        }
+        return { ...metadata, files: files.sort((left, right) => compareSkillPaths(left.path, right.path)) }
     })
 
     if (skills.length === 0) {

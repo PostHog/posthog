@@ -5,6 +5,26 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 _DOCS = "https://developers.thinkific.com/api/api-documentation/"
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
+    "bundle_courses": {
+        "description": "Courses in each bundle.",
+        "docs_url": f"{_DOCS}Bundles",
+        "columns": {"bundle_id": "ID of the bundle.", "id": "ID of the course."},
+    },
+    "bundle_enrollments": {
+        "description": "Enrollments for each bundle.",
+        "docs_url": f"{_DOCS}Bundles",
+        "columns": {"bundle_id": "ID of the bundle.", "id": "ID of the enrollment."},
+    },
+    "group_analysts": {
+        "description": "Users with the analyst role for each group.",
+        "docs_url": f"{_DOCS}Groups",
+        "columns": {"group_id": "ID of the group.", "user_id": "ID of the analyst."},
+    },
+    "related_products": {
+        "description": "Products that Thinkific lists as related to each product.",
+        "docs_url": f"{_DOCS}Products",
+        "columns": {"product_id": "ID of the parent product.", "id": "ID of the related product."},
+    },
     "courses": {
         "description": "Courses available in your Thinkific school.",
         "docs_url": f"{_DOCS}Courses",
@@ -115,6 +135,55 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "name": "Name of the product.",
             "price": "List price of the product.",
             "productable_type": "Type of object the product wraps (e.g. Course, Bundle).",
+        },
+    },
+    "chapters": {
+        "description": "Chapters that make up the curriculum of each course.",
+        "docs_url": f"{_DOCS}Chapters",
+        "columns": {
+            "id": "Unique identifier for the chapter.",
+            "course_id": "Identifier of the course the chapter belongs to.",
+            "name": "Name of the chapter.",
+            "position": "Position of the chapter within the course.",
+            "description": "Description of the chapter.",
+            "duration_in_seconds": "Total length of the video lessons in the chapter, in seconds.",
+            "content_ids": "Identifiers of the contents (lessons) in the chapter.",
+        },
+    },
+    "contents": {
+        "description": "Contents (lessons, quizzes, downloads and other items) inside each course chapter.",
+        "docs_url": f"{_DOCS}Contents",
+        "columns": {
+            "id": "Unique identifier for the content.",
+            "chapter_id": "Identifier of the chapter the content is in.",
+            "course_id": "Identifier of the course the content's chapter belongs to.",
+            "name": "Name of the content.",
+            "position": "Position of the content within its chapter.",
+            "contentable_type": "Type of the content (e.g. Lesson, Quiz, Download).",
+            "free": "Whether the content is available as a free preview.",
+            "take_url": "URL of the content in the course player.",
+        },
+    },
+    "collection_products": {
+        "description": "Products in each collection, one row per collection and product pair.",
+        "docs_url": f"{_DOCS}Collections",
+        "columns": {
+            "id": "Unique identifier for the product.",
+            "collection_id": "Identifier of the collection that contains the product.",
+            "name": "Name of the product.",
+            "productable_id": "Identifier of the course or bundle the product represents.",
+            "productable_type": "Type of item the product represents (e.g. Course, Bundle).",
+            "created_at": "Timestamp when the product was created.",
+        },
+    },
+    "custom_profile_field_definitions": {
+        "description": "Definitions of the custom profile fields collected on user records.",
+        "docs_url": f"{_DOCS}Custom%20Profile%20Field%20Definitions",
+        "columns": {
+            "id": "Unique identifier for the custom profile field definition.",
+            "label": "Label of the custom profile field.",
+            "field_type": "Type of the custom profile field.",
+            "required": "Whether users must fill in the custom profile field.",
         },
     },
     "promotions": {

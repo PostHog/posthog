@@ -8,19 +8,23 @@ import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtu
 import { createExampleHogFlowInvocation } from '~/cdp/_tests/fixtures-hogflows'
 import { EmailStatusOutput } from '~/cdp/outputs/outputs'
 import { HogFlowAction } from '~/cdp/schema/hogflow'
+import { template as emailHogTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
+import { LIQUID_RENDER_LIMIT_MS, LiquidRenderer } from '~/cdp/utils/liquid'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { workflowStepDispatchKeyFromInvocation } from '~/cdp/utils/workflow-step-dispatch-key'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
+import { UsageIngestionClient, UsageRecordInput } from '~/common/usage-ingestion/client'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
-import { createTestTeamFixture } from '~/tests/helpers/sql'
+import { FakeSes } from '~/tests/helpers/fake-ses'
+import { createTestTeamFixture, uniqueTestId } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
-import { CyclotronJobInvocationHogFlow, DBHogFunctionTemplate } from '../../../types'
-import { HogExecutorAsyncService } from '../../hog-executor-async.service'
+import { CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult, DBHogFunctionTemplate } from '../../../types'
+import { HogExecutorAsyncService, HogExecutorExecuteAsyncOptions } from '../../hog-executor-async.service'
 import { HogExecutorService } from '../../hog-executor.service'
 import { HogInputsService } from '../../hog-inputs.service'
 import { HogFunctionTemplateManagerService } from '../../managers/hog-function-template-manager.service'
@@ -37,7 +41,14 @@ import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
 import { HogFlowFunctionsService } from '../hogflow-functions.service'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflow-sensitivity'
 import { findActionByType } from '../hogflow-utils'
-import { HogFunctionHandler, messageOptOutsAfterStep } from './hog_function'
+import { HogFunctionHandler, RENDER_TIMEOUT_RETRY_DELAYS_SECONDS, messageOptOutsAfterStep } from './hog_function'
+
+jest.mock('node:dns/promises', () => ({
+    ...jest.requireActual('node:dns/promises'),
+    Resolver: jest.fn().mockImplementation(() => ({
+        resolveMx: () => Promise.resolve([{ exchange: 'mx.example.com', priority: 10 }]),
+    })),
+}))
 
 describe('HogFunctionHandler', () => {
     describe('messageOptOutsAfterStep', () => {
@@ -94,7 +105,7 @@ describe('HogFunctionHandler', () => {
             new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()),
             new RecipientsManagerService(hub.postgres),
             null,
-            { report: jest.fn() }
+            { report: jest.fn(), reportEmailSent: jest.fn() }
         )
         mockHogFunctionExecutor = new HogExecutorAsyncService(
             new HogExecutorService({ executionTimeoutMs: hub.CDP_WATCHER_HOG_COST_TIMING_UPPER_MS }, hogInputsService),
@@ -297,6 +308,100 @@ describe('HogFunctionHandler', () => {
         })
     })
 
+    describe('liquid render limits', () => {
+        const runStep = async (): Promise<
+            [
+                Awaited<ReturnType<HogFunctionHandler['execute']>> | undefined,
+                unknown,
+                CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+            ]
+        > => {
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'hog',
+                queuePriority: 0,
+            })
+            try {
+                return [
+                    await hogFunctionHandler.execute({ invocation, action, result: invocationResult }),
+                    undefined,
+                    invocationResult,
+                ]
+            } catch (error) {
+                return [undefined, error, invocationResult]
+            }
+        }
+
+        beforeEach(() => {
+            action.config.inputs.name = { value: 'Hi {{ person.properties.email }}', templating: 'liquid' }
+        })
+
+        afterEach(() => {
+            jest.restoreAllMocks()
+        })
+
+        it('retries a step that ran out of render time, then fails it once the retries run out', async () => {
+            const renderSpy = jest.spyOn(LiquidRenderer, 'renderWithHogFunctionGlobals').mockImplementation(() => {
+                throw new Error('template render limit exceeded, line:1, col:1')
+            })
+
+            for (const delaySeconds of RENDER_TIMEOUT_RETRY_DELAYS_SECONDS) {
+                const before = DateTime.now()
+                const [handlerResult, error, invocationResult] = await runStep()
+                expect(error).toBeUndefined()
+                expect(handlerResult?.scheduledAt?.diff(before, 'seconds').seconds).toBeCloseTo(delaySeconds, 0)
+                expect(invocationResult.logs.at(-1)?.message).toContain(`Retrying in ${delaySeconds}s`)
+            }
+
+            const [, error] = await runStep()
+            expect(String(error)).toContain('template render limit exceeded')
+            expect(mockFetch).not.toHaveBeenCalled()
+
+            renderSpy.mockRestore()
+            const [handlerResult] = await runStep()
+            expect(handlerResult?.nextAction?.id).toBe('exit')
+            expect(invocation.state.currentAction?.renderTimeoutAttempts).toBeUndefined()
+        })
+
+        it('fails a step over the memory limit without retrying', async () => {
+            jest.spyOn(LiquidRenderer, 'renderWithHogFunctionGlobals').mockImplementation(() => {
+                throw new Error('memory alloc limit exceeded, line:1, col:1')
+            })
+
+            const [, error] = await runStep()
+
+            expect(String(error)).toContain('memory alloc limit exceeded')
+            expect(invocation.state.currentAction?.renderTimeoutAttempts).toBeUndefined()
+        })
+
+        it('retries a secret input that ran out of render time with a redacted retry log', async () => {
+            const secretTemplate = await insertHogFunctionTemplate(hub.postgres, {
+                id: `template-test-secret-liquid-timeout-${team.id}`,
+                name: 'Secret Liquid Timeout Template',
+                code: `fetch('http://localhost/test', { 'method': 'POST', 'body': inputs })`,
+                inputs_schema: [{ key: 'token', type: 'string', secret: true, required: true }],
+            })
+            action.config.template_id = secretTemplate.template_id
+            action.config.inputs = {
+                token: { value: '{{ hunter2 }}', templating: 'liquid' },
+            }
+            let now = 1_000
+            jest.spyOn(performance, 'now').mockImplementation(() => {
+                now += LIQUID_RENDER_LIMIT_MS + 1
+                return now
+            })
+
+            const [handlerResult, error, invocationResult] = await runStep()
+
+            expect(error).toBeUndefined()
+            expect(handlerResult?.scheduledAt).toBeDefined()
+            const logs = invocationResult.logs.map((l) => l.message).join('\n')
+            expect(logs).toContain(
+                'Liquid template in secret input token could not be rendered (template render limit exceeded). Retrying in 10s'
+            )
+            expect(logs).not.toContain('hunter2')
+        })
+    })
+
     describe('missing variable references', () => {
         beforeEach(() => {
             // {variables.coupon} compiled to hog bytecode; the run has no `coupon` variable
@@ -365,6 +470,44 @@ describe('HogFunctionHandler', () => {
 
         expect(handlerResult.error).toBeUndefined()
         expect(mockFetch.mock.calls[0][1].body).toContain(`"name":"Hog Flow|${invocation.hogFlow.id}"`)
+    })
+
+    it('ties the unsubscribe link in a workflow email to the step, run and version that send it', async () => {
+        const emailTemplate = await insertHogFunctionTemplate(hub.postgres, {
+            id: `template-test-hogflow-email-${team.id}`,
+            name: 'Test Email Template',
+            code: `fetch('http://localhost/test', { 'method': 'POST', 'body': inputs })`,
+            inputs_schema: [{ key: 'email', type: 'native_email', required: true }],
+        })
+        action.config.template_id = emailTemplate.template_id
+        action.config.inputs = {
+            email: {
+                templating: 'liquid',
+                value: { to: { email: 'person@example.com' }, html: '<a href="{{unsubscribe_url}}">Unsubscribe</a>' },
+            },
+        }
+        invocation.hogFlow.version = 7
+
+        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+            queue: 'hog',
+            queuePriority: 0,
+        })
+        const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+
+        expect(handlerResult.error).toBeUndefined()
+        const html: string = parseJSON(mockFetch.mock.calls[0][1].body).email.html
+        const token = html.match(/messaging-preferences\/([^/]+)\//)![1]
+        const recipientTokensService = new RecipientTokensService(hub.ENCRYPTION_SALT_KEYS, hub.SITE_URL)
+        expect(recipientTokensService.validatePreferencesToken(token)).toEqual({
+            valid: true,
+            team_id: team.id,
+            identifier: 'person@example.com',
+            app_source_id: invocation.hogFlow.id,
+            instance_id: action.id,
+            workflow_id: invocation.hogFlow.id,
+            invocation_id: invocation.id,
+            workflow_version: 7,
+        })
     })
 
     it('should throw an error if template is not found', async () => {
@@ -447,8 +590,10 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.logs[0].message).toContain(
             `[Action:function] Recipient has opted out, skipping message delivery.`
         )
-        // Opt-out skips do not emit an app metric — no billable_invocation, no email_suppressed.
-        expect(invocationResult.metrics).toEqual([])
+        // A broadcast's audience breakdown counts opt-outs from this metric. It is not billable.
+        expect(invocationResult.metrics).toEqual([
+            expect.objectContaining({ metric_kind: 'email', metric_name: 'email_opted_out', count: 1 }),
+        ])
         expect(mockFetch).not.toHaveBeenCalled()
     })
 
@@ -500,7 +645,7 @@ describe('HogFunctionHandler', () => {
             ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({
                 capped: true,
                 nextSlotAt: Date.now() + 60 * 60 * 1000,
-                holdHours: null,
+                hold: null,
             })
             invocation.parentRunId = parentRunId
 
@@ -530,9 +675,15 @@ describe('HogFunctionHandler', () => {
     )
 
     const hour = 60 * 60 * 1000
+    const heldLine = { key: 'held-line-key', member: 'held-line-member' }
 
     it.each([
-        ['another send took the freed slot', 1 * hour, { capped: true, nextSlotAt: 1_800_000_000_000 + 3 * hour }, 1],
+        [
+            'its slot frees after the hold ended',
+            1 * hour,
+            { capped: true, nextSlotAt: 1_800_000_000_000 + 3 * hour, hold: null },
+            1,
+        ],
         // A worker backlog can wake the send after the hold ended. It must not claim a slot that freed late.
         ['the send wakes after the hold ended', 3 * hour, { capped: false }, 0],
     ])(
@@ -544,7 +695,11 @@ describe('HogFunctionHandler', () => {
             const checkFrequencyCap = mockRecipientPreferencesService.checkFrequencyCap as jest.Mock
             try {
                 Settings.now = () => start
-                checkFrequencyCap.mockResolvedValueOnce({ capped: true, nextSlotAt: start + hour, holdHours: 2 })
+                checkFrequencyCap.mockResolvedValueOnce({
+                    capped: true,
+                    nextSlotAt: start + hour,
+                    hold: { deadlineAt: start + 2 * hour, line: heldLine },
+                })
                 const held = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
                     queue: 'hog',
                     queuePriority: 0,
@@ -553,15 +708,16 @@ describe('HogFunctionHandler', () => {
                 const heldResult = await hogFunctionHandler.execute({ invocation, action, result: held })
 
                 expect(heldResult).toEqual({ scheduledAt: DateTime.fromMillis(start + hour) })
-                expect(held.invocation.state.currentAction?.frequencyCapHoldDeadlineAt).toBe(
-                    DateTime.fromMillis(start + 2 * hour).toISO()
-                )
+                expect(held.invocation.state.currentAction).toMatchObject({
+                    frequencyCapHoldDeadlineAt: DateTime.fromMillis(start + 2 * hour).toISO(),
+                    frequencyCapHoldLine: heldLine,
+                })
                 expect(held.logs[0].message).toContain('Holding send until')
                 expect(held.metrics).toMatchObject([{ metric_name: 'message_frequency_cap_held', count: 1 }])
 
                 Settings.now = () => start + wakeAfter
                 checkFrequencyCap.mockClear()
-                checkFrequencyCap.mockResolvedValueOnce({ ...wakeCheck, holdHours: 2 })
+                checkFrequencyCap.mockResolvedValueOnce(wakeCheck)
                 const woken = createInvocationResult<CyclotronJobInvocationHogFlow>(held.invocation, {
                     queue: 'hog',
                     queuePriority: 0,
@@ -575,7 +731,10 @@ describe('HogFunctionHandler', () => {
 
                 expect(wokenResult.nextAction?.id).toBe('exit')
                 expect(woken.logs[0].message).toContain('no slot opened before the hold ended')
-                expect(woken.metrics).toMatchObject([{ metric_name: 'message_frequency_capped', count: 1 }])
+                expect(woken.metrics).toMatchObject([
+                    { metric_name: 'message_frequency_capped', count: 1 },
+                    { metric_name: 'message_frequency_cap_hold_ended', count: 1 },
+                ])
                 expect(checkFrequencyCap).toHaveBeenCalledTimes(checks)
                 expect(mockFetch).not.toHaveBeenCalled()
             } finally {
@@ -584,30 +743,9 @@ describe('HogFunctionHandler', () => {
         }
     )
 
-    it('should skip at once when the next slot frees after the hold would end', async () => {
-        ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({
-            capped: true,
-            nextSlotAt: Date.now() + 3 * hour,
-            holdHours: 2,
-        })
-        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
-            queue: 'hog',
-            queuePriority: 0,
-        })
-
-        const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
-
-        expect(handlerResult.nextAction?.id).toBe('exit')
-        expect(invocationResult.metrics).toMatchObject([{ metric_name: 'message_frequency_capped', count: 1 }])
-    })
-
-    it('should skip, not hold, a capped send that resumes on the email queue', async () => {
-        // A hold here would drop the pending send that the email queue continuation carries.
-        ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({
-            capped: true,
-            nextSlotAt: Date.now() + hour,
-            holdHours: 2,
-        })
+    it('should not drop a held send that the email queue delays past the hold deadline', async () => {
+        ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({ capped: false })
+        invocation.state.currentAction!.frequencyCapHoldDeadlineAt = DateTime.now().minus({ hours: 1 }).toISO()!
         invocation.state.currentAction!.hogFunctionState = {
             globals: { ...createExampleHogFlowInvocation(invocation.hogFlow).state.event, inputs: {} } as any,
             timings: [],
@@ -618,12 +756,133 @@ describe('HogFunctionHandler', () => {
             queuePriority: 0,
         })
 
-        const handlerResult = await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+        await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
 
-        expect(handlerResult.nextAction?.id).toBe('exit')
-        expect(invocationResult.metrics).toMatchObject([{ metric_name: 'message_frequency_capped', count: 1 }])
-        expect(invocationResult.invocation.state.currentAction?.frequencyCapHoldDeadlineAt).toBeUndefined()
+        expect(mockRecipientPreferencesService.checkFrequencyCap).toHaveBeenCalledTimes(1)
+        expect(invocationResult.metrics).not.toContainEqual(
+            expect.objectContaining({ metric_name: 'message_frequency_capped' })
+        )
     })
+
+    it('should skip, not hold, a capped send that resumes on the email queue', async () => {
+        // A hold here would drop the pending send that the email queue continuation carries.
+        ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockImplementationOnce(
+            (_invocation, _action, { canHold }: { canHold: boolean }) =>
+                Promise.resolve({
+                    capped: true,
+                    nextSlotAt: Date.now() + hour,
+                    hold: canHold ? { deadlineAt: Date.now() + 2 * hour, line: heldLine } : null,
+                })
+        )
+        invocation.state.currentAction!.hogFunctionState = {
+            globals: { ...createExampleHogFlowInvocation(invocation.hogFlow).state.event, inputs: {} } as any,
+            timings: [],
+            attempts: 0,
+        } as any
+        const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+            queue: 'email',
+            queuePriority: 0,
+        })
+
+        await hogFunctionHandler.execute({ invocation, action, result: invocationResult })
+
+        expect(invocationResult.invocation.state.currentAction?.frequencyCapHoldDeadlineAt).toBeUndefined()
+        expect(invocationResult.metrics).toMatchObject([{ metric_name: 'message_frequency_capped', count: 1 }])
+    })
+
+    it.each([
+        ['an email step', 'function_email', null],
+        ['a function step whose own template calls sendEmail', 'function', `let res := sendEmail(inputs.email)`],
+        [
+            'a function step whose own template calls sendEmail through a variable',
+            'function',
+            `let send := sendEmail\nlet res := send(inputs.email)`,
+        ],
+    ] as const)(
+        'defers %s that follows a sent email on the email queue before it renders or claims a cap slot',
+        async (_name, type, templateCode) => {
+            const templateId = templateCode
+                ? (
+                      await insertHogFunctionTemplate(hub.postgres, {
+                          id: `template-test-custom-send-email-${team.id}`,
+                          name: 'Custom Send Email Template',
+                          code: templateCode,
+                          inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+                      })
+                  ).template_id
+                : action.config.template_id
+            const emailStep = {
+                ...action,
+                type,
+                config: { ...action.config, template_id: templateId },
+            } as Extract<HogFlowAction, { type: 'function_email' }>
+            invocation.queue = 'email'
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'email',
+                queuePriority: 0,
+            })
+
+            const handlerResult = await hogFunctionHandler.execute({
+                invocation,
+                action: emailStep,
+                result: invocationResult,
+                emailSentEarlierInDequeue: true,
+            })
+
+            expect({
+                rescheduled: !!handlerResult.scheduledAt,
+                nextAction: handlerResult.nextAction,
+                priority: invocationResult.invocation.queuePriority,
+                savedStep: invocationResult.invocation.state.currentAction?.hogFunctionState,
+                sent: invocationResult.emailSendResult,
+                metrics: invocationResult.metrics,
+                logs: invocationResult.logs,
+            }).toEqual({
+                rescheduled: true,
+                nextAction: undefined,
+                priority: 1,
+                savedStep: undefined,
+                sent: undefined,
+                metrics: [],
+                logs: [],
+            })
+        }
+    )
+
+    it.each([
+        ['a string', `let label := 'sendEmail'`],
+        ['a local function', `fun sendEmail(email) {\n  return email\n}\nlet res := sendEmail(inputs.email)`],
+    ])(
+        'runs a function step inline after a sent email when its template only has %s named sendEmail',
+        async (_name, code) => {
+            const { template_id } = await insertHogFunctionTemplate(hub.postgres, {
+                id: `template-test-names-send-email-${team.id}`,
+                name: 'Names Send Email Template',
+                code,
+                inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+            })
+            const step = {
+                ...action,
+                type: 'function',
+                config: { ...action.config, template_id },
+            } as unknown as Extract<HogFlowAction, { type: 'function_email' }>
+            invocation.queue = 'email'
+            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
+                queue: 'email',
+                queuePriority: 0,
+            })
+
+            const handlerResult = await hogFunctionHandler.execute({
+                invocation,
+                action: step,
+                result: invocationResult,
+                emailSentEarlierInDequeue: true,
+            })
+
+            expect(invocationResult.invocation.state.currentAction?.routingOnlyReschedule).toBeFalsy()
+            expect(handlerResult.nextAction?.id).toBe('exit')
+        }
+    )
 
     it.each([
         ['a workflow run', undefined],
@@ -680,7 +939,7 @@ describe('HogFunctionHandler', () => {
             ;(mockRecipientPreferencesService.checkFrequencyCap as jest.Mock).mockResolvedValueOnce({
                 capped: true,
                 nextSlotAt: Date.now() + 60 * 60 * 1000,
-                holdHours: null,
+                hold: null,
             })
         }
 
@@ -761,6 +1020,62 @@ describe('HogFunctionHandler', () => {
         )
     })
 
+    const useEmailStep = async (): Promise<void> => {
+        const senderId = uniqueTestId()
+        await insertIntegration(hub.postgres, team.id, {
+            id: senderId,
+            kind: 'email',
+            config: {
+                email: 'sender@posthog.com',
+                name: 'Sender',
+                domain: 'posthog.com',
+                verified: true,
+                provider: 'maildev',
+            },
+        })
+        const emailTemplate = await insertHogFunctionTemplate(hub.postgres, {
+            id: `template-test-hogflow-send-email-${team.id}`,
+            name: 'Test Send Email Template',
+            code: `sendEmail(inputs.email)`,
+            inputs_schema: [{ key: 'email', type: 'native_email', integration: 'email', required: true }],
+        })
+        action.config.template_id = emailTemplate.template_id
+        action.config.inputs = {
+            email: {
+                value: {
+                    to: { email: 'person@example.com', name: 'Person' },
+                    from: { integrationId: senderId },
+                    subject: 'Subject',
+                    text: 'Text',
+                    html: 'HTML',
+                },
+            },
+        }
+    }
+
+    const executeStep = async (
+        handler: HogFunctionHandler,
+        flowInvocation: CyclotronJobInvocationHogFlow,
+        hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+    ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> => {
+        let current = flowInvocation
+        const metrics: CyclotronJobInvocationResult['metrics'] = []
+        for (;;) {
+            const result = createInvocationResult<CyclotronJobInvocationHogFlow>(current, {
+                queue: current.queue,
+                queuePriority: current.queuePriority,
+                queueParameters: current.queueParameters,
+                queueMetadata: current.queueMetadata,
+            })
+            const handlerResult = await handler.execute({ invocation: current, action, result, hogExecutorOptions })
+            metrics.push(...result.metrics)
+            if (!handlerResult.scheduledAt || result.invocation.queue === current.queue) {
+                return { ...result, metrics }
+            }
+            current = result.invocation
+        }
+    }
+
     // The billing kind is the whole point of the per-channel handlers: push bills at its own rate
     // (roughly half of email), so a completed invocation must emit exactly one billable_invocation
     // carrying the handler's billing type — never fall back to another channel's kind.
@@ -782,9 +1097,14 @@ describe('HogFunctionHandler', () => {
     )(
         'emits $billingType metrics and only excludes mocked usage in $mode mode',
         async ({ billingType, usageKey, isTest, mockFunctions }) => {
-            const usageReporter: Pick<CdpUsageReporterService, 'reportBillableInvocation'> = {
-                reportBillableInvocation: jest.fn(),
-            }
+            const ingested: UsageRecordInput[] = []
+            const usageIngestion = {
+                ingest: (records: UsageRecordInput[]) => {
+                    ingested.push(...records)
+                    return Promise.resolve()
+                },
+            } as unknown as UsageIngestionClient
+            const usageReporter = new CdpUsageReporterService(usageIngestion, () => true)
             const handler = new HogFunctionHandler(
                 mockHogFlowFunctionsService,
                 mockRecipientPreferencesService,
@@ -793,28 +1113,30 @@ describe('HogFunctionHandler', () => {
                 null,
                 usageReporter
             )
+            if (billingType === 'email') {
+                await useEmailStep()
+            }
 
-            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
-                queue: 'hog',
-                queuePriority: 0,
+            const invocationResult = await executeStep(handler, invocation, {
+                isTest,
+                ...(mockFunctions
+                    ? {
+                          asyncFunctionsNames: [],
+                          functions: { fetch: () => ({ status: 200, body: {} }), sendEmail: () => ({ success: true }) },
+                      }
+                    : {}),
             })
 
-            await handler.execute({
-                invocation,
-                action,
-                result: invocationResult,
-                hogExecutorOptions: {
-                    isTest,
-                    ...(mockFunctions
-                        ? { asyncFunctionsNames: [], functions: { fetch: () => ({ status: 200, body: {} }) } }
-                        : {}),
-                },
-            })
-
+            await usageReporter.flush()
             const billableMetrics = invocationResult.metrics.filter(
                 (metric) => metric.metric_name === 'billable_invocation'
             )
 
+            if (billingType === 'email' && mockFunctions) {
+                expect(billableMetrics).toEqual([])
+                expect(ingested).toEqual([])
+                return
+            }
             expect(billableMetrics).toHaveLength(1)
 
             expect(billableMetrics[0]).toMatchObject({
@@ -825,14 +1147,15 @@ describe('HogFunctionHandler', () => {
                 metric_name: 'billable_invocation',
                 count: 1,
             })
-            if (isTest && mockFunctions) {
-                expect(usageReporter.reportBillableInvocation).not.toHaveBeenCalled()
-            } else {
-                expect(usageReporter.reportBillableInvocation).toHaveBeenCalledTimes(billingType === 'push' ? 2 : 1)
-                expect(usageReporter.reportBillableInvocation).toHaveBeenCalledWith(
-                    expect.objectContaining({ teamId: team.id, usageKey })
-                )
-            }
+            const expectedUsageKeys =
+                isTest && mockFunctions
+                    ? []
+                    : billingType === 'push'
+                      ? [usageKey, 'workflow_billable_invocations']
+                      : [usageKey]
+            expect(ingested.map((record) => ({ teamId: record.teamId, usageKey: record.usageKey }))).toEqual(
+                expectedUsageKeys.map((key) => ({ teamId: team.id, usageKey: key }))
+            )
         }
     )
 
@@ -894,12 +1217,13 @@ describe('HogFunctionHandler', () => {
     // received — the same version `email_sent` is counted under — so a send re-pins the attribution
     // version. A non-message step must leave it alone.
     it.each([
-        { billingType: 'email' as const, expected: 3 },
-        { billingType: 'push' as const, expected: 3 },
-        { billingType: 'fetch' as const, expected: 1 },
+        { billingType: 'email' as const, renderedVersion: 3, expected: 3, billedVersion: 3 },
+        { billingType: 'email' as const, renderedVersion: 2, expected: 2, billedVersion: 2 },
+        { billingType: 'push' as const, renderedVersion: 2, expected: 3, billedVersion: undefined },
+        { billingType: 'fetch' as const, renderedVersion: 2, expected: 1, billedVersion: undefined },
     ])(
-        'a completed $billingType step leaves the attribution version at $expected',
-        async ({ billingType, expected }) => {
+        'a completed $billingType step rendered under v$renderedVersion leaves the attribution version at $expected',
+        async ({ billingType, renderedVersion, expected, billedVersion }) => {
             const handler = new HogFunctionHandler(
                 mockHogFlowFunctionsService,
                 mockRecipientPreferencesService,
@@ -907,21 +1231,30 @@ describe('HogFunctionHandler', () => {
                 billingType,
                 null
             )
+            if (billingType === 'email') {
+                await useEmailStep()
+            }
             // The run entered on v1; v3 is what is live now and what this step executes under.
             const republished = {
                 ...invocation,
                 hogFlow: { ...invocation.hogFlow, version: 3 },
                 state: { ...invocation.state, flowVersion: 1 },
             }
+            const build = mockHogFlowFunctionsService.buildHogFunctionInvocation.bind(mockHogFlowFunctionsService)
+            jest.spyOn(mockHogFlowFunctionsService, 'buildHogFunctionInvocation').mockImplementation(
+                async (flowInvocation, hogFunction, globals) => {
+                    const built = await build(flowInvocation, hogFunction, globals)
+                    return { ...built, state: { ...built.state, renderedWorkflowVersion: renderedVersion } }
+                }
+            )
 
-            const invocationResult = createInvocationResult<CyclotronJobInvocationHogFlow>(republished, {
-                queue: 'hog',
-                queuePriority: 0,
-            })
-
-            await handler.execute({ invocation: republished, action, result: invocationResult })
+            const invocationResult = await executeStep(handler, republished)
 
             expect(invocationResult.invocation.state.flowVersion).toBe(expected)
+            expect(
+                invocationResult.metrics.find((metric) => metric.metric_name === 'billable_invocation')
+                    ?.app_source_version?.version
+            ).toBe(billedVersion)
         }
     )
 
@@ -960,6 +1293,275 @@ describe('HogFunctionHandler', () => {
         })
 
         expect(sentWith.map((metadata) => metadata.sensitive)).toEqual([true, true])
+    })
+
+    describe('emails sent through SES', () => {
+        const fakeSes = new FakeSes({
+            'posthog-messaging': { opens: true, clicks: true },
+            'posthog-messaging-untracked': { opens: false, clicks: false },
+        })
+        const savedCredentials = { id: process.env.AWS_ACCESS_KEY_ID, secret: process.env.AWS_SECRET_ACCESS_KEY }
+        let sesEndpoint: string
+
+        beforeAll(async () => {
+            process.env.AWS_ACCESS_KEY_ID = 'fake-ses-key'
+            process.env.AWS_SECRET_ACCESS_KEY = 'fake-ses-secret'
+            sesEndpoint = await fakeSes.start()
+        })
+
+        afterAll(async () => {
+            await fakeSes.stop()
+            for (const [name, value] of [
+                ['AWS_ACCESS_KEY_ID', savedCredentials.id],
+                ['AWS_SECRET_ACCESS_KEY', savedCredentials.secret],
+            ] as const) {
+                if (value === undefined) {
+                    delete process.env[name]
+                } else {
+                    process.env[name] = value
+                }
+            }
+        })
+
+        beforeEach(() => {
+            fakeSes.deliveries.length = 0
+        })
+
+        type EmailConfig = Partial<Extract<HogFlowAction, { type: 'function_email' }>['config']>
+
+        const emailStepThroughSes = async (
+            config: EmailConfig,
+            send: CyclotronJobInvocationHogFlow['state']['send']
+        ) => {
+            const emailIntegrationId = uniqueTestId()
+            const emailTemplateId = `template-test-email-${team.id}`
+            await insertIntegration(hub.postgres, team.id, {
+                id: emailIntegrationId,
+                kind: 'email',
+                config: {
+                    email: 'test@posthog.com',
+                    name: 'Test User',
+                    domain: 'posthog.com',
+                    verified: true,
+                    provider: 'ses',
+                },
+            })
+            await insertHogFunctionTemplate(hub.postgres, {
+                id: emailTemplateId,
+                name: emailHogTemplate.name,
+                code: emailHogTemplate.code,
+                inputs_schema: emailHogTemplate.inputs_schema,
+            })
+
+            const recipientTokensService = new RecipientTokensService(hub.ENCRYPTION_SALT_KEYS, hub.SITE_URL)
+            const hogInputsService = new HogInputsService(
+                hub.integrationManager,
+                recipientTokensService,
+                hub.encryptedFields
+            )
+            const emailSuppressionService = new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv())
+            const recipientsManagerService = new RecipientsManagerService(hub.postgres)
+            const emailService = new EmailService(
+                {
+                    sesAccessKeyId: 'fake-ses-key',
+                    sesSecretAccessKey: 'fake-ses-secret',
+                    sesRegion: 'us-east-1',
+                    sesEndpoint,
+                    sesTrackedConfigurationSet: 'posthog-messaging',
+                    sesUntrackedConfigurationSet: 'posthog-messaging-untracked',
+                },
+                hub.integrationManager,
+                new TeamWorkflowsConfigService(hub.postgres, hub.pubSub),
+                hub.ENCRYPTION_SALT_KEYS,
+                hub.SITE_URL,
+                new EmailTrackingCodeSigner(hub.ENCRYPTION_SALT_KEYS, hub.CDP_EMAIL_TRACKING_URL),
+                emailSuppressionService,
+                recipientsManagerService,
+                null,
+                { report: jest.fn(), reportEmailSent: jest.fn() }
+            )
+            const executor = new HogExecutorAsyncService(
+                new HogExecutorService(
+                    { executionTimeoutMs: hub.CDP_WATCHER_HOG_COST_TIMING_UPPER_MS },
+                    hogInputsService
+                ),
+                {
+                    googleAdwordsDeveloperToken: hub.CDP_GOOGLE_ADWORDS_DEVELOPER_TOKEN,
+                    fetchRetries: hub.CDP_FETCH_RETRIES,
+                    fetchBackoffBaseMs: hub.CDP_FETCH_BACKOFF_BASE_MS,
+                    fetchBackoffMaxMs: hub.CDP_FETCH_BACKOFF_MAX_MS,
+                    siteUrl: hub.SITE_URL,
+                    internalApiBaseUrl: hub.INTERNAL_API_BASE_URL,
+                },
+                {
+                    teamManager: hub.teamManager,
+                    conversationsTicketsJwt: new ScopedServiceJwt(
+                        PosthogJwtAudience.CONVERSATIONS_TICKETS,
+                        hub.CONVERSATIONS_TICKETS_JWT_SECRET
+                    ),
+                    customerAnalyticsAccountsJwt: new ScopedServiceJwt(
+                        PosthogJwtAudience.CUSTOMER_ANALYTICS_ACCOUNTS,
+                        hub.CUSTOMER_ANALYTICS_ACCOUNTS_JWT_SECRET
+                    ),
+                    hogInputsService,
+                    emailService,
+                    recipientTokensService,
+                    pushNotificationService: undefined as any,
+                }
+            )
+            const emailHandler = new HogFunctionHandler(
+                new HogFlowFunctionsService(hub.SITE_URL, mockHogFunctionTemplateManager, executor),
+                new RecipientPreferencesService(recipientsManagerService, emailSuppressionService),
+                new EmailValidationService(null),
+                'email',
+                null
+            )
+            const emailAction: Extract<HogFlowAction, { type: 'function_email' }> = {
+                id: 'email_action',
+                name: 'Send reset email',
+                description: '',
+                type: 'function_email',
+                config: {
+                    template_id: emailTemplateId as 'template-email',
+                    message_category_type: 'transactional',
+                    template_uuid: 'template-1',
+                    ...config,
+                    inputs: {
+                        email: {
+                            value: {
+                                to: { email: 'user@example.com', name: 'User' },
+                                from: { integrationId: emailIntegrationId, email: 'test@posthog.com', name: 'App' },
+                                replyTo: '',
+                                cc: '',
+                                bcc: '',
+                                subject: 'Reset your password',
+                                preheader: '',
+                                text: 'Reset',
+                                html: '<body><a href="https://example.com/reset/tok">Reset</a></body>',
+                            },
+                            templating: 'liquid',
+                        },
+                    },
+                },
+                created_at: 0,
+                updated_at: 0,
+                filters: null,
+            }
+            const emailFlow = new FixtureHogFlowBuilder()
+                .withTeamId(team.id)
+                .withWorkflow({
+                    actions: {
+                        email_action: emailAction,
+                        exit: { type: 'exit', config: {} },
+                    },
+                    edges: [{ from: 'email_action', to: 'exit', type: 'continue' }],
+                })
+                .build()
+            const emailInvocation = createExampleHogFlowInvocation(emailFlow)
+            emailInvocation.state = {
+                ...emailInvocation.state,
+                event: emailInvocation.state?.event ?? ({} as any),
+                actionStepCount: 0,
+                ...(send ? { send } : {}),
+                currentAction: { id: emailAction.id, startedAtTimestamp: DateTime.now().toMillis() },
+            }
+
+            const runOnQueue = async (
+                stepInvocation: CyclotronJobInvocationHogFlow,
+                queue: 'hogflow' | 'email'
+            ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> => {
+                const result = createInvocationResult<CyclotronJobInvocationHogFlow>(stepInvocation, {
+                    queue,
+                    queuePriority: 0,
+                })
+                await emailHandler.execute({ invocation: stepInvocation, action: emailAction, result })
+                return result
+            }
+            return { emailAction, emailInvocation, runOnQueue }
+        }
+
+        it.each([
+            {
+                case: 'sensitive template turns click tracking on before the queued send delivers',
+                initialConfig: { sensitive: true },
+                updatedConfig: { sensitive: true, click_tracking_enabled: true },
+                send: undefined,
+                simulatePreDeployState: false,
+                expectTracked: false,
+                expectOpens: true,
+            },
+            {
+                case: 'sensitive template with master tracking off and clicks on turns tracking on before dequeue',
+                initialConfig: { sensitive: true, tracking_enabled: false, click_tracking_enabled: true },
+                updatedConfig: { sensitive: true, tracking_enabled: true, click_tracking_enabled: true },
+                send: undefined,
+                simulatePreDeployState: false,
+                expectTracked: false,
+                expectOpens: false,
+            },
+            {
+                case: 'code send with clicks on parked under master tracking off turns tracking on before dequeue',
+                initialConfig: { sensitive: true, tracking_enabled: false },
+                updatedConfig: { sensitive: true, tracking_enabled: true },
+                send: { tracking: { captureEngagement: true, clicks: true } },
+                simulatePreDeployState: false,
+                expectTracked: false,
+                expectOpens: false,
+            },
+            {
+                case: 'pre-deploy worker parked a sensitive code send on a non-sensitive template that later enables clicks',
+                initialConfig: { sensitive: false },
+                updatedConfig: { sensitive: false, click_tracking_enabled: true },
+                send: { sensitive: true, tracking: { captureEngagement: true } },
+                simulatePreDeployState: true,
+                expectTracked: false,
+                expectOpens: true,
+            },
+            {
+                case: 'opted-in sensitive template becomes non-sensitive while click tracking stays enabled',
+                initialConfig: { sensitive: true, click_tracking_enabled: true },
+                updatedConfig: { sensitive: false, click_tracking_enabled: true },
+                send: undefined,
+                simulatePreDeployState: false,
+                expectTracked: true,
+                expectOpens: true,
+            },
+            {
+                case: 'non-sensitive template with master tracking off turns tracking on before dequeue',
+                initialConfig: { sensitive: false, tracking_enabled: false },
+                updatedConfig: { sensitive: false, tracking_enabled: true },
+                send: undefined,
+                simulatePreDeployState: false,
+                expectTracked: true,
+                expectOpens: true,
+            },
+        ])(
+            'preserves queued click tracking behavior when $case',
+            async ({ initialConfig, updatedConfig, send, simulatePreDeployState, expectTracked, expectOpens }) => {
+                const { emailAction, emailInvocation, runOnQueue } = await emailStepThroughSes(initialConfig, send)
+
+                const firstResult = await runOnQueue(emailInvocation, 'hogflow')
+                expect(firstResult.invocation.queue).toBe('email')
+                expect(fakeSes.deliveries).toHaveLength(0)
+
+                if (simulatePreDeployState) {
+                    delete firstResult.invocation.state.currentAction!.hogFunctionState!.clickTrackingEnabled
+                }
+                Object.assign(emailAction.config, updatedConfig)
+
+                await runOnQueue(firstResult.invocation, 'email')
+
+                expect(fakeSes.deliveries).toHaveLength(1)
+                const deliveredHtml = fakeSes.deliveries[0].html!
+                const deliveredLinks = [...deliveredHtml.matchAll(/<a\b[^>]*\bhref="([^"]*)"/g)].map(([, href]) => href)
+                if (expectTracked) {
+                    expect(deliveredLinks).toEqual([expect.stringMatching(new RegExp(`^${sesEndpoint}/L0/\\d+$`))])
+                } else {
+                    expect(deliveredLinks).toEqual(['https://example.com/reset/tok'])
+                }
+                expect(deliveredHtml.includes(`<img src="${sesEndpoint}/I0/open.gif" />`)).toBe(expectOpens)
+            }
+        )
     })
 
     it('should not emit a billable_invocation metric if function is not finished', async () => {

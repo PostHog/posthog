@@ -1,7 +1,9 @@
 import re
 import json
+import http.client
 from datetime import timedelta
-from typing import Optional, Union
+from time import monotonic
+from typing import Any, Optional, Union
 
 import requests
 import structlog
@@ -57,11 +59,6 @@ def reload_evaluations_on_workers(team_id: int, evaluation_ids: list[str]):
     publish_message("reload-evaluations", {"teamId": team_id, "evaluationIds": evaluation_ids})
 
 
-def reload_taggers_on_workers(team_id: int, tagger_ids: list[str]):
-    logger.info(f"Reloading taggers {tagger_ids} on workers")
-    publish_message("reload-taggers", {"teamId": team_id, "taggerIds": tagger_ids})
-
-
 def reload_provider_keys_on_workers(team_id: int, provider_key_ids: list[str]):
     logger.info(f"Reloading provider keys {provider_key_ids} on workers")
     publish_message("reload-provider-keys", {"teamId": team_id, "providerKeyIds": provider_key_ids})
@@ -105,6 +102,30 @@ def create_hog_flow_invocation_test(team_id: int, hog_flow_id: str, payload: dic
     )
 
 
+# The web tier mints this token as it mints the cancel tokens, so it shares their key on its own audience.
+WORKFLOWS_MANUAL_RUN_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.WORKFLOWS_MANUAL_RUN,
+    settings_name="WORKFLOWS_CANCEL_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+def create_hog_flow_manual_invocation(
+    team_id: int, hog_flow_id: str, user_id: str, variables: dict[str, object]
+) -> requests.Response:
+    """Run a manually triggered workflow for `user_id`, the email of the user who started it.
+    The caller checks that the user may edit the workflow. Raises RuntimeError when the signing
+    key is not set. CdpApi.postHogFlowManualInvocation verifies the token."""
+    logger.info(f"Creating manual hog flow invocation for hog flow {hog_flow_id} on workers")
+    token = WORKFLOWS_MANUAL_RUN_JWT_PURPOSE.mint({"team_id": team_id, "hog_flow_id": hog_flow_id, "user_id": user_id})
+    return internal_requests.post(
+        CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/manual_invocations",
+        json={"user_id": user_id, "variables": variables},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=10,
+    )
+
+
 def create_hog_flow_scheduled_invocation(
     team_id: int, hog_flow_id: str, variables: dict[str, object]
 ) -> requests.Response:
@@ -115,6 +136,23 @@ def create_hog_flow_scheduled_invocation(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/scheduled_invocations",
         json={"variables": variables},
         headers=get_internal_api_headers(),
+        timeout=10,
+    )
+
+
+WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.WORKFLOWS_SCHEDULED_RUNS,
+    settings_name="WORKFLOWS_CANCEL_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+def create_hog_flow_scheduled_invocations(runs: list[dict[str, Any]]) -> requests.Response:
+    token = WORKFLOWS_SCHEDULED_RUNS_JWT_PURPOSE.mint({"team_ids": sorted({run["team_id"] for run in runs})})
+    return internal_requests.post(
+        CDP_API_URL + "/api/hog_flows/scheduled_invocations",
+        json={"runs": runs},
+        headers={"Authorization": f"Bearer {token}"},
         timeout=10,
     )
 
@@ -248,6 +286,111 @@ def resume_workflow_step(team_id: int, origin_key: str, status: str, result: dic
     )
 
 
+CDP_LIQUID_VALIDATE_JWT_PURPOSE = ScopedServiceJwtPurpose(
+    audience=PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+    settings_name="CDP_LIQUID_VALIDATE_JWT_SECRETS",
+    default_ttl=timedelta(minutes=2),
+)
+
+
+LIQUID_VALIDATE_MAX_RESPONSE_BYTES = 256 * 1024
+
+
+class LiquidValidationDeadlineExceeded(Exception):
+    pass
+
+
+class LiquidValidationResponseTooLarge(Exception):
+    pass
+
+
+def _set_response_socket_timeout(response: requests.Response, seconds: float) -> None:
+    raw = getattr(response, "raw", None)
+    fp = getattr(getattr(raw, "_fp", None), "fp", None)
+    sock = getattr(getattr(fp, "raw", None), "_sock", None)
+    if sock is None:
+        sock = getattr(getattr(raw, "_connection", None), "sock", None)
+    if sock is not None and hasattr(sock, "settimeout"):
+        sock.settimeout(max(seconds, 0.001))
+
+
+def _iter_response_chunks(response: requests.Response) -> Any:
+    raw_fp = getattr(getattr(response, "raw", None), "_fp", None)
+    content_encoding = (response.headers.get("Content-Encoding") or "").lower()
+    if raw_fp is not None and hasattr(raw_fp, "read1") and (not content_encoding or content_encoding == "identity"):
+        while True:
+            chunk = raw_fp.read1(8192)
+            if not chunk:
+                if not getattr(raw_fp, "chunked", False):
+                    remaining_bytes = getattr(raw_fp, "length", None)
+                    if isinstance(remaining_bytes, int) and remaining_bytes > 0:
+                        raise requests.exceptions.ChunkedEncodingError(
+                            f"Liquid validation response truncated with {remaining_bytes} bytes remaining"
+                        )
+                break
+            yield chunk
+        return
+    yield from response.iter_content(chunk_size=8192)
+
+
+def validate_liquid_templates(
+    team_id: int,
+    values: dict[str, Any],
+    *,
+    timeout: float | tuple[float, float] = 2,
+    deadline: float | None = None,
+) -> requests.Response:
+    """Parse the Liquid in each value with the plugin server's LiquidJS, which renders it at send time.
+    A 200 maps each input key with a broken template to its error. Raises when the key is unset."""
+    read_timeout = timeout[1] if isinstance(timeout, tuple) else timeout
+    response = internal_requests.post(
+        CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
+        json={"values": values},
+        headers={
+            "Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}",
+            "Accept-Encoding": "identity",
+        },
+        timeout=timeout,
+        stream=True,
+        allow_redirects=False,
+    )
+    if getattr(response, "_content", None) is False:
+        if response.status_code != 200:
+            response.close()
+            return response
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            if deadline is not None:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
+                _set_response_socket_timeout(response, min(read_timeout, remaining))
+            try:
+                for chunk in _iter_response_chunks(response):
+                    total += len(chunk)
+                    if total > LIQUID_VALIDATE_MAX_RESPONSE_BYTES:
+                        raise LiquidValidationResponseTooLarge("Liquid validation response exceeded byte limit")
+                    chunks.append(chunk)
+                    if deadline is not None:
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
+                        _set_response_socket_timeout(response, min(read_timeout, remaining))
+            except (requests.RequestException, TimeoutError, OSError, http.client.HTTPException) as e:
+                if deadline is not None and monotonic() >= deadline:
+                    raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline") from e
+                if isinstance(e, requests.RequestException):
+                    raise
+                if isinstance(e, TimeoutError):
+                    raise requests.ReadTimeout(str(e)) from e
+                raise requests.ConnectionError(str(e)) from e
+            response._content = b"".join(chunks)
+        finally:
+            response.close()
+    return response
+
+
 WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_EMAIL,
     settings_name="WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS",
@@ -264,12 +407,13 @@ WORKFLOWS_RESUME_BATCH_JWT_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 
-def _mint_transactional_email_jwt(team_id: int, hog_flow_id: str) -> str:
-    """Short-lived scoped JWT for one transactional email send, pinned to the team and the transactional email's
-    workflow so a leaked token can only send that email. Verified in the plugin server's CdpApi."""
+def _mint_transactional_email_jwt(team_id: int, **route_claims: str) -> str:
+    """Short-lived scoped JWT for one transactional email request, pinned to the team and to its route's claims,
+    such as the transactional email's workflow, so a leaked token can only make that request. Verified in the
+    plugin server's CdpApi."""
     if not WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.enabled():
         raise RuntimeError("WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET is not configured — cannot send email")
-    return WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.mint({"team_id": team_id, "hog_flow_id": hog_flow_id})
+    return WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE.mint({"team_id": team_id, **route_claims})
 
 
 def send_transactional_email(
@@ -280,7 +424,67 @@ def send_transactional_email(
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email",
         json=payload,
-        headers={"Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id)}"},
+        headers={"Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id)}"},
+        timeout=timeout,
+    )
+
+
+def send_accepted_transactional_email(
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 10
+) -> requests.Response:
+    return internal_requests.post(
+        CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email/send",
+        data=json.dumps(payload, ensure_ascii=False).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id, kind='code_send')}",
+        },
+        timeout=timeout,
+    )
+
+
+def send_transactional_email_batch(
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 30
+) -> requests.Response:
+    return _post_transactional_email_batch(
+        f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email/batch",
+        _mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id, kind="template_batch"),
+        payload,
+        timeout,
+    )
+
+
+def send_accepted_transactional_email_batch(
+    team_id: int, hog_flow_id: str, payload: dict, *, timeout: float = 30
+) -> requests.Response:
+    return _post_transactional_email_batch(
+        f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/transactional_email/send/batch",
+        _mint_transactional_email_jwt(team_id, hog_flow_id=hog_flow_id, kind="code_send_batch"),
+        payload,
+        timeout,
+    )
+
+
+def _post_transactional_email_batch(path: str, token: str, payload: dict, timeout: float) -> requests.Response:
+    return internal_requests.post(
+        CDP_API_URL + path,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
+        timeout=timeout,
+    )
+
+
+def prepare_transactional_email_attachment_uploads(
+    team_id: int, payload: dict, *, timeout: float = 10
+) -> requests.Response:
+    """Ask where to upload each of a send's files. 200 answers each file as present or with a signed PUT."""
+    return internal_requests.post(
+        CDP_API_URL + f"/api/projects/{team_id}/transactional_email/attachments/uploads",
+        data=json.dumps(payload).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {_mint_transactional_email_jwt(team_id, kind='attachment_upload')}",
+        },
         timeout=timeout,
     )
 
@@ -380,10 +584,16 @@ def create_batch_hog_flow_job_invocation(
     max_audience_size: int | None = None,
     filters: dict | None = None,
     realtime_cohort: dict | None = None,
+    audience_snapshot: dict | None = None,
 ) -> requests.Response:
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/hog_flows/{hog_flow_id}/batch_invocations/{batch_job_id}",
-        json={"max_audience_size": max_audience_size, "filters": filters, "realtime_cohort": realtime_cohort},
+        json={
+            "max_audience_size": max_audience_size,
+            "filters": filters,
+            "realtime_cohort": realtime_cohort,
+            "audience_snapshot": audience_snapshot,
+        },
         headers=get_internal_api_headers(),
         # A run waits on this call while it is created, so a stalled CDP API must not hold it open.
         timeout=30,
@@ -416,6 +626,8 @@ def rerun_hog_invocations(
         CDP_API_URL + f"/api/projects/{team_id}/{function_kind}s/{function_id}/rerun",
         json=payload,
         headers=get_internal_api_headers(),
+        # The call only enqueues a wrapper job, so a stalled CDP API must not hold a replay of many functions open.
+        timeout=30,
     )
 
 

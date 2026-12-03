@@ -30,10 +30,13 @@ caller cannot surface a 409/change request), so ``ApprovalRequired`` is never ra
 from datetime import datetime
 from typing import Any, Literal
 
+from django.db.models import F
+
 import structlog
 from rest_framework.exceptions import ValidationError
 
 from posthog.api.utils import ServiceRequest
+from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -44,8 +47,9 @@ from products.feature_flags.backend.api.feature_flag import (
     validate_stored_cohort_references as _validate_stored_cohort_references,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
-from products.feature_flags.backend.facade.config import detect_config_format
+from products.feature_flags.backend.facade.config import ConfigFormatError, detect_config_format
 from products.feature_flags.backend.facade.filters import set_feature_enrollment
+from products.feature_flags.backend.flag_status import ROLLOUT_PARTIAL, FeatureFlagStatusChecker
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
 from products.feature_flags.backend.request_usage import (
@@ -433,3 +437,60 @@ def flag_is_active(key: str, *, team_id: int | None = None) -> bool:
     if team_id is not None:
         qs = qs.filter(team_id=team_id)
     return qs.exists()
+
+
+def existing_flag_ids(
+    flag_ids: list[int],
+    *,
+    team_id: int,
+    access_control: UserAccessControl | None = None,
+    include_deleted: bool = False,
+) -> set[int]:
+    manager = FeatureFlag.objects_including_soft_deleted if include_deleted else FeatureFlag.objects
+    queryset = manager.filter(team_id=team_id, id__in=flag_ids)
+    if not include_deleted:
+        queryset = queryset.filter(deleted=False)
+    if access_control is not None:
+        queryset = access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
+    return set(queryset.values_list("id", flat=True))
+
+
+ROLLING_OUT_FLAGS_SCANNED = 50
+
+
+@frozen
+class RollingOutFlag:
+    id: int
+    key: str
+    max_rollout_percentage: int | float | None
+    has_targeting_conditions: bool
+
+
+def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> list[RollingOutFlag]:
+    """Active flags the person created that are only partly rolled out, most recently changed first."""
+    checker = FeatureFlagStatusChecker()
+    found: list[RollingOutFlag] = []
+    flags = FeatureFlag.objects.filter(team=team, active=True, archived=False, created_by_id=user_id).order_by(
+        F("updated_at").desc(nulls_last=True), "-id"
+    )[:ROLLING_OUT_FLAGS_SCANNED]
+    for flag in flags:
+        try:
+            conditions = flag.conditions
+        except ConfigFormatError:
+            continue
+        if not isinstance(conditions, list) or not all(isinstance(condition, dict) for condition in conditions):
+            continue
+        summary = checker.get_rollout_summary(flag)
+        if checker.rollout_state_and_variant(flag, summary)[0] != ROLLOUT_PARTIAL:
+            continue
+        found.append(
+            RollingOutFlag(
+                id=flag.id,
+                key=flag.key,
+                max_rollout_percentage=summary.max_rollout_percentage,
+                has_targeting_conditions=summary.has_targeting_conditions,
+            )
+        )
+        if len(found) == limit:
+            break
+    return found

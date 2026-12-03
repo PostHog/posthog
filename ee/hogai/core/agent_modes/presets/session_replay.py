@@ -99,12 +99,13 @@ class SessionReplayAgentToolkit(AgentToolkit):
     @property
     def tools(self) -> list[type["MaxTool"]]:
         # Lazy import keeps the product dependency off this module's import path (see test_toolkit_imports).
-        from products.replay_vision.backend.max_tools import (
+        from products.replay_vision.backend.facade.max_tools import (
             AnalyzeReplayVisionImpactTool,
             CompareReplayVisionVariantsTool,
             CreateReplayVisionScannerTool,
             DeleteReplayVisionScannerTool,
             EstimateReplayVisionScannerTool,
+            GetReplayVisionObservationStatsTool,
             GetReplayVisionQuotaTool,
             GetReplayVisionScanResultsTool,
             LabelReplayVisionObservationTool,
@@ -120,6 +121,7 @@ class SessionReplayAgentToolkit(AgentToolkit):
             SearchReplayVisionObservationsTool,
             ScanReplayVisionSessionsTool,
             GetReplayVisionScanResultsTool,
+            GetReplayVisionObservationStatsTool,
             RetryReplayVisionObservationTool,
             GetReplayVisionQuotaTool,
             CreateReplayVisionScannerTool,

@@ -49,8 +49,6 @@ export const MOCK_DEFAULT_TEAM: TeamType = {
     uuid: MOCK_TEAM_UUID,
     organization: MOCK_ORGANIZATION_ID,
     api_token: 'phc_default-team-api-token',
-    secret_api_token: 'phs_default-team-secret-api-token',
-    secret_api_token_backup: 'phs_default-team-secret-api-token-backup',
     app_urls: ['https://posthog.com/', 'https://app.posthog.com', 'https://example.com', 'http://127.0.0.1:*'],
     recording_domains: ['https://recordings.posthog.com/'],
     name: 'MockHog App + Marketing',
@@ -177,6 +175,8 @@ export const MOCK_DEFAULT_TEAM: TeamType = {
     default_evaluation_contexts_enabled: false,
     managed_viewsets: { revenue_analytics: true },
     flag_evaluations_mode: 0,
+    flag_calls_only_in_flag_evaluations: false,
+    available_error_tracking_ai_features: ['issue_summaries'],
     receive_org_level_activity_logs: false,
     require_evaluation_contexts: false,
     feature_flag_policy_config: {
@@ -224,6 +224,7 @@ export const MOCK_DEFAULT_ORGANIZATION: OrganizationType = {
 }
 
 export const MOCK_DEFAULT_BASIC_USER: UserBasicType = {
+    type: 'human',
     id: 178,
     uuid: MOCK_USER_UUID,
     distinct_id: 'mock-user-178-distinct-id',
@@ -232,6 +233,7 @@ export const MOCK_DEFAULT_BASIC_USER: UserBasicType = {
 }
 
 export const MOCK_DEFAULT_USER: UserType = {
+    type: 'human',
     date_joined: '2023-02-28T13:03:32.333971Z',
     uuid: MOCK_USER_UUID,
     distinct_id: MOCK_DEFAULT_BASIC_USER.uuid,
@@ -305,6 +307,7 @@ export const MOCK_DEFAULT_ORGANIZATION_MEMBER: OrganizationMemberType = {
 }
 
 export const MOCK_SECOND_BASIC_USER: UserBasicType = {
+    type: 'human',
     id: 202,
     uuid: 'bf313676-e728-4221-a975-d8e90b9d168c',
     distinct_id: 'mock-user-202-distinct-id',

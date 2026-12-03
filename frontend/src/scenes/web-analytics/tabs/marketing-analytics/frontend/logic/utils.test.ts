@@ -24,6 +24,7 @@ import { NativeSource } from './marketingAnalyticsLogic'
 import {
     conversionGoalToSeries,
     createMarketingTile,
+    externalTableTypeLabel,
     findSchemaByFieldName,
     getEnabledNativeMarketingSources,
     getOrderBy,
@@ -42,16 +43,12 @@ describe('marketing analytics utils', () => {
     describe.each([
         ['AppleSearchAds', FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS],
         ['OpenAIAds', FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
-        ['AmazonAds', FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS],
-        ['RoktAds', FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS],
         ['TwitterAds', FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS],
     ] as const)('getEnabledNativeMarketingSources: %s', (sourceType, flag) => {
         it.each([undefined, false, true, 'test'])('gates the source when its flag is %s', (enabled) => {
             const flags: Record<string, boolean | string> = {
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS]: true,
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS]: true,
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS]: true,
             }
             if (enabled === undefined) {
@@ -757,6 +754,15 @@ describe('marketing analytics utils', () => {
         }
     )
 
+    it.each([
+        ['BigQuery', 'Data warehouse'],
+        ['FileUpload', 'Files'],
+        ['google-cloud', 'Self-managed'],
+        ['Postgres', null],
+    ])('labels a %s table as %s in the source settings', (sourceType, label) => {
+        expect(externalTableTypeLabel(sourceType)).toBe(label)
+    })
+
     describe('sanitizeIntegrationFilter', () => {
         it('drops a key the query schema no longer accepts', () => {
             const stored = { integrationSourceIds: ['abc'], removedOption: true }
@@ -786,6 +792,7 @@ describe('marketing analytics utils', () => {
             conversion_goal_id: 'goal-1',
             conversion_goal_name: 'Purchases',
             counts_as_customer: true,
+            use_in_recommendations: true,
         }
         const schemaMap = {
             utm_campaign_name: 'utm_campaign',

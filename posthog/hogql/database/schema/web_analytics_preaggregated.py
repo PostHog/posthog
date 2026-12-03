@@ -1,11 +1,16 @@
+from pydantic import Field
+
+from posthog.hogql.constants import HogQLQuerySettings
 from posthog.hogql.database.models import (
     BooleanDatabaseField,
     DatabaseField,
     DateTimeDatabaseField,
+    EventsRetentionTable,
     FieldOrTable,
     IntegerDatabaseField,
+    StringArrayDatabaseField,
     StringDatabaseField,
-    Table,
+    UUIDDatabaseField,
 )
 
 DEVICE_BROWSER_FIELDS = {
@@ -146,39 +151,85 @@ web_preaggregated_base_aggregation_fields = {
 }
 
 
-class WebPreAggregatedStatsTable(Table):
+# The dimensional precompute tables carry the fixed web dimensions plus a `job_id`
+# (the precomputation framework writes one generation per job). Reads filter
+# `job_id IN (ready ids)` to dedup the ReplacingMergeTree generations.
+WEB_DIMENSIONAL_SPECIFIC_FIELDS = {
+    "job_id": UUIDDatabaseField(
+        name="job_id", description="Precomputation job that wrote this row; reads filter to READY job ids."
+    ),
+    "channel_type": StringDatabaseField(
+        name="channel_type",
+        description="Session channel type with the team's custom channel rules applied when the row was written.",
+    ),
+}
+
+
+class WebStatsDimensionalPreAggregatedTable(EventsRetentionTable):
     description: str = (
-        "Pre-aggregated daily web analytics stats bucketed by dimensions (path, device, geo, UTM, etc.), "
-        "used internally by the web analytics product. Metric columns are AggregateFunction states that must be merged."
+        "Pre-aggregated web analytics stats bucketed by fixed dimensions, with a job_id "
+        "generation column, used internally by the web analytics product. Metric columns are AggregateFunction "
+        "states that must be merged, and reads must filter job_id to READY jobs to avoid double-counting."
+    )
+    # Holds the start of each hourly bucket, so the floor drops the whole bucket that contains the boundary.
+    events_retention_field: str = "period_bucket"
+    # Sharded by `sipHash64(job_id)` and every read filters `job_id IN (...)`, so ClickHouse can skip
+    # shards that hold none of the requested jobs.
+    top_level_settings: HogQLQuerySettings | None = Field(
+        default_factory=lambda: HogQLQuerySettings(optimize_skip_unused_shards=True)
     )
     fields: dict[str, FieldOrTable] = {
         **web_preaggregated_base_fields,
         **web_preaggregated_base_aggregation_fields,
         **SHARED_SCHEMA_FIELDS,
         **WEB_STATS_SPECIFIC_FIELDS,
+        **WEB_DIMENSIONAL_SPECIFIC_FIELDS,
     }
 
     def to_printed_clickhouse(self, context):
-        return "web_pre_aggregated_stats"
+        return "web_stats_dimensional_preaggregated"
 
     def to_printed_hogql(self):
-        return "web_pre_aggregated_stats"
+        return "web_stats_dimensional_preaggregated"
 
 
-class WebPreAggregatedBouncesTable(Table):
+WEB_BOUNCES_DIMENSIONAL_SPECIFIC_FIELDS = {
+    "session_hosts": StringArrayDatabaseField(
+        name="session_hosts",
+        description="Every host the session viewed, sorted, with '' for events without a host. `host` is one of them.",
+    ),
+    "bounce_eligible_sessions_state": DatabaseField(
+        name="bounce_eligible_sessions_state",
+        description="AggregateFunction state for the sessions with a non-NULL bounce value, the bounce rate "
+        "denominator; merge with sumMerge to read.",
+    ),
+}
+
+
+class WebBouncesDimensionalPreAggregatedTable(EventsRetentionTable):
     description: str = (
-        "Pre-aggregated daily web analytics session metrics (bounce rate and session duration) bucketed by dimensions, "
-        "used internally by the web analytics product. Metric columns are AggregateFunction states that must be merged."
+        "Pre-aggregated web analytics session metrics bucketed by fixed dimensions, with a job_id "
+        "generation column, used internally by the web analytics product. Metric columns are AggregateFunction "
+        "states that must be merged, and reads must filter job_id to READY jobs to avoid double-counting."
+    )
+    # Holds the start of each hourly bucket, so the floor drops the whole bucket that contains the boundary.
+    events_retention_field: str = "period_bucket"
+    # Sharded by `sipHash64(job_id)` and every read filters `job_id IN (...)`, so ClickHouse can skip
+    # shards that hold none of the requested jobs.
+    top_level_settings: HogQLQuerySettings | None = Field(
+        default_factory=lambda: HogQLQuerySettings(optimize_skip_unused_shards=True)
     )
     fields: dict[str, FieldOrTable] = {
         **web_preaggregated_base_fields,
         **web_preaggregated_base_aggregation_fields,
         **SHARED_SCHEMA_FIELDS,
         **WEB_BOUNCES_SPECIFIC_FIELDS,
+        **WEB_DIMENSIONAL_SPECIFIC_FIELDS,
+        **WEB_BOUNCES_DIMENSIONAL_SPECIFIC_FIELDS,
     }
 
     def to_printed_clickhouse(self, context):
-        return "web_pre_aggregated_bounces"
+        return "web_bounces_dimensional_preaggregated"
 
     def to_printed_hogql(self):
-        return "web_pre_aggregated_bounces"
+        return "web_bounces_dimensional_preaggregated"

@@ -119,6 +119,19 @@ describe('TimeSeriesComboChart', () => {
             expect(Math.max(...ticks)).toBe(100)
         })
 
+        const AREAS = BAR_AND_LINE.map((s) => ({ ...s, type: 'area' as const }))
+        it.each([
+            ['ignores yAxis.min on an axis with bars', BAR_AND_LINE, { min: 30 }, 0],
+            ['honors yAxis.min on an axis without bars', AREAS, { min: 30 }, 30],
+            ['ignores startAtZero: false on an axis with bars', BAR_AND_LINE, { startAtZero: false }, 0],
+            ['honors startAtZero: false on an axis without bars', AREAS, { startAtZero: false }, 40],
+        ])('%s', (_, series, yAxis, expectedMinTick) => {
+            const { chart } = renderChart(
+                <TimeSeriesComboChart series={series} labels={LABELS} theme={THEME} config={{ yAxis }} />
+            )
+            expect(Math.min(...chart.yTicks().map(Number))).toBe(expectedMinTick)
+        })
+
         it('hides y-axis ticks when yAxis.hide is true', () => {
             const { chart } = renderChart(
                 <TimeSeriesComboChart
@@ -271,6 +284,20 @@ describe('TimeSeriesComboChart', () => {
         const { chart } = renderChart(<TimeSeriesComboChart series={series} labels={LABELS} theme={THEME} />)
         expect(chart.hasRightAxis).toBe(true)
         expect(chart.yRightTicks().length).toBeGreaterThan(0)
+    })
+
+    it('fires onDateRangeZoom with the dragged range', () => {
+        const onDateRangeZoom = jest.fn()
+        const { chart } = renderChart(
+            <TimeSeriesComboChart
+                series={BAR_AND_LINE}
+                labels={LABELS}
+                theme={THEME}
+                onDateRangeZoom={onDateRangeZoom}
+            />
+        )
+        chart.dragSelection(0, 2)
+        expect(onDateRangeZoom).toHaveBeenCalledWith({ startLabel: 'Mon', endLabel: 'Wed', startIndex: 0, endIndex: 2 })
     })
 
     it('forwards children alongside built-in overlays', () => {

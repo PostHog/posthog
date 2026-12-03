@@ -1,15 +1,14 @@
-import { HogError } from '@/core/errors'
+import { z } from 'zod'
+
+import { EXIT_NEEDS_PERSON, HogError } from '@/core/errors'
 
 import { contentHash } from './container'
 import type { GitInfo } from './git'
-import { ApiFailure, type SymbolSetClient } from './upload'
+import { ApiFailure, errorCode, failureWithStatus, type SymbolSetClient } from './upload'
 
-export interface Release {
-    id: string
-    hash_id: string
-    version: string
-    project: string
-}
+const Release = z.object({ id: z.string(), hash_id: z.string(), version: z.string(), project: z.string() })
+
+export type Release = z.output<typeof Release>
 
 export interface ReleaseFields {
     name?: string
@@ -57,14 +56,31 @@ export async function findRelease(
     return existing && { ...existing, id: existing.id.toLowerCase() }
 }
 
+// The CLI adds the hint for a 403, because only the command knows which scopes it needs.
+function releaseFailure(code: string, context: string, cause: unknown): HogError {
+    if (cause instanceof ApiFailure && (cause.status === 401 || cause.status === 403)) {
+        return new HogError(
+            'access_denied',
+            `${context}: ${cause.message}`,
+            cause.status === 401
+                ? "PostHog didn't accept the credentials. Run `hog auth status` to see which ones hog uses."
+                : undefined,
+            EXIT_NEEDS_PERSON,
+            { http_status: cause.status },
+            cause.serverDetail
+        )
+    }
+    return failureWithStatus(code, context, cause)
+}
+
 async function lookup(client: SymbolSetClient, hashId: string): Promise<Release | undefined> {
     try {
-        return (await client.api('GET', `error_tracking/releases/hash/${hashId}`)) as Release
+        return await client.api('GET', `error_tracking/releases/hash/${hashId}`, Release)
     } catch (error) {
         if (error instanceof ApiFailure && error.status === 404) {
             return undefined
         }
-        throw new HogError('release_lookup_failed', `hog couldn't look up the release: ${(error as Error).message}`)
+        throw releaseFailure('release_lookup_failed', "hog couldn't look up the release", error)
     }
 }
 
@@ -94,23 +110,15 @@ export async function fetchOrCreateRelease(
     }
     Object.assign(body, { hash_id: hashId, version, project: name })
     try {
-        const created = (await client.api('POST', 'error_tracking/releases', body)) as Release
+        const created = await client.api('POST', 'error_tracking/releases', Release, body)
         return { ...created, id: created.id.toLowerCase() }
     } catch (error) {
-        if (error instanceof ApiFailure && isStructuredCode(error.body, 'release_hash_in_use')) {
+        if (error instanceof ApiFailure && errorCode(error.body) === 'release_hash_in_use') {
             const raced = await lookup(client, hashId)
             if (raced) {
                 return { ...raced, id: raced.id.toLowerCase() }
             }
         }
-        throw new HogError('release_create_failed', `hog couldn't create the release: ${(error as Error).message}`)
-    }
-}
-
-function isStructuredCode(body: string, code: string): boolean {
-    try {
-        return (JSON.parse(body) as { code?: unknown }).code === code
-    } catch {
-        return false
+        throw releaseFailure('release_create_failed', "hog couldn't create the release", error)
     }
 }

@@ -45,7 +45,7 @@ class SecodaSource(ResumableSource[SecodaSourceConfig, SecodaResumeConfig]):
             releaseStatus=ReleaseStatus.BETA,
             caption="""Enter your Secoda API key to pull your data catalog into the PostHog Data warehouse.
 
-You can create an API key under **Settings → API** in [Secoda](https://app.secoda.co). The key inherits your workspace permissions and grants read access to your databases, schemas, tables, columns, lineage, integrations, collections, users, groups, and tags.
+You can create an API key under **Settings → API** in [Secoda](https://app.secoda.co). The key inherits your workspace permissions and grants read access to your databases, schemas, tables, columns, lineage, integrations, collections, users, groups, tags, monitors, incidents, charts, and events.
 """,
             iconPath="/static/services/secoda.png",
             docsUrl="https://posthog.com/docs/cdp/sources/secoda",
@@ -89,7 +89,7 @@ You can create an API key under **Settings → API** in [Secoda](https://app.sec
         # Every endpoint is full refresh only — Secoda's filter syntax exposes no range operator, so
         # there is no server-side timestamp cursor to advance an incremental sync (INCREMENTAL_FIELDS
         # is empty, so build_endpoint_schemas marks each endpoint full-refresh).
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, should_sync_default={"audit_logs": False})
 
     def validate_credentials(
         self,

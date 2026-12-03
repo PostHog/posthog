@@ -1,24 +1,31 @@
 import { BindLogic, useValues } from 'kea'
-import posthog from 'posthog-js'
 import { useEffect } from 'react'
 
-import { BroadcastPayload, AdvertisementCard, NAV_PANEL_CARD_TYPE } from './navPanelAdShared'
-import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
+import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { isExternalLink } from 'lib/utils/url'
 
-export function NavPanelBroadcastAd({ broadcast }: { broadcast: BroadcastPayload }): JSX.Element | null {
-    const logicProps = { dismissKey: `broadcast-${broadcast.broadcast}` }
-    const logic = navPanelAdvertisementLogic(logicProps)
-    const { hidden } = useValues(logic)
+import { LazyBroadcastHtml } from './LazyBroadcastHtml'
+import { broadcastCtaClickHandlers, captureBroadcastEvent } from './navPanelAdEvents'
+import { AdvertisementCard, BroadcastPayload, NavPanelPlacement, broadcastDismissKey } from './navPanelAdShared'
+import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
+import { findProductPushDisplay } from './navPanelProductPushDisplay'
+
+export function NavPanelBroadcastAd({
+    broadcast,
+    placement,
+}: {
+    broadcast: BroadcastPayload
+    placement: NavPanelPlacement
+}): JSX.Element | null {
+    const logicProps = { dismissKey: broadcastDismissKey(broadcast) }
+    const { hidden } = useValues(navPanelAdvertisementLogic(logicProps))
+    const { broadcast: slug, productKey } = broadcast
 
     useEffect(() => {
         if (!hidden) {
-            posthog.capture('nav panel broadcast shown', {
-                broadcast: broadcast.broadcast,
-                card_type: NAV_PANEL_CARD_TYPE.BROADCAST,
-                product_key: broadcast.productKey,
-            })
+            captureBroadcastEvent('shown', { broadcast: slug, productKey }, placement)
         }
-    }, [broadcast.broadcast, broadcast.productKey, hidden])
+    }, [slug, productKey, hidden, placement])
 
     if (hidden) {
         return null
@@ -27,17 +34,31 @@ export function NavPanelBroadcastAd({ broadcast }: { broadcast: BroadcastPayload
     return (
         <BindLogic logic={navPanelAdvertisementLogic} props={logicProps}>
             <AdvertisementCard
-                emoji={broadcast.emoji}
-                emojiLabel={broadcast.emojiLabel}
                 title={broadcast.title}
-                text={broadcast.text}
-                onClose={() => {
-                    posthog.capture('nav panel broadcast dismissed', {
-                        broadcast: broadcast.broadcast,
-                        card_type: NAV_PANEL_CARD_TYPE.BROADCAST,
-                        product_key: broadcast.productKey,
-                    })
-                }}
+                hero={findProductPushDisplay(broadcast.productKey)}
+                text={
+                    <div className="flex flex-col gap-2">
+                        {broadcast.html ? <LazyBroadcastHtml html={broadcast.html} /> : <div>{broadcast.text}</div>}
+                        {broadcast.ctas?.length ? (
+                            <div className="flex flex-wrap gap-1 pb-0.5">
+                                {broadcast.ctas.map((cta, index) => (
+                                    <LemonButton
+                                        key={index}
+                                        type={index === 0 ? 'primary' : 'secondary'}
+                                        size="xsmall"
+                                        to={cta.href}
+                                        targetBlank={isExternalLink(cta.href)}
+                                        {...broadcastCtaClickHandlers(broadcast, cta, index, placement)}
+                                        data-attr="nav-panel-broadcast-cta"
+                                    >
+                                        {cta.text}
+                                    </LemonButton>
+                                ))}
+                            </div>
+                        ) : null}
+                    </div>
+                }
+                onClose={() => captureBroadcastEvent('dismissed', broadcast, placement)}
             />
         </BindLogic>
     )

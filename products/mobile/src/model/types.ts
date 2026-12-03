@@ -51,6 +51,7 @@ export interface InboxItem {
     id: string
     reportId: string
     title: string
+    description?: string
     sourceProduct: SourceProduct
     sourceLabel: string
     /** Raw `source_products` of the report, for the source filter. */
@@ -393,7 +394,8 @@ export type ChatOrigin = 'chat' | 'report' | 'session'
 export interface ChatListItem {
     /** Stable list key: `session:<task id>`. */
     id: string
-    kind: 'session'
+    kind: 'session' | 'conversation'
+    conversationId?: string
     /** The task id. */
     sourceId: string
     origin: ChatOrigin

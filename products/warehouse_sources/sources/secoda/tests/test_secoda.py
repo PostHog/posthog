@@ -9,6 +9,8 @@ from products.warehouse_sources.sources.secoda.settings import ENDPOINTS, SECODA
 from products.warehouse_sources.sources.secoda.source import SecodaSource
 
 TABLES_URL = f"{SECODA_BASE_URL}/api/v1/table/tables"
+MONITORS_URL = f"{SECODA_BASE_URL}/api/v1/monitor/monitors"
+MEASUREMENTS_URL = f"{SECODA_BASE_URL}/api/v1/monitor/measurements"
 
 
 def _driver() -> SourceDriver:
@@ -48,6 +50,81 @@ class TestPagination:
 
         assert result.rows == [{"id": "z"}]
         assert result.urls == [saved]
+
+    @parameterized.expand([("fresh", None), ("resumed", 7)])
+    def test_audit_logs_follow_page_numbers(self, _name: str, resume_page: int | None) -> None:
+        next_page = (resume_page or 1) + 1
+        first_row = {"id": "audit-1", "activity_type": "UPDATE", "resource_id": "resource-1"}
+        second_row = {"id": "audit-2", "activity_type": "CREATE", "resource_id": "resource-2"}
+        result = _driver().run(
+            "audit_logs",
+            [
+                ScriptedResponse(
+                    json={
+                        "results": [
+                            {
+                                **first_row,
+                                "metadata": {"previous_value": "example-value"},
+                                "event_blocks": [{"type": "text", "style": "normal", "value": "example-value"}],
+                            }
+                        ],
+                        "meta": {"next_page": next_page},
+                    }
+                ),
+                ScriptedResponse(json={"results": [second_row], "meta": {"next_page": None}}),
+            ],
+            resume_state=SecodaResumeConfig(next_page=resume_page) if resume_page is not None else None,
+        )
+
+        assert result.rows == [first_row, second_row]
+        assert result.paths == ["/api/v1/activity_log/audit_logs/"] * 2
+        assert result.params("page") == [str(resume_page) if resume_page is not None else None, str(next_page)]
+        assert result.saved_states == [SecodaResumeConfig(next_page=next_page)]
+
+    def test_custom_properties_accepts_a_bare_list_after_a_malformed_response(self) -> None:
+        row = {"id": "property-1", "name": "Lifecycle", "entity_types": ["table"], "value_type": "text"}
+        result = _driver().run(
+            "custom_properties",
+            [ScriptedResponse(json={"error": "try again"}), ScriptedResponse(json=[row])],
+        )
+
+        assert result.rows == [row]
+        assert result.paths == ["/api/v1/resource/all_v2/custom_properties/"] * 2
+        assert result.saved_states == []
+
+
+class TestMonitorMeasurementsFanout:
+    def test_fetches_measurements_per_monitor_across_pages(self) -> None:
+        monitors_page_2 = f"{MONITORS_URL}?page=2"
+        measurements_page_2 = f"{MEASUREMENTS_URL}?monitor=mon-a&page=2"
+
+        result = _driver().run(
+            "monitor_measurements",
+            [
+                _page([{"id": "mon-a"}], links_next=monitors_page_2),
+                _page([{"id": "m1", "monitor": "mon-a", "value": 1.0}], links_next=measurements_page_2),
+                _page([{"id": "m2", "monitor": "mon-a", "value": 2.0}]),
+                _page([{"id": "mon-b"}, {"id": "mon-deleted"}]),
+                _page([{"id": "m3", "monitor": "mon-b", "value": 3.0}]),
+                # A monitor deleted after the monitors listing must not fail the sync.
+                ScriptedResponse(status=404, json={"detail": "Not found."}),
+            ],
+        )
+
+        assert result.rows == [
+            {"id": "m1", "monitor": "mon-a", "value": 1.0, "monitor_id": "mon-a"},
+            {"id": "m2", "monitor": "mon-a", "value": 2.0, "monitor_id": "mon-a"},
+            {"id": "m3", "monitor": "mon-b", "value": 3.0, "monitor_id": "mon-b"},
+        ]
+        assert result.urls == [
+            MONITORS_URL,
+            f"{MEASUREMENTS_URL}?monitor=mon-a",
+            measurements_page_2,
+            monitors_page_2,
+            f"{MEASUREMENTS_URL}?monitor=mon-b",
+            f"{MEASUREMENTS_URL}?monitor=mon-deleted",
+        ]
+        assert result.saved_states == []
 
 
 class TestTransientResponsesRetried:
@@ -100,15 +177,12 @@ class TestValidateCredentials:
 class TestSecodaSourceResponse:
     @parameterized.expand([(e,) for e in ENDPOINTS])
     def test_source_response_shape(self, endpoint: str) -> None:
-        result = _driver().run(endpoint, [_page([])])
+        empty_response = ScriptedResponse(json=[]) if endpoint == "custom_properties" else _page([])
+        result = _driver().run(endpoint, [empty_response])
 
         response = result.response
         assert response is not None
         assert response.name == endpoint
-        assert response.primary_keys == ["id"]
+        assert response.primary_keys == SECODA_ENDPOINTS[endpoint].primary_keys
         # No stable creation timestamp is guaranteed across every object, so we don't partition.
         assert response.partition_mode is None
-
-    def test_every_endpoint_uses_id_primary_key(self) -> None:
-        assert all(config.primary_keys == ["id"] for config in SECODA_ENDPOINTS.values())
-        assert set(SECODA_ENDPOINTS) == set(ENDPOINTS)

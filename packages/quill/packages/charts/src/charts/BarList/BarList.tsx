@@ -39,6 +39,8 @@ export interface BarListProps<Meta = unknown> {
     renderLabel?: (series: Series<Meta>) => React.ReactNode
     /** Replaces the default tooltip. `ctx.seriesData[0].series.meta` is the `meta` of the hovered row. */
     tooltip?: (ctx: TooltipContext<Meta>) => React.ReactNode
+    /** Called with the clicked row's series when a bar is clicked. */
+    onRowClick?: (series: Series<Meta>) => void
     /** `data-attr` applied to the chart wrapper. */
     dataAttr?: string
     onError?: (error: Error, info: React.ErrorInfo) => void
@@ -48,7 +50,7 @@ const BAR_SERIES_KEY = 'bar-list'
 
 export function BarList<Meta = unknown>({ onError, ...rest }: BarListProps<Meta>): React.ReactElement {
     return (
-        <ChartErrorBoundary onError={onError}>
+        <ChartErrorBoundary onError={onError} resetKey={rest.series}>
             <BarListInner {...rest} onError={onError} />
         </ChartErrorBoundary>
     )
@@ -66,6 +68,7 @@ function BarListInner<Meta = unknown>({
     valueFormatter = defaultValueFormatter,
     renderLabel,
     tooltip,
+    onRowClick,
     dataAttr,
     onError,
 }: BarListProps<Meta>): React.ReactElement | null {
@@ -98,30 +101,19 @@ function BarListInner<Meta = unknown>({
         [rows]
     )
 
-    const stackedConfig = useMemo<StackedBarListConfig>(
-        () => ({
-            labelPosition,
-            rowHeight: config?.rowHeight,
-            barHeight: config?.barHeight,
-            barCornerRadius: config?.barCornerRadius,
-            valueDomain: { min: 0, max: domainMax > 0 ? domainMax : 1 },
-            tooltip: {
-                enabled: config?.tooltip?.enabled,
-                valueFormatter,
-                labelFormatter: (key) => rows.find((row) => row.series.key === key)?.series.label ?? key,
-            },
-        }),
-        [
-            labelPosition,
-            config?.rowHeight,
-            config?.barHeight,
-            config?.barCornerRadius,
-            config?.tooltip?.enabled,
-            domainMax,
+    const valueDomain = useMemo(() => ({ min: 0, max: domainMax > 0 ? domainMax : 1 }), [domainMax])
+    const stackedConfig: StackedBarListConfig = {
+        labelPosition,
+        rowHeight: config?.rowHeight,
+        barHeight: config?.barHeight,
+        barCornerRadius: config?.barCornerRadius,
+        valueDomain,
+        tooltip: {
+            enabled: config?.tooltip?.enabled,
             valueFormatter,
-            rows,
-        ]
-    )
+            labelFormatter: (key) => rows.find((row) => row.series.key === key)?.series.label ?? key,
+        },
+    }
 
     if (rows.length === 0) {
         return null
@@ -144,6 +136,7 @@ function BarListInner<Meta = unknown>({
                 />
             )}
             tooltip={tooltip}
+            onPointClick={onRowClick && (({ dataIndex }) => rows[dataIndex] && onRowClick(rows[dataIndex].series))}
             dataAttr={dataAttr}
             onError={onError}
         />

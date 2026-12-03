@@ -327,7 +327,7 @@ def _top_level_items(
                     # Every v2 endpoint wraps its payload as {"status": "success", "data": ...}.
                     # A 200 body without `data` means the response shape changed — fail loud
                     # instead of silently syncing 0 rows.
-                    "data_selector": "data",
+                    "data_selector": config.data_selector,
                     "data_selector_required": True,
                 },
             }
@@ -402,14 +402,17 @@ def _fanout_items(
     # A 200 without the `data` envelope means the shape changed, on either hop.
     parent_endpoint: Endpoint = {
         "paginator": _make_paginator(parent_config),
-        "data_selector": "data",
+        "data_selector": parent_config.data_selector,
         "data_selector_required": True,
     }
     child_endpoint: Endpoint = {
         "paginator": _make_paginator(config),
-        "data_selector": "data",
+        "data_selector": config.data_selector,
         "data_selector_required": True,
     }
+    child_params = _build_sort_params(config, should_use_incremental_field, incremental_field)
+    if config.pagination == "cursor":
+        child_params["limit"] = config.page_size
 
     return cast(
         Iterable[Any],
@@ -429,7 +432,7 @@ def _fanout_items(
             page_size_param=None,
             parent_endpoint_extra=parent_endpoint,
             child_endpoint_extra=child_endpoint,
-            child_params_extra=_build_sort_params(config, should_use_incremental_field, incremental_field) or None,
+            child_params_extra=child_params or None,
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_state,
         ),
@@ -640,6 +643,10 @@ def validate_credentials(api_key: str, region: str = DEFAULT_REGION) -> tuple[bo
             False,
             "Cal.com rejected this API key. Check the key, and check that the selected region matches your Cal.com account.",
         )
-    if status is None:
-        return False, "Could not connect to Cal.com"
-    return False, f"Cal.com returned HTTP {status}"
+    # The tracked session retries 429 and 5xx, so one that survives the retries means an outage.
+    if status is None or status == 429 or status >= 500:
+        return (
+            False,
+            "Couldn't reach Cal.com to validate your API key. This is usually temporary, so try again in a few minutes.",
+        )
+    return False, "Cal.com returned an unexpected response. Check the API key and the selected region, then try again."

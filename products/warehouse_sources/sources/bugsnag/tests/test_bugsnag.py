@@ -684,3 +684,81 @@ class TestSpanGroupSpans:
         }
         rows, _requested = _collect_via_responses("span_group_spans", responses, _FakeResumableManager(), monkeypatch)
         assert [row["project_id"] for row in rows] == ["p2"]
+
+
+class TestTeamCollaborators:
+    def test_fans_out_over_every_team_and_skips_a_deleted_one(self, monkeypatch: Any) -> None:
+        # The team listing pages by Link header, so a team on its second page must still get its
+        # members read. A team deleted between listing and fan-out answers 404 and contributes nothing.
+        teams_url = "https://api.bugsnag.com/organizations/o1/teams?per_page=100"
+        teams_page2 = "https://api.bugsnag.com/organizations/o1/teams?offset=t1"
+        responses = {
+            _ORGS_URL: _make_response(200, body=[{"id": "o1"}]),
+            teams_url: _make_response(200, body=[{"id": "t1"}], link=f'<{teams_page2}>; rel="next"'),
+            teams_page2: _make_response(200, body=[{"id": "t2"}, {"id": "t3"}]),
+            "https://api.bugsnag.com/organizations/o1/teams/t1/collaborators?per_page=30": _make_response(
+                200, body=[{"id": "c1"}, {"id": "c2"}]
+            ),
+            "https://api.bugsnag.com/organizations/o1/teams/t2/collaborators?per_page=30": _make_response(
+                404, body={"errors": ["Team not found"]}
+            ),
+            "https://api.bugsnag.com/organizations/o1/teams/t3/collaborators?per_page=30": _make_response(
+                200, body=[{"id": "c1"}]
+            ),
+        }
+        rows, _requested = _collect_via_responses("team_collaborators", responses, _FakeResumableManager(), monkeypatch)
+        assert rows == [
+            {"id": "c1", "organization_id": "o1", "team_id": "t1"},
+            {"id": "c2", "organization_id": "o1", "team_id": "t1"},
+            {"id": "c1", "organization_id": "o1", "team_id": "t3"},
+        ]
+
+
+class TestPerformanceGroupListings:
+    @pytest.mark.parametrize("endpoint", ["span_groups", "page_load_span_groups"])
+    def test_walks_offset_pages_and_skips_projects_without_performance(self, endpoint: str, monkeypatch: Any) -> None:
+        # These listings send no Link header, so the offset cursor is the only way past the first
+        # page. A project that never enabled BugSnag Performance answers 404 and must not fail the
+        # table for the other projects.
+        listing = f"https://api.bugsnag.com/projects/{{}}/{endpoint}?per_page=100&sort=name&direction=asc"
+        full_page = [{"id": f"g{i}"} for i in range(100)]
+        responses = {
+            _ORGS_URL: _make_response(200, body=[{"id": "o1"}]),
+            _PROJECTS_URL: _make_response(200, body=[{"id": "p1"}, {"id": "p2"}]),
+            listing.format("p1"): _make_response(404, body={"errors": ["Project not found"]}),
+            listing.format("p2"): _make_response(200, body=full_page),
+            f"{listing.format('p2')}&offset=100": _make_response(200, body=[{"id": "g100"}]),
+        }
+        rows, _requested = _collect_via_responses(endpoint, responses, _FakeResumableManager(), monkeypatch)
+        assert len(rows) == 101
+        assert {row["project_id"] for row in rows} == {"p2"}
+        assert rows[-1] == {"id": "g100", "organization_id": "o1", "project_id": "p2"}
+
+
+class TestSavedSearchUsageSummaries:
+    @parameterized.expand([("deleted_saved_search", 404), ("feature_not_enabled", 403)])
+    def test_one_row_per_saved_search_and_skips_unavailable_ones(self, _name: str, status_code: int) -> None:
+        # The endpoint answers with the summary object itself, which carries no id, so the row is
+        # only joinable through the injected saved search id. A saved search that answers 403 or 404
+        # contributes nothing instead of failing the table for the others.
+        saved_searches_url = "https://api.bugsnag.com/projects/p1/saved_searches?per_page=100"
+        summary = {
+            "project_notifications_count": 2,
+            "current_user_using_for_email_notification": False,
+            "collaborator_email_notifications_count": 1,
+            "performance_monitor_count": 0,
+        }
+        responses = {
+            _ORGS_URL: _make_response(200, body=[{"id": "o1"}]),
+            _PROJECTS_URL: _make_response(200, body=[{"id": "p1"}]),
+            saved_searches_url: _make_response(200, body=[{"id": "ss1"}, {"id": "ss2"}]),
+            "https://api.bugsnag.com/saved_searches/ss1/usage_summary": _make_response(
+                status_code, body={"errors": ["Saved Search not found"]}
+            ),
+            "https://api.bugsnag.com/saved_searches/ss2/usage_summary": _make_response(200, body=summary),
+        }
+        with pytest.MonkeyPatch.context() as mp:
+            rows, _requested = _collect_via_responses(
+                "saved_search_usage_summaries", responses, _FakeResumableManager(), mp
+            )
+        assert rows == [{**summary, "organization_id": "o1", "project_id": "p1", "saved_search_id": "ss2"}]

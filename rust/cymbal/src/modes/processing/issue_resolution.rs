@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use common_kafka::kafka_producer::{
     send_iter_to_kafka, send_keyed_iter_to_kafka, KafkaProduceError,
 };
+use rdkafka::error::RDKafkaErrorCode;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 use uuid::Uuid;
@@ -13,14 +14,15 @@ use crate::core::types::notification::{
     IssueSpiking, NotificationMeta, SeveritySource,
 };
 use crate::modes::processing::rules::assignment::{Assignee, Assignment};
+use crate::modes::processing::stages::linking::receipt::RECEIPT_INTERVAL;
 use crate::types::ProcessedExceptionProperties;
 use crate::{
     app_context::AppContext,
     error::UnhandledError,
     metric_consts::{
-        ISSUE_CREATED_EVENT_PROPERTIES_BYTES, ISSUE_CREATED_EVENT_PROPERTIES_STORED,
-        ISSUE_CREATED_EVENT_PROPERTIES_STORE_FAILED, ISSUE_CREATED_EVENT_PROPERTIES_STORE_SKIPPED,
-        ISSUE_REOPENED,
+        INGESTION_NOTIFICATION_SKIPPED, ISSUE_CREATED_EVENT_PROPERTIES_BYTES,
+        ISSUE_CREATED_EVENT_PROPERTIES_STORED, ISSUE_CREATED_EVENT_PROPERTIES_STORE_FAILED,
+        ISSUE_CREATED_EVENT_PROPERTIES_STORE_SKIPPED, ISSUE_REOPENED,
     },
 };
 
@@ -50,6 +52,7 @@ pub struct Issue {
     pub name: Option<String>,
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub receipt_age_ms: Option<i64>,
 }
 
 pub struct IssueWithFirstSeen {
@@ -61,6 +64,7 @@ pub struct IssueWithFirstSeen {
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
     pub fingerprint_first_seen: Option<DateTime<Utc>>,
+    pub receipt_age_ms: Option<i64>,
 }
 
 impl IssueWithFirstSeen {
@@ -74,6 +78,7 @@ impl IssueWithFirstSeen {
                 name: self.name,
                 description: self.description,
                 created_at: self.created_at,
+                receipt_age_ms: self.receipt_age_ms,
             },
             self.fingerprint_first_seen,
         )
@@ -147,7 +152,9 @@ impl Issue {
         let res = sqlx::query_as!(
             IssueWithFirstSeen,
             r#"
-            SELECT i.id, i.team_id, i.status, i.severity, i.name, i.description, i.created_at, f.first_seen as fingerprint_first_seen
+            SELECT i.id, i.team_id, i.status, i.severity, i.name, i.description, i.created_at,
+                f.first_seen AS fingerprint_first_seen,
+                ceil(extract(epoch FROM (clock_timestamp() - i.last_received_at)) * 1000)::bigint AS receipt_age_ms
             FROM posthog_errortrackingissue i
             JOIN posthog_errortrackingissuefingerprintv2 f ON i.id = f.issue_id
             WHERE f.team_id = $1 AND f.fingerprint = $2
@@ -172,7 +179,9 @@ impl Issue {
         let res = sqlx::query_as!(
             Issue,
             r#"
-            SELECT id, team_id, status, severity, name, description, created_at FROM posthog_errortrackingissue
+            SELECT id, team_id, status, severity, name, description, created_at,
+                ceil(extract(epoch FROM (clock_timestamp() - last_received_at)) * 1000)::bigint AS receipt_age_ms
+            FROM posthog_errortrackingissue
             WHERE team_id = $1 AND id = $2
             "#,
             team_id,
@@ -211,6 +220,7 @@ impl Issue {
             name: Some(name),
             description: Some(description),
             created_at: Utc::now(),
+            receipt_age_ms: None,
         };
 
         sqlx::query!(
@@ -249,36 +259,88 @@ impl Issue {
         Ok(())
     }
 
+    pub(crate) async fn record_receipt(
+        &mut self,
+        txn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ) -> Result<bool, UnhandledError> {
+        // The sweep takes the same row lock. Sample the database clock after acquiring it
+        // and return the locked status even when another worker already recorded a receipt.
+        let (status, receipt_age_ms, updated): (String, i64, bool) = sqlx::query_as(
+            "WITH locked_issue AS MATERIALIZED (
+                 SELECT id, status, last_received_at FROM posthog_errortrackingissue
+                 WHERE team_id = $1 AND id = $2 FOR UPDATE
+             ), checked AS MATERIALIZED (
+                 SELECT *, clock_timestamp() AS checked_at FROM locked_issue
+             ), updated AS (
+                 UPDATE posthog_errortrackingissue AS issue SET last_received_at = checked.checked_at
+                 FROM checked WHERE issue.id = checked.id AND issue.team_id = $1
+                 AND (checked.last_received_at IS NULL
+                      OR checked.last_received_at <= checked.checked_at - make_interval(secs => $3))
+                 RETURNING issue.id
+             )
+             SELECT checked.status,
+                 CASE WHEN updated.id IS NOT NULL THEN 0 ELSE
+                     ceil(extract(epoch FROM (checked.checked_at - checked.last_received_at)) * 1000)::bigint
+                 END,
+                 updated.id IS NOT NULL
+             FROM checked LEFT JOIN updated USING (id)",
+        )
+        .bind(self.team_id)
+        .bind(self.id)
+        .bind(RECEIPT_INTERVAL.as_secs_f64())
+        .fetch_optional(&mut **txn)
+        .await?
+        .ok_or(UnhandledError::IssueDisappeared)?;
+        self.status = IssueStatus::from(status);
+        self.receipt_age_ms = Some(receipt_age_ms);
+        Ok(updated)
+    }
+
+    pub fn can_reopen(&self) -> bool {
+        !matches!(self.status, IssueStatus::Active | IssueStatus::Suppressed)
+    }
+
     pub async fn maybe_reopen<'c, E>(&mut self, executor: E) -> Result<bool, UnhandledError>
     where
         E: sqlx::Executor<'c, Database = sqlx::Postgres>,
     {
-        // If this issue is already active, or permanently suppressed, we don't need to do anything
-        if matches!(self.status, IssueStatus::Active | IssueStatus::Suppressed) {
-            return Ok(false);
+        Ok(self.reopen(executor).await?.is_some())
+    }
+
+    pub async fn reopen<'c, E>(&mut self, executor: E) -> Result<Option<String>, UnhandledError>
+    where
+        E: sqlx::Executor<'c, Database = sqlx::Postgres>,
+    {
+        if !self.can_reopen() {
+            return Ok(None);
         }
 
-        let res = sqlx::query_scalar!(
+        // The row is locked before it is read, so the status returned is the one this update replaced,
+        // even when another writer reopens the issue at the same time.
+        let reopened: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
             r#"
-            UPDATE posthog_errortrackingissue
+            UPDATE posthog_errortrackingissue AS issue
             SET status = 'active'
-            WHERE id = $1 AND status != 'active'
-            RETURNING id
+            FROM (
+                SELECT id, status FROM posthog_errortrackingissue WHERE id = $1 FOR UPDATE
+            ) AS before
+            WHERE issue.id = before.id AND before.status NOT IN ('active', 'suppressed')
+            RETURNING before.status, issue.name, issue.severity
             "#,
-            self.id
         )
-        .fetch_all(executor)
+        .bind(self.id)
+        .fetch_optional(executor)
         .await?;
 
-        let reopened = !res.is_empty();
-        if reopened {
-            // DB row is now active; keep in-memory state in sync so downstream Kafka payloads
-            // (fingerprint_issue_state, internal events) are not stale.
-            self.status = IssueStatus::Active;
-            metrics::counter!(ISSUE_REOPENED).increment(1);
-        }
+        let Some((previous, name, severity)) = reopened else {
+            return Ok(None);
+        };
+        self.status = IssueStatus::Active;
+        self.name = name;
+        self.severity = severity;
+        metrics::counter!(ISSUE_REOPENED).increment(1);
 
-        Ok(reopened)
+        Ok(Some(previous))
     }
 
     pub async fn get_assignments<'c, E>(
@@ -394,12 +456,29 @@ mod tests {
             name: Some("Issue".to_string()),
             description: None,
             created_at: Utc::now(),
+            receipt_age_ms: None,
         };
 
         let state = FingerprintIssueState::new(&issue, "fingerprint", None, Utc::now());
         let payload = serde_json::to_value(state).unwrap();
 
         assert_eq!(payload["issue_severity"], "high");
+    }
+
+    #[test]
+    fn only_an_oversized_produce_is_skipped() {
+        let produce_error = |code| KafkaProduceError::KafkaProduceError {
+            error: rdkafka::error::KafkaError::MessageProduction(code),
+        };
+        assert!(is_message_too_large(&produce_error(
+            RDKafkaErrorCode::MessageSizeTooLarge
+        )));
+        assert!(!is_message_too_large(&produce_error(
+            RDKafkaErrorCode::QueueFull
+        )));
+        assert!(!is_message_too_large(
+            &KafkaProduceError::KafkaProduceCanceled
+        ));
     }
 }
 
@@ -500,8 +579,10 @@ pub async fn send_issue_created_notification(
     let fingerprint = processed_properties.fingerprint().to_string();
     store_error_tracking_event_properties(
         &*context.issue_buckets_redis_client,
-        context.config.event_properties_ttl_seconds,
-        context.config.event_properties_max_bytes,
+        EventPropertiesLimits {
+            ttl_seconds: context.config.event_properties_ttl_seconds,
+            max_bytes: context.config.event_properties_max_bytes,
+        },
         issue.team_id,
         event_uuid,
         "issue_created",
@@ -527,10 +608,14 @@ fn error_tracking_event_properties_key(team_id: i32, event_uuid: Uuid) -> String
     format!("{ERROR_TRACKING_EVENT_PROPERTIES_KEY_PREFIX}:{team_id}:{event_uuid}")
 }
 
-async fn store_error_tracking_event_properties(
-    redis: &(dyn common_redis::Client + Send + Sync),
+struct EventPropertiesLimits {
     ttl_seconds: u64,
     max_bytes: usize,
+}
+
+async fn store_error_tracking_event_properties(
+    redis: &(dyn common_redis::Client + Send + Sync),
+    limits: EventPropertiesLimits,
     team_id: i32,
     event_uuid: Uuid,
     notification_type: &'static str,
@@ -548,14 +633,14 @@ async fn store_error_tracking_event_properties(
 
     metrics::histogram!(ISSUE_CREATED_EVENT_PROPERTIES_BYTES, "notification_type" => notification_type)
         .record(payload.len() as f64);
-    if payload.len() > max_bytes {
+    if payload.len() > limits.max_bytes {
         metrics::counter!(ISSUE_CREATED_EVENT_PROPERTIES_STORE_SKIPPED, "reason" => "payload_too_large", "notification_type" => notification_type)
             .increment(1);
         return;
     }
 
     if let Err(error) = redis
-        .set_bytes(key.clone(), payload, Some(ttl_seconds))
+        .set_bytes(key, payload, Some(limits.ttl_seconds))
         .await
     {
         metrics::counter!(ISSUE_CREATED_EVENT_PROPERTIES_STORE_FAILED, "reason" => "redis", "notification_type" => notification_type)
@@ -578,8 +663,10 @@ pub async fn send_issue_reopened_notification(
 ) -> Result<(), UnhandledError> {
     store_error_tracking_event_properties(
         &*context.issue_buckets_redis_client,
-        context.config.event_properties_ttl_seconds,
-        context.config.event_properties_max_bytes,
+        EventPropertiesLimits {
+            ttl_seconds: context.config.event_properties_ttl_seconds,
+            max_bytes: context.config.event_properties_max_bytes,
+        },
         issue.team_id,
         event_uuid,
         "issue_reopened",
@@ -610,8 +697,10 @@ pub async fn send_issue_spiking_notification(
 ) -> Result<(), UnhandledError> {
     store_error_tracking_event_properties(
         &*context.issue_buckets_redis_client,
-        context.config.event_properties_ttl_seconds,
-        context.config.event_properties_max_bytes,
+        EventPropertiesLimits {
+            ttl_seconds: context.config.event_properties_ttl_seconds,
+            max_bytes: context.config.event_properties_max_bytes,
+        },
         issue.team_id,
         event_uuid,
         "issue_spiking",
@@ -671,17 +760,37 @@ async fn publish_ingestion_notification(
     context: &AppContext,
     notification: IngestionNotification,
 ) -> Result<(), UnhandledError> {
-    send_keyed_iter_to_kafka(
+    let partition_key = notification.partition_key();
+    let results = send_keyed_iter_to_kafka(
         &context.immediate_producer,
         &context.config.ingestion_notifications_topic,
         |notification| Some(notification.partition_key()),
         std::iter::once(notification),
     )
-    .await
-    .into_iter()
-    .collect::<Result<Vec<_>, KafkaProduceError>>()
-    .map_err(UnhandledError::KafkaProduceError)?;
+    .await;
+    for result in results {
+        match result {
+            Ok(()) => {}
+            Err(error) if is_message_too_large(&error) => {
+                metrics::counter!(INGESTION_NOTIFICATION_SKIPPED, "reason" => "message_too_large")
+                    .increment(1);
+                warn!(partition_key = %partition_key, error = %error, "skipped an ingestion notification too large to produce");
+            }
+            Err(error) => return Err(UnhandledError::KafkaProduceError(error)),
+        }
+    }
     Ok(())
+}
+
+/// The notification embeds the event's processed properties, which have no size bound. A
+/// message too large to produce fails on every retry, so failing the request on it stalls
+/// ingestion for the whole partition.
+fn is_message_too_large(error: &KafkaProduceError) -> bool {
+    matches!(
+        error,
+        KafkaProduceError::KafkaProduceError { error }
+            if error.rdkafka_error_code() == Some(RDKafkaErrorCode::MessageSizeTooLarge)
+    )
 }
 
 fn assignment_to_string(assignment: Option<Assignment>) -> Result<Option<String>, UnhandledError> {
@@ -789,6 +898,70 @@ mod test {
     }
 
     #[sqlx::test(migrations = "./tests/test_migrations")]
+    async fn two_workers_record_only_one_due_receipt(pool: sqlx::PgPool) {
+        let issue =
+            super::Issue::insert_new(1, "TypeError".to_string(), String::new(), None, &pool)
+                .await
+                .unwrap();
+        let mut first = issue.clone();
+        let mut second = issue.clone();
+
+        async fn record(pool: &sqlx::PgPool, issue: &mut super::Issue) -> bool {
+            let mut tx = pool.begin().await.unwrap();
+            let updated = issue.record_receipt(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+            updated
+        }
+        let (first_updated, second_updated) =
+            tokio::join!(record(&pool, &mut first), record(&pool, &mut second));
+        assert_ne!(first_updated, second_updated);
+        let recorded = super::Issue::load(&pool, issue.team_id, issue.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(recorded.receipt_age_ms.unwrap() < super::RECEIPT_INTERVAL.as_millis() as i64);
+    }
+
+    #[sqlx::test(migrations = "./tests/test_migrations")]
+    async fn a_reopen_returns_the_status_it_replaced_once(pool: sqlx::PgPool) {
+        let mut issue =
+            super::Issue::insert_new(1, "TypeError".to_string(), String::new(), None, &pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE posthog_errortrackingissue SET status = 'resolved', name = 'Updated issue', severity = 'high' WHERE id = $1")
+            .bind(issue.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        issue.status = super::IssueStatus::Resolved;
+        // A second writer that read the issue before the first reopened it.
+        let mut stale = issue.clone();
+
+        assert_eq!(
+            issue.reopen(&pool).await.unwrap(),
+            Some("resolved".to_string())
+        );
+        assert_eq!(issue.status, super::IssueStatus::Active);
+        assert_eq!(issue.name.as_deref(), Some("Updated issue"));
+        assert_eq!(issue.severity.as_deref(), Some("high"));
+        assert_eq!(stale.reopen(&pool).await.unwrap(), None);
+
+        sqlx::query("UPDATE posthog_errortrackingissue SET status = 'suppressed' WHERE id = $1")
+            .bind(issue.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stale.reopen(&pool).await.unwrap(), None);
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM posthog_errortrackingissue WHERE id = $1")
+                .bind(issue.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(status, "suppressed");
+    }
+
+    #[sqlx::test(migrations = "./tests/test_migrations")]
     async fn initial_severity_update_reaches_state_and_notification_payloads(pool: sqlx::PgPool) {
         let mut issue = super::Issue::insert_new(
             1,
@@ -833,8 +1006,10 @@ mod test {
 
         super::store_error_tracking_event_properties(
             &redis,
-            172_800,
-            1_048_576,
+            super::EventPropertiesLimits {
+                ttl_seconds: 172_800,
+                max_bytes: 1_048_576,
+            },
             42,
             event_uuid,
             "issue_created",
@@ -876,8 +1051,10 @@ mod test {
 
         super::store_error_tracking_event_properties(
             &redis,
-            172_800,
-            128,
+            super::EventPropertiesLimits {
+                ttl_seconds: 172_800,
+                max_bytes: 128,
+            },
             42,
             Uuid::parse_str("01982721-5e00-7000-8000-000000000001").unwrap(),
             "issue_created",

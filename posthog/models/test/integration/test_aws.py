@@ -14,6 +14,7 @@ from posthog.models.integration import (
     S3CompatibleIntegration,
     validate_aws_credentials,
 )
+from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 
 
 class TestAWSS3IntegrationModel(BaseTest):
@@ -26,8 +27,8 @@ class TestAWSS3IntegrationModel(BaseTest):
             aws_secret_access_key="secret",
             created_by=self.user,
         )
-        assert integration.team == self.team
-        assert integration.created_by == self.user
+        assert integration.team_id == self.team.id
+        assert integration.created_by_id == self.user.id
         assert integration.kind == Integration.IntegrationKind.AWS_S3
         # The identifier is the user-supplied name, never a credential.
         assert integration.integration_id == "prod-aws"
@@ -99,7 +100,8 @@ class TestAWSS3IntegrationModel(BaseTest):
 
 
 class TestS3CompatibleIntegrationModel(BaseTest):
-    def test_integration_from_config_with_valid_config(self):
+    @mock_anti_ssrf_dns_lookup()
+    def test_integration_from_config_with_valid_config(self, _mock_dns):
         integration = S3CompatibleIntegration.integration_from_config(
             team_id=self.team.pk,
             name="my-r2",
@@ -128,7 +130,8 @@ class TestS3CompatibleIntegrationModel(BaseTest):
                 aws_secret_access_key="secret",
             )
 
-    def test_integration_from_config_rejects_duplicate_name(self):
+    @mock_anti_ssrf_dns_lookup()
+    def test_integration_from_config_rejects_duplicate_name(self, _mock_dns):
         S3CompatibleIntegration.integration_from_config(
             team_id=self.team.pk,
             name="my-r2",

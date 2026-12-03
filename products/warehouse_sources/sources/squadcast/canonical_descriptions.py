@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 # Stamped onto every fan-out row by the transport; not part of the upstream payload.
 _TEAM_ID_COLUMN = "ID of the Squadcast team the row belongs to (added by PostHog during sync)."
+_INCIDENT_CREATED_AT_COLUMN = "Creation time of the parent incident (added by PostHog during sync)."
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "incidents": {
@@ -237,6 +238,68 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "members": "Members of the team with their role IDs.",
             "roles": "Roles defined on the team.",
             "default": "Whether this is the organization's default team.",
+        },
+    },
+    "audit_logs": {
+        "description": "An audit log entry recording an action a user took on a resource in the Squadcast organization.",
+        "docs_url": "https://developers.incidents.cloud.solarwinds.com/api-reference/audit-logs",
+        "columns": {
+            "id": "Unique identifier for the audit log entry.",
+            "resource": "Type of resource the action was taken on.",
+            "action": "Action that was taken on the resource.",
+            "actor": "User who took the action: user ID, username, email and full name.",
+            "client": "Client the action came from: web, mobile, or terraform.",
+            "timestamp": "Time at which the action was taken; the incremental cursor.",
+            "team": "Team the resource belongs to: team ID, name, and whether the team is deleted.",
+        },
+    },
+    "incident_notes": {
+        "description": "A note responders posted in an incident's war room, with its author and attachments.",
+        "docs_url": "https://developers.incidents.cloud.solarwinds.com/api-reference/incidents-notes",
+        "columns": {
+            "id": "Identifier of the note.",
+            "created_at": "Time at which the note was created.",
+            "updated_at": "Time at which the note was last updated.",
+            "organization_id": "ID of the organization the note belongs to.",
+            "incident_id": "ID of the incident the note is attached to.",
+            "user_id": "ID of the user who wrote the note.",
+            "message": "Text of the note.",
+            "type": "Type of the note.",
+            "attachments": "Attachments added to the note.",
+            "user": "User who wrote the note: user ID, first name, last name, and whether the user is deleted.",
+            "replaced_message": "Text of the note with mentions replaced by display names.",
+            "incident_created_at": _INCIDENT_CREATED_AT_COLUMN,
+            "team_id": _TEAM_ID_COLUMN,
+        },
+    },
+    "incident_additional_responders": {
+        "description": "A user or squad added to an incident as a responder in addition to its assignee.",
+        "docs_url": "https://developers.incidents.cloud.solarwinds.com/api-reference/incidents-additional-responders",
+        "columns": {
+            "id": "ID of the additional responder (a user or squad ID).",
+            "type": "Type of the additional responder (e.g. user or squad).",
+            "name": "Name of the additional responder.",
+            "time_of_assignment": "Time at which the responder was added to the incident.",
+            "incident_id": "ID of the incident the responder was added to (added by PostHog during sync).",
+            "incident_created_at": _INCIDENT_CREATED_AT_COLUMN,
+            "team_id": _TEAM_ID_COLUMN,
+        },
+    },
+    "schedule_overrides": {
+        "description": "An override that replaces the on-call participants of a schedule for a period of time.",
+        "docs_url": "https://developers.incidents.cloud.solarwinds.com/api-reference/overrides",
+        "columns": {
+            "id": "Identifier of the override, unique within its schedule.",
+            "org_id": "ID of the organization the override belongs to.",
+            "schedule_id": "ID of the schedule the override applies to.",
+            "start_time": "Time at which the override starts.",
+            "end_time": "Time at which the override ends.",
+            "reason": "Reason given for the override.",
+            "overridden_participant": "Participant group that the override replaces; each participant has an ID and a type.",
+            "override_with": "Participant group that is on call during the override; each participant has an ID and a type.",
+            "created_at": "Time at which the override was created.",
+            "updated_at": "Time at which the override was last updated.",
+            "team_id": _TEAM_ID_COLUMN,
         },
     },
 }

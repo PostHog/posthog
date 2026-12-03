@@ -9,13 +9,12 @@ import { markBootPhase } from 'lib/utils/bootTiming'
 import { applyDeferredAppContext, watchEarlyUserContextReads } from 'lib/utils/deferredAppContext'
 import { retryBootImport } from 'lib/utils/retryImport'
 
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
+
 import { RootErrorBoundary } from './RootErrorBoundary'
 import { ChunkLoadErrorBoundary } from './scenes/ChunkLoadErrorBoundary'
 
-markBootPhase('entry', {
-    deferred_app_context: !!window.POSTHOG_APP_CONTEXT_REQUEST,
-    deferred_app_context_variant: window.POSTHOG_APP_CONTEXT?.deferred_app_context_variant,
-})
+markBootPhase('entry', { deferred_app_context: !!window.POSTHOG_APP_CONTEXT_REQUEST })
 watchEarlyUserContextReads()
 
 type AppModules = [typeof import('scenes/App'), typeof import('scenes/bootApp')]
@@ -76,9 +75,13 @@ function renderApp(): void {
             <ChunkLoadErrorBoundary>
                 <Suspense
                     fallback={
-                        <div className="Preloader" role="status" aria-label="Loading PostHog">
-                            <div className="Preloader__inner" />
-                        </div>
+                        <TodayBootFallback
+                            fallback={
+                                <div className="Preloader" role="status" aria-label="Loading PostHog">
+                                    <div className="Preloader__inner" />
+                                </div>
+                            }
+                        />
                     }
                 >
                     <App />

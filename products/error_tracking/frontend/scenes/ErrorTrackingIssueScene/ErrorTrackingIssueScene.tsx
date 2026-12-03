@@ -29,6 +29,7 @@ import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { TodayScenePinButton } from '~/layout/today/TodayScenePinButton'
 import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
 import { ReplayTabs } from '~/types'
 
@@ -47,9 +48,10 @@ import {
     ERROR_TRACKING_ISSUE_SCENE_LOGIC_KEY,
     issueFiltersLogic,
 } from '../../components/IssueFilters/issueFiltersLogic'
+import { issueListUrlWithTag } from '../../components/IssueQueryOptions/issueQueryOptionsLogic'
 import { IssueSeveritySelect } from '../../components/IssueSeveritySelect'
 import { IssueStatusButton } from '../../components/IssueStatusButton'
-import { IssueStatusSelect } from '../../components/IssueStatusSelect'
+import { IssueTagsButton } from '../../components/IssueTagsButton/IssueTagsButton'
 import { ErrorTrackingSetupPrompt } from '../../components/SetupPrompt/SetupPrompt'
 import { StyleVariables } from '../../components/StyleVariables'
 import { SuppressSimilarIssuesDialog } from '../../components/SuppressSimilarIssues/SuppressSimilarIssuesDialog'
@@ -61,6 +63,7 @@ import { IssueEmailMenu } from './IssueEmailMenu'
 import { IssueEmailMenuItems } from './IssueEmailMenuItems'
 import { IssueEventsPanel } from './IssueEventsPanel'
 import { issueRecordingFilterLogic } from './issueRecordingFilterLogic'
+import { IssueSceneStatusSelect } from './IssueSceneStatusSelect'
 import { IssueSummary } from './IssueSummary'
 import { LinkedReports } from './LinkedReports'
 import { ErrorTrackingIssueScenePanel } from './ScenePanel'
@@ -77,15 +80,24 @@ function isDisplayed(element: HTMLElement | null): boolean {
 }
 
 export function ErrorTrackingIssueScene(): JSX.Element {
-    const { issue, issueId, issueIdValid, lastSeen, initialEventTimestamp, selectedEvent, mobileDetailOpen } =
-        useValues(errorTrackingIssueSceneLogic)
+    const {
+        issue,
+        issueId,
+        issueIdValid,
+        lastSeen,
+        initialEventTimestamp,
+        selectedEvent,
+        mobileDetailOpen,
+        stillSeenAfterResolve,
+    } = useValues(errorTrackingIssueSceneLogic)
     const { updateAssignee, updateSeverity, updateStatus, updateName, setMobileDetailOpen } =
         useActions(errorTrackingIssueSceneLogic)
-    const { severityUpdateInFlightIds } = useValues(issueActionsLogic)
+    const { severityUpdateInFlightIds, statusUpdateInFlightIds } = useValues(issueActionsLogic)
     const { isWindowLessThan } = useWindowSize()
     const isMobile = isWindowLessThan('md')
     const hasIssueSplitting = useFeatureFlag('ERROR_TRACKING_ISSUE_SPLITTING')
     const hasSceneMenuBar = useFeatureFlag('SCENE_MENU_BAR')
+    const hasIssueTags = useFeatureFlag('ERROR_TRACKING_ISSUE_TAGS')
     const inlineEmailMenuRef = useRef<HTMLDivElement>(null)
     // The overflow menu portals out of the scene container, so a container query cannot hide its email items.
     const [emailInOverflow, setEmailInOverflow] = useState(true)
@@ -130,6 +142,10 @@ export function ErrorTrackingIssueScene(): JSX.Element {
         router.actions.push(urls.replayVisionScannerOverview('new'))
     }, [issueId, issue?.name, issue?.first_seen, lastSeen, selectedEvent?.timestamp, initialEventTimestamp])
 
+    const openIssueListWithTag = useCallback((key: string): void => {
+        router.actions.push(issueListUrlWithTag(key))
+    }, [])
+
     useAttachedContext(
         issueIdValid ? [{ type: 'error_tracking_issue', key: issueId, label: issue?.name ?? undefined }] : null
     )
@@ -162,6 +178,7 @@ export function ErrorTrackingIssueScene(): JSX.Element {
                                     canEdit
                                     name={issue.name ?? undefined}
                                     onNameChange={updateName}
+                                    nameAction={<TodayScenePinButton />}
                                     description={null}
                                     resourceType={{ type: 'error_tracking' }}
                                     className={clsx(
@@ -178,10 +195,12 @@ export function ErrorTrackingIssueScene(): JSX.Element {
                                         isMobile ? undefined : (
                                             <div className="flex flex-wrap items-center justify-end gap-1">
                                                 <ButtonGroup>
-                                                    <IssueStatusSelect
+                                                    <IssueSceneStatusSelect
                                                         status={issue.status}
+                                                        resolvedUntil={issue.resolved_until}
+                                                        latestRelease={issue.latest_release}
+                                                        stillSeen={stillSeenAfterResolve}
                                                         onChange={updateStatus}
-                                                        size="default"
                                                     />
                                                     <IssueSeveritySelect
                                                         severity={issue.severity}
@@ -194,6 +213,14 @@ export function ErrorTrackingIssueScene(): JSX.Element {
                                                         onChange={updateAssignee}
                                                         disabled={issue.status != 'active'}
                                                     />
+                                                    {hasIssueTags && (
+                                                        <IssueTagsButton
+                                                            tags={issue.tags}
+                                                            onTagClick={openIssueListWithTag}
+                                                            surface="issue_page"
+                                                            size="default"
+                                                        />
+                                                    )}
                                                 </ButtonGroup>
                                                 {issue.name ? (
                                                     <ButtonGroup>
@@ -265,7 +292,12 @@ export function ErrorTrackingIssueScene(): JSX.Element {
                                                     collapseWhenNarrow={!!issue.name}
                                                     wrapperRef={inlineEmailMenuRef}
                                                 />
-                                                <IssueStatusButton status={issue.status} onChange={updateStatus} />
+                                                <IssueStatusButton
+                                                    status={issue.status}
+                                                    latestRelease={issue.latest_release}
+                                                    onChange={updateStatus}
+                                                    loading={statusUpdateInFlightIds.includes(issue.id)}
+                                                />
                                             </div>
                                         )
                                     }
@@ -274,10 +306,12 @@ export function ErrorTrackingIssueScene(): JSX.Element {
                                 {isMobile && (
                                     <div className="flex items-center gap-1.5 px-2 py-1.5 border-b flex-wrap">
                                         <ButtonGroup>
-                                            <IssueStatusSelect
+                                            <IssueSceneStatusSelect
                                                 status={issue.status}
+                                                resolvedUntil={issue.resolved_until}
+                                                latestRelease={issue.latest_release}
+                                                stillSeen={stillSeenAfterResolve}
                                                 onChange={updateStatus}
-                                                size="default"
                                             />
                                             <IssueSeveritySelect
                                                 severity={issue.severity}
@@ -290,9 +324,22 @@ export function ErrorTrackingIssueScene(): JSX.Element {
                                                 onChange={updateAssignee}
                                                 disabled={issue.status != 'active'}
                                             />
+                                            {hasIssueTags && (
+                                                <IssueTagsButton
+                                                    tags={issue.tags}
+                                                    onTagClick={openIssueListWithTag}
+                                                    surface="issue_page"
+                                                    size="default"
+                                                />
+                                            )}
                                         </ButtonGroup>
                                         <IssueEmailMenu issueId={issue.id} issueName={issue.name} />
-                                        <IssueStatusButton status={issue.status} onChange={updateStatus} />
+                                        <IssueStatusButton
+                                            status={issue.status}
+                                            latestRelease={issue.latest_release}
+                                            onChange={updateStatus}
+                                            loading={statusUpdateInFlightIds.includes(issue.id)}
+                                        />
                                         {!mobileDetailOpen && (
                                             <LemonButton
                                                 size="small"

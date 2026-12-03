@@ -5,11 +5,15 @@ function a test can call without Temporal.
 """
 
 import datetime as dt
+from typing import TYPE_CHECKING
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 
 from posthog.temporal.common.base import PostHogWorkflow
+
+if TYPE_CHECKING:
+    from posthog.temporal.common.registration import ActivityDefinition
 
 with workflow.unsafe.imports_passed_through():
     from posthog.temporal.common.utils import close_db_connections
@@ -21,7 +25,7 @@ with workflow.unsafe.imports_passed_through():
         SourceOutcomeInputs,
     )
     from products.alerts_platform.backend.facade.payload import outcome_chunks
-    from products.alerts_platform.backend.facade.temporal import start_deliveries
+    from products.alerts_platform.backend.facade.temporal import start_deliveries, wait_for_start_offset
 
 WORKFLOW_NAME = "metrics-alert-evaluate"
 
@@ -41,8 +45,9 @@ def evaluate_metrics_alerts_activity(inputs: SourceEvaluationInputs) -> SourceBa
     # sandbox, which refuses a Django model import.
     from products.metrics.backend.alerts.evaluation import evaluate_metrics_alert_batch  # noqa: PLC0415
 
+    key = inputs.batch_key
     return evaluate_metrics_alert_batch(
-        inputs.batch_key.team_id, inputs.batch_key.slot, dt.datetime.fromisoformat(inputs.cutoff)
+        key.team_id, key.slot, dt.datetime.fromisoformat(inputs.cutoff), chunk=key.chunk, chunks=key.chunks
     )
 
 
@@ -54,6 +59,7 @@ class MetricsAlertEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        await wait_for_start_offset(inputs)
         # One attempt. The evaluation writes nothing, so a lost attempt leaves the checks due and
         # the next tick reads them again.
         evaluation = await workflow.execute_activity(
@@ -81,4 +87,4 @@ class MetricsAlertEvaluateWorkflow(PostHogWorkflow):
 
 
 METRICS_ALERT_EVALUATION_WORKFLOWS = [MetricsAlertEvaluateWorkflow]
-METRICS_ALERT_EVALUATION_ACTIVITIES = [evaluate_metrics_alerts_activity]
+METRICS_ALERT_EVALUATION_ACTIVITIES: list[ActivityDefinition] = [evaluate_metrics_alerts_activity]

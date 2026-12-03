@@ -14,6 +14,8 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
+
 
 @dataclass(frozen=True)
 class CanvasSearchRecord:
@@ -134,6 +136,7 @@ class CanvasViewer:
 class CanvasUser:
     """The user fields canvas responses show for a creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -365,6 +368,23 @@ class CanvasVersionConflict(Exception):
     def __init__(self, current_version_id: str | None) -> None:
         super().__init__("The canvas changed since it was read.")
         self.current_version_id = current_version_id
+
+
+class CanvasCapabilityWideningDenied(Exception):
+    """The change adds capabilities and the caller is not the canvas creator."""
+
+    def __init__(self, widening: CanvasCapabilityWidening) -> None:
+        super().__init__("Only the canvas creator can add capabilities.")
+        self.widening = widening
+
+
+class CanvasPinnedVersionDenied(Exception):
+    """The layout pins a component version that is not that component's live version, and the
+    caller did not create that component."""
+
+    def __init__(self, component_ids: list[str]) -> None:
+        super().__init__("Only a component's creator can pin a version other than its live version.")
+        self.component_ids = component_ids
 
 
 class CanvasRequestRejected(Exception):

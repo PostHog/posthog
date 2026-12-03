@@ -54,6 +54,17 @@ def run(
         ("debt_to_penny", "v2/accounting/od/debt_to_penny", "record_date", "tot_pub_debt_out_amt"),
         ("avg_interest_rates", "v2/accounting/od/avg_interest_rates", "record_date", "avg_interest_rate_amt"),
         ("rates_of_exchange", "v1/accounting/od/rates_of_exchange", "effective_date", "exchange_rate"),
+        ("interest_expense", "v2/accounting/od/interest_expense", "record_date", "month_expense_amt"),
+        ("mts_table_1", "v1/accounting/mts/mts_table_1", "record_date", "current_month_dfct_sur_amt"),
+        ("mspd_table_3", "v1/debt/mspd/mspd_table_3", "record_date", "outstanding_amt"),
+        (
+            "deposits_withdrawals_operating_cash",
+            "v1/accounting/dts/deposits_withdrawals_operating_cash",
+            "record_date",
+            "transaction_today_amt",
+        ),
+        ("debt_subject_to_limit", "v1/accounting/dts/debt_subject_to_limit", "record_date", "close_today_bal"),
+        ("revenue_collections", "v2/revenue/rcm", "record_date", "net_collections_amt"),
     ],
 )
 @pytest.mark.parametrize(
@@ -111,6 +122,148 @@ def test_requests_pagination_and_normalization(
     # The cursor stays in storage until the pipeline calls `on_complete`.
     assert result.final_state == FiscalDataResumeConfig(page=2, lower_bound=expected_filter)
     assert result.completed_state is None
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "sort", "partition_key", "row", "expected"),
+    [
+        (
+            "auctions_query",
+            "v1/accounting/od/auctions_query",
+            "record_date,cusip,auction_date",
+            "record_date",
+            {
+                "record_date": "2026-10-30",
+                "cusip": "91282CRR4",
+                "auction_date": "2026-10-22",
+                "maturity_date": "2031-10-15",
+                "high_yield": "null",
+                "offering_amt": "26000000000",
+                "currently_outstanding": "30000000000.000000",
+                "price_per100": "99.875",
+            },
+            {
+                "record_date": date(2026, 10, 30),
+                "cusip": "91282CRR4",
+                "auction_date": date(2026, 10, 22),
+                "maturity_date": date(2031, 10, 15),
+                "high_yield": None,
+                "offering_amt": Decimal("26000000000"),
+                "currently_outstanding": Decimal("30000000000"),
+                "price_per100": "99.875",
+            },
+        ),
+        (
+            "ofs2_estimated_ownership_treasury_securities",
+            "v1/accounting/tb/ofs2_estimated_ownership_treasury_securities",
+            "end_of_month,securities_owner",
+            "end_of_month",
+            {
+                "record_date": "2026-09-30",
+                "end_of_month": "2016-03-31",
+                "securities_owner": "Foreign And International",
+                "securities_bil_amt": "6284.1",
+            },
+            {
+                "record_date": date(2026, 9, 30),
+                "end_of_month": date(2016, 3, 31),
+                "securities_owner": "Foreign And International",
+                "securities_bil_amt": Decimal("6284.1"),
+            },
+        ),
+    ],
+)
+def test_full_refresh_tables(
+    name: str, path: str, sort: str, partition_key: str, row: dict[str, str], expected: dict[str, object]
+) -> None:
+    result = run(
+        name,
+        [ScriptedResponse(json={"data": [row], "meta": {"total-pages": 1}})],
+        incremental=False,
+        watermark="2026-01-01",
+    )
+
+    assert result.raised is None
+    assert result.params("sort") == [sort]
+    assert result.params("filter") == [None]
+    assert result.requests[0].path == "/services/api/fiscal_service/" + path
+    assert result.response is not None
+    assert result.response.sort_mode is None
+    assert result.response.partition_keys == [partition_key]
+    assert result.rows == [expected]
+
+    rejected = SourceDriver(UsTreasuryFiscalDataSource(), UsTreasuryFiscalDataSourceConfig()).run(
+        name,
+        [],
+        should_use_incremental_field=True,
+        incremental_field="record_date",
+        incremental_field_type=IncrementalFieldType.Date,
+    )
+    assert isinstance(rejected.raised, ValueError)
+    assert "full refresh only" in str(rejected.raised)
+    assert rejected.requests == []
+
+
+@pytest.mark.parametrize(
+    ("name", "row", "expected"),
+    [
+        (
+            "mspd_table_3",
+            {
+                "record_date": "2026-10-31",
+                "src_line_nbr": "19",
+                "security_class2_desc": "912797ZZ9",
+                "issue_date": "2026-10-08",
+                "maturity_date": "2026-11-19",
+                "interest_pay_date_1": "11/26",
+                "yield_pct": "3.945",
+                "issued_amt": "*",
+                "current_month_issued_amt": "*",
+                "redeemed_amt": "0",
+                "outstanding_amt": "null",
+            },
+            {
+                "record_date": date(2026, 10, 31),
+                "src_line_nbr": 19,
+                "security_class2_desc": "912797ZZ9",
+                "issue_date": date(2026, 10, 8),
+                "maturity_date": date(2026, 11, 19),
+                "interest_pay_date_1": "11/26",
+                "yield_pct": Decimal("3.945"),
+                "issued_amt": None,
+                "current_month_issued_amt": None,
+                "redeemed_amt": Decimal("0"),
+                "outstanding_amt": None,
+            },
+        ),
+        (
+            "revenue_collections",
+            {
+                "record_date": "2026-11-30",
+                "src_line_nbr": "2",
+                "channel_type_desc": "Internet",
+                "net_collections_amt": "1234567.89",
+                "electronic_category_id": "2",
+                "channel_type_id": "5",
+                "tax_category_id": "3",
+            },
+            {
+                "record_date": date(2026, 11, 30),
+                "src_line_nbr": 2,
+                "channel_type_desc": "Internet",
+                "net_collections_amt": Decimal("1234567.89"),
+                "electronic_category_id": 2,
+                "channel_type_id": 5,
+                "tax_category_id": 3,
+            },
+        ),
+    ],
+)
+def test_row_shaping(name: str, row: dict[str, str], expected: dict[str, object]) -> None:
+    result = run(name, [ScriptedResponse(json={"data": [row], "meta": {"total-pages": 1}})])
+
+    assert result.raised is None
+    assert result.rows == [expected]
 
 
 @pytest.mark.parametrize("lower_bound", [None, "2025-01-01"])

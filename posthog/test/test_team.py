@@ -10,7 +10,7 @@ from posthog.schema import PersonsOnEventsMode
 from posthog.models import Organization, Team, User
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.project import Project
-from posthog.models.team import get_team_in_cache, util
+from posthog.models.team import get_team_in_cache
 from posthog.models.team.team import SessionRecordingRetentionPeriod
 
 from products.cohorts.backend.models.cohort import INTERNAL_TEST_USERS_COHORT_NAME, Cohort, CohortKind
@@ -18,8 +18,6 @@ from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 
 from .base import BaseTest
-
-util.can_enable_actor_on_events = True
 
 
 class TestModelCache(TestCase):
@@ -175,8 +173,13 @@ class TestTeam(BaseTest):
         assert team.primary_dashboard is not None
         self.assertEqual(team.primary_dashboard.name, "Your starter dashboard")
 
-        # Ensure insights are created and linked (8 insight tiles + 5 text tiles + 3 button tiles)
-        self.assertEqual(DashboardTile.objects.filter(dashboard=team.primary_dashboard).count(), 16)
+        # Ensure insights are created and linked (9 insight tiles + 5 text tiles + 3 button tiles)
+        tiles = DashboardTile.objects.filter(dashboard=team.primary_dashboard)
+        self.assertEqual(tiles.count(), 17)
+        self.assertEqual(
+            {tile.group_key for tile in tiles if tile.group_key},
+            set(team.primary_dashboard.customization["groups"]),
+        )
 
     @mock.patch("posthoganalytics.feature_enabled", return_value=True)
     def test_team_on_cloud_uses_feature_flag_to_determine_person_on_events(self, mock_feature_enabled):

@@ -1,16 +1,148 @@
 import json
+import time
 from datetime import UTC, date, datetime
 from typing import Any
 
+import pytest
 from unittest.mock import MagicMock
 
 import pyarrow as pa
 from parameterized import parameterized
 
 from products.warehouse_sources.sources.sdk.internals import table_from_py_list
+from products.warehouse_sources.sources.sdk.testing import RecordedRequest, ScriptedResponse, SourceDriver
 from products.warehouse_sources.sources.vapi import vapi
+from products.warehouse_sources.sources.vapi._config import VapiSourceConfig
 from products.warehouse_sources.sources.vapi.settings import VAPI_VERSION_V1, VAPI_VERSION_V2
+from products.warehouse_sources.sources.vapi.source import VapiSource
 from products.warehouse_sources.sources.vapi.vapi import VapiResumeConfig, _format_datetime_param, get_rows, vapi_source
+
+
+class TestAddedEndpoints:
+    @parameterized.expand(
+        [
+            ("empty", []),
+            (
+                "daily_totals",
+                [
+                    {
+                        "date": "2026-01-01",
+                        "callCount": 2,
+                        "totalCost": 0.5,
+                        "totalDuration": 90,
+                        "totalMinutesUsed": 1.5,
+                    },
+                    {"date": "2026-01-02", "callCount": 0, "totalCost": 0, "totalDuration": 0, "totalMinutesUsed": 0},
+                ],
+            ),
+        ]
+    )
+    def test_analytics_posts_history_query_and_extracts_daily_rows(
+        self, _name: str, rows: list[dict[str, Any]]
+    ) -> None:
+        result = SourceDriver(VapiSource(), VapiSourceConfig(api_key="test-key")).run(
+            "analytics",
+            [ScriptedResponse(json=[{"name": "daily_calls", "timeRange": {"step": "day"}, "result": rows}])],
+        )
+
+        assert result.raised is None
+        assert [row for table in result.items for row in table.to_pylist()] == rows
+        assert result.paths == ["/analytics"]
+        assert result.requests[0].method == "POST"
+        assert result.requests[0].json() == {
+            "queries": [
+                {
+                    "name": "daily_calls",
+                    "table": "call",
+                    "timeRange": {"start": "1970-01-01T00:00:00.000Z", "step": "day", "timezone": "UTC"},
+                    "operations": [
+                        {"operation": "count", "column": "id", "alias": "callCount"},
+                        {"operation": "sum", "column": "cost", "alias": "totalCost"},
+                        {"operation": "sum", "column": "duration", "alias": "totalDuration"},
+                        {"operation": "sum", "column": "minutesUsed", "alias": "totalMinutesUsed"},
+                    ],
+                }
+            ]
+        }
+        assert result.saved_states == []
+
+    def test_analytics_waits_for_vendor_cooldown(self) -> None:
+        retry_at: float | None = None
+        rows = [{"date": "2026-01-01", "callCount": 2}]
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            nonlocal retry_at
+            assert request.method == "POST"
+            if retry_at is None:
+                retry_at = time.monotonic() + 60
+            if time.monotonic() < retry_at:
+                return ScriptedResponse(status=429, json={}, headers={"Retry-After": "60"})
+            return ScriptedResponse(json=[{"name": "daily_calls", "result": rows}])
+
+        result = SourceDriver(VapiSource(), VapiSourceConfig(api_key="test-key")).run("analytics", respond)
+
+        assert result.raised is None
+        assert [row for table in result.items for row in table.to_pylist()] == rows
+        assert result.paths == ["/analytics", "/analytics"]
+
+    def test_structured_outputs_follow_page_metadata(self) -> None:
+        schema = {
+            "type": "object",
+            "properties": {
+                "secretaryName": {"type": "string"},
+                "headers": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"password": {"type": "string"}, "apiKey": {"type": "string"}},
+                    },
+                },
+            },
+        }
+        result = SourceDriver(VapiSource(), VapiSourceConfig(api_key="test-key")).run(
+            "structured_outputs",
+            [
+                ScriptedResponse(
+                    json={
+                        "results": [
+                            {
+                                "id": "output-1",
+                                "name": "Category",
+                                "createdAt": "2026-01-01T00:00:00.000Z",
+                                "schema": schema,
+                                "model": {
+                                    "provider": "custom-llm",
+                                    "url": "https://example.com/model",
+                                    "headers": {"Authorization": "fake-token"},
+                                },
+                            }
+                        ],
+                        "metadata": {"hasNextPage": True},
+                    }
+                ),
+                ScriptedResponse(
+                    json={
+                        "results": [{"id": "output-2", "name": "Rating", "createdAt": "2026-01-02T00:00:00.000Z"}],
+                        "metadata": {"hasNextPage": False},
+                    }
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for table in result.items for row in table.to_pylist()] == ["output-1", "output-2"]
+        assert result.paths == ["/structured-output", "/structured-output"]
+        assert result.params("page") == ["1", "2"]
+        assert result.params("sortBy") == ["createdAt", "createdAt"]
+        assert result.params("sortOrder") == ["ASC", "ASC"]
+        first_row = result.items[0].to_pylist()[0]
+        assert json.loads(first_row["schema"]) == schema
+        assert json.loads(first_row["model"]) == {
+            "provider": "custom-llm",
+            "url": "https://example.com/model",
+            "headers": "[REDACTED]",
+        }
+        assert "fake-token" not in str(first_row)
 
 
 class TestFormatDatetimeParam:
@@ -135,22 +267,31 @@ class TestCreatedAtCursorEndpoints:
 
 
 class TestPageEndpoints:
-    def test_walks_ascending_pages_until_has_next_page_false(self, monkeypatch: Any) -> None:
+    @pytest.mark.parametrize(
+        "endpoint,path",
+        [
+            ("chats", "/chat"),
+            ("scorecards", "/observability/scorecard"),
+            ("evals", "/eval"),
+            ("eval_runs", "/eval/run"),
+        ],
+    )
+    def test_walks_ascending_pages_until_has_next_page_false(self, monkeypatch: Any, endpoint: str, path: str) -> None:
         pages = {
-            "https://api.vapi.ai/chat?limit=2&page=1&sortOrder=ASC&sortBy=createdAt": {
+            f"https://api.vapi.ai{path}?limit=2&page=1&sortOrder=ASC&sortBy=createdAt": {
                 "results": [
                     {"id": "1", "createdAt": "2026-01-01T00:00:00.000Z"},
                     {"id": "2", "createdAt": "2026-01-02T00:00:00.000Z"},
                 ],
                 "metadata": {"hasNextPage": True},
             },
-            "https://api.vapi.ai/chat?limit=2&page=2&sortOrder=ASC&sortBy=createdAt": {
+            f"https://api.vapi.ai{path}?limit=2&page=2&sortOrder=ASC&sortBy=createdAt": {
                 "results": [{"id": "3", "createdAt": "2026-01-03T00:00:00.000Z"}],
                 "metadata": {"hasNextPage": False},
             },
         }
         fetched = _patch_fetch(monkeypatch, pages)
-        rows = _collect(monkeypatch, _FakeResumableManager(), endpoint="chats")
+        rows = _collect(monkeypatch, _FakeResumableManager(), endpoint=endpoint)
 
         assert [r["id"] for r in rows] == ["1", "2", "3"]
         assert fetched == list(pages)

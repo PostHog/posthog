@@ -1,13 +1,14 @@
 from typing import Any
 
 import pytest
+from unittest.mock import MagicMock
 
 from products.warehouse_sources.sources.google_cloud_storage.source import GoogleCloudStorageSource
-from products.warehouse_sources.sources.sdk import SelfManagedCredential, SourceFieldSelectConfig
+from products.warehouse_sources.sources.sdk import SourceFieldSelectConfig
 from products.warehouse_sources.sources.sdk.testing import (
+    ACCESS_DENIED_ERROR,
     INVALID_CONFIG_ERROR,
     open_store,
-    parse_self_managed_url,
     source_base,
 )
 
@@ -27,13 +28,9 @@ def resolvable_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(source_base, "validate_warehouse_table_url_pattern", lambda _url: (True, ""))
 
 
-def _credential(access_key: str = "AKIAEXAMPLE", access_secret: str = "c2VjcmV0") -> SelfManagedCredential:
-    return SelfManagedCredential(access_key=access_key, access_secret=access_secret)
-
-
 def test_reads_from_its_own_endpoint() -> None:
     source = GoogleCloudStorageSource()
-    config = source.object_store_config(source.parse_config(VALUES))
+    config = source.object_store_config(source.parse_config(VALUES), team_id=1)
 
     store = open_store(config)
 
@@ -95,11 +92,17 @@ def test_discovery_options_read_the_csv_quote_option_from_the_file_format(
     assert options.allow_double_quotes is expected_allow_double_quotes
 
 
-@pytest.mark.usefixtures("resolvable_hosts")
-def test_a_self_managed_table_maps_to_its_bucket_and_credential() -> None:
-    location = parse_self_managed_url("https://storage.googleapis.com/exports/a.csv")
+def test_access_denied_names_the_role_to_grant(resolvable_hosts: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = GoogleCloudStorageSource()
+    store = MagicMock()
+    store.list_objects.side_effect = PermissionError("Access Denied")
+    monkeypatch.setattr(source, "open_store", lambda _config: store)
 
-    job_inputs = GoogleCloudStorageSource().job_inputs_for_self_managed(location, _credential())
+    valid, message = source.validate_credentials(source.parse_config(VALUES), 1)
 
-    assert job_inputs["url_pattern"] == "https://storage.googleapis.com/exports/"
-    assert (job_inputs["access_key_id"], job_inputs["secret_access_key"]) == ("AKIAEXAMPLE", "c2VjcmV0")
+    assert not valid
+    assert message is not None
+    assert "Storage Object Viewer" in message
+    assert "access key and secret" in message
+    assert "customer_data" not in message
+    assert source.get_non_retryable_errors()[ACCESS_DENIED_ERROR] == message

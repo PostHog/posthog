@@ -1,19 +1,30 @@
 import { dayjs } from 'lib/dayjs'
 import posthog from 'lib/posthog-typed'
-import type { ExperimentWarning, ExperimentWarningKey } from 'scenes/experiments/experimentLogic'
-import { isLegacyExperiment } from 'scenes/experiments/utils'
+import type {
+    ExperimentHealthLoadTrigger,
+    ExperimentWarning,
+    ExperimentWarningKey,
+} from 'scenes/experiments/experimentLogic'
 
 import type {
     ExperimentExposureCriteria,
+    ExperimentExposureHealthCheck,
     ExperimentExposureHealthFinding,
     ExperimentExposureQueryResponse,
 } from '~/queries/schema/schema-general'
 import type { Experiment } from '~/types'
 
+import { isLegacyExperiment } from 'products/experiments/frontend/utils'
+
 import { EXPERIMENT_VARIANT_MULTIPLE } from '../constants'
 import { getExperimentStatus } from '../experimentStatus'
-import type { ExperimentHealthApi, ExperimentHealthFindingApi } from '../generated/api.schemas'
+import type {
+    ExperimentHealthApi,
+    ExperimentHealthCheckResultApi,
+    ExperimentHealthFindingApi,
+} from '../generated/api.schemas'
 import { getTotalExposures, hasSampleRatioMismatch } from './exposureHealth'
+import { healthCheckShowsDecidingValue } from './healthCheckValues'
 import { type HealthPanelCheck, countHealthChecks } from './healthPanelChecks'
 
 // pinned: `finding_code` property values. Insights group and filter on them, so a rename breaks those insights.
@@ -27,8 +38,12 @@ export type ExperimentHealthFindingCode =
     | 'srm'
     | 'zero_exposures'
     | 'test_account_filter_removes_exposures'
+    | 'unserved_variant_exposures'
+    | 'events_billing_limit'
+    | 'feature_flags_billing_limit'
     | 'no_metric'
     | 'metric_event_not_ingested'
+    | 'metric_uses_feature_flag_called'
     | 'metric_cannot_compile'
     | 'metric_calculation_failed'
     | 'metric_all_zero'
@@ -42,7 +57,10 @@ export type ExperimentHealthFindingCode =
     | 'new_flag_no_traffic'
     | 'early_significance'
     | 'metrics_not_matured'
+    | 'result_ready'
     | 'flag_shared'
+    | 'stale_experiment'
+    | 'exposure_rows_left_out'
 
 export interface ExperimentHealthFinding {
     code: ExperimentHealthFindingCode
@@ -67,6 +85,12 @@ export type ExperimentHealthFindingActionKind =
     | 'edit_release_conditions'
     | 'add_primary_metric'
     | 'add_secondary_metric'
+    | 'end_experiment'
+    | 'freeze_exposure'
+    | 'move_start_date'
+
+// pinned: `rating` property values, for the same reason as the codes above.
+export type ExperimentHealthFindingRating = 'up' | 'down'
 
 const EXPERIMENT_WARNING_FINDING_CODES: Record<ExperimentWarningKey, ExperimentHealthFindingCode> = {
     running_but_flag_disabled: 'flag_off_while_running',
@@ -76,16 +100,16 @@ const EXPERIMENT_WARNING_FINDING_CODES: Record<ExperimentWarningKey, ExperimentH
     not_started_but_multiple_variants_rolled_out: 'flag_live_before_launch',
 }
 
-export const FLAG_STATE_FINDING_CODES: ReadonlySet<ExperimentHealthFindingCode> = new Set(
+const FLAG_STATE_FINDING_CODES: ReadonlySet<ExperimentHealthFindingCode> = new Set(
     Object.values(EXPERIMENT_WARNING_FINDING_CODES)
 )
 
 // pinned: `opened_from` property values of `experiment health checks opened`.
-export type ExperimentHealthChecksOpenedFrom = 'meta_bar'
+export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab'
 
 // pinned: `health_ui` property values. Insights compare the server's findings with the separate warnings on them.
-// 'panel' means the page shows the server's findings: in the health panel when one is an issue, otherwise in the
-// health chip next to the experiment's status.
+// 'panel' means the page shows the server's findings: in the health tab, with a count of the issues in the chip
+// next to the experiment's status.
 export type ExperimentHealthUi = 'panel' | 'warnings'
 
 export function experimentHealthUi(experiment: Experiment, showsServerHealth: boolean): ExperimentHealthUi {
@@ -151,6 +175,27 @@ function trackedHealthFinding({
     return [code, subcode ?? '', severity, reason ?? ''].join(':')
 }
 
+function trackedHealthCheck({
+    key,
+    status,
+    reason,
+}: ExperimentHealthCheckResultApi | ExperimentExposureHealthCheck): string {
+    // pinned: `key:status:reason`. Only not_checked keeps its reason, because that status leaves a blind spot: the
+    // problem the check looks for can be present without a finding. Insights split each string on the first two `:`.
+    return [key, status, status === 'not_checked' ? (reason ?? '') : ''].join(':')
+}
+
+function trackedHealthChecks(
+    checks: (ExperimentHealthCheckResultApi | ExperimentExposureHealthCheck)[] | null | undefined
+): string[] | null {
+    return checks ? checks.map(trackedHealthCheck) : null
+}
+
+// pinned: `code:subcode`, the key the health panel gives a finding.
+function healthFindingKeys(health: ExperimentHealthApi): string[] {
+    return health.findings.map(({ code, subcode }) => `${code}:${subcode ?? ''}`)
+}
+
 export function captureExperimentHealthFindingShown(
     experiment: Experiment,
     finding: ExperimentHealthFinding,
@@ -188,6 +233,34 @@ export function captureExperimentHealthFindingActedOn(
     })
 }
 
+export function captureExperimentHealthFindingRated(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    rating: ExperimentHealthFindingRating
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding rated', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        rating,
+    })
+}
+
+/** The note a reader adds to a thumbs down. The `rated` event already counts the rating, so this one adds only the why. */
+export function captureExperimentHealthFindingNoteSent(
+    experiment: Experiment,
+    finding: ExperimentHealthFinding,
+    healthUi: ExperimentHealthUi,
+    note: string
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health finding note sent', {
+        ...healthFindingEventProperties(experiment, finding, healthUi),
+        // The reader's own words. It is the only free text on the finding events, and the reader chose to send it.
+        note,
+    })
+}
+
 export function captureExperimentHealthChecksOpened(
     experiment: Experiment,
     checks: HealthPanelCheck[],
@@ -206,6 +279,42 @@ export function captureExperimentHealthChecksOpened(
         checks_not_applicable: countHealthChecks(checks, 'not_applicable'),
         checks_not_checked: countHealthChecks(checks, 'not_checked'),
         opened_from: openedFrom,
+        surface: 'experiment_page',
+    })
+}
+
+export function captureExperimentHealthCheckExpanded(
+    experiment: Experiment,
+    check: HealthPanelCheck,
+    healthUi: ExperimentHealthUi
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health check expanded', {
+        experiment_id: experiment.id,
+        experiment_status: getExperimentStatus(experiment),
+        health_ui: healthUi,
+        check_key: check.key,
+        check_status: check.status,
+        // pinned: property name. It means that the check shows the value that decided its status.
+        check_has_measurement: healthCheckShowsDecidingValue(check),
+        surface: 'experiment_page',
+    })
+}
+
+export function captureExperimentHealthOverviewOpened(
+    experiment: Experiment,
+    checks: HealthPanelCheck[],
+    findingCount: number,
+    healthUi: ExperimentHealthUi
+): void {
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health summary opened', {
+        experiment_id: experiment.id,
+        experiment_status: getExperimentStatus(experiment),
+        health_ui: healthUi,
+        health_finding_count: findingCount,
+        checks_passed: countHealthChecks(checks, 'passed'),
+        checks_finding: countHealthChecks(checks, 'finding'),
         surface: 'experiment_page',
     })
 }
@@ -242,11 +351,46 @@ export function captureExperimentHealthChecked(
             findings?.flatMap(({ code, subcode }) => (subcode ? [`${code}:${subcode}`] : [])) ?? null,
         health_findings: findings?.map(trackedHealthFinding) ?? null,
         health_finding_count: findings?.length ?? null,
+        health_checks: trackedHealthChecks(health?.checks),
+        oldest_check_data_age_hours: oldestCheckDataAgeHours(health?.checks),
         flag_state_browser: browserWarning?.key ?? null,
         // The server sends the warning key as the subcode. A finding without one still differs from no finding.
         flag_state_server: flagStateFinding ? (flagStateFinding.subcode ?? flagStateFinding.code) : null,
         no_metric_browser: browserNoMetricsWarning,
         no_metric_server: findings ? findings.some((finding) => finding.code === 'no_metric') : null,
+    })
+}
+
+/** How many hours before now the oldest data that a check read ends. Null without checks. */
+function oldestCheckDataAgeHours(checks: ExperimentHealthCheckResultApi[] | undefined): number | null {
+    if (!checks?.length) {
+        return null
+    }
+    const oldest = Math.min(...checks.map(({ as_of }) => dayjs(as_of).valueOf()))
+    return Math.round(dayjs().diff(oldest, 'hour', true))
+}
+
+export function captureExperimentHealthRechecked(
+    experiment: Experiment,
+    before: ExperimentHealthApi | null,
+    after: ExperimentHealthApi | null,
+    healthUi: ExperimentHealthUi,
+    changedInputs: string[] | null,
+    trigger: ExperimentHealthLoadTrigger
+): void {
+    const keysBefore = before ? healthFindingKeys(before) : null
+    const keysAfter = after ? healthFindingKeys(after) : null
+    // pinned: analytics event name, so renaming it breaks insights
+    posthog.capture('experiment health rechecked', {
+        experiment_id: experiment.id,
+        experiment_status: getExperimentStatus(experiment),
+        health_ui: healthUi,
+        request_failed: after === null,
+        trigger,
+        changed_inputs: changedInputs,
+        health_findings: after?.findings.map(trackedHealthFinding) ?? null,
+        resolved_findings: keysBefore && keysAfter ? keysBefore.filter((key) => !keysAfter.includes(key)) : null,
+        new_findings: keysBefore && keysAfter ? keysAfter.filter((key) => !keysBefore.includes(key)) : null,
     })
 }
 
@@ -259,10 +403,12 @@ interface ExposureHealthServerProperties {
     zero_exposures_reason: string | null
     bias_risk_server: boolean | null
     exposure_health_findings: string[] | null
+    exposure_health_checks: string[] | null
 }
 
 function exposureHealthServerProperties(
-    findings: ExperimentExposureHealthFinding[] | null | undefined
+    findings: ExperimentExposureHealthFinding[] | null | undefined,
+    checks: ExperimentExposureHealthCheck[] | null | undefined
 ): ExposureHealthServerProperties {
     const hasFinding = (code: ExperimentExposureHealthFinding['code']): boolean | null =>
         findings ? findings.some((finding) => finding.code === code) : null
@@ -282,6 +428,8 @@ function exposureHealthServerProperties(
         bias_risk_server: hasFinding('bias_risk_multiple_excluded'),
         // pinned: analytics property, so renaming it breaks insights. Its values are `code:subcode:severity:reason`.
         exposure_health_findings: findings?.map(trackedHealthFinding) ?? null,
+        // pinned: analytics property, so renaming it breaks insights. Its values are `key:status:reason`.
+        exposure_health_checks: trackedHealthChecks(checks),
     }
 }
 
@@ -293,7 +441,8 @@ function exposureHealthServerProperties(
  * from before the server ran them). `srm_subcode` and `zero_exposures_subcode` are the `subcode` of those findings, and
  * `srm_reason` and `zero_exposures_reason` their `reason`, each null without the finding or when it names none.
  * `exposure_health_findings` lists every server finding on the answer, in the format of `health_findings` on
- * `experiment health checked`.
+ * `experiment health checked`, and `exposure_health_checks` the status of every exposure check, in the format of
+ * `health_checks` there.
  */
 export function exposureHealthEventProperties(
     exposures: ExperimentExposureQueryResponse | null | undefined,
@@ -304,7 +453,7 @@ export function exposureHealthEventProperties(
     has_srm: boolean | null
     has_bias_risk: boolean | null
 } {
-    const serverProperties = exposureHealthServerProperties(exposures?.health_findings)
+    const serverProperties = exposureHealthServerProperties(exposures?.health_findings, exposures?.health_checks)
     if (!exposures) {
         return {
             exposures_total: null,

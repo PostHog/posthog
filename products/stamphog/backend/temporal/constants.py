@@ -37,6 +37,10 @@ STAMPHOG_TRUSTED_REACTOR_BOTS = frozenset(
 STAMPHOG_BOT_EYES_MAX_AGE_SECONDS = 45 * 60
 STAMPHOG_BOT_REVIEW_POLL_SECONDS = 30
 STAMPHOG_BOT_REVIEW_MAX_POLLS = 10  # ~300s budget at 30s per poll, matching the engine's wait budget
+# A WAIT on a policy `attestations` check polls GitHub for that check for up to an hour. A check that
+# reports later leaves the PR at WAIT until the next push.
+STAMPHOG_ATTESTATION_POLL_SECONDS = 120
+STAMPHOG_ATTESTATION_MAX_POLLS = 30
 
 # The owners-yaml resolver package, expected by the engine as a sibling of its own dir
 # (gates.py resolves `../owners` for the hogli-resolver ownership format). This stays a sibling of
@@ -65,6 +69,11 @@ STAMPHOG_POLICY_PATHS: tuple[str, ...] = (STAMPHOG_POLICY_ENTRYPOINT, STAMPHOG_R
 # default (an absent steering.md just leaves the reviewer prompt unchanged).
 STAMPHOG_STEERING_PATH = ".stamphog/steering.md"
 STAMPHOG_OPTIONAL_POLICY_PATHS: tuple[str, ...] = (STAMPHOG_STEERING_PATH,)
+
+# The root .gitattributes decides which files the engine's size gate skips as linguist-generated.
+# Read from the DEFAULT branch as a git blob, injected like an optional policy file, and the PR
+# head's copy always wiped, so a PR cannot mark its own files as generated.
+STAMPHOG_GITATTRIBUTES_PATH = ".gitattributes"
 
 # Per-activity start-to-close timeouts.
 FETCH_CONTEXT_TIMEOUT = timedelta(minutes=5)

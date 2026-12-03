@@ -1,211 +1,435 @@
 import { useActions, useValues } from 'kea'
 
 import {
-    LemonBanner,
-    LemonButton,
-    LemonCard,
-    LemonSelect,
-    LemonSkeleton,
-    LemonSwitch,
-    LemonTable,
-    LemonTag,
-    Link,
-} from '@posthog/lemon-ui'
+    Button,
+    Checkbox,
+    DropdownMenu,
+    DropdownMenuCheckboxItem,
+    DropdownMenuContent,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    Empty,
+    EmptyContent,
+    EmptyDescription,
+    EmptyHeader,
+    EmptyTitle,
+    FilterClearItem,
+    FilterMenuTrigger,
+    FilterSubMenu,
+    Text,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import type { AEOPromptApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
-import { ContentAutopilotCheckResultTag } from './ContentAutopilotCheckResultTag'
+import { AiVisibilityBanner } from './AiVisibilityBanner'
+import { AiVisibilityCard } from './AiVisibilityCard'
+import { promptsTabFilters } from './aiVisibilityFilters'
+import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
+import { AiVisibilityTable } from './AiVisibilityTable'
+import { AiVisibilityTag } from './AiVisibilityTag'
+import { aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
+import { ContentAutopilotCheckResult } from './ContentAutopilotCheckResult'
+import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
+import { ContentAutopilotFilterBar } from './ContentAutopilotFilterBar'
+import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
+import { ContentAutopilotMentionResultTag } from './ContentAutopilotMentionResultTag'
 import { ContentAutopilotPromptActiveSwitch } from './ContentAutopilotPromptActiveSwitch'
-import { ContentAutopilotPromptDetail } from './ContentAutopilotPromptDetail'
-import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
+import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabled'
 import { PROMPTS_PAGE_SIZE, contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
-import { ContentAutopilotPromptsOverview } from './ContentAutopilotPromptsOverview'
-import { engineLabel } from './utils'
+import { ContentAutopilotPromptsSelectionBar } from './ContentAutopilotPromptsSelectionBar'
+import { ContentAutopilotPromptsSetTopicDialog } from './ContentAutopilotPromptsSetTopicDialog'
+import { ContentAutopilotPromptSuggestButton } from './ContentAutopilotPromptSuggestButton'
+import { engineLabel, isNoSearchEngine, promptSearches } from './utils'
+
+const MutedCell = ({ children }: { children: React.ReactNode }): JSX.Element => (
+    <Text size="xs" variant="muted" render={<span className="whitespace-nowrap" />}>
+        {children}
+    </Text>
+)
 
 const checkTag = (prompt: AEOPromptApi, engine: string): JSX.Element => {
     const check = prompt.latest_checks.find((latest) => latest.engine === engine)
     if (!check) {
-        return <span className="text-muted whitespace-nowrap">Not checked</span>
+        return <MutedCell>-</MutedCell>
     }
-    return <ContentAutopilotCheckResultTag cited={check.cited} checkFailed={check.check_failed} />
+    if (check.mode === 'no_search') {
+        return <ContentAutopilotMentionResultTag mentioned={check.mentioned} checkFailed={check.check_failed} />
+    }
+    return (
+        <ContentAutopilotCheckResult
+            cited={check.cited}
+            checkFailed={check.check_failed}
+            position={check.target_best_position}
+        />
+    )
+}
+
+const PromptSearchesLine = ({ prompt }: { prompt: AEOPromptApi }): JSX.Element | null => {
+    const { primary, byEngine, distinct } = promptSearches(prompt)
+    if (!primary) {
+        return null
+    }
+    return (
+        <Tooltip>
+            <TooltipTrigger
+                render={
+                    <Text
+                        size="xs"
+                        variant="muted"
+                        render={<div className="m-0 mt-0.5 max-w-120 truncate" />}
+                        tabIndex={0}
+                        data-attr="content-autopilot-prompt-searches"
+                    />
+                }
+            >
+                Searched for "{primary}"{distinct > 1 ? ` +${distinct - 1} more` : ''}
+            </TooltipTrigger>
+            <TooltipContent className="max-w-80">
+                <div className="flex flex-col gap-1">
+                    {byEngine.map(({ engine, queries }) => (
+                        <div key={engine}>
+                            <div className="font-semibold">{engineLabel(engine)} searched</div>
+                            {queries.map((query) => (
+                                <div key={query}>{query}</div>
+                            ))}
+                        </div>
+                    ))}
+                </div>
+            </TooltipContent>
+        </Tooltip>
+    )
+}
+
+const LOADING_ROWS = 6
+
+const SelectPageCheckbox = (): JSX.Element => {
+    const { selectablePromptIds, selectedPromptIds, promptsLoading } = useValues(contentAutopilotPromptsLogic)
+    const { selectPrompts, clearPromptSelection } = useActions(contentAutopilotPromptsLogic)
+    const all = selectablePromptIds.length > 0 && selectedPromptIds.length === selectablePromptIds.length
+    return (
+        <Checkbox
+            size="sm"
+            checked={all}
+            indeterminate={!all && selectedPromptIds.length > 0}
+            onCheckedChange={(checked) => (checked ? selectPrompts(selectablePromptIds) : clearPromptSelection())}
+            disabledReason={
+                promptsLoading
+                    ? 'Wait for the prompts to load'
+                    : selectablePromptIds.length === 0
+                      ? 'No prompts on this page can be changed'
+                      : undefined
+            }
+            aria-label="Select every prompt on this page"
+            data-attr="content-autopilot-prompts-select-page"
+        />
+    )
+}
+
+const SelectPromptCheckbox = ({ prompt }: { prompt: AEOPromptApi }): JSX.Element => {
+    const { selectedPromptIds, promptsLoading } = useValues(contentAutopilotPromptsLogic)
+    const { togglePromptSelected } = useActions(contentAutopilotPromptsLogic)
+    return (
+        <Checkbox
+            size="sm"
+            checked={selectedPromptIds.includes(prompt.id)}
+            onCheckedChange={() => togglePromptSelected(prompt.id)}
+            disabledReason={
+                promptsLoading
+                    ? 'Wait for the prompts to load'
+                    : prompt.archived_at
+                      ? 'Restore the prompt to change it'
+                      : undefined
+            }
+            aria-label={`Select ${prompt.prompt}`}
+            data-attr="content-autopilot-prompt-select"
+        />
+    )
+}
+
+const PromptLimitChip = (): JSX.Element | null => {
+    const { setupContext } = useValues(contentAutopilotPromptsLogic)
+    if (!setupContext) {
+        return null
+    }
+    return (
+        <Tooltip>
+            <TooltipTrigger
+                render={<span className="whitespace-nowrap tabular-nums" />}
+                tabIndex={0}
+                data-attr="content-autopilot-prompt-limit"
+            >
+                <AiVisibilityLabelledChip label="Prompt limit">
+                    <span translate="no">{`${setupContext.active_prompts} / ${setupContext.max_active_prompts}`}</span>
+                </AiVisibilityLabelledChip>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-80">
+                {`While AI visibility is in alpha, a project can have up to ${setupContext.max_active_prompts} active prompts. Each one is checked by every enabled engine on its schedule.`}
+            </TooltipContent>
+        </Tooltip>
+    )
+}
+
+type PromptsView = 'all' | 'needs-improvement'
+
+/** The list's own filters. The date, engine, topic and branded filters sit in the shared filter bar beside it. */
+const PromptsFilterMenu = (): JSX.Element => {
+    const { needsImprovement, showArchived } = useValues(contentAutopilotPromptsLogic)
+    const { setNeedsImprovement, setShowArchived } = useActions(contentAutopilotPromptsLogic)
+    const view: PromptsView = needsImprovement ? 'needs-improvement' : 'all'
+
+    return (
+        <DropdownMenu>
+            <FilterMenuTrigger active={needsImprovement || showArchived} dataAttr="content-autopilot-prompts-filter" />
+            <DropdownMenuContent align="start" className="min-w-64">
+                <FilterSubMenu
+                    label="Show"
+                    value={needsImprovement ? 'Needs improvement' : 'All prompts'}
+                    active={needsImprovement}
+                    dataAttr="content-autopilot-prompts-needs-improvement"
+                >
+                    <DropdownMenuRadioGroup
+                        value={view}
+                        onValueChange={(next) => setNeedsImprovement((next as PromptsView) === 'needs-improvement')}
+                    >
+                        <DropdownMenuRadioItem value="all">All prompts</DropdownMenuRadioItem>
+                        <DropdownMenuRadioItem
+                            value="needs-improvement"
+                            tooltip="Prompts the AI assistants answered in the chosen date range without citing your site."
+                        >
+                            Needs improvement
+                        </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                </FilterSubMenu>
+                <DropdownMenuCheckboxItem
+                    checked={showArchived}
+                    closeOnClick={false}
+                    onCheckedChange={(checked) => setShowArchived(checked)}
+                    data-attr="content-autopilot-prompts-show-archived"
+                >
+                    Show archived
+                </DropdownMenuCheckboxItem>
+                <FilterClearItem
+                    active={needsImprovement || showArchived}
+                    onClear={() => {
+                        if (needsImprovement) {
+                            setNeedsImprovement(false)
+                        }
+                        if (showArchived) {
+                            setShowArchived(false)
+                        }
+                    }}
+                    dataAttr="content-autopilot-prompts-filters-clear"
+                />
+            </DropdownMenuContent>
+        </DropdownMenu>
+    )
 }
 
 export const ContentAutopilotPrompts = (): JSX.Element => {
-    const {
-        prompts,
-        promptsLoading,
-        promptsError,
-        promptsPage,
-        promptsTopic,
-        promptTopics,
-        promptTopicsError,
-        promptTopicsLoading,
-        promptEngines,
-        showArchived,
-    } = useValues(contentAutopilotPromptsLogic)
-    const { loadAeoPrompts, loadAeoPromptTopics, setPromptsPage, setPromptsTopic, setShowArchived } =
+    const { prompts, promptsLoading, promptsError, promptsPage, promptEngines, showArchived, needsImprovement } =
+        useValues(contentAutopilotPromptsLogic)
+    const { loadAeoPrompts, setNeedsImprovement, setPromptsPage, setShowArchived } =
         useActions(contentAutopilotPromptsLogic)
-    const { openPromptDetail } = useActions(contentAutopilotPromptDetailLogic)
+    // The topic list counts every prompt that is not archived, so an empty one means the project has no prompts yet.
+    const { promptTopics, promptTopicsError } = useValues(aiVisibilityTopicsLogic)
+    const { filters } = useValues(contentAutopilotFiltersLogic)
+    const { setTopic } = useActions(contentAutopilotFiltersLogic)
 
     if (promptsError === 'forbidden') {
-        return (
-            <LemonCard hoverEffect={false} className="p-6 text-center">
-                <h3 className="m-0">AI citation tracking is not turned on</h3>
-                <p className="m-0 mt-2 text-muted max-w-xl mx-auto">
-                    This project doesn't have access to prompt tracking yet. Ask PostHog support to turn on AI citation
-                    tracking for it.
-                </p>
-            </LemonCard>
-        )
+        return <ContentAutopilotPromptsDisabled />
     }
 
     const count = prompts?.count ?? 0
+    const firstRun = prompts !== null && count === 0 && !showArchived && promptTopics?.length === 0
+    // With no prompts on the page, the topics decide between the first-run state and no matches, so wait for them.
+    const waitingForTopics = prompts !== null && count === 0 && promptTopics === null && !promptTopicsError
+    const narrowed = needsImprovement || showArchived || filters.topic !== null
+    const clearFilters = (): void => {
+        if (needsImprovement) {
+            setNeedsImprovement(false)
+        }
+        if (showArchived) {
+            setShowArchived(false)
+        }
+        if (filters.topic !== null) {
+            setTopic(null, 'prompts')
+        }
+    }
 
     return (
         <section className="flex flex-col gap-3">
-            <p className="m-0 text-muted max-w-3xl">
-                The questions PostHog asks AI assistants every day, and whether each one cited your site the last time
-                it ran.
-            </p>
-            <p className="m-0 text-muted max-w-3xl">
-                You can view tracked prompts, turn them on or off, and archive them here. To add prompts or change their
-                text, use the API (<code>POST /api/projects/:project_id/aeo_prompts/bulk_import/</code>) or the PostHog
-                MCP tools. A text change adds a new version of the prompt.
-            </p>
-            <ContentAutopilotPromptsOverview />
             <div className="flex flex-wrap items-center gap-2">
-                <LemonSelect
-                    size="small"
-                    aria-label="Topic"
-                    value={promptsTopic}
-                    onChange={setPromptsTopic}
-                    options={[
-                        { value: null, label: 'All topics' },
-                        ...promptTopics.map(({ topic, prompts: topicCount }) => ({
-                            value: topic,
-                            label: `${topic || 'No topic'} (${topicCount})`,
-                        })),
-                    ]}
-                    data-attr="content-autopilot-prompts-topic-filter"
-                />
-                {promptTopicsError ? (
-                    <span className="flex items-center gap-1 text-danger text-sm">
-                        Couldn't load topics.
-                        <LemonButton
-                            size="xsmall"
-                            type="secondary"
-                            onClick={loadAeoPromptTopics}
-                            loading={promptTopicsLoading}
-                            data-attr="content-autopilot-prompts-topics-retry"
-                        >
-                            Try again
-                        </LemonButton>
-                    </span>
-                ) : null}
-                <LemonSwitch
-                    checked={showArchived}
-                    onChange={setShowArchived}
-                    label="Show archived"
-                    bordered
-                    size="small"
-                    data-attr="content-autopilot-prompts-show-archived"
-                />
+                <ContentAutopilotFilterBar tab="prompts" filters={promptsTabFilters(needsImprovement)} />
+                <PromptsFilterMenu />
             </div>
+            <ContentAutopilotPromptsSelectionBar />
+            <ContentAutopilotPromptsSetTopicDialog />
 
             {promptsError === 'failed' ? (
-                <LemonBanner
+                <AiVisibilityBanner
                     type="error"
                     action={{ children: 'Try again', onClick: loadAeoPrompts, loading: promptsLoading }}
                 >
                     Couldn't load prompts. Try again, and if it keeps happening contact support.
-                </LemonBanner>
+                </AiVisibilityBanner>
             ) : null}
 
-            {prompts === null ? (
-                promptsError ? null : (
-                    <LemonSkeleton className="h-40 w-full" />
-                )
-            ) : count === 0 && promptsTopic === null && !showArchived ? (
-                <LemonCard hoverEffect={false} className="p-6 text-center">
-                    <h3 className="m-0">No prompts yet</h3>
-                    <p className="m-0 mt-2 text-muted max-w-xl mx-auto">
-                        Add prompts with the API (<code>POST /api/projects/:project_id/aeo_prompts/bulk_import/</code>)
-                        or the PostHog MCP tools. They're checked against AI assistants on the next daily run.
-                    </p>
-                </LemonCard>
+            {prompts === null && promptsError ? null : firstRun ? (
+                <Empty className="rounded-md border p-6">
+                    <EmptyHeader className="max-w-xl">
+                        <EmptyTitle>No prompts yet</EmptyTitle>
+                        <EmptyDescription>
+                            Add the questions your buyers ask AI assistants. PostHog can suggest them from your site, or
+                            you can write your own. You can also import prompts with the API (
+                            <code>POST /api/projects/:project_id/aeo_prompts/bulk_import/</code>) or the PostHog MCP
+                            tools.
+                        </EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <ContentAutopilotPromptSuggestButton type="primary" />
+                    </EmptyContent>
+                </Empty>
             ) : (
-                <LemonTable
-                    dataSource={prompts.results}
-                    rowKey="id"
-                    loading={promptsLoading}
-                    emptyState={promptsTopic === null ? 'No prompts to show' : 'No prompts have this topic'}
-                    pagination={{
-                        controlled: true,
-                        pageSize: PROMPTS_PAGE_SIZE,
-                        currentPage: promptsPage,
-                        entryCount: count,
-                        onForward:
-                            promptsPage * PROMPTS_PAGE_SIZE < count ? () => setPromptsPage(promptsPage + 1) : undefined,
-                        onBackward: promptsPage > 1 ? () => setPromptsPage(promptsPage - 1) : undefined,
-                    }}
-                    columns={[
-                        {
-                            title: 'Prompt',
-                            key: 'prompt',
-                            render: (_, prompt) => (
-                                <div className="py-2 min-w-60 break-words">
-                                    <Link
-                                        subtle
-                                        onClick={() => openPromptDetail(prompt.id)}
-                                        className="text-left font-semibold"
-                                        data-attr="content-autopilot-prompt-open-detail"
-                                    >
-                                        {prompt.prompt}
-                                    </Link>
-                                </div>
-                            ),
-                        },
-                        {
-                            title: 'Topic',
-                            key: 'topic',
-                            render: (_, { topic }) =>
-                                topic ? (
-                                    <span className="whitespace-nowrap">{topic}</span>
-                                ) : (
-                                    <span className="text-muted whitespace-nowrap">No topic</span>
+                <AiVisibilityCard
+                    title="Prompts"
+                    description="PostHog sends each active prompt to AI assistants on each engine's schedule and records whether the answer cites your site. Open a prompt to see the answers, edit it, or archive it."
+                    actions={<PromptLimitChip />}
+                >
+                    <AiVisibilityTable
+                        size="small"
+                        dataSource={prompts?.results ?? []}
+                        rowKey="id"
+                        // Before the first page arrives, placeholder rows hold the table's shape.
+                        loading={promptsLoading || prompts === null || waitingForTopics}
+                        loadingSkeletonRows={LOADING_ROWS}
+                        emptyState={
+                            <Empty>
+                                <EmptyHeader>
+                                    <EmptyTitle>
+                                        {needsImprovement
+                                            ? 'No prompts need improvement'
+                                            : 'No prompts match these filters'}
+                                    </EmptyTitle>
+                                    {needsImprovement ? (
+                                        <EmptyDescription>
+                                            A prompt shows here when an AI assistant answered it in the selected date
+                                            range without citing your site.
+                                        </EmptyDescription>
+                                    ) : null}
+                                </EmptyHeader>
+                                {narrowed ? (
+                                    <EmptyContent>
+                                        <Button
+                                            variant="outline"
+                                            onClick={clearFilters}
+                                            data-attr="content-autopilot-prompts-empty-clear-filters"
+                                        >
+                                            Clear filters
+                                        </Button>
+                                    </EmptyContent>
+                                ) : null}
+                            </Empty>
+                        }
+                        pagination={{
+                            controlled: true,
+                            pageSize: PROMPTS_PAGE_SIZE,
+                            currentPage: promptsPage,
+                            entryCount: count,
+                            onForward:
+                                promptsPage * PROMPTS_PAGE_SIZE < count
+                                    ? () => setPromptsPage(promptsPage + 1)
+                                    : undefined,
+                            onBackward: promptsPage > 1 ? () => setPromptsPage(promptsPage - 1) : undefined,
+                        }}
+                        columns={[
+                            {
+                                title: <SelectPageCheckbox />,
+                                key: 'select',
+                                className: 'w-0',
+                                render: (_, prompt) => <SelectPromptCheckbox prompt={prompt} />,
+                            },
+                            {
+                                title: 'Prompt',
+                                key: 'prompt',
+                                render: (_, prompt) => (
+                                    <div className="py-2 min-w-60 break-words">
+                                        {/* A prompt is a sentence, so the link wraps instead of truncating like a name. */}
+                                        <Button
+                                            variant="link-foreground"
+                                            size="inline"
+                                            nativeButton={false}
+                                            render={
+                                                <LinkPrimitive
+                                                    to={urls.webAnalyticsContentAutopilotPrompt(prompt.id)}
+                                                />
+                                            }
+                                            className="whitespace-normal text-left font-semibold"
+                                            data-attr="content-autopilot-prompt-open-detail"
+                                        >
+                                            {prompt.prompt}
+                                        </Button>
+                                        {prompt.branded ? (
+                                            <AiVisibilityTag
+                                                type="muted"
+                                                className="ml-2 align-middle"
+                                                title="This prompt names your brand, so answers to it almost always mention you."
+                                            >
+                                                Branded
+                                            </AiVisibilityTag>
+                                        ) : null}
+                                        <PromptSearchesLine prompt={prompt} />
+                                    </div>
                                 ),
-                        },
-                        ...promptEngines.map((engine) => ({
-                            title: engineLabel(engine),
-                            key: `engine-${engine}`,
-                            render: (_: unknown, prompt: AEOPromptApi) => checkTag(prompt, engine),
-                        })),
-                        {
-                            title: 'Last checked',
-                            key: 'last_checked_at',
-                            render: (_, { last_checked_at }) =>
-                                last_checked_at ? (
-                                    <TZLabel time={last_checked_at} className="whitespace-nowrap" />
-                                ) : (
-                                    <span className="text-muted whitespace-nowrap">Never</span>
-                                ),
-                        },
-                        {
-                            title: 'Active',
-                            key: 'active',
-                            render: (_, { id, active, archived_at }) =>
-                                archived_at ? (
-                                    <LemonTag type="muted">Archived</LemonTag>
-                                ) : (
-                                    <ContentAutopilotPromptActiveSwitch promptId={id} active={active} />
-                                ),
-                        },
-                    ]}
-                />
+                            },
+                            {
+                                title: 'Topic',
+                                key: 'topic',
+                                render: (_, { topic }) =>
+                                    topic ? (
+                                        <span className="whitespace-nowrap">{topic}</span>
+                                    ) : (
+                                        <MutedCell>No topic</MutedCell>
+                                    ),
+                            },
+                            ...promptEngines.map((engine) => ({
+                                title: <ContentAutopilotEngineLabel engine={engine} />,
+                                tooltip: isNoSearchEngine(engine)
+                                    ? `Whether ${engineLabel(engine)}'s last answer named your brand. It answers without searching the web, so it never links to your site.`
+                                    : `Whether ${engineLabel(engine)}'s last answer linked to a page on your site.`,
+                                key: `engine-${engine}`,
+                                render: (_: unknown, prompt: AEOPromptApi) => checkTag(prompt, engine),
+                            })),
+                            {
+                                title: 'Last checked',
+                                key: 'last_checked_at',
+                                render: (_, { last_checked_at }) =>
+                                    last_checked_at ? (
+                                        <TZLabel time={last_checked_at} className="whitespace-nowrap" />
+                                    ) : (
+                                        <MutedCell>Never</MutedCell>
+                                    ),
+                            },
+                            {
+                                title: 'Active',
+                                key: 'active',
+                                render: (_, { id, active, archived_at }) =>
+                                    archived_at ? (
+                                        <AiVisibilityTag type="muted">Archived</AiVisibilityTag>
+                                    ) : (
+                                        <ContentAutopilotPromptActiveSwitch promptId={id} active={active} />
+                                    ),
+                            },
+                        ]}
+                    />
+                </AiVisibilityCard>
             )}
-            <ContentAutopilotPromptDetail />
         </section>
     )
 }

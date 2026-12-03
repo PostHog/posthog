@@ -9,12 +9,6 @@ import {
 } from './traceReviewsExport'
 import type { TraceReview, TraceReviewScore } from './types'
 
-jest.mock('papaparse', () => ({
-    unparse: jest.fn((data: unknown, options: { delimiter?: string } = {}) => {
-        const delimiter = options.delimiter || ','
-        return `mock-papa-unparse:${delimiter}:${JSON.stringify(data)}`
-    }),
-}))
 jest.mock('./traceReviewsApi', () => ({
     ...jest.requireActual('./traceReviewsApi'),
     traceReviewsApi: {
@@ -22,7 +16,6 @@ jest.mock('./traceReviewsApi', () => ({
     },
 }))
 
-const mockPapaUnparse = Papa.unparse as jest.MockedFunction<typeof Papa.unparse>
 const mockTraceReviewsList = traceReviewsApi.list as jest.MockedFunction<typeof traceReviewsApi.list>
 
 const filters: TraceReviewListFilters = {
@@ -58,6 +51,7 @@ const baseReview: TraceReview = {
     created_at: '2026-03-12T00:00:00Z',
     updated_at: '2026-03-12T01:00:00Z',
     created_by: {
+        type: 'human',
         id: 7,
         uuid: 'user-uuid-7',
         distinct_id: 'distinct-7',
@@ -66,6 +60,7 @@ const baseReview: TraceReview = {
         email: 'ada@example.com',
     },
     reviewed_by: {
+        type: 'human',
         id: 8,
         uuid: 'user-uuid-8',
         distinct_id: 'distinct-8',
@@ -214,25 +209,33 @@ describe('traceReviewsExport', () => {
 
     describe('formatReviewsForClipboard', () => {
         it.each([
-            ['csv', undefined, 'mock-papa-unparse:,:'],
-            ['tsv', { delimiter: '\t' }, 'mock-papa-unparse:\t:'],
-        ] as const)(
-            'formats %s via Papa.unparse with the matching options',
-            (format, expectedOptions, expectedPrefix) => {
-                const payload = formatReviewsForClipboard([baseReview], format)
+            ['csv', ','],
+            ['tsv', '\t'],
+        ] as const)('formats %s cells as text', (format, delimiter) => {
+            // A pasted line break would start a new cell, so it becomes a space.
+            const comments = [
+                ['=1+1', "'=1+1"],
+                ['=1+1\n', "'=1+1 "],
+                ['=1+1\r', "'=1+1 "],
+                ['note\n=1+1', 'note =1+1'],
+                ['=1+1\u2028', "'=1+1\u2028"],
+                ['=1+1\u2029', "'=1+1\u2029"],
+            ]
+            const payload = formatReviewsForClipboard(
+                comments.map(([comment]) => ({ ...baseReview, comment })),
+                format
+            )
+            const parsed = Papa.parse<Record<string, string>>(payload, { delimiter, header: true })
 
-                expect(mockPapaUnparse).toHaveBeenCalledTimes(1)
-                const [rowsArg, optionsArg] = mockPapaUnparse.mock.calls[0]
-                expect(rowsArg).toHaveLength(1)
-                expect(optionsArg).toEqual(expectedOptions)
-                expect(payload).toContain(expectedPrefix)
-            }
-        )
+            expect(parsed.errors).toEqual([])
+            expect(parsed.data.map((row) => row.comment)).toEqual(comments.map(([, expected]) => expected))
+            expect(parsed.data[0]['created_by.email']).toBe('ada@example.com')
+            expect(parsed.data[0]['scores.0.id']).toBe('score-1')
+        })
 
         it('formats JSON as the nested API shape, not the flattened CSV shape', () => {
             const payload = formatReviewsForClipboard([baseReview], 'json')
 
-            expect(mockPapaUnparse).not.toHaveBeenCalled()
             const parsed = JSON.parse(payload)
             expect(Array.isArray(parsed)).toBe(true)
             expect(parsed[0]).toEqual(baseReview)

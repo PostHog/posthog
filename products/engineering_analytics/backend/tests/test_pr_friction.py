@@ -106,6 +106,7 @@ class TestPRFrictionView(_WarehouseMixin):
                 _merged(42, 200),
                 _merged(43, 120),
                 _merged(44, 120),
+                _merged(45, 151),
                 _pr_row(39, "alice", "closed", 0, _ago(70), merged_at=_at(60), default_branch="master"),
             ],
         )
@@ -126,16 +127,16 @@ class TestPRFrictionView(_WarehouseMixin):
                 _run(3401, "sha34", "success", 0, 15, pr_number=34),
                 _gate(3402, 34, "first", "failure", 60, 30),
                 _gate(3403, 34, "second", "success", 120, 30),
-                # 35: two runs of one workflow start in the same second. The unfinished one has the higher id and
-                # stopped reporting days ago, so it ends at its start instead of running until the merge.
+                # 35: two runs of one workflow start in the same second. The unfinished one has the higher id
+                # and stopped reporting.
                 _run(3501, "sha35", "success", 0, 5, pr_number=35, name="Lint"),
                 _run(3502, "sha35", None, 0, 0, pr_number=35, name="Lint"),
                 # 37: approved three hours after ready, then pushed again.
                 _run(3701, "sha37a", "success", 0, 10, pr_number=37),
                 _run(3702, "sha37b", "success", 300, 10, pr_number=37),
                 _run(3801, "sha38", "success", 0, 10, pr_number=38),
-                # 40: kicked out, pushed again and merged. A skipped gate run of the first attempt stayed
-                # in_progress, which must not hold the queue open until the merge.
+                # 40: kicked out, pushed again and merged. A skipped gate run of the first attempt stays
+                # in_progress.
                 _run(4001, "sha40a", "success", 0, 10, pr_number=40),
                 _gate(4002, 40, "first", "failure", 20, 30),
                 _gate(4003, 40, "first", None, 20, 0),
@@ -149,11 +150,15 @@ class TestPRFrictionView(_WarehouseMixin):
                 _run(4201, "sha42a", "failure", 90, 10, pr_number=42, run_attempt=2, created_offset=0),
                 _run(4202, "sha42a", "failure", 30, 10, pr_number=42, run_attempt=2, created_offset=0, name="Lint"),
                 _run(4203, "sha42b", "success", 150, 10, pr_number=42),
-                # 43: stopped reporting with a stale conclusion, which must not turn the run red.
+                # 43: stopped reporting with a stale conclusion.
                 _run(4301, "sha43", "failure", 0, 20, pr_number=43, status="in_progress"),
                 # 44: a first attempt stopped reporting, but its job row settled as a failure before a fixing push.
                 _run(4401, "sha44a", None, 0, 0, pr_number=44),
                 _run(4402, "sha44b", "success", 60, 10, pr_number=44),
+                # 45: a required job failed, so the queue removed the PR and cancelled the rest of the gate run.
+                _run(4501, "sha45", "success", 0, 15, pr_number=45),
+                _gate(4502, 45, "first", "cancelled", 60, 30),
+                _gate(4503, 45, "second", "success", 120, 30),
             ],
         )
         self._create_table(
@@ -175,6 +180,9 @@ class TestPRFrictionView(_WarehouseMixin):
                 _job(13, 4202, "lint", "failure", 0, 10),
                 _job(14, 4202, "lint", "failure", 30, 10, run_attempt=2),
                 _job(15, 4401, "build", "failure", 0, 10),
+                _job(16, 4502, "Frontend Tests Pass", "failure", 60, 20, head_branch="trunk-merge/pr-45/first"),
+                _job(17, 4502, "Backend Tests Pass", "cancelled", 60, 30, head_branch="trunk-merge/pr-45/first"),
+                _job(18, 4503, "Optional Check", "failure", 120, 10, head_branch="trunk-merge/pr-45/second"),
             ],
         )
         self._create_table(
@@ -182,7 +190,7 @@ class TestPRFrictionView(_WarehouseMixin):
             ISSUE_EVENTS_COLUMNS,
             [
                 _issue_event_row(1, "ready_for_review", 37, _at(60)),
-                # 39 has events, just no ready event, so its ready time reads as NULL rather than missing.
+                # 39 has events but no ready event.
                 _issue_event_row(2, "review_requested", 39, _at(30)),
             ],
         )
@@ -217,6 +225,8 @@ class TestPRFrictionView(_WarehouseMixin):
             query=f"SELECT * FROM ({query})", team=self.team, query_type="engineering_analytics.test"
         )
         assert response.columns == list(pr_friction.FIELDS)
+        # A materialization would store a UInt8 flag as Int16, which a stored read cannot use as a condition.
+        assert dict(response.types or [])["is_bot"] == "Nullable(Bool)"
         return {row[2]: dict(zip(response.columns, row)) for row in response.results}
 
     def _seed_depot_ci(self) -> None:
@@ -280,7 +290,7 @@ class TestPRFrictionView(_WarehouseMixin):
             if number in timeline_figures
         }
 
-        assert set(timeline_figures) == {31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42, 43, 44}
+        assert set(timeline_figures) == {31, 32, 33, 34, 35, 36, 37, 39, 40, 41, 42, 43, 44, 45}
         assert view_figures == timeline_figures
         assert view_figures[31]["flake_red_count"] == 1
         assert view_figures[31]["ci_running"] == 20 * 60
@@ -334,9 +344,10 @@ class TestPRFrictionView(_WarehouseMixin):
             42: {**base, "push_count": 2, "own_red_count": 1, "futile_rerun_count": 2},
             43: base,
             44: {**base, "push_count": 2, "own_red_count": 1},
+            45: {**base, "kickout_count": 1},
         }
         assert self._github_source is not None
         assert {row["source_id"] for row in rows.values()} == {str(self._github_source.id)}
         assert rows[35]["ci_wait_seconds"] == [0.0]
-        # The first gate attempt ends when its finished runs end: 30 minutes, plus 40 from the second gate to the merge.
+        # The first gate attempt ends when its finished runs end, so the unfinished run adds no queue time.
         assert rows[40]["queue_seconds"] == timedelta(minutes=70).total_seconds()

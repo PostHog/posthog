@@ -1,5 +1,4 @@
 import dataclasses
-from datetime import UTC, date, datetime
 from typing import Any, Optional
 
 import requests
@@ -10,6 +9,7 @@ from products.warehouse_sources.sources.sdk import (
     RESTAPIConfig,
     ResumableSourceManager,
     SourceResponse,
+    format_datetime,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
@@ -30,7 +30,7 @@ PAGE_SIZE = 250
 ENDPOINTS = ("disputes",)
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class CheckoutComResumeConfig:
     """Checkpoint for whichever endpoint the running job syncs.
 
@@ -38,8 +38,8 @@ class CheckoutComResumeConfig:
     syncs one schema, so the unused fields simply stay at their defaults.
     """
 
-    # Disputes paginate with limit/skip; static params are rebuilt from job
-    # inputs on resume.
+    # Disputes (and the dispute evidence and issuing transaction listings) paginate
+    # with limit/skip; static params are rebuilt from job inputs on resume.
     skip: int = 0
     # Report tables checkpoint the last fully-yielded report, so a resume
     # fast-forwards the listing and skips what already synced.
@@ -48,6 +48,14 @@ class CheckoutComResumeConfig:
     # Payments-search tables checkpoint the end of the last fully-processed
     # search window, which becomes the next attempt's range start.
     search_window_to: str | None = None
+    # Issuing transactions page newest-first within a `to`-bounded range (with `skip`
+    # above), so the range end is part of the checkpoint.
+    issuing_range_end: str | None = None
+    # Boundary rows of the previous issuing range that the current range reads again.
+    issuing_boundary_ids: list[str] | None = None
+    # Rows of the current issuing range, yielded before this checkpoint, that share its oldest
+    # second. Only those can fall into the next range's boundary.
+    issuing_range_tail_ids: list[str] | None = None
 
 
 def _hosts(environment: str) -> dict[str, str]:
@@ -67,16 +75,6 @@ def _make_auth(environment: str, client_id: str, client_secret: str) -> OAuth2Au
         grant_type="client_credentials",
         client_auth_method="basic",
     )
-
-
-def _format_timestamp(value: Any) -> str:
-    """Format an incremental cursor for the disputes `from` filter (ISO 8601 UTC)."""
-    if isinstance(value, datetime):
-        dt = value if value.tzinfo else value.replace(tzinfo=UTC)
-        return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if isinstance(value, date):
-        return value.strftime("%Y-%m-%dT00:00:00Z")
-    return str(value)
 
 
 def _error_details(response: requests.Response) -> str:
@@ -122,7 +120,7 @@ def checkout_com_source(
     params: dict[str, Any] = {"limit": PAGE_SIZE}
     if should_use_incremental_field and db_incremental_field_last_value is not None:
         # `from` filters on a dispute's last_update timestamp.
-        params["from"] = _format_timestamp(db_incremental_field_last_value)
+        params["from"] = format_datetime(db_incremental_field_last_value)
 
     config: RESTAPIConfig = {
         "client": {

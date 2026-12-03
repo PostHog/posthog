@@ -1,5 +1,6 @@
 import type { BudgetFamily } from '@/api/budget'
 import type { ScopedFeature } from '@/api/scopeErrors'
+import type { NavChrome } from '@/features/tabs/navPinStore'
 import { track } from '@/lib/analytics'
 import type { PinDisplayMode, ViewEntry, ViewKind } from '@/model/views'
 
@@ -21,12 +22,14 @@ export function trackViewsOpened(props: { pinnedCount: number; fromCache: boolea
 export function trackViewOpened(props: {
     viewType: ViewKind
     from: ViewEntry
+    chrome: NavChrome
     displayMode: PinDisplayMode | null
     dataAgeSeconds: number | null
 }): void {
     track('mobile_view_opened', {
         view_type: props.viewType,
         from: props.from,
+        chrome: props.chrome,
         display_mode: props.displayMode,
         data_age_s: props.dataAgeSeconds,
     })
@@ -80,6 +83,7 @@ export function trackPinHintDismissed(props: { reason: PinHintDismissReason }): 
 export interface RefreshPassReport {
     trigger: RefreshTrigger
     screen: ViewsScreen
+    hintShown: boolean
     itemsRequested: number
     itemsForced: number
     itemsComputed: number
@@ -111,6 +115,7 @@ export function trackViewsRefreshed(report: RefreshPassReport, now: number = Dat
     track('mobile_views_refreshed', {
         trigger: report.trigger,
         screen: report.screen,
+        hint_shown: report.hintShown,
         items_requested: report.itemsRequested,
         items_forced: report.itemsForced,
         items_computed: report.itemsComputed,

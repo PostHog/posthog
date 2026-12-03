@@ -90,6 +90,17 @@ export interface PaginatedHogFunctionTemplateListApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -133,6 +144,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -287,6 +303,7 @@ export const HogFunctionTypeEnumApi = {
  * * `task_model` - task_model
  * * `task_repository` - task_repository
  * * `task_mcp_installations` - task_mcp_installations
+ * * `task_sandbox_environment` - task_sandbox_environment
  * * `signals_scout` - signals_scout
  * * `posthog_survey` - posthog_survey
  * * `task_skills` - task_skills
@@ -315,6 +332,7 @@ export const InputsSchemaItemTypeEnumApi = {
     TaskModel: 'task_model',
     TaskRepository: 'task_repository',
     TaskMcpInstallations: 'task_mcp_installations',
+    TaskSandboxEnvironment: 'task_sandbox_environment',
     SignalsScout: 'signals_scout',
     PosthogSurvey: 'posthog_survey',
     TaskSkills: 'task_skills',
@@ -377,6 +395,8 @@ export interface HogFunctionFiltersApi {
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
+    /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+    filter_group?: unknown
     bytecode_error?: string
     bytecode_contract?: string
 }
@@ -594,7 +614,7 @@ export type HogFunctionInvocationApiGlobals = { [key: string]: unknown }
 export type HogFunctionInvocationApiClickhouseEvent = { [key: string]: unknown }
 
 export interface HogFunctionInvocationApi {
-    /** Full function configuration to test. Omit when use_draft is true. */
+    /** Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft. */
     configuration?: HogFunctionApi
     /** Test the function's staged draft instead of passing a configuration. Staged secret inputs are used; secrets the draft doesn't change fall back to the live values. 400 when nothing is staged. */
     use_draft?: boolean
@@ -763,6 +783,11 @@ export interface HogFunctionRevisionApi {
 export interface HogFunctionRevisionRestoreRequestApi {
     /** Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409. */
     overwrite?: boolean
+    /**
+     * The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.
+     * @nullable
+     */
+    expected_draft_updated_at?: string | null
 }
 
 export interface HogFunctionMaskedSecretApi {
@@ -781,12 +806,12 @@ export interface HogFunctionMaskedSecretApi {
 }
 
 /**
- * Map of hog function UUIDs to their new execution_order values.
+ * Map of hog function UUIDs to their new execution_order values, from 0 to 32767.
  */
 export type PatchedHogFunctionRearrangeApiOrders = { [key: string]: number }
 
 export interface PatchedHogFunctionRearrangeApi {
-    /** Map of hog function UUIDs to their new execution_order values. */
+    /** Map of hog function UUIDs to their new execution_order values, from 0 to 32767. */
     orders?: PatchedHogFunctionRearrangeApiOrders
 }
 
@@ -955,12 +980,12 @@ export type HogFunctionsMetricsRetrieveParams = {
      */
     interval?: HogFunctionsMetricsRetrieveInterval
     /**
-     * Comma-separated metric kinds to filter by, e.g. 'success,failure'.
+     * Comma-separated metric kinds to filter by, up to 50, e.g. 'success,failure'. With breakdown_by=kind, each named kind is returned, as zeros when it has no rows.
      * @minLength 1
      */
     kind?: string
     /**
-     * Comma-separated metric names to filter by.
+     * Comma-separated metric names to filter by, up to 50. With breakdown_by=name, each named metric is returned, as zeros when it has no rows.
      * @minLength 1
      */
     name?: string
@@ -1017,12 +1042,12 @@ export type HogFunctionsMetricsTotalsRetrieveParams = {
      */
     interval?: HogFunctionsMetricsTotalsRetrieveInterval
     /**
-     * Comma-separated metric kinds to filter by, e.g. 'success,failure'.
+     * Comma-separated metric kinds to filter by, up to 50, e.g. 'success,failure'. With breakdown_by=kind, each named kind is returned, as zeros when it has no rows.
      * @minLength 1
      */
     kind?: string
     /**
-     * Comma-separated metric names to filter by.
+     * Comma-separated metric names to filter by, up to 50. With breakdown_by=name, each named metric is returned, as zeros when it has no rows.
      * @minLength 1
      */
     name?: string

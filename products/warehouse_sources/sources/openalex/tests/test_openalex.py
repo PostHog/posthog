@@ -7,7 +7,6 @@ import time_machine
 
 from products.warehouse_sources.sources.openalex._config import OpenalexSourceConfig
 from products.warehouse_sources.sources.openalex.openalex import (
-    PAGE_SIZE,
     OpenAlexResumeConfig,
     build_filter,
     validate_credentials,
@@ -25,6 +24,8 @@ from products.warehouse_sources.sources.sdk.testing import (
 INSTITUTION_FILTER = "authorships.institutions.lineage:i27837315"
 SOURCE_FILTER = "source_id:S4306400194"
 TODAY = datetime.date(2026, 7, 20)
+TOP_LEVEL_ENDPOINTS = [name for name in ENDPOINTS if OPENALEX_ENDPOINTS[name].fanout is None]
+COLLECTION_URL = "https://openalex.org/collections/"
 
 
 def _page(cursor: Optional[str], rows: Optional[list[dict[str, Any]]] = None) -> ScriptedResponse:
@@ -101,14 +102,18 @@ class TestBuildFilter:
 
 
 class TestPagination:
-    def test_first_request_seeds_the_cursor_and_later_pages_follow_next_cursor(self) -> None:
-        result = _drive("topics", [_page("c1"), _page("c2"), _page(None)])
+    # The collections list rejects a `per_page` above 100, the entity lists one above 200.
+    @pytest.mark.parametrize("endpoint,per_page", [("topics", "200"), ("collections", "100")])
+    def test_first_request_seeds_the_cursor_and_later_pages_follow_next_cursor(
+        self, endpoint: str, per_page: str
+    ) -> None:
+        result = _drive(endpoint, [_page("c1"), _page("c2"), _page(None)])
 
         # Without the "*" seed OpenAlex falls back to page-number paging, which is capped at
         # 10,000 records, so a large table would silently truncate.
         assert result.raised is None
         assert result.params("cursor") == ["*", "c1", "c2"]
-        assert set(result.params("per_page")) == {str(PAGE_SIZE)}
+        assert set(result.params("per_page")) == {per_page}
 
     def test_state_is_saved_after_every_non_terminal_page(self) -> None:
         result = _drive("topics", [_page("c1"), _page("c2"), _page(None)])
@@ -256,7 +261,7 @@ class TestRequestParams:
         # `locations` rejects the works-only publication date filters with a 400.
         assert result.params("filter") == [expected_filter, expected_filter]
 
-    @pytest.mark.parametrize("endpoint", [name for name in ENDPOINTS if name != "works"])
+    @pytest.mark.parametrize("endpoint", [name for name in TOP_LEVEL_ENDPOINTS if name != "works"])
     def test_only_works_sends_a_sort(self, endpoint: str) -> None:
         # `sort=publication_date` is a works-only field; sending it elsewhere is a 400.
         result = _drive(endpoint, [_page(None)])
@@ -265,7 +270,7 @@ class TestRequestParams:
         assert result.requests[0].param("sort") is None
 
     @pytest.mark.parametrize(
-        "endpoint", [name for name in ENDPOINTS if name not in ("works", "authors", "awards", "locations")]
+        "endpoint", [name for name in TOP_LEVEL_ENDPOINTS if name not in ("works", "authors", "awards", "locations")]
     )
     def test_unfilterable_endpoints_send_no_filter(self, endpoint: str) -> None:
         result = _drive(endpoint, [_page(None)])
@@ -274,8 +279,117 @@ class TestRequestParams:
         assert result.requests[0].param("filter") is None
 
 
+def _collection_members_network(request: Any) -> ScriptedResponse:
+    if request.path == "/collections":
+        if request.param("cursor") == "*":
+            return _page("p2", [{"id": f"{COLLECTION_URL}col_A"}])
+        return _page(None, [{"id": f"{COLLECTION_URL}col_B"}])
+    if request.path == "/collections/col_A/members" and request.param("cursor") == "*":
+        return _page("m2", [{"id": "W1", "added_at": "2026-01-01T00:00:00"}])
+    if request.path == "/collections/col_A/members":
+        return _page(None, [{"id": "W2", "added_at": "2026-01-02T00:00:00"}])
+    if request.path == "/collections/col_B/members":
+        return _page(None, [{"id": "W1", "added_at": "2026-01-03T00:00:00"}])
+    return ScriptedResponse(status=404)
+
+
+class TestCollectionMembers:
+    def test_walks_every_member_page_of_every_collection_page(self) -> None:
+        result = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key")).run(
+            "collection_members", _collection_members_network
+        )
+
+        assert result.raised is None
+        # The parent `id` is a URL, so the member path has to use the short `col_…` form.
+        assert [(r.path, r.param("cursor"), r.param("per_page")) for r in result.requests] == [
+            ("/collections", "*", "100"),
+            ("/collections/col_A/members", "*", "1000"),
+            ("/collections/col_A/members", "m2", "1000"),
+            ("/collections", "p2", "100"),
+            ("/collections/col_B/members", "*", "1000"),
+        ]
+        # Member rows carry no collection, and one work can sit in two collections.
+        assert result.rows == [
+            {"id": "W1", "added_at": "2026-01-01T00:00:00", "collection_id": f"{COLLECTION_URL}col_A"},
+            {"id": "W2", "added_at": "2026-01-02T00:00:00", "collection_id": f"{COLLECTION_URL}col_A"},
+            {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
+        ]
+        assert result.response is not None
+        # A key without the collection would collapse the two W1 rows into one.
+        assert result.response.primary_keys == ["collection_id", "id"]
+        assert result.response.partition_keys == ["added_at"]
+        assert result.response.sort_mode is None
+
+    def test_a_collection_deleted_after_listing_is_skipped(self) -> None:
+        def network(request: Any) -> ScriptedResponse:
+            if request.path == "/collections/col_A/members":
+                return ScriptedResponse(status=404, json={"code": "collection_not_found"})
+            return _collection_members_network(request)
+
+        result = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key")).run("collection_members", network)
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
+        ]
+
+    def test_a_checkpoint_saved_by_a_failed_walk_resumes_after_the_finished_collection(self) -> None:
+        def failing_network(request: Any) -> ScriptedResponse:
+            if request.path == "/collections/col_B/members":
+                return ScriptedResponse(status=400, json={"code": "invalid_cursor"})
+            return _collection_members_network(request)
+
+        driver = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key"))
+        failed = driver.run("collection_members", failing_network)
+        assert failed.raised is not None
+        assert failed.final_state is not None
+
+        resumed = driver.run("collection_members", _collection_members_network, resume_state=failed.final_state)
+
+        assert resumed.raised is None
+        assert "/collections/col_A/members" not in resumed.paths
+        assert resumed.rows == [
+            {"id": "W1", "added_at": "2026-01-03T00:00:00", "collection_id": f"{COLLECTION_URL}col_B"},
+        ]
+
+    @pytest.mark.parametrize(
+        "fanout_state,expected_requests",
+        [
+            (
+                {"completed": ["/collections/col_A/members"], "current": None, "child_state": None},
+                [("/collections", "*"), ("/collections", "p2"), ("/collections/col_B/members", "*")],
+            ),
+            (
+                {"completed": [], "current": "/collections/col_A/members", "child_state": {"cursor": "m2"}},
+                [
+                    ("/collections", "*"),
+                    ("/collections/col_A/members", "m2"),
+                    ("/collections", "p2"),
+                    ("/collections/col_B/members", "*"),
+                ],
+            ),
+            # A saved parent position starts the collections listing at that page, not at `cursor=*`.
+            (
+                {"completed": [], "current": None, "child_state": None, "parent": {"cursor": "p2"}},
+                [("/collections", "p2"), ("/collections/col_B/members", "*")],
+            ),
+        ],
+    )
+    def test_resume_skips_finished_collections_and_continues_the_current_one(
+        self, fanout_state: dict[str, Any], expected_requests: list[tuple[str, str]]
+    ) -> None:
+        result = SourceDriver(OpenalexSource(), OpenalexSourceConfig(api_key="key")).run(
+            "collection_members",
+            _collection_members_network,
+            resume_state=OpenAlexResumeConfig(fanout_state=fanout_state),
+        )
+
+        assert result.raised is None
+        assert [(r.path, r.param("cursor")) for r in result.requests] == expected_requests
+
+
 class TestSourceResponseMetadata:
-    @pytest.mark.parametrize("endpoint", list(ENDPOINTS))
+    @pytest.mark.parametrize("endpoint", TOP_LEVEL_ENDPOINTS)
     def test_response_metadata_per_endpoint(self, endpoint: str) -> None:
         endpoint_config = OPENALEX_ENDPOINTS[endpoint]
         result = _drive(endpoint, [_page(None)])

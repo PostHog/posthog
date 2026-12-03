@@ -9,15 +9,16 @@ query runners.
 ## Architecture
 
 `get_warmable_queries_op` (fleet-wide selection, cached in object storage)
-→ `warm_queries_op` (the split: scopes the selection and fans it into
-team-disjoint shards) → mapped `warm_queries_shard_op` per shard.
+→ `warm_queries_op` (scopes the selection, splits it into team-disjoint
+shards, and warms every shard in its own spawned process inside this one op).
 
-Each shard runs as its own subprocess under the multiprocess executor. HogQL
+Each shard runs as its own process, because Dagster+ bills every op execution
+and one op per shard multiplied the cost of each hourly run. HogQL
 compilation is CPU-bound Python, so parallelism comes from shard processes, not
 threads; threads inside a shard overlap the IO-bound parts (ClickHouse reads
 and inserts, cache lookups). Sharding is by `team_id % shards`, which keeps
 every potential duplicate `(team, cache_key)` inside one shard so per-shard
-dedupe needs no coordination. The run pod requests 6 CPUs / 12Gi via the
+dedupe needs no coordination. The run pod requests 6 CPUs / 16Gi via the
 `dagster-k8s/config` tag on the job — the ceiling the 8-core dagster nodes can
 actually schedule (~7.9 allocatable), so the default 8 shards deliberately
 oversubscribe CPU slightly; that's fine because shards idle during their

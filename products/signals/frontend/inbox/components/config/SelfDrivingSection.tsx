@@ -11,6 +11,7 @@ import {
     Link,
 } from '@posthog/lemon-ui'
 
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { GitHubBranchCombobox } from 'lib/integrations/GitHubBranchCombobox'
 import { GitHubRepositoryCombobox } from 'lib/integrations/GitHubRepositoryCombobox'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
@@ -20,12 +21,14 @@ import { urls } from 'scenes/urls'
 
 import { IntegrationType } from '~/types'
 
+import { captureInboxPanelViewed } from '../../inboxAnalytics'
 import { signalTeamConfigLogic } from '../../logics/signalTeamConfigLogic'
 import { userAutonomyLogic } from '../../logics/userAutonomyLogic'
 import { DEFAULT_PULL_REQUEST_LABEL, GITHUB_LABEL_NAME_MAX_LENGTH, SignalReportPriority } from '../../types'
 import { AUTONOMY_PRIORITY_OPTIONS } from '../../utils/autonomyPriorityOptions'
 import { AutonomySettingGroup } from './AutonomySettingGroup'
 import { AutonomySettingRow } from './AutonomySettingRow'
+import { InactiveReportsRow } from './InactiveReportsRow'
 
 const MY_THRESHOLD_DEFAULT_VALUE = '__default__'
 const MY_THRESHOLD_SEGMENTS = [{ value: MY_THRESHOLD_DEFAULT_VALUE, label: 'Default' }, ...AUTONOMY_PRIORITY_OPTIONS]
@@ -734,31 +737,6 @@ function PullRequestLabelRow(): JSX.Element {
 }
 
 /**
- * Team-wide opt-out of anomaly scoring. PostHog decides which projects scoring covers, so the row
- * only renders for a covered project, and the switch can stop scoring but cannot start it.
- */
-function AnomalyScoringRow(): JSX.Element {
-    const { anomalyScoringEnabled, teamConfigUpdating } = useValues(signalTeamConfigLogic)
-    const { patchTeamConfig } = useActions(signalTeamConfigLogic)
-
-    return (
-        <AutonomySettingRow
-            title="Anomaly scoring"
-            description="Check your active trends insights for anomalies every hour. Results are saved as $anomaly_score events, which are free. Turn this off to stop new events. Events already saved stay."
-            control={
-                <LemonSwitch
-                    checked={anomalyScoringEnabled}
-                    loading={teamConfigUpdating}
-                    onChange={(enabled) => patchTeamConfig({ anomaly_scoring_enabled: enabled })}
-                    aria-label="Score active trends insights for anomalies"
-                    data-attr="signals-anomaly-scoring-enabled"
-                />
-            }
-        />
-    )
-}
-
-/**
  * Per-user opt-in to being added as a GitHub assignee on the implementation PR for reports that
  * suggest this user as reviewer. Off by default, because being assigned is visible to everybody on
  * the pull request. Renders regardless of the auto-start toggle: a PR opened by hand from the inbox
@@ -942,7 +920,9 @@ function PullRequestGenerationRow(): JSX.Element {
  * applies to, and every row shares one shape (`AutonomySettingRow`).
  */
 export function SelfDrivingSection(): JSX.Element {
-    const { teamConfig, teamConfigLoading, anomalyScoringAvailable } = useValues(signalTeamConfigLogic)
+    const { teamConfig, teamConfigLoading } = useValues(signalTeamConfigLogic)
+    // pinned: `config` keeps the panel breakdown continuous from when this lived in the inbox.
+    useOnMountEffect(() => captureInboxPanelViewed({ panel: 'config' }))
 
     if (teamConfigLoading && teamConfig === null) {
         return <LemonSkeleton className="h-20 w-full rounded" />
@@ -969,7 +949,7 @@ export function SelfDrivingSection(): JSX.Element {
             </AutonomySettingGroup>
             <AutonomySettingGroup title="Reports" description="Applies to everyone in this project.">
                 <DailyReportLimitRow />
-                {anomalyScoringAvailable && <AnomalyScoringRow />}
+                <InactiveReportsRow />
             </AutonomySettingGroup>
         </div>
     )

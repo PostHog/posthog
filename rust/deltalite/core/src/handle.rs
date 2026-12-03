@@ -21,11 +21,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use arrow_array::RecordBatch;
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::SchemaRef;
 use deltalake::kernel::transaction::CommitProperties;
 use deltalake::operations::restore::RestoreMetrics;
 use deltalake::table::config::TablePropertiesExt as _;
+use deltalake::table::state::DeltaTableState;
 use deltalake::DeltaTable;
 use metrics::counter;
 use serde_json::Value;
@@ -34,6 +35,10 @@ use crate::errors::{Error, Result};
 use crate::limits::{env_switch, switch_setting};
 use crate::logprobe::{check_anchor, commit_path, probe_log, trust_window, LogAnchor, LogProbe};
 use crate::prefetch::CheckpointCache;
+use crate::scd2::{
+    scd2_close_missing_keys, scd2_upsert_with_state, KeyBucket, Scd2CloseMissingKeysStats,
+    Scd2UpsertOptions, Scd2UpsertStats,
+};
 use crate::store::{CommitProbe, OPTIMISTIC_COMMIT_VERSION_ENV};
 use crate::table::{open_table_prefetched, wrap_multipart_view, MultipartConfig};
 use crate::upsert::{upsert_cached_with_state, RelaxCache, UpsertOptions, UpsertStats};
@@ -413,6 +418,149 @@ impl TableHandle {
                 Err(e) => return Err(e),
             }
         }
+    }
+
+    /// Run one SCD2 upsert (see [`crate::scd2`]), retrying conflicts against a
+    /// refreshed snapshot. A re-planned attempt reads the open rows again, so a concurrent
+    /// commit cannot make it close a row twice. Unlike [`TableHandle::upsert`], a
+    /// concurrent schema or protocol change is planned against too: every attempt checks
+    /// the refreshed table again, and an SCD2 write copies existing rows whole instead of
+    /// replacing them with source values, so the result equals running after that commit.
+    pub async fn scd2_upsert(
+        &mut self,
+        source_batches: Vec<RecordBatch>,
+        source_schema: SchemaRef,
+        opts: Scd2UpsertOptions,
+        multipart: MultipartConfig,
+    ) -> Result<Scd2UpsertStats> {
+        let result = self
+            .scd2_upsert_with_retries(source_batches, source_schema, opts, multipart)
+            .await;
+        self.prefetch.clear();
+        result
+    }
+
+    async fn scd2_upsert_with_retries(
+        &mut self,
+        source_batches: Vec<RecordBatch>,
+        source_schema: SchemaRef,
+        opts: Scd2UpsertOptions,
+        multipart: MultipartConfig,
+    ) -> Result<Scd2UpsertStats> {
+        let mut open_ms = 0u64;
+        let t = Instant::now();
+        self.refresh().await?;
+        open_ms += t.elapsed().as_millis() as u64;
+
+        let mut attempt = 0usize;
+        loop {
+            let view = wrap_multipart_view(self.table.clone(), multipart, self.commit_probe());
+            match scd2_upsert_with_state(
+                &view,
+                source_batches.clone(),
+                source_schema.clone(),
+                opts.clone(),
+                &mut self.relax_cache,
+            )
+            .await
+            {
+                Err(Error::Conflict(_)) if attempt < CONFLICT_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50 * attempt as u64)).await;
+                    let t = Instant::now();
+                    self.refresh().await?;
+                    open_ms += t.elapsed().as_millis() as u64;
+                }
+                Ok((mut stats, state)) => {
+                    let t = Instant::now();
+                    self.adopt_scd2_commit(state).await?;
+                    open_ms += t.elapsed().as_millis() as u64;
+                    stats.open_ms = open_ms;
+                    stats.initial_open_ms = self.take_initial_open_ms();
+                    return Ok(stats);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Close the open rows whose keys are missing from `source_keys` (see
+    /// [`crate::scd2::scd2_close_missing_keys`]), retrying conflicts against a refreshed
+    /// snapshot. A retry probes the open rows again, so a row a concurrent commit closed or
+    /// reopened is judged on its new state.
+    pub async fn scd2_close_missing_keys(
+        &mut self,
+        source_keys: Vec<RecordBatch>,
+        close_at: ArrayRef,
+        bucket: Option<KeyBucket>,
+        opts: Scd2UpsertOptions,
+        multipart: MultipartConfig,
+    ) -> Result<Scd2CloseMissingKeysStats> {
+        let result = self
+            .scd2_close_missing_keys_with_retries(source_keys, close_at, bucket, opts, multipart)
+            .await;
+        self.prefetch.clear();
+        result
+    }
+
+    async fn scd2_close_missing_keys_with_retries(
+        &mut self,
+        source_keys: Vec<RecordBatch>,
+        close_at: ArrayRef,
+        bucket: Option<KeyBucket>,
+        opts: Scd2UpsertOptions,
+        multipart: MultipartConfig,
+    ) -> Result<Scd2CloseMissingKeysStats> {
+        self.refresh().await?;
+        let mut attempt = 0usize;
+        loop {
+            let view = wrap_multipart_view(self.table.clone(), multipart, self.commit_probe());
+            match scd2_close_missing_keys(
+                &view,
+                source_keys.clone(),
+                close_at.clone(),
+                bucket,
+                &opts,
+            )
+            .await
+            {
+                Err(Error::Conflict(_)) if attempt < CONFLICT_RETRIES => {
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50 * attempt as u64)).await;
+                    self.refresh().await?;
+                }
+                Ok((stats, state)) => {
+                    self.adopt_scd2_commit(state).await?;
+                    return Ok(stats);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    async fn adopt_scd2_commit(&mut self, state: Option<DeltaTableState>) -> Result<()> {
+        let Some(state) = state else {
+            return Ok(());
+        };
+        if self.adopt_commit_snapshot {
+            self.table.state = Some(state);
+            self.prefetch.clear();
+            self.list_on_next_refresh = self.on_checkpoint_boundary();
+            Ok(())
+        } else {
+            self.refresh().await
+        }
+    }
+
+    /// Bucket ids for splitting an SCD2 source by key; see [`crate::scd2::key_buckets`].
+    /// Uses the loaded snapshot's schema, without a refresh.
+    pub fn key_buckets(
+        &self,
+        batches: &[RecordBatch],
+        key_columns: &[String],
+        n: u32,
+    ) -> Result<arrow_array::UInt32Array> {
+        crate::scd2::key_buckets(&self.table, batches, key_columns, n)
     }
 
     /// Compact small files (see [`crate::compact`]) against a refreshed snapshot, then

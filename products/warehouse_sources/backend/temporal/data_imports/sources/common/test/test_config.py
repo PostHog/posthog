@@ -170,16 +170,26 @@ def test_from_dict_raises_clear_error_on_unconvertible_value():
     assert "not-a-number" not in str(exc_info.value)
 
 
-def test_validate_dict_rejects_unconvertible_value():
+@pytest.mark.parametrize(
+    "converter,value",
+    [
+        (int, "not-a-number"),
+        (config.str_to_bool, {"enabled": "true"}),
+        (config.str_to_bool, None),
+        (config.str_to_optional_int, {"value": 5432}),
+        (config.str_to_optional_int, ["5432"]),
+    ],
+)
+def test_validate_dict_rejects_unconvertible_value(converter, value):
     """`validate_dict` must flag a value that can't convert to the declared type rather than pass and
-    defer the crash to `to_config`. The reported error came from a value that cleared validation."""
+    defer the crash to `to_config`, or raise an unhandled `AttributeError` from the converter."""
 
     @config.config
     class TestConfig(config.Config):
         host: str
-        port: int = config.value(converter=int)
+        option: typing.Any = config.value(converter=converter)
 
-    is_valid, errors = TestConfig.validate_dict({"host": "db.example.com", "port": "not-a-number"})
+    is_valid, errors = TestConfig.validate_dict({"host": "db.example.com", "option": value})
 
     assert is_valid is False
     assert len(errors) == 1
@@ -895,6 +905,54 @@ def test_validate_dict_with_nested_dict():
 
     assert is_valid is False
     assert len(errors) == 1
+
+
+@config.config(prefix="group")
+class _SwitchGroupConfig(config.Config):
+    client_id: str
+    retries: int = config.value(converter=config.str_to_int, default=3)
+    enabled: bool = config.value(converter=config.str_to_bool, default=False)
+
+
+@config.config
+class _SourceWithSwitchGroupConfig(config.Config):
+    account_id: str
+    group: _SwitchGroupConfig | None = None
+
+
+_MISSING_CLIENT_ID = ["Required field 'client_id' is missing"]
+_INVALID_RETRIES = ["Field 'retries' has an invalid value"]
+
+
+@pytest.mark.parametrize(
+    "group_inputs, expected_errors",
+    [
+        ({"group": {"enabled": False}}, []),
+        ({"group": {"enabled": "false"}}, []),
+        ({"group": {"enabled": "False"}}, []),
+        ({"group": {"enabled": "no"}}, []),
+        ({"group": False}, []),
+        ({"group": "false"}, []),
+        ({"group": {"enabled": False, "client_id": ""}}, []),
+        ({"group": {"enabled": False, "retries": "abc"}}, _INVALID_RETRIES),
+        ({"group": False, "group_retries": "abc"}, _INVALID_RETRIES),
+        ({"group": {"enabled": True, "client_id": "abc"}}, []),
+        ({"group": {"enabled": True}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "true"}}, _MISSING_CLIENT_ID),
+        ({"group": {}}, _MISSING_CLIENT_ID),
+        ({"group": {"enabled": "on"}}, _MISSING_CLIENT_ID),
+        ({"group": "on"}, _MISSING_CLIENT_ID),
+    ],
+)
+def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group_inputs, expected_errors):
+    inputs = {"account_id": "1", **group_inputs}
+
+    is_valid, errors = _SourceWithSwitchGroupConfig.validate_dict(inputs)
+
+    assert errors == expected_errors
+    assert is_valid is (not expected_errors)
+    if not expected_errors:
+        assert _SourceWithSwitchGroupConfig.from_dict(inputs).account_id == "1"
 
 
 def test_to_config_absent_nested_config_keeps_its_default():

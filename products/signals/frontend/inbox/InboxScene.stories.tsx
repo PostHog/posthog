@@ -21,9 +21,11 @@ import {
     mockTeamConfig,
     reportTabReports,
 } from './__mocks__/inboxMocks'
-import { mockLargeScoutFleet, mockScoutConfigs, mockScoutRuns } from './__mocks__/scoutConfigs'
+import { mockLargeScoutFleet, mockScoutConfigs, mockScoutRuns, mockScoutSuggestionSet } from './__mocks__/scoutConfigs'
+import { InboxStateFilter } from './components/shell/InboxStateFilter'
 import { InboxScene } from './InboxScene'
 import { INBOX_LAST_UI_STATE_STORAGE_KEY } from './logics/inboxOnboardingLogic'
+import { reportListLogic, sectionListLogicProps } from './logics/reportListLogic'
 
 // Full Inbox scene with a populated report list. Use this to polish the holistic
 // layout: header, page tabs, the Reports view switcher, scope picker, filter bar, and the
@@ -41,6 +43,7 @@ function routeTo(pathname: string, searchParams: Record<string, string> = {}): D
 
 const sceneMocks = mswDecorator({
     get: {
+        '/api/projects/:id/signals/trial/': { enabled: false, grant_status: 'not_claimed' },
         '/api/projects/:id/integrations/github/available_installations/': {
             discovery_id: '11111111-1111-4111-8111-111111111111',
             discovered_at: '2026-06-11T00:00:00Z',
@@ -104,6 +107,53 @@ type Story = StoryObj
 
 export const Inbox: Story = {}
 
+function statusAvailabilityMocks(monitoringCount: number): Decorator {
+    return mswDecorator({
+        get: {
+            '/api/projects/:id/signals/reports': ({ request }) => [
+                200,
+                {
+                    results: [],
+                    count: new URL(request.url).searchParams.get('status') === 'monitoring' ? monitoringCount : 0,
+                    next: null,
+                    previous: null,
+                },
+            ],
+        },
+    })
+}
+
+export const MonitoringReportsExist: Story = {
+    parameters: {
+        featureFlags: { [FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]: false },
+        testOptions: { snapshotBrowsers: [] },
+    },
+    decorators: [statusAvailabilityMocks(1)],
+    render: () => (
+        <div className="p-4">
+            <InboxStateFilter />
+        </div>
+    ),
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByRole('button', { name: /statuses/ }))
+        await waitFor(() => expect(within(document.body).getByText('Monitoring', { exact: true })).toBeVisible())
+    },
+}
+
+export const NoMonitoringReports: Story = {
+    ...MonitoringReportsExist,
+    decorators: [statusAvailabilityMocks(0)],
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await waitFor(() =>
+            expect(reportListLogic(sectionListLogicProps('outcome-monitoring')).values.hasProjectReports).toBe(false)
+        )
+        await userEvent.click(await canvas.findByRole('button', { name: /statuses/ }))
+        expect(within(document.body).queryByText('Monitoring', { exact: true })).not.toBeInTheDocument()
+    },
+}
+
 const valueSummaryMocks = mswDecorator({
     get: {
         '/api/projects/:team_id/signals/inbox_summary/': {
@@ -141,6 +191,36 @@ export const ReportsNarrow: Story = {
         await userEvent.click(await canvas.findByLabelText('Filters'))
         // The panel renders in a popover outside the story root, and fades in after the click.
         await waitFor(() => expect(within(document.body).getByText('Reset to default')).toBeVisible())
+    },
+}
+
+const TAGGED_REPORT_TAGS = ['billing', 'silent-failure', 'payments', 'retry-logic', 'customer-impact']
+const taggedReports = allReports.map((report, index) =>
+    index === 0 ? { ...report, tags: TAGGED_REPORT_TAGS } : report
+)
+
+export const ReportsTagFilter: Story = {
+    parameters: {
+        featureFlags: { ...meta.parameters?.featureFlags, [FEATURE_FLAGS.INBOX_TAG_FILTER]: true },
+        testOptions: { snapshotBrowsers: [] },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:id/signals/reports/tag_options/': () => [
+                    200,
+                    { tags: [...TAGGED_REPORT_TAGS, 'docs-gap', 'onboarding'] },
+                ],
+                '/api/projects/:id/signals/reports': () => [
+                    200,
+                    { results: taggedReports, count: taggedReports.length, next: null, previous: null },
+                ],
+            },
+        }),
+    ],
+    play: async ({ canvas }) => {
+        await userEvent.click(await canvas.findByLabelText('Tags: any'))
+        await waitFor(() => expect(within(document.body).getByText('docs-gap')).toBeVisible())
     },
 }
 
@@ -191,8 +271,112 @@ export const Scouts: Story = {
     ],
 }
 
-export const Settings: Story = {
-    decorators: [routeTo(urls.inbox('settings'))],
+const findingsRuns = [
+    {
+        run_id: 'findings-run-errors',
+        skill_name: 'signals-scout-error-tracking',
+        emitted_count: 2,
+        emitted_finding_ids: ['checkout-500s', 'invite-null-email'],
+        sent_message_count: 0,
+        emitted_report_ids: [],
+        created_at: '2026-06-10T18:00:00Z',
+    },
+    {
+        run_id: 'findings-run-replay',
+        skill_name: 'signals-scout-session-replay',
+        emitted_count: 1,
+        emitted_finding_ids: ['rage-clicks-billing'],
+        sent_message_count: 0,
+        emitted_report_ids: [reportTabReports[0].id],
+        created_at: '2026-06-10T12:00:00Z',
+    },
+].map((run) => ({
+    ...run,
+    total_spend: null,
+    skill_version: 1,
+    status: 'completed' as const,
+    started_at: run.created_at,
+    completed_at: run.created_at,
+    task_url: null,
+    summary: 'Filed what changed since the last run.',
+    edited_report_ids: [],
+    metadata: {},
+}))
+
+const findingsEmissions = [
+    {
+        id: 'emission-checkout-500s',
+        run_id: 'findings-run-errors',
+        finding_id: 'checkout-500s',
+        description: 'A new TypeError on the checkout page started at 14:00 and now affects about one in ten sessions.',
+        severity: 'P1' as const,
+        tags: ['new-error', 'checkout'],
+        source_id: 'run:findings-run-errors:finding:checkout-500s',
+        emitted_at: '2026-06-10T18:10:00Z',
+    },
+    {
+        id: 'emission-invite-null-email',
+        run_id: 'findings-run-errors',
+        finding_id: 'invite-null-email',
+        description: 'Team invites with an empty recipient row raise a 500 instead of a validation error.',
+        severity: 'P2' as const,
+        tags: ['regression'],
+        source_id: 'run:findings-run-errors:finding:invite-null-email',
+        emitted_at: '2026-06-10T18:08:00Z',
+    },
+    {
+        id: 'emission-rage-clicks-billing',
+        run_id: 'findings-run-replay',
+        finding_id: 'rage-clicks-billing',
+        description: 'People rage-click the disabled upgrade button on the billing page before they leave.',
+        severity: 'P3' as const,
+        tags: ['usability'],
+        source_id: 'run:findings-run-replay:finding:rage-clicks-billing',
+        emitted_at: '2026-06-10T12:12:00Z',
+    },
+]
+
+function findingsMocks(emissionsFail = false): Decorator {
+    return mswDecorator({
+        get: {
+            '/api/projects/:id/signals/scout/configs': () => [200, mockScoutConfigs],
+            '/api/projects/:id/signals/scout/runs': () => [200, findingsRuns],
+            '/api/projects/:id/signals/scout/runs/findings/summary/': () => [200, null],
+            '/api/projects/:id/signals/scout/metadata/current/': () => [200, null],
+            '/api/projects/:id/signals/scout/scratchpad/': () => [200, []],
+            '/api/projects/:id/signals/scout/suggestions/': () => [200, mockScoutSuggestionSet()],
+            '/api/projects/:id/vision/scanners/': { count: 0, next: null, previous: null, results: [] },
+        },
+        post: {
+            '/api/projects/:id/signals/scout/configs/sync/': () => [200, mockScoutConfigs],
+            '/api/projects/:id/signals/scout/runs/emissions/batch/': () =>
+                emissionsFail ? [500, { detail: 'Server error' }] : [200, findingsEmissions],
+            '/api/projects/:id/signals/scout/runs/emissions/reports/batch/': () => [
+                200,
+                [
+                    {
+                        finding_id: 'invite-null-email',
+                        source_id: 'run:findings-run-errors:finding:invite-null-email',
+                        report: { id: reportTabReports[0].id, title: reportTabReports[0].title, status: 'ready' },
+                    },
+                ],
+            ],
+        },
+    })
+}
+
+export const ScoutFindings: Story = {
+    decorators: [routeTo(urls.inboxFindings()), findingsMocks()],
+    play: async ({ canvas }) => {
+        await expect(canvas.findByText(/rage-click the disabled upgrade button/)).resolves.toBeVisible()
+    },
+}
+
+export const ScoutFindingsLoadFailed: Story = {
+    decorators: [routeTo(urls.inboxFindings()), findingsMocks(true)],
+    play: async ({ canvas }) => {
+        await expect(canvas.findByText(/Couldn't load signals/)).resolves.toBeVisible()
+    },
 }
 
 export const Sources: Story = {

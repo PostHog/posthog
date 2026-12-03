@@ -38,7 +38,7 @@ def test_native_schema_uses_warehouse_inventory(
         override_settings(MANAGED_WAREHOUSE_TRINO_CANARY_DOMAIN="canary.dw.us.postwh.com" if canary else ""),
         tags_context(trigger=None, feature=None, alert_config_id=None),
         patch("posthoganalytics.feature_enabled", return_value=True),
-        patch("products.managed_warehouse.backend.query_execution.get_query_tags", return_value=QueryTags()),
+        patch("posthog.hogql.direct_connection.get_query_tags", return_value=QueryTags()),
         patch(
             "products.managed_warehouse.backend.query_execution.UserAccessControl.has_project_access",
             new_callable=PropertyMock,
@@ -66,7 +66,10 @@ def test_native_schema_uses_warehouse_inventory(
         assert all(not table.fields for table in response.tables.values())
         assert cursor.execute.call_count == 1
     connect.assert_called_once_with(
-        str(team.organization_id), principal="posthog:sql-editor:team:7:user:9", canary=canary
+        str(team.organization_id),
+        principal="posthog:sql-editor:team:7:user:9",
+        canary=canary,
+        source="posthog-sql-editor",
     )
     cursor.close.assert_called_once()
 
@@ -78,7 +81,7 @@ def test_native_schema_rejects_unavailable_access_without_loading_default_catalo
     with (
         patch("posthoganalytics.feature_enabled", return_value=failure != "flag"),
         patch(
-            "products.managed_warehouse.backend.query_execution.get_query_tags",
+            "posthog.hogql.direct_connection.get_query_tags",
             return_value=QueryTags(access_method=AccessMethod.PERSONAL_API_KEY if failure == "token" else None),
         ),
         patch(

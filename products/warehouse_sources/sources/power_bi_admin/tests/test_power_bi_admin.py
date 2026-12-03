@@ -1,3 +1,4 @@
+import json
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
@@ -27,7 +28,7 @@ from products.warehouse_sources.sources.power_bi_admin.settings import (
     REFRESHABLES_PAGE_SIZE,
 )
 from products.warehouse_sources.sources.power_bi_admin.source import PowerBiAdminSource
-from products.warehouse_sources.sources.sdk import SourceResponse
+from products.warehouse_sources.sources.sdk import RetryableHTTPError, SourceResponse
 from products.warehouse_sources.sources.sdk.testing import (
     DriveResult,
     RecordedRequest,
@@ -237,6 +238,27 @@ class TestPowerBiAdminClient:
 
         assert len(_api_requests(network.requests_log)) == 2
 
+    @parameterized.expand(
+        [
+            ("rate_limited", 429, RetryableHTTPError, "status=429"),
+            ("server_error", 503, RetryableHTTPError, "status=503"),
+            ("bad_request", 400, requests.HTTPError, "400 Client Error"),
+            ("forbidden", 403, requests.HTTPError, "403 Client Error: Forbidden for url: https://api.powerbi.com"),
+        ]
+    )
+    def test_error_status_raises_without_the_continuation_token(
+        self, _name: str, status: int, expected_error: type[Exception], expected_message: str
+    ) -> None:
+        token = "continuation-token-must-not-leak"
+        with scripted_network(_script(_body(status, text="nope"))):
+            client = PowerBiAdminClient(TENANT_ID, CLIENT_ID, CLIENT_SECRET, mock.MagicMock())
+            with pytest.raises(Exception) as raised:
+                client.get("/activityevents", params={"continuationToken": f"'{token}'"})
+
+        assert type(raised.value) is expected_error
+        assert expected_message in str(raised.value)
+        assert token not in str(raised.value)
+
 
 class TestActivityEvents:
     @pytest.fixture(autouse=True)
@@ -432,6 +454,260 @@ class TestInventoryEndpoints:
 
     def test_empty_response_yields_nothing(self) -> None:
         assert _run("groups", [_body(200, {"value": []})]).items == []
+
+
+SCAN_PATH = "/v1.0/myorg/admin/workspaces/getInfo"
+WORKSPACES_PATH = "/v1.0/myorg/admin/workspaces/modified"
+
+
+def _scan_api(
+    workspace_ids: list[str],
+    results: dict[str, dict[str, Any]],
+    statuses: Optional[list[dict[str, Any]]] = None,
+    failed_posts: int = 0,
+    failed_post_status: int = 429,
+    gone_scans: frozenset[str] = frozenset(),
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    # `results` maps the first workspace id of a batch to its scan result.
+    status_queue = list(statuses or [])
+    post_failures = [failed_posts]
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == WORKSPACES_PATH:
+            return _body(200, [{"id": workspace_id} for workspace_id in workspace_ids])
+        if request.path == SCAN_PATH:
+            if post_failures[0]:
+                post_failures[0] -= 1
+                return ScriptedResponse(status=failed_post_status, json={}, headers={"Retry-After": "1"})
+            batch = json.loads(request.body or b"{}")["workspaces"]
+            return _body(202, {"id": f"scan-{batch[0]}", "status": "NotStarted"})
+        scan_id = request.path.rsplit("/", 1)[1]
+        if scan_id in gone_scans:
+            return _body(404, text="not found")
+        if "/scanStatus/" in request.path:
+            return _body(200, status_queue.pop(0) if status_queue else {"status": "Succeeded"})
+        if "/scanResult/" in request.path:
+            return _body(200, results.get(scan_id.removeprefix("scan-"), {"workspaces": []}))
+        raise UnexpectedRequest(f"no answer for {request.method} {request.url}")
+
+    return respond
+
+
+def _scan_bodies(result: DriveResult) -> list[list[str]]:
+    return [json.loads(r.body or b"{}")["workspaces"] for r in result.requests if r.path == SCAN_PATH]
+
+
+def _user(identifier: str, profile_id: Optional[str] = None) -> dict[str, Any]:
+    user: dict[str, Any] = {"identifier": identifier, "principalType": "App" if profile_id else "User"}
+    if profile_id:
+        user["profile"] = {"id": profile_id, "displayName": f"Profile {profile_id}"}
+    return user
+
+
+SCAN_RESULT: dict[str, Any] = {
+    "workspaces": [
+        {
+            "id": "w1",
+            "users": [_user("a@example.com"), _user("app-1", "p1"), _user("app-1", "p2")],
+            "datasets": [
+                {
+                    "id": "d1",
+                    "users": [_user("b@example.com")],
+                    "datasourceUsages": [{"datasourceInstanceId": "s1"}, {"datasourceInstanceId": "s-missing"}],
+                    "misconfiguredDatasourceUsages": [
+                        {"datasourceInstanceId": "s2"},
+                        {"datasourceInstanceId": "s3"},
+                        {"datasourceInstanceId": "s4"},
+                    ],
+                },
+                {"id": "d2"},
+            ],
+            "reports": [{"id": "r1", "users": [_user("c@example.com")]}, {"id": "r2", "users": []}],
+        },
+        {"id": "w2"},
+    ],
+    "datasourceInstances": [
+        {
+            "datasourceId": "s1",
+            "datasourceType": "Sql",
+            "connectionDetails": {"server": "db.example.com"},
+            "connectionString": "data source=db.example.com;user id=fake-user;password=fake-password",
+        },
+    ],
+    "misconfiguredDatasourceInstances": [
+        {
+            "datasourceId": "s2",
+            "datasourceType": "Web",
+            "connectionDetails": {"url": "https://fake-user:fake-pass@api.example.com:8443/odata?token=fake-token#top"},
+        },
+        {
+            "datasourceId": "s3",
+            "datasourceType": "Extension",
+            "connectionDetails": {"path": "https://api.example.com/feed?api_key=fake-key"},
+        },
+        {"datasourceId": "s4", "datasourceType": "File", "connectionDetails": {"path": "c:\\reports\\sales.xlsx"}},
+    ],
+}
+
+
+class TestScanEndpoints:
+    @parameterized.expand(
+        [
+            (
+                "workspace_users",
+                {"getArtifactUsers": "true"},
+                [
+                    ("w1", "a@example.com", ""),
+                    ("w1", "app-1", "p1"),
+                    ("w1", "app-1", "p2"),
+                ],
+            ),
+            ("dataset_users", {"getArtifactUsers": "true"}, [("d1", "b@example.com", "")]),
+            ("report_users", {"getArtifactUsers": "true"}, [("r1", "c@example.com", "")]),
+        ]
+    )
+    def test_user_rows_carry_their_item_and_profile(
+        self, endpoint: str, scan_params: dict[str, str], expected: list[tuple[str, str, str]]
+    ) -> None:
+        result = _run(endpoint, _scan_api(["w1", "w2"], {"w1": SCAN_RESULT}))
+
+        keys = POWER_BI_ADMIN_ENDPOINTS[endpoint].primary_keys
+        assert [tuple(row[key] for key in keys) for row in result.rows] == expected
+        assert all(row["workspace_id"] == "w1" for row in result.rows)
+        scan_request = next(r for r in result.requests if r.path == SCAN_PATH)
+        assert {name: values[0] for name, values in scan_request.query.items()} == scan_params
+
+    def test_dataset_data_sources_join_the_scan_instances(self) -> None:
+        result = _run("dataset_datasources", _scan_api(["w1"], {"w1": SCAN_RESULT}))
+
+        assert result.rows == [
+            {
+                "datasourceId": "s1",
+                "datasourceType": "Sql",
+                "connectionDetails": {"server": "db.example.com"},
+                "datasourceInstanceId": "s1",
+                "is_misconfigured": False,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+            {"datasourceInstanceId": "s-missing", "is_misconfigured": False, "dataset_id": "d1", "workspace_id": "w1"},
+            {
+                "datasourceId": "s2",
+                "datasourceType": "Web",
+                "connectionDetails": {"url": "https://api.example.com:8443/odata"},
+                "datasourceInstanceId": "s2",
+                "is_misconfigured": True,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+            {
+                "datasourceId": "s3",
+                "datasourceType": "Extension",
+                "connectionDetails": {"path": "https://api.example.com/feed"},
+                "datasourceInstanceId": "s3",
+                "is_misconfigured": True,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+            {
+                "datasourceId": "s4",
+                "datasourceType": "File",
+                "connectionDetails": {"path": "c:\\reports\\sales.xlsx"},
+                "datasourceInstanceId": "s4",
+                "is_misconfigured": True,
+                "dataset_id": "d1",
+                "workspace_id": "w1",
+            },
+        ]
+        scan_request = next(r for r in result.requests if r.path == SCAN_PATH)
+        assert scan_request.param("lineage") == "true"
+        assert scan_request.param("datasourceDetails") == "true"
+        # The response can carry data source credentials, so it never reaches sample capture.
+        assert [options["capture"] for options in result.session_options] == [False]
+
+    def test_workspaces_are_scanned_in_sorted_batches_of_100_and_the_cursor_is_the_last_id(self) -> None:
+        workspace_ids = [f"w{i:03d}" for i in range(150)]
+        result = _run("workspace_users", _scan_api(list(reversed(workspace_ids)), {}))
+
+        assert _scan_bodies(result) == [workspace_ids[:100], workspace_ids[100:]]
+        assert result.saved_states == [
+            PowerBiAdminResumeConfig(scan_id="scan-w000", scan_batch_end="w099"),
+            PowerBiAdminResumeConfig(last_workspace_id="w099"),
+            PowerBiAdminResumeConfig(last_workspace_id="w099", scan_id="scan-w100", scan_batch_end="w149"),
+            PowerBiAdminResumeConfig(last_workspace_id="w149"),
+        ]
+        workspace_request = next(r for r in result.requests if r.path == WORKSPACES_PATH)
+        assert workspace_request.query == {}
+        # A retry after the finished walk must scan from the start, not skip every workspace.
+        assert result.completed_state is None
+
+    def test_resume_scans_only_workspaces_after_the_saved_id(self) -> None:
+        # w2 was deleted and w0 created since the saved attempt: neither may shift the walk.
+        result = _run(
+            "workspace_users",
+            _scan_api(["w0", "w1", "w3", "w4"], {}),
+            resume_state=PowerBiAdminResumeConfig(last_workspace_id="w2"),
+        )
+
+        assert _scan_bodies(result) == [["w3", "w4"]]
+
+    @parameterized.expand(
+        [
+            # The saved scan still answers, so the run reads it and does not scan its batch again.
+            ("saved_scan_is_read", frozenset(), [["w3"]], ["r1"]),
+            # The saved scan expired, so the run scans its batch again.
+            ("expired_scan_is_rescanned", frozenset({"scan-saved"}), [["w1", "w2", "w3"]], ["r1"]),
+        ]
+    )
+    def test_resume_during_a_scan(
+        self, _name: str, gone: frozenset[str], expected_scans: list[list[str]], expected_reports: list[str]
+    ) -> None:
+        result = _run(
+            "report_users",
+            _scan_api(["w1", "w2", "w3"], {"saved": SCAN_RESULT, "w1": SCAN_RESULT}, gone_scans=gone),
+            resume_state=PowerBiAdminResumeConfig(last_workspace_id="w0", scan_id="scan-saved", scan_batch_end="w2"),
+        )
+
+        assert _scan_bodies(result) == expected_scans
+        assert [row["report_id"] for row in result.rows] == expected_reports
+        assert result.saved_states[-1] == PowerBiAdminResumeConfig(last_workspace_id="w3")
+
+    @parameterized.expand(
+        [
+            # A 429 starts no scan, so the request is sent again.
+            ("rate_limited", 429, 2, ["r1"]),
+            # A 5xx may have started a scan, so the attempt fails rather than start a second one.
+            ("server_error", 503, 1, []),
+        ]
+    )
+    def test_failed_scan_request(
+        self, _name: str, status: int, expected_posts: int, expected_reports: list[str]
+    ) -> None:
+        api = _scan_api(["w1"], {"w1": SCAN_RESULT}, failed_posts=1, failed_post_status=status)
+
+        result = _run("report_users", api)
+
+        assert [row["report_id"] for row in result.rows] == expected_reports
+        assert sum(r.path == SCAN_PATH for r in result.requests) == expected_posts
+        assert (result.raised is None) == (status == 429)
+
+    def test_scan_is_polled_until_it_succeeds(self) -> None:
+        result = _run(
+            "report_users",
+            _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=[{"status": "NotStarted"}, {"status": "Running"}]),
+        )
+
+        assert [row["report_id"] for row in result.rows] == ["r1"]
+        assert sum("/scanStatus/" in r.path for r in result.requests) == 3
+
+    def test_failed_scan_fails_the_sync_before_the_cursor_moves(self) -> None:
+        failed = {"status": "Failed", "error": {"code": "ScanTimedOut", "message": "The scan timed out"}}
+        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, statuses=[failed]))
+
+        assert result.raised is not None
+        assert "scan scan-w1 failed (Failed: ScanTimedOut The scan timed out)" in str(result.raised)
+        assert result.saved_states == [PowerBiAdminResumeConfig(scan_id="scan-w1", scan_batch_end="w1")]
+        assert not any("/scanResult/" in r.path for r in result.requests)
 
 
 class TestSourceResponse:

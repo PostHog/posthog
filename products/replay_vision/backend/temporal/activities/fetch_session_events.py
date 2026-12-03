@@ -6,7 +6,6 @@ from typing import Any
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models import Team
@@ -31,7 +30,6 @@ from products.replay_vision.backend.session_limits import (
     MIN_ACTIVE_SECONDS_FOR_VIDEO_SCANNER_S,
     MIN_SESSION_DURATION_FOR_VIDEO_SCANNER_S,
 )
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError, IneligibleSessionKind
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
@@ -83,9 +81,7 @@ _MAX_FIELD_LEN = 2000
 _DEDUP_HASH_BYTES = 8
 
 
-@activity.defn
-@track_activity()
-async def fetch_session_events_activity(inputs: FetchSessionEventsInputs) -> None:
+async def fetch_session_events(inputs: FetchSessionEventsInputs) -> None:
     """Fetch analytics events for a session and stash in Redis; idempotent — a second call finds the key and returns."""
     redis_client, redis_key = get_redis_state_client(
         label=StateActivitiesEnum.SESSION_EVENTS,

@@ -35,7 +35,6 @@ type EventPropertyTabKey =
     | 'raw'
     | 'conversation'
     | 'evaluation'
-    | 'tag'
     | 'exception_properties'
     | 'error_display'
     | 'debug_properties'
@@ -57,7 +56,6 @@ export const EventPropertyTabs = ({
     const isAIGenerationEvent = event.event === '$ai_generation'
     const isAIConversationEvent = isAIGenerationEvent || event.event === '$ai_span' || event.event === '$ai_trace'
     const isAIEvaluationEvent = event.event === '$ai_evaluation'
-    const isAITagEvent = event.event === '$ai_tag'
 
     const isErrorEvent = event.event === '$exception'
     const hasSurveyResponse = isSurveyResponseEvent(event.event, event.properties || {})
@@ -72,15 +70,13 @@ export const EventPropertyTabs = ({
             ? 'conversation'
             : isAIEvaluationEvent
               ? 'evaluation'
-              : isAITagEvent
-                ? 'tag'
-                : isErrorEvent
-                  ? 'error_display'
-                  : hasSurveyResponse
-                    ? 'survey_response'
-                    : isMcpEvent
-                      ? 'mcp'
-                      : 'properties'
+              : isErrorEvent
+                ? 'error_display'
+                : hasSurveyResponse
+                  ? 'survey_response'
+                  : isMcpEvent
+                    ? 'mcp'
+                    : 'properties'
     )
 
     const promotedKeys = isKeyOf(event.event, POSTHOG_EVENT_PROMOTED_PROPERTIES)
@@ -116,6 +112,12 @@ export const EventPropertyTabs = ({
         ...filterProperties(properties),
     }
 
+    const mcpProperties = isMcpEvent
+        ? Object.fromEntries(
+              Object.entries(event.properties).filter(([key]) => key.startsWith('$mcp_') || key.startsWith('mcp_'))
+          )
+        : {}
+
     const tabs: (LemonTab<EventPropertyTabKey> | null | false)[] = [
         isErrorEvent && {
             key: 'error_display',
@@ -130,7 +132,7 @@ export const EventPropertyTabs = ({
         isMcpEvent && {
             key: 'mcp',
             label: 'MCP analytics',
-            content: tabContentComponentFn({ event, properties: event.properties, tabKey: 'mcp' }),
+            content: tabContentComponentFn({ event, properties: mcpProperties, promotedKeys, tabKey: 'mcp' }),
         },
         isAIConversationEvent
             ? {
@@ -144,13 +146,6 @@ export const EventPropertyTabs = ({
                   key: 'evaluation',
                   label: 'Evaluation',
                   content: tabContentComponentFn({ event, properties: event.properties, tabKey: 'evaluation' }),
-              }
-            : null,
-        isAITagEvent
-            ? {
-                  key: 'tag',
-                  label: 'Tag',
-                  content: tabContentComponentFn({ event, properties: event.properties, tabKey: 'tag' }),
               }
             : null,
         {

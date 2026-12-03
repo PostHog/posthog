@@ -3,7 +3,7 @@ import json
 import uuid
 import builtins
 import dataclasses
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Optional, Union, cast  # noqa: UP035
 
@@ -37,14 +37,16 @@ from posthog.hogql.constants import CSV_EXPORT_LIMIT
 from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.api.capture import CaptureInternalError, capture_internal
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.documentation import PersonPropertiesSerializer
 from posthog.api.fields import CoercedStringListField
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedLimitOffsetPagination
 from posthog.api.property_value_metrics import PROPERTY_VALUES_DURATION
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.utils import action, paging_params, parse_actor_property_filters
-from posthog.auth import PersonalAPIKeyAuthentication
+from posthog.api.utils import action, paging_params, parse_actor_property_filters, require_query_read_for_hogql_filters
+from posthog.auth import PersonalAPIKeyAuthentication, ProjectSecretAPIKeyAuthentication
+from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
 from posthog.clickhouse.query_tagging import Feature, tag_queries
 from posthog.errors import ExposedCHQueryError, QueryErrorCategory, classify_query_error
 from posthog.event_usage import get_request_analytics_properties
@@ -74,8 +76,14 @@ from posthog.models.person.util import (
     get_persons_by_uuids,
     get_persons_mapped_by_distinct_id,
 )
+from posthog.permissions import is_authenticated_via_project_secret_api_key, request_subject, scopes_caller_lacks
 from posthog.personhog_client.caller_tag import personhog_caller_tag
-from posthog.rate_limit import ClickHouseBurstRateThrottle, PersonalApiKeyRateThrottle, UserOrEmailRateThrottle
+from posthog.rate_limit import (
+    ClickHouseBurstRateThrottle,
+    PersonalOrProjectSecretApiKeyRateThrottle,
+    ProjectSecretApiKeyTeamRateThrottle,
+    UserOrEmailRateThrottle,
+)
 from posthog.renderers import SafeJSONRenderer
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.slo.context import JsonValue, SloSpec, slo_operation
@@ -89,14 +97,22 @@ from posthog.utils import (
     relative_date_parse_with_delta_mapping,
     str_to_bool,
 )
+from posthog.uuidt import UUIDT
 
+from products.access_control.backend.facade.api import property_key_overlaps_restriction, redact_restricted_properties
 from products.ai_training.backend.facade.api import queue_person_training_deletion
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.util import get_all_cohort_ids_by_person_uuid
-from products.workflows.backend.facade.api import get_workflow_names
+from products.messaging.backend.facade.transactional_email_log import hold_query_slots, transactional_emails_in_log
+from products.workflows.backend.facade.api import get_workflow_names, get_workflow_view_access
+from products.workflows.backend.facade.contracts import TRANSACTIONAL_EMAIL_ACTION_ID, MessageAsset
 from products.workflows.backend.facade.message_assets import fetch_message_assets_for_person
 from products.workflows.backend.presentation.views.message_assets import (
     MessageAssetSerializer,
+    PersonEmailSerializer,
     PersonMessageAssetsRequestSerializer,
 )
 
@@ -181,7 +197,7 @@ def get_person_name(team: Team, person: Person) -> str:
 
 
 def get_person_name_helper(
-    person_pk: int, person_properties: dict[str, str], distinct_ids: list[str], team: Team
+    person_pk: int | str | uuid.UUID, person_properties: dict[str, str], distinct_ids: list[str], team: Team
 ) -> str:
     display_name = None
     for property in team.person_display_name_properties or PERSON_DEFAULT_DISPLAY_NAME_PROPERTIES:
@@ -206,14 +222,24 @@ class PersonsWebSustainedThrottle(UserOrEmailRateThrottle):
     rate = "1200/hour"
 
 
-class PersonsDeleteBurstThrottle(PersonalApiKeyRateThrottle):
+class PersonsDeleteBurstThrottle(PersonalOrProjectSecretApiKeyRateThrottle):
     scope = "persons_delete_burst"
     rate = "480/minute"
 
 
-class PersonsDeleteSustainedThrottle(PersonalApiKeyRateThrottle):
+class PersonsDeleteSustainedThrottle(PersonalOrProjectSecretApiKeyRateThrottle):
     scope = "persons_delete_sustained"
     rate = "4800/hour"
+
+
+class PersonsDeleteTeamBurstThrottle(ProjectSecretApiKeyTeamRateThrottle):
+    scope = "persons_delete_burst"
+    rate = PersonsDeleteBurstThrottle.rate
+
+
+class PersonsDeleteTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottle):
+    scope = "persons_delete_sustained"
+    rate = PersonsDeleteSustainedThrottle.rate
 
 
 class PersonUpdatePropertyRequestSerializer(serializers.Serializer):
@@ -455,9 +481,13 @@ class PersonSerializer(serializers.HyperlinkedModelSerializer):
             representation["distinct_ids"] = sorted(representation["distinct_ids"], key=is_anonymous_id)
             restricted = self.context.get("restricted_person_properties")
             if restricted and representation.get("properties"):
-                representation["properties"] = {
-                    k: v for k, v in representation["properties"].items() if k not in restricted
-                }
+                representation["properties"] = redact_restricted_properties(representation["properties"], restricted)
+                representation["name"] = get_person_name_helper(
+                    instance.pk,
+                    representation["properties"],
+                    representation["distinct_ids"],
+                    self.context["get_team"](),
+                )
             return representation
         elif isinstance(instance, MissingPerson):
             return {
@@ -716,6 +746,8 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     """
 
     scope_object = "person"
+    authentication_classes = [ProjectSecretAPIKeyAuthentication]
+    psak_allowed_actions = ["bulk_delete"]
     renderer_classes = cast(
         tuple[type[BaseRenderer], ...],
         (*tuple(api_settings.DEFAULT_RENDERER_CLASSES), csvrenderers.PaginatedCSVRenderer),
@@ -726,6 +758,13 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     pagination_class = PersonLimitOffsetPagination
 
     def get_throttles(self):
+        if is_authenticated_via_project_secret_api_key(self.request):
+            return [
+                PersonsDeleteBurstThrottle(),
+                PersonsDeleteSustainedThrottle(),
+                PersonsDeleteTeamBurstThrottle(),
+                PersonsDeleteTeamSustainedThrottle(),
+            ]
         # API is commonly used for data deletion, so we want to throttle that less aggressively
         if isinstance(self.request.successful_authenticator, PersonalAPIKeyAuthentication):
             if self.action in ("destroy", "bulk_delete", "delete_events", "delete_recordings"):
@@ -742,9 +781,8 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def get_serializer_context(self) -> dict[str, Any]:
         context = super().get_serializer_context()
-        from posthog.models import PropertyDefinition
-
         from products.access_control.backend.property_access_control import get_restricted_property_names
+        from products.event_definitions.backend.models import PropertyDefinition
 
         user = self.request.user if self.request.user.is_authenticated else None
         context["restricted_person_properties"] = get_restricted_property_names(
@@ -842,6 +880,8 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         from posthog.hogql_queries.actors_query_runner import ActorsQueryRunner  # noqa: PLC0415
 
         person_properties: list[dict] = parse_actor_property_filters(request.GET.get("properties"))
+        # The filters the handler adds itself (email, distinct_id) are not caller-supplied and need no extra scope.
+        require_query_read_for_hogql_filters(request, person_properties)
         if request.GET.get("email"):
             person_properties.append(
                 {"type": "person", "key": "email", "value": request.GET.get("email"), "operator": "exact"}
@@ -963,7 +1003,8 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             # Use .calculate() (not .run()) — it applies the limit/offset paginator but skips the
             # insight-caching wrapper. With an id-only select there's no actor-column hydration, so
             # we still hydrate the person objects ourselves via get_serialized_people.
-            actors_runner = ActorsQueryRunner(team=team, query=actors_query)
+            user = cast(User, request.user)
+            actors_runner = ActorsQueryRunner(team=team, query=actors_query, user=user)
             # ClickHouse can lag behind personhog or fail, so the hit leads the first page regardless.
             hit_leads_page = email_property_search and offset == 0
             actor_ids: list[Any] = []
@@ -984,7 +1025,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                         select=[ast.Call(name="count", args=[])],
                         select_from=ast.JoinExpr(table=count_inner),
                     )
-                    total_count = execute_hogql_query(count_query, team=team).results[0][0]
+                    total_count = execute_hogql_query(count_query, team=team, user=user).results[0][0]
             except Exception as err:
                 if classify_query_error(err) is QueryErrorCategory.CANCELLED:
                     # The caller killed this search, so there is no body to return and nothing went
@@ -1036,9 +1077,10 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             for person_dict in serialized_actors:
                 properties = person_dict.get("properties")
                 if isinstance(properties, dict):
-                    person_dict["properties"] = {
-                        k: v for k, v in properties.items() if k not in restricted_person_properties
-                    }
+                    person_dict["properties"] = redact_restricted_properties(properties, restricted_person_properties)
+                    person_dict["name"] = get_person_name_helper(
+                        person_dict["id"], person_dict["properties"], person_dict["distinct_ids"], team
+                    )
 
         # After the restriction, so no tag reveals a hidden property. CSV would turn the list into
         # per-row columns.
@@ -1157,6 +1199,18 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         if not distinct_ids and not ids:
             raise ValidationError("You need to specify either distinct_ids or ids")
 
+        if is_authenticated_via_project_secret_api_key(request):
+            log_activity(
+                organization_id=self.organization.id,
+                team_id=self.team_id,
+                user=None,
+                item_id=None,
+                scope="Person",
+                activity="bulk_delete_requested",
+                detail=Detail(),
+                was_impersonated=False,
+            )
+
         if allow_queued and settings.PERSON_BULK_DELETE_ASYNC:
             return self._queue_bulk_delete_persons(
                 request,
@@ -1167,6 +1221,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 keep_person=keep_person,
             )
 
+        actor = None if is_authenticated_via_project_secret_api_key(request) else cast(User, request.user)
         persons = resolve_persons_for_deletion(self.team_id, ids, distinct_ids)
         if not keep_person or delete_recordings:
             queue_person_training_deletion(
@@ -1181,7 +1236,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             result = delete_persons_profile(
                 self.team_id,
                 persons,
-                actor=cast(User, request.user),
+                actor=actor,
                 request=request,
                 organization_id=self.organization.id,
                 queue_ai_training_deletion=False,
@@ -1195,11 +1250,9 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             ]
 
         if delete_events:
-            queue_person_event_deletion(self.team_id, persons, actor=cast(User, request.user))
+            queue_person_event_deletion(self.team_id, persons, actor=actor)
         if delete_recordings:
-            queue_person_recording_deletion(
-                self.team_id, persons, actor=cast(User, request.user), queue_ai_training_deletion=False
-            )
+            queue_person_recording_deletion(self.team_id, persons, actor=actor, queue_ai_training_deletion=False)
 
         return {
             "persons_found": len(persons),
@@ -1221,7 +1274,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         keep_person: bool,
     ) -> dict[str, Any]:
         """Resolve persons without their distinct IDs and hand every distinct-ID-dependent step to Celery."""
-        actor = cast(User, request.user)
+        actor = None if is_authenticated_via_project_secret_api_key(request) else cast(User, request.user)
         persons = resolve_persons_for_deletion(self.team_id, ids, distinct_ids, with_distinct_ids=False)
         # A requested distinct ID with no person row can still own replay sessions. The task covers
         # every distinct ID of each resolved person, so only those unmatched IDs are handed over.
@@ -1341,9 +1394,8 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
             tag_queries(product=ProductKey.PRODUCT_ANALYTICS, feature=Feature.QUERY)
             # Check field-level access control: return empty results for restricted properties
-            from posthog.models import PropertyDefinition
-
             from products.access_control.backend.property_access_control import get_restricted_property_names
+            from products.event_definitions.backend.models import PropertyDefinition
 
             user = request.user if request.user.is_authenticated else None
             restricted = get_restricted_property_names(
@@ -1351,7 +1403,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 user=user,
                 property_type=PropertyDefinition.Type.PERSON,
             )
-            if key in restricted:
+            if property_key_overlaps_restriction(key, restricted):
                 span.set_attribute("result_count", 0)
                 resp = response.Response({"results": [], "refreshing": False})
                 resp["Cache-Control"] = "max-age=10"
@@ -1698,9 +1750,8 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         )
 
     def _get_non_writable_person_properties(self, request: request.Request) -> set[str]:
-        from posthog.models import PropertyDefinition
-
         from products.access_control.backend.property_access_control import get_non_writable_property_names
+        from products.event_definitions.backend.models import PropertyDefinition
 
         user = request.user if request.user.is_authenticated else None
         return get_non_writable_property_names(
@@ -1774,9 +1825,16 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     @extend_schema(
         parameters=[PersonMessageAssetsRequestSerializer],
-        responses=MessageAssetSerializer(many=True),
+        responses=PersonEmailSerializer(many=True),
     )
-    @action(methods=["GET"], detail=True, required_scopes=["person:read"], pagination_class=None, filter_backends=[])
+    @action(
+        methods=["GET"],
+        detail=True,
+        required_scopes=["person:read"],
+        pagination_class=None,
+        filter_backends=[],
+        permission_classes=[CDPPropertyAccessPermission],
+    )
     def emails(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         return self._message_assets_response(request, kind="email")
 
@@ -1784,7 +1842,14 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         parameters=[PersonMessageAssetsRequestSerializer],
         responses=MessageAssetSerializer(many=True),
     )
-    @action(methods=["GET"], detail=True, required_scopes=["person:read"], pagination_class=None, filter_backends=[])
+    @action(
+        methods=["GET"],
+        detail=True,
+        required_scopes=["person:read"],
+        pagination_class=None,
+        filter_backends=[],
+        permission_classes=[CDPPropertyAccessPermission],
+    )
     def push_notifications(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         return self._message_assets_response(request, kind="push")
 
@@ -1838,7 +1903,52 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         # back keyed by the string id.
         name_by_id = get_workflow_names(team_id=self.team_id, workflow_ids={row.function_id for row in data})
         enriched = [dataclasses.replace(row, function_name=name_by_id.get(row.function_id, "")) for row in data]
-        return response.Response(MessageAssetSerializer(enriched, many=True).data)
+        if kind != "email":
+            return response.Response(MessageAssetSerializer(enriched, many=True).data)
+        return response.Response(PersonEmailSerializer(self._with_transactional_log(enriched), many=True).data)
+
+    def _reads_workflows(self) -> bool:
+        # The log's endpoints admit a reader of workflows as a whole, or of at least one workflow by a grant on it.
+        workflows = Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id)
+        subject = request_subject(self.request)
+        if authorization.check(resource=workflows, action=Action.VIEW, subject=subject):
+            return True
+        granted = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
+        return granted.complete and not granted.excluded and bool(granted.ids)
+
+    def _with_transactional_log(self, rows: Sequence[MessageAsset]) -> Sequence[MessageAsset]:
+        sends = {
+            row.invocation_id: row.function_id
+            for row in rows
+            if row.action_id == TRANSACTIONAL_EMAIL_ACTION_ID and UUIDT.is_valid_uuid(row.invocation_id)
+        }
+        # The log's own endpoints need hog_flow:read, so a token without it learns nothing of what the log keeps.
+        if not sends or scopes_caller_lacks(self.request, ["hog_flow:read"]):
+            return rows
+        try:
+            if not self._reads_workflows():
+                return rows
+            access = get_workflow_view_access(
+                team_id=self.team_id, user_access_control=self.user_access_control, workflow_ids=set(sends.values())
+            )
+            with hold_query_slots(self.team):
+                kept = transactional_emails_in_log(
+                    self.team_id,
+                    [(uuid.UUID(message_id), workflow_id) for message_id, workflow_id in sends.items()],
+                    access=access,
+                )
+        except ConcurrencyLimitExceeded:
+            # The log answers 429 while its slots are full, so the rows leave the field unset rather than report it.
+            return rows
+        except Exception as error:
+            capture_exception(error)
+            return rows
+        return [
+            dataclasses.replace(row, in_transactional_email_log=uuid.UUID(row.invocation_id) in kept)
+            if row.action_id == TRANSACTIONAL_EMAIL_ACTION_ID and row.invocation_id in sends
+            else row
+            for row in rows
+        ]
 
     @extend_schema(
         exclude=True,  # NOTE: We exclude as we want to push people to use the more powerful bulk_delete endpoint
@@ -1977,7 +2087,7 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         tags=["persons"],
     )
     @action(methods=["GET"], detail=False, required_scopes=["person:read"])
-    def properties_at_time(self, request: request.Request) -> response.Response:
+    def properties_at_time(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         """
         Get person properties as they existed at a specific point in time.
 
@@ -2059,13 +2169,16 @@ class PersonViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 timestamp=timestamp,
                 distinct_ids=distinct_ids_queried,
                 include_set_once=include_set_once,
+                user=cast(User, request.user),
             )
 
-            # Serialize the person object
-            person_data = PersonSerializer(person, context={"get_team": lambda: self.team}).data
+            serializer_context = {**self.get_serializer_context(), "get_team": lambda: self.team}
+            person_data = PersonSerializer(person, context=serializer_context).data
 
-            # Replace current properties with point-in-time properties
-            person_data["properties"] = point_in_time_properties
+            # The serializer only filtered the current properties, not these reconstructed ones.
+            person_data["properties"] = redact_restricted_properties(
+                point_in_time_properties, serializer_context.get("restricted_person_properties") or set()
+            )
 
             # Add metadata about the point-in-time query
             person_data["point_in_time_metadata"] = {

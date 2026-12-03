@@ -16,6 +16,17 @@ class PlatformAlertConfigurationSourceKind(LabeledStrEnum):
     WAREHOUSE_SOURCE = "warehouse_source", "Warehouse source"
     WAREHOUSE_DESTINATION = "warehouse_destination", "Warehouse destination"
     METRICS = "metrics", "Metrics"
+    TRACES = "traces", "Traces"
+    ERROR_TRACKING = "error_tracking", "Error tracking"
+
+
+class ManagedClient(LabeledStrEnum):
+    """A declarative client that manages alerts from outside PostHog, keyed in `managed_via`.
+
+    Each value is the `posthog.event_usage.EventSource` value of the client's requests.
+    """
+
+    TERRAFORM = "terraform", "Terraform"
 
 
 class PlatformAlertOwner(LabeledStrEnum):

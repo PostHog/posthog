@@ -25,6 +25,7 @@ from django.conf import settings
 from django.test import override_settings
 from django.utils import timezone
 
+from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.schema import (
@@ -68,9 +69,11 @@ from posthog.test.persons import create_person
 from posthog.test.test_journeys import journeys_for
 from posthog.test.test_utils import create_group_type_mapping_without_created_at
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.contracts import Action
+from products.actions.backend.facade.testing import create_action, update_action
 from products.cohorts.backend.models.cohort import Cohort
-from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
+from products.event_definitions.backend.facade.testing import create_property_definition, property_definition_exists
 from products.product_analytics.backend.hogql_queries.trends.test.test_trends_persons import get_actors
 from products.product_analytics.backend.hogql_queries.trends.trends_query_runner import TrendsQueryRunner
 
@@ -106,22 +109,22 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
         props = kwargs.get("properties")
         if props is not None:
             for key, value in props.items():
-                prop_def_exists = PropertyDefinition.objects.filter(team=self.team, name=key).exists()
+                prop_def_exists = property_definition_exists(team_id=self.team.id, name=key)
                 if prop_def_exists is False:
                     if isinstance(value, str):
-                        type = "String"
+                        type = PropertyType.String
                     elif isinstance(value, bool):
-                        type = "Boolean"
+                        type = PropertyType.Boolean
                     elif isinstance(value, int):
-                        type = "Numeric"
+                        type = PropertyType.Numeric
                     else:
-                        type = "String"
+                        type = PropertyType.String
 
-                    PropertyDefinition.objects.create(
-                        team=self.team,
+                    create_property_definition(
+                        team_id=self.team.id,
                         name=key,
                         property_type=type,
-                        type=PropertyDefinition.Type.EVENT,
+                        type=PropertyDefinitionType.EVENT,
                     )
 
     def _create_person(self, **kwargs):
@@ -129,22 +132,22 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
         props = kwargs.get("properties")
         if props is not None:
             for key, value in props.items():
-                prop_def_exists = PropertyDefinition.objects.filter(team=self.team, name=key).exists()
+                prop_def_exists = property_definition_exists(team_id=self.team.id, name=key)
                 if prop_def_exists is False:
                     if isinstance(value, str):
-                        type = "String"
+                        type = PropertyType.String
                     elif isinstance(value, bool):
-                        type = "Boolean"
+                        type = PropertyType.Boolean
                     elif isinstance(value, int):
-                        type = "Numeric"
+                        type = PropertyType.Numeric
                     else:
-                        type = "String"
+                        type = PropertyType.String
 
-                    PropertyDefinition.objects.create(
-                        team=self.team,
+                    create_property_definition(
+                        team_id=self.team.id,
                         name=key,
                         property_type=type,
-                        type=PropertyDefinition.Type.PERSON,
+                        type=PropertyDefinitionType.PERSON,
                     )
         return person
 
@@ -155,23 +158,23 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
 
         if props is not None:
             for key, value in props.items():
-                prop_def_exists = PropertyDefinition.objects.filter(team=self.team, name=key).exists()
+                prop_def_exists = property_definition_exists(team_id=self.team.id, name=key)
                 if prop_def_exists is False:
                     if isinstance(value, str):
-                        type = "String"
+                        type = PropertyType.String
                     elif isinstance(value, bool):
-                        type = "Boolean"
+                        type = PropertyType.Boolean
                     elif isinstance(value, int):
-                        type = "Numeric"
+                        type = PropertyType.Numeric
                     else:
-                        type = "String"
+                        type = PropertyType.String
 
-                    PropertyDefinition.objects.create(
-                        team=self.team,
+                    create_property_definition(
+                        team_id=self.team.id,
                         name=key,
                         property_type=type,
                         group_type_index=index,
-                        type=PropertyDefinition.Type.GROUP,
+                        type=PropertyDefinitionType.GROUP,
                     )
 
     def _create_events(self, use_time=False) -> tuple[Action, Person]:
@@ -395,126 +398,13 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response[0]["data"][5], 1.0)
 
     # just make sure this doesn't error
-    def test_no_props_string(self):
-        PropertyDefinition.objects.create(
-            team=self.team,
+    @parameterized.expand([(PropertyType.String,), (PropertyType.Numeric,), (PropertyType.Boolean,)])
+    def test_no_props(self, property_type: PropertyType):
+        create_property_definition(
+            team_id=self.team.id,
             name="$some_property",
-            property_type="String",
-            type=PropertyDefinition.Type.EVENT,
-        )
-
-        with time_machine.travel("2020-01-04T13:01:01Z", tick=False):
-            self._run_query(
-                TrendsQuery(
-                    breakdownFilter=BreakdownFilter(
-                        breakdown="$some_property",
-                    ),
-                    dateRange=DateRange(
-                        date_from="-14d",
-                    ),
-                    series=[
-                        EventsNode(
-                            event="sign up",
-                            name="sign up",
-                        ),
-                        EventsNode(
-                            event="no events",
-                            name="no events",
-                        ),
-                    ],
-                ),
-                self.team,
-            )
-            self._run_query(
-                TrendsQuery(
-                    breakdownFilter=BreakdownFilter(
-                        breakdowns=[
-                            Breakdown(
-                                property="$some_property",
-                                type=MultipleBreakdownType.EVENT,
-                            ),
-                        ],
-                    ),
-                    dateRange=DateRange(
-                        date_from="-14d",
-                    ),
-                    series=[
-                        EventsNode(
-                            event="sign up",
-                            name="sign up",
-                        ),
-                        EventsNode(
-                            event="no events",
-                            name="no events",
-                        ),
-                    ],
-                ),
-                self.team,
-            )
-
-    def test_no_props_numeric(self):
-        PropertyDefinition.objects.create(
-            team=self.team,
-            name="$some_property",
-            property_type="Numeric",
-            type=PropertyDefinition.Type.EVENT,
-        )
-
-        with time_machine.travel("2020-01-04T13:01:01Z", tick=False):
-            self._run_query(
-                TrendsQuery(
-                    breakdownFilter=BreakdownFilter(
-                        breakdown="$some_property",
-                    ),
-                    dateRange=DateRange(
-                        date_from="-14d",
-                    ),
-                    series=[
-                        EventsNode(
-                            event="sign up",
-                            name="sign up",
-                        ),
-                        EventsNode(
-                            event="no events",
-                            name="no events",
-                        ),
-                    ],
-                ),
-                self.team,
-            )
-            self._run_query(
-                TrendsQuery(
-                    breakdownFilter=BreakdownFilter(
-                        breakdowns=[
-                            Breakdown(
-                                property="$some_property",
-                                type=MultipleBreakdownType.EVENT,
-                            ),
-                        ],
-                    ),
-                    dateRange=DateRange(
-                        date_from="-14d",
-                    ),
-                    series=[
-                        EventsNode(
-                            event="sign up",
-                            name="sign up",
-                        ),
-                        EventsNode(
-                            event="no events",
-                            name="no events",
-                        ),
-                    ],
-                ),
-                self.team,
-            )
-
-    def test_no_props_boolean(self):
-        PropertyDefinition.objects.create(
-            team=self.team,
-            name="$some_property",
-            property_type="Boolean",
-            type=PropertyDefinition.Type.EVENT,
+            property_type=property_type,
+            type=PropertyDefinitionType.EVENT,
         )
 
         with time_machine.travel("2020-01-04T13:01:01Z", tick=False):
@@ -3470,8 +3360,12 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
     def test_action_filtering_for_action_in_different_env_of_project(self):
         sign_up_action, person = self._create_events()
         other_team_in_project = Team.objects.create(organization=self.organization, project=self.project)
-        sign_up_action.team = other_team_in_project
-        sign_up_action.save()
+        # The same action, owned by another environment of the project.
+        sign_up_action = create_action(
+            team=other_team_in_project,
+            name=sign_up_action.name,
+            steps_json=[dataclasses.asdict(step) for step in sign_up_action.steps],
+        )
 
         action_response = self._run_query(
             TrendsQuery(
@@ -3627,7 +3521,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
             self._create_event(team=self.team, event="$pageview", distinct_id="d3")
             self._create_event(team=self.team, event="$pageview", distinct_id="d4")
 
-        event_filtering_action = Action.objects.create(
+        event_filtering_action = create_action(
             team=self.team,
             name="$pageview from non-internal",
             steps_json=[
@@ -3976,13 +3870,13 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
         journeys_for(events_by_person=journey, team=self.team)
 
         for key in ["order", "name"]:
-            exists = PropertyDefinition.objects.filter(team=self.team, name=key).exists()
+            exists = property_definition_exists(team_id=self.team.id, name=key)
             if not exists:
-                PropertyDefinition.objects.create(
-                    team=self.team,
+                create_property_definition(
+                    team_id=self.team.id,
                     name=key,
-                    property_type="String",
-                    type=PropertyDefinition.Type.EVENT,
+                    property_type=PropertyType.String,
+                    type=PropertyDefinitionType.EVENT,
                 )
 
         return (person1, person2, person3, person4)
@@ -4190,7 +4084,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
                     ),
                     series=[
                         ActionsNode(
-                            id=action.pk,
+                            id=action.id,
                         ),
                     ],
                 ),
@@ -4280,11 +4174,11 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response[1]["count"], 1)
 
     def test_breakdown_by_element_property(self):
-        PropertyDefinition.objects.create(
-            team=self.team,
+        create_property_definition(
+            team_id=self.team.id,
             name="text",
-            property_type="Boolean",
-            type=PropertyDefinition.Type.EVENT,
+            property_type=PropertyType.Boolean,
+            type=PropertyDefinitionType.EVENT,
         )
         # One button and one link, each nested in a div, so the chains hold more than one
         # element and the innermost pick is exercised. The button appears twice.
@@ -4488,7 +4382,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
                     TrendsQuery(
                         breakdownFilter=breakdown_filter,
                         dateRange=DateRange(date_from="-14d"),
-                        series=[ActionsNode(id=action.pk)],
+                        series=[ActionsNode(id=action.id)],
                     ),
                     self.team,
                 )
@@ -5327,11 +5221,11 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
             self.assertEqual(weekly_response[0]["data"][0], 3)  # this would be 2 without the aggregate hack
 
             # Make sure breakdown doesn't cause us to join on pdi
-            PropertyDefinition.objects.create(
-                team=self.team,
+            create_property_definition(
+                team_id=self.team.id,
                 name="$some_prop",
-                property_type="String",
-                type=PropertyDefinition.Type.EVENT,
+                property_type=PropertyType.String,
+                type=PropertyDefinitionType.EVENT,
             )
             with time_machine.travel("2019-12-31T13:00:01Z", tick=False):
                 daily_response = self._run_query(
@@ -5413,7 +5307,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
                         PropertyGroupFilterValue(type=FilterLogicalOperator.AND_, values=[person_filter]),
                     ],
                 ),
-                series=[ActionsNode(id=action.pk)],
+                series=[ActionsNode(id=action.id)],
             )
 
         def event_query(breakdown_filter: BreakdownFilter) -> TrendsQuery:
@@ -5723,7 +5617,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
                     ),
                     series=[
                         ActionsNode(
-                            id=action.pk,
+                            id=action.id,
                         ),
                     ],
                 ),
@@ -6380,7 +6274,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
             distinct_ids=["blabla", "anonymous_id"],
             properties={"$some_prop": "some_val"},
         )
-        sign_up_action = Action.objects.create(
+        sign_up_action = create_action(
             team=self.team,
             name="sign up",
             steps_json=[
@@ -6492,11 +6386,10 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
             groups=[{"properties": [{"key": "$some_prop", "value": "some_val", "type": "person"}]}],
         )
 
-        step = sign_up_action.steps[0]
-        step.properties = [{"key": "id", "value": cohort.pk, "type": "cohort"}]
-
-        sign_up_action.steps = [dataclasses.asdict(step)]
-        sign_up_action.save()
+        step = dataclasses.replace(
+            sign_up_action.steps[0], properties=[{"key": "id", "value": cohort.pk, "type": "cohort"}]
+        )
+        sign_up_action = update_action(sign_up_action, steps_json=[dataclasses.asdict(step)])
 
         cohort.calculate_people_ch(pending_version=0)
 
@@ -7761,7 +7654,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
             properties={"key": "val", "$current_url": "/another/page"},
         )
 
-        action = Action.objects.create(
+        action = create_action(
             name="sign up",
             team=self.team,
             steps_json=[
@@ -7780,7 +7673,7 @@ class TestTrends(ClickhouseTestMixin, APIBaseTest):
                 ),
                 series=[
                     ActionsNode(
-                        id=action.pk,
+                        id=action.id,
                     ),
                 ],
             ),

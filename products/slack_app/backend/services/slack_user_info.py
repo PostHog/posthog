@@ -30,7 +30,7 @@ from django.utils import timezone
 import structlog
 from slack_sdk.errors import SlackApiError
 
-from posthog.integrations import IntegrationRecord
+from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models.integration import SLACK_INTEGRATION_KINDS, SlackIntegration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
@@ -58,12 +58,14 @@ def _format_slack_user_info_payload(
     is_admin: bool,
     is_owner: bool,
     is_bot: bool,
+    tz: str,
 ) -> dict[str, Any]:
     return {
         "user": {
             "is_admin": is_admin,
             "is_owner": is_owner,
             "is_bot": is_bot,
+            "tz": tz,
             "profile": {
                 "email": email,
                 "display_name": display_name,
@@ -102,6 +104,7 @@ def _get_slack_user_info_from_db(integration: IntegrationRecord, slack_user_id: 
         is_admin=profile.is_admin,
         is_owner=profile.is_owner,
         is_bot=profile.is_bot,
+        tz=profile.tz,
     )
 
 
@@ -119,6 +122,7 @@ def persist_slack_user_info(integration: IntegrationRecord, slack_user_id: str, 
                 "is_admin": bool(user.get("is_admin")),
                 "is_owner": bool(user.get("is_owner")),
                 "is_bot": bool(user.get("is_bot")),
+                "tz": str(user.get("tz") or "")[:64],
                 "refreshed_at": timezone.now(),
             },
         )
@@ -126,8 +130,10 @@ def persist_slack_user_info(integration: IntegrationRecord, slack_user_id: str, 
         logger.warning("slack_app_slack_user_cache_db_unavailable", integration_id=integration.id)
 
 
-def get_slack_user_info(slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str) -> dict[str, Any]:
-    cached_db = _get_slack_user_info_from_db(integration, slack_user_id)
+def get_slack_user_info(
+    slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str, *, refresh: bool = False
+) -> dict[str, Any]:
+    cached_db = None if refresh else _get_slack_user_info_from_db(integration, slack_user_id)
     if isinstance(cached_db, dict):
         return cached_db
 
@@ -138,11 +144,13 @@ def get_slack_user_info(slack: SlackIntegration, integration: IntegrationRecord,
     return {}
 
 
-def is_slack_workspace_admin(slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str) -> bool:
-    """Whether the Slack user is a workspace admin or owner."""
-    user_info = get_slack_user_info(slack, integration, slack_user_id)
+def is_slack_workspace_admin(
+    slack: SlackIntegration, integration: IntegrationRecord, slack_user_id: str, *, refresh: bool = False
+) -> bool:
+    """Whether the Slack user is a workspace admin or owner. `refresh` skips the cache, for checks that grant access."""
+    user_info = get_slack_user_info(slack, integration, slack_user_id, refresh=refresh)
     slack_user = user_info.get("user", {}) if isinstance(user_info, dict) else {}
-    return bool(slack_user.get("is_admin") or slack_user.get("is_owner"))
+    return bool(slack_user.get("is_admin") or slack_user.get("is_owner")) and not slack_user.get("deleted")
 
 
 def _get_slack_user_id_by_email_from_db(integration: IntegrationRecord, normalized_email: str) -> str | None:
@@ -267,9 +275,13 @@ def clear_workspace_profile_cache(slack_team_id: str) -> int:
     that survive a failed clear age out via the cache TTL.
     """
     try:
-        deleted, _ = SlackUserProfileCache.objects.filter(
-            integration__kind__in=SLACK_INTEGRATION_KINDS, integration__integration_id=slack_team_id
-        ).delete()
+        integration_ids = [
+            row.id
+            for row in IntegrationManager.kinds(*SLACK_INTEGRATION_KINDS, auth_types="any").list_by_external_id(
+                slack_team_id
+            )
+        ]
+        deleted, _ = SlackUserProfileCache.objects.filter(integration_id__in=integration_ids).delete()
     except DatabaseError:
         logger.warning("slack_app_uninstall_profile_cache_clear_failed", slack_team_id=slack_team_id, exc_info=True)
         return 0

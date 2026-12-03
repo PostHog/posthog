@@ -1,3 +1,4 @@
+import datetime as dt
 from typing import Any
 
 from parameterized import parameterized
@@ -62,6 +63,28 @@ class TestPagination:
             ("timesheet_attestations", "https://www.ruddr.io/api/workspace/timesheet-attestations"),
             ("task_categories", "https://www.ruddr.io/api/workspace/task-categories"),
             ("pipeline_activities", "https://www.ruddr.io/api/workspace/pipeline-activities"),
+            ("project_roles", "https://www.ruddr.io/api/workspace/project-roles"),
+            ("invoices", "https://www.ruddr.io/api/workspace/invoices"),
+            ("invoice_items", "https://www.ruddr.io/api/workspace/invoice-items"),
+            ("allocations", "https://www.ruddr.io/api/workspace/allocations"),
+            ("project_members", "https://www.ruddr.io/api/workspace/project-members"),
+            ("opportunities", "https://www.ruddr.io/api/workspace/opportunities"),
+            ("opportunity_stages", "https://www.ruddr.io/api/workspace/opportunity-stages"),
+            ("project_health_reports", "https://www.ruddr.io/api/workspace/project-health-reports"),
+            ("project_expenses", "https://www.ruddr.io/api/workspace/project-expenses"),
+            ("payments", "https://www.ruddr.io/api/workspace/payments"),
+            ("timesheets", "https://www.ruddr.io/api/workspace/timesheets"),
+            ("practices", "https://www.ruddr.io/api/workspace/practices"),
+            (
+                "project_revenue_recognition_entries",
+                "https://www.ruddr.io/api/workspace/project-revenue-recognition-entries",
+            ),
+            ("credit_notes", "https://www.ruddr.io/api/workspace/credit-notes"),
+            ("companies", "https://www.ruddr.io/api/workspace/companies"),
+            ("contacts", "https://www.ruddr.io/api/workspace/contacts"),
+            ("project_service_items", "https://www.ruddr.io/api/workspace/project-service-items"),
+            ("expense_reports", "https://www.ruddr.io/api/workspace/expense-reports"),
+            ("time_off_types", "https://www.ruddr.io/api/workspace/time-off-types"),
         ]
     )
     def test_request_targets_endpoint_path(self, endpoint: str, expected_url: str) -> None:
@@ -70,6 +93,120 @@ class TestPagination:
         result = _driver().run(endpoint, [_response([{"id": "1"}], has_more=False)])
 
         assert result.urls[0].split("?")[0] == expected_url
+
+
+_WATERMARK_CASES: list[tuple[str, bool, Any, str | None]] = [
+    (
+        "datetime_watermark",
+        True,
+        dt.datetime(2025, 2, 5, 20, 47, 3, 284000, tzinfo=dt.UTC),
+        "2025-02-05T20:47:03.284Z",
+    ),
+    ("naive_datetime_watermark", True, dt.datetime(2025, 2, 5, 20, 47, 3), "2025-02-05T20:47:03.000Z"),
+    ("string_watermark", True, "2025-02-05T20:47:03.284Z", "2025-02-05T20:47:03.284Z"),
+    ("first_incremental_sync", True, None, None),
+    ("full_refresh_ignores_watermark", False, dt.datetime(2025, 2, 5, tzinfo=dt.UTC), None),
+]
+
+
+class TestIncrementalRequests:
+    @parameterized.expand(
+        [
+            (f"{endpoint}_{name}", endpoint, use_incremental, last_value, expected)
+            for endpoint in ("invoices", "credit_notes")
+            for name, use_incremental, last_value, expected in _WATERMARK_CASES
+        ]
+    )
+    def test_filters_on_modified_at_on_every_page(
+        self, _name: str, endpoint: str, use_incremental: bool, last_value: Any, expected_filter: str | None
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [_response(_full_page(0), has_more=True), _response([{"id": "999"}], has_more=False)],
+            should_use_incremental_field=use_incremental,
+            incremental_field="modifiedAt" if use_incremental else None,
+            db_incremental_field_last_value=last_value,
+        )
+
+        assert result.raised is None
+        # The filter must stay on the cursor page too, or later pages walk back through all history.
+        assert result.params("modifiedAtOnAfter") == [expected_filter, expected_filter]
+        assert result.params("startingAfter") == [None, str(PAGE_SIZE - 1)]
+
+    def test_allocations_reject_modified_at_filter(self) -> None:
+        # Derived allocations have a null modifiedAt, so a modifiedAt filter would silently drop them.
+        result = _driver().run(
+            "allocations",
+            always(_response([])),
+            should_use_incremental_field=True,
+            incremental_field="modifiedAt",
+            db_incremental_field_last_value=dt.datetime(2025, 2, 5, tzinfo=dt.UTC),
+        )
+
+        assert isinstance(result.raised, ValueError)
+        assert result.requests == []
+
+
+class TestMemberFanout:
+    def test_reads_cost_periods_per_member_across_member_pages(self) -> None:
+        members_page_1 = [{"id": f"m{i}"} for i in range(PAGE_SIZE)]
+        script = [
+            _response(members_page_1, has_more=True),
+            # m0 has two pages of cost periods; the per-member cursor must not leak into the next member.
+            _response([{"id": f"cp{i}"} for i in range(PAGE_SIZE)], has_more=True),
+            _response([{"id": "cp-last"}], has_more=False),
+            *[_response([]) for _ in range(PAGE_SIZE - 1)],
+            _response([{"id": "m-last"}], has_more=False),
+            _response([{"id": "cp-m-last"}], has_more=False),
+        ]
+
+        result = _driver().run("cost_periods", script)
+
+        assert result.raised is None
+        assert len(result.rows) == PAGE_SIZE + 2
+        assert {r["member_id"] for r in result.rows} == {"m0", "m-last"}
+        assert result.rows[-1] == {"id": "cp-m-last", "member_id": "m-last"}
+        paths = [url.split("?")[0].rsplit("/", 1)[-1] for url in result.urls]
+        assert paths == [
+            "members",
+            "cost-periods",
+            "cost-periods",
+            *(["cost-periods"] * (PAGE_SIZE - 1)),
+            "members",
+            "cost-periods",
+        ]
+        assert result.params("memberId") == [
+            None,
+            "m0",
+            "m0",
+            *(f"m{i}" for i in range(1, PAGE_SIZE)),
+            None,
+            "m-last",
+        ]
+        assert result.params("startingAfter") == [
+            None,
+            None,
+            f"cp{PAGE_SIZE - 1}",
+            *([None] * (PAGE_SIZE - 1)),
+            f"m{PAGE_SIZE - 1}",
+            None,
+        ]
+        assert result.saved_states[0] == RuddrResumeConfig(cursor=None, completed_member_ids=["m0"])
+        assert result.saved_states[-1] == RuddrResumeConfig(cursor=f"m{PAGE_SIZE - 1}", completed_member_ids=["m-last"])
+
+    def test_resume_skips_members_already_read_on_the_saved_page(self) -> None:
+        result = _driver().run(
+            "cost_periods",
+            [
+                _response([{"id": "m1"}, {"id": "m2"}], has_more=False),
+                _response([{"id": "cp2"}], has_more=False),
+            ],
+            resume_state=RuddrResumeConfig(cursor="m0", completed_member_ids=["m1"]),
+        )
+
+        assert result.rows == [{"id": "cp2", "member_id": "m2"}]
+        assert result.params("startingAfter")[0] == "m0"
+        assert result.params("memberId") == [None, "m2"]
 
 
 class TestErrorHandling:

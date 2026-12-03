@@ -90,6 +90,12 @@ export const DashboardsListQueryParams = () => zod.object({
         .describe(
             "Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error."
         ),
+    tags: zod
+        .string()
+        .optional()
+        .describe(
+            'Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `[\"a\",\"b\"]`.'
+        ),
 })
 
 export const DashboardsCreateParams = () => zod.object({
@@ -261,6 +267,12 @@ export const DashboardsRetrieveQueryParams = () => zod.object({
         .optional()
         .describe(
             'Opt in to receiving the deprecated `dashboards` field in insight payloads. Once opt-in enforcement is enabled, API-token callers stop receiving it by default; use `dashboard_tiles` instead.'
+        ),
+    omit_tile_results: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When true, return the layout and tile metadata without each insight tile's result, to be read separately through stream_query_results with cached_first. Only honored where dashboard-v2 is on. Elsewhere, and by default, tiles carry their cached results."
         ),
     variables_override: zod
         .string()

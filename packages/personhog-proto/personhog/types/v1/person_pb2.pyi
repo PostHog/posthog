@@ -118,8 +118,6 @@ class Person(_message.Message):
         "uuid",
         "team_id",
         "properties",
-        "properties_last_updated_at",
-        "properties_last_operation",
         "created_at",
         "version",
         "is_identified",
@@ -131,8 +129,6 @@ class Person(_message.Message):
     UUID_FIELD_NUMBER: _ClassVar[int]
     TEAM_ID_FIELD_NUMBER: _ClassVar[int]
     PROPERTIES_FIELD_NUMBER: _ClassVar[int]
-    PROPERTIES_LAST_UPDATED_AT_FIELD_NUMBER: _ClassVar[int]
-    PROPERTIES_LAST_OPERATION_FIELD_NUMBER: _ClassVar[int]
     CREATED_AT_FIELD_NUMBER: _ClassVar[int]
     VERSION_FIELD_NUMBER: _ClassVar[int]
     IS_IDENTIFIED_FIELD_NUMBER: _ClassVar[int]
@@ -143,8 +139,6 @@ class Person(_message.Message):
     uuid: str
     team_id: int
     properties: bytes
-    properties_last_updated_at: bytes
-    properties_last_operation: bytes
     created_at: int
     version: int
     is_identified: bool
@@ -157,8 +151,6 @@ class Person(_message.Message):
         uuid: _Optional[str] = ...,
         team_id: _Optional[int] = ...,
         properties: _Optional[bytes] = ...,
-        properties_last_updated_at: _Optional[bytes] = ...,
-        properties_last_operation: _Optional[bytes] = ...,
         created_at: _Optional[int] = ...,
         version: _Optional[int] = ...,
         is_identified: bool = ...,
@@ -745,24 +737,6 @@ class SetPersonDistinctIdVersionFloorResponse(_message.Message):
     person: Person
     def __init__(self, person: _Optional[_Union[Person, _Mapping]] = ...) -> None: ...
 
-class SetPersonVersionFloorRequest(_message.Message):
-    __slots__ = ("team_id", "person_id", "min_version")
-    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
-    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
-    MIN_VERSION_FIELD_NUMBER: _ClassVar[int]
-    team_id: int
-    person_id: int
-    min_version: int
-    def __init__(
-        self, team_id: _Optional[int] = ..., person_id: _Optional[int] = ..., min_version: _Optional[int] = ...
-    ) -> None: ...
-
-class SetPersonVersionFloorResponse(_message.Message):
-    __slots__ = ("updated",)
-    UPDATED_FIELD_NUMBER: _ClassVar[int]
-    updated: bool
-    def __init__(self, updated: bool = ...) -> None: ...
-
 class PersonVersionFloor(_message.Message):
     __slots__ = ("person_uuid", "min_version")
     PERSON_UUID_FIELD_NUMBER: _ClassVar[int]
@@ -1036,6 +1010,35 @@ class GetDistinctIdRowsResponse(_message.Message):
     ROWS_FIELD_NUMBER: _ClassVar[int]
     rows: _containers.RepeatedCompositeFieldContainer[DistinctIdRow]
     def __init__(self, rows: _Optional[_Iterable[_Union[DistinctIdRow, _Mapping]]] = ...) -> None: ...
+
+class ResolvePersonIdsRequest(_message.Message):
+    __slots__ = ("team_id", "distinct_ids", "read_options")
+    TEAM_ID_FIELD_NUMBER: _ClassVar[int]
+    DISTINCT_IDS_FIELD_NUMBER: _ClassVar[int]
+    READ_OPTIONS_FIELD_NUMBER: _ClassVar[int]
+    team_id: int
+    distinct_ids: _containers.RepeatedScalarFieldContainer[str]
+    read_options: _common_pb2.ReadOptions
+    def __init__(
+        self,
+        team_id: _Optional[int] = ...,
+        distinct_ids: _Optional[_Iterable[str]] = ...,
+        read_options: _Optional[_Union[_common_pb2.ReadOptions, _Mapping]] = ...,
+    ) -> None: ...
+
+class ResolvedPersonId(_message.Message):
+    __slots__ = ("distinct_id", "person_id")
+    DISTINCT_ID_FIELD_NUMBER: _ClassVar[int]
+    PERSON_ID_FIELD_NUMBER: _ClassVar[int]
+    distinct_id: str
+    person_id: int
+    def __init__(self, distinct_id: _Optional[str] = ..., person_id: _Optional[int] = ...) -> None: ...
+
+class ResolvePersonIdsResponse(_message.Message):
+    __slots__ = ("results",)
+    RESULTS_FIELD_NUMBER: _ClassVar[int]
+    results: _containers.RepeatedCompositeFieldContainer[ResolvedPersonId]
+    def __init__(self, results: _Optional[_Iterable[_Union[ResolvedPersonId, _Mapping]]] = ...) -> None: ...
 
 class PersonListEntry(_message.Message):
     __slots__ = ("id", "uuid", "version", "is_deleted", "has_live_distinct_ids", "created_at_ms")

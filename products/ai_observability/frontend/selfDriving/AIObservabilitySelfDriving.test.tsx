@@ -187,6 +187,7 @@ describe('AIObservabilitySelfDriving', () => {
                         id: 1,
                         uuid: '00000000-0000-0000-0000-000000000001',
                         email: 'person@example.com',
+                        type: 'human',
                         hedgehog_config: null,
                     },
                     created_at: '2024-01-01T00:00:00Z',
@@ -194,6 +195,8 @@ describe('AIObservabilitySelfDriving', () => {
                     insight_short_id: 'insight-cost',
                     insight_display_name: 'AI cost by model',
                     llm_detector_available: null,
+                    pagerduty_available: false,
+                    destination_count: 0,
                     name: 'Unexpected AI cost',
                     subscribed_users: [],
                     threshold: {
@@ -211,6 +214,7 @@ describe('AIObservabilitySelfDriving', () => {
                     last_value: null,
                     investigation_agent_enabled: true,
                     search_match_type: null,
+                    managed_via: {},
                 },
                 {
                     id: 'alert-uninvestigated',
@@ -218,6 +222,7 @@ describe('AIObservabilitySelfDriving', () => {
                         id: 1,
                         uuid: '00000000-0000-0000-0000-000000000001',
                         email: 'person@example.com',
+                        type: 'human',
                         hedgehog_config: null,
                     },
                     created_at: '2024-01-02T00:00:00Z',
@@ -225,6 +230,8 @@ describe('AIObservabilitySelfDriving', () => {
                     insight_short_id: 'insight-errors',
                     insight_display_name: 'AI errors by model',
                     llm_detector_available: null,
+                    pagerduty_available: false,
+                    destination_count: 0,
                     name: 'Unexpected error rate',
                     subscribed_users: [],
                     threshold: {
@@ -242,6 +249,7 @@ describe('AIObservabilitySelfDriving', () => {
                     last_value: null,
                     investigation_agent_enabled: false,
                     search_match_type: null,
+                    managed_via: {},
                 },
             ],
         })

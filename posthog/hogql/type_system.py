@@ -286,6 +286,7 @@ _DATE_PART_RESULT_FUNCTIONS = frozenset(
         "tosecond",
         "tounixtimestamp",
         "tounixtimestamp64milli",
+        "tounixtimestamp64micro",
         "toyyyymm",
         "toyyyymmdd",
         "toyyyymmddhhmmss",
@@ -581,6 +582,16 @@ def parse_clickhouse_type(type_name: str) -> RuntimeType:
                 value_type=parse_clickhouse_type(parts[1]),
                 source=stripped,
             )
+
+    wrapper = _parse_wrapper(stripped, "Nested")
+    if wrapper is not None:
+        return RuntimeType(
+            family="array",
+            nullable=False,
+            dialect="clickhouse",
+            item_type=parse_clickhouse_type(f"Tuple({wrapper})"),
+            source=stripped,
+        )
 
     wrapper = _parse_wrapper(stripped, "Tuple")
     if wrapper is not None:
@@ -2145,7 +2156,7 @@ def _infer_json_extract_keys_and_values_type(
     if not isinstance(type_arg, ast.Constant) or not isinstance(type_arg.value, str):
         return None
 
-    runtime_type = parse_sql_runtime_type(type_arg.value, dialect=dialect)
+    runtime_type = parse_sql_runtime_type(type_arg.value, dialect="clickhouse" if dialect == "trino" else dialect)
     if runtime_type.family == "unknown":
         return None
 

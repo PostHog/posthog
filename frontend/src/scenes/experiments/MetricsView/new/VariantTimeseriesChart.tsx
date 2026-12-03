@@ -6,8 +6,9 @@ import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/qu
 import { useChartConfig, useChartTheme } from 'lib/charts/hooks'
 import { teamLogic } from 'scenes/teamLogic'
 
+import { useChartColors } from 'products/experiments/frontend/components/MetricsView/shared/colors'
+
 import type { ProcessedChartData } from '../../experimentTimeseriesLogic'
-import { useChartColors } from '../shared/colors'
 import { VariantTimeseriesTooltip } from './VariantTimeseriesTooltip'
 import { DELTA_SERIES_KEY, buildVariantTimeseriesSeries } from './variantTimeseriesTransforms'
 
@@ -66,6 +67,7 @@ export function VariantTimeseriesChart({
                             denominator={point.denominator_sum}
                             significant={point.significant}
                             hasRealData={point.hasRealData}
+                            configurationStatus={point.configurationStatus}
                             computedAt={computedAt}
                             color={variantColor}
                         />

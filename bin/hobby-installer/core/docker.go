@@ -159,7 +159,7 @@ func DockerComposeUpWithRetry(maxAttempts int) error {
 	logger.WriteString("Starting PostHog containers...\n")
 
 	cmd, args := GetDockerComposeCommand()
-	fullArgs := append(args, "-f", "docker-compose.yml", "up", "-d", "--no-build", "--pull", "always")
+	fullArgs := append(args, "-f", "docker-compose.yml", "up", "-d", "--no-build", "--pull", "always", "--remove-orphans")
 
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
@@ -183,15 +183,6 @@ func DockerComposeUpWithRetry(maxAttempts int) error {
 func DockerComposeUpDB() error {
 	cmd, args := GetDockerComposeCommand()
 	fullArgs := append(args, "-f", "docker-compose.yml", "up", "-d", "db")
-	_, err := RunCommand(cmd, fullArgs...)
-	return err
-}
-
-func RunAsyncMigrationsCheck() error {
-	GetLogger().WriteString("Checking async migrations...\n")
-
-	cmd, args := GetDockerComposeCommand()
-	fullArgs := append(args, "run", "asyncmigrationscheck")
 	_, err := RunCommand(cmd, fullArgs...)
 	return err
 }
