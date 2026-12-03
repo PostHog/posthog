@@ -145,7 +145,7 @@ Tapping the action bar's agent status card opens that task's chat sheet, passing
 the displayed run id when available. It sends `mobile_report_action_pressed` with `action: task_chat`,
 `from` (`status_card`, `decided_card`, or `pr_card` for "View task activity") and `run_status`. The round
 Chat button sends it with `action: chat`. A claim without a task id cannot open a task chat yet. The
-round Chat button beside the Reassign / Resolve / Dismiss pill starts a new conversation with the report attached.
+round Chat button beside the report actions menu starts a new conversation with the report attached.
 The streamed command beneath the status title stays on one line and truncates at the end.
 
 ## Stream handling

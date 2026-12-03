@@ -237,7 +237,7 @@ test.each([false, true])('a task without a run can retry with local kickoff stat
     expect(viewProps.actions.handOff).toHaveBeenCalledTimes(1)
 })
 
-test('shows the agent actions row and hides it while a question waits for an answer', () => {
+test('promotes the PR action, opens other prompts from the menu, and defers them during a decision', () => {
     const merge: ReportAiAction = { key: 'get_it_merged', kind: 'get_it_merged', label: 'Get it merged', text: 'Merge' }
     const prompt: ReportAiAction = {
         key: 'suggested_prompt:0',
