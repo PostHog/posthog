@@ -286,6 +286,25 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertEqual(len(data["popular_dashboards"]), 1)
         self.assertEqual(data["popular_dashboards"][0]["name"], "Top dashboard")
 
+    def test_popular_dashboards_hide_a_blocked_dashboard_after_an_admin_fills_the_cache(self):
+        dashboard = Dashboard.objects.create(team=self.team, name="Restricted", last_accessed_at=timezone.now())
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard", resource_id=str(dashboard.id), access_level="none"
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        admin_view = self.client.get("/api/organizations/@current/welcome/current/").json()
+        self.assertEqual([d["name"] for d in admin_view["popular_dashboards"]], ["Restricted"])
+
+        member = User.objects.create_and_join(self.organization, "member@example.com", None, "Member")
+        self.client.force_login(member)
+        member_view = self.client.get("/api/organizations/@current/welcome/current/").json()
+        self.assertEqual(member_view["popular_dashboards"], [])
+
     def test_products_in_use_from_ingested_events(self):
         self.team.ingested_event = True
         self.team.save()

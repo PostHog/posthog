@@ -191,7 +191,6 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
             "organization_name": organization.name,
             "team_members": _get_team_members(organization),
             "recent_activity": _get_recent_activity(accessible_team_ids, since),
-            "popular_dashboards": _get_popular_dashboards(accessible_team_ids, access_control),
             "products_in_use": _get_products_in_use(organization),
         }
         cache.set(cache_key, cacheable, _CACHE_TTL_SECONDS)
@@ -200,6 +199,8 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
     return {
         **cacheable,
         "recent_activity": _filter_viewable_activity(cacheable["recent_activity"], access_control),
+        # Not cached: the list is scoped to the requesting user's dashboard access.
+        "popular_dashboards": _get_popular_dashboards(accessible_team_ids, access_control),
         "inviter": _get_inviter(user, organization),
         "team_members": _filter_self(_filter_visible(cacheable["team_members"], organization, user), user),
         "suggested_next_steps": _build_suggested_next_steps(user, cacheable["products_in_use"]),
