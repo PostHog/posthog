@@ -14,7 +14,10 @@ for the authoritative rules):
    `$ai_request_price`, `$ai_web_search_price`. Ingestion multiplies by the
    token counts. Token prices are **per token**, not per million.
 3. **Automatic model matching** — ingestion looks up pricing by
-   `$ai_model` + `$ai_provider` (OpenRouter first, manual fallback).
+   `$ai_model` + `$ai_provider`: a small manual table first
+   (`$ai_cost_model_source = 'manual'`), then a price book generated from the
+   AI gateway cost export (`$ai_cost_model_source = 'openrouter'`, a value kept
+   from an earlier source).
 
 Three metadata properties tell you which path was taken — read them whenever
 a cost looks wrong:
