@@ -47,7 +47,9 @@ class TestLogsPatternFeed(ClickhouseTestMixin, BaseTest):
 
         # The bounds are sighting times, which are bucket ends, so this covers the buckets from T0 to T0+30.
         with patch.object(Database, "create_for", side_effect=AssertionError("built the full HogQL catalog")):
-            seen = LOGS_PATTERN_FEED.seen(self.team.id, T0 + dt.timedelta(minutes=5), T0 + dt.timedelta(minutes=35), 10)
+            seen = LOGS_PATTERN_FEED.seen(
+                self.team.id, T0 + dt.timedelta(minutes=5), T0 + dt.timedelta(minutes=35), 10, 0
+            )
 
         # Dated at the end of each bucket: the first and the last one the identity appeared in.
         assert [(s.labels["pattern"], s.labels["severity_text"], s.seen_at, s.last_seen_at) for s in seen] == [
@@ -57,6 +59,20 @@ class TestLogsPatternFeed(ClickhouseTestMixin, BaseTest):
         # The first bucket's environment, not a later one's.
         assert seen[0].labels["environment"] == "prod"
         assert seen[0].identity_key != seen[1].identity_key
+
+    def test_pages_through_one_bucket_with_more_patterns_than_a_read(self) -> None:
+        rows = [self._bucket(T0, pattern) for pattern in ("Disk <N> full", "Auth failed", "Cache miss <*>")]
+        sync_execute("INSERT INTO logs_pattern_buckets FORMAT JSONEachRow\n" + "\n".join(json.dumps(r) for r in rows))
+
+        until = T0 + dt.timedelta(minutes=5, microseconds=1)
+        pages = [
+            LOGS_PATTERN_FEED.seen(self.team.id, T0 + dt.timedelta(minutes=5), until, 2, offset) for offset in (0, 2)
+        ]
+
+        assert [[s.labels["pattern"] for s in page] for page in pages] == [
+            ["Auth failed", "Cache miss <*>"],
+            ["Disk <N> full"],
+        ]
 
 
 def test_the_message_links_to_the_announced_pattern_from_before_its_first_sighting() -> None:

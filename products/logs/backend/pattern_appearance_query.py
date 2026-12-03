@@ -15,8 +15,13 @@ from posthog.models import Team
 from products.logs.backend.logs_query_runner import fail_fast_aggregate_settings
 
 
-def first_sightings(team_id: int, since: dt.datetime, until: dt.datetime, limit: int) -> list[tuple[Any, ...]]:
-    """Rows of (service, severity, newest version, pattern, environment, namespace, first bucket, last bucket), earliest first."""
+def first_sightings(
+    team_id: int, since: dt.datetime, until: dt.datetime, limit: int, offset: int
+) -> list[tuple[Any, ...]]:
+    """Rows of (service, severity, newest version, pattern, environment, namespace, first bucket, last bucket), earliest first.
+
+    Rows in one bucket follow their grouping key, so an offset pages through a bucket with more rows than `limit`.
+    """
     team = Team.objects.get(id=team_id)
     select = parse_select(
         """
@@ -26,13 +31,14 @@ def first_sightings(team_id: int, since: dt.datetime, until: dt.datetime, limit:
         FROM posthog.logs_pattern_buckets
         WHERE time_bucket >= {since} AND time_bucket < {until} AND trim(pattern) != ''
         GROUP BY service_name, severity_text, pattern
-        ORDER BY first_bucket
-        LIMIT {limit}
+        ORDER BY first_bucket, service_name, severity_text, pattern
+        LIMIT {limit} OFFSET {offset}
         """,
         placeholders={
             "since": ast.Constant(value=since),
             "until": ast.Constant(value=until),
             "limit": ast.Constant(value=limit),
+            "offset": ast.Constant(value=offset),
         },
     )
     response = execute_hogql_query(

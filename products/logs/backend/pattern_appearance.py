@@ -49,12 +49,12 @@ def _ready_until(team_id: int, now: dt.datetime) -> dt.datetime:
     return due_bucket_bounds(now).end
 
 
-def _seen(team_id: int, since: dt.datetime, until: dt.datetime, limit: int) -> list[SeenIdentity]:
+def _seen(team_id: int, since: dt.datetime, until: dt.datetime, limit: int, offset: int) -> list[SeenIdentity]:
     # Imported here, because this module loads in `ready()` and the query layer must stay off that path.
     from products.logs.backend.pattern_appearance_query import first_sightings  # noqa: PLC0415
 
     # The registry's bounds are sighting times, which are bucket ends, so the buckets they cover start one bucket earlier.
-    return [_identity(*row) for row in first_sightings(team_id, since - BUCKET, until - BUCKET, limit)]
+    return [_identity(*row) for row in first_sightings(team_id, since - BUCKET, until - BUCKET, limit, offset)]
 
 
 def _identity(
