@@ -273,7 +273,8 @@ export class EmailStatusService {
     }
 
     // The send API refuses these sends before it queues a run, so no worker records them. The log lists a send only
-    // when it has a queued row, so the send gets a queued row and then the failed row that says why it did not go out.
+    // when it has a queued row, so the send gets a queued row and a failed row that says why it did not go out. The
+    // failed row goes first, so a write that stops halfway leaves the send unlisted rather than waiting forever.
     queueRefusedSend(send: {
         teamId: number
         messageId: string
@@ -283,8 +284,8 @@ export class EmailStatusService {
         messageCreatedAt: Date | undefined
     }): void {
         const { reason, ...row } = send
-        this.queue({ ...row, status: 'queued' })
         this.queue({ ...row, status: 'failed', reason })
+        this.queue({ ...row, status: 'queued' })
     }
 
     // A run that fails or is canceled before its email step never reaches the email service, so the

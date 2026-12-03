@@ -510,8 +510,8 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                     KAFKA_EMAIL_STATUS
                 ).filter((row) => row.recipient === outsider)
                 expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
-                    { status: 'queued', reason: '' },
                     { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                    { status: 'queued', reason: '' },
                 ])
                 expect(rows.map(({ message_id }) => message_id)).not.toContain(res.body.results[0].body.invocation_id)
                 expect(new Set(rows.map(({ message_id }) => message_id)).size).toEqual(1)
@@ -825,8 +825,8 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                     .filter((row) => row.recipient === recipient)
                     .map(({ status, reason }) => ({ status, reason }))
             ).toEqual([
-                { status: 'queued', reason: '' },
                 { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                { status: 'queued', reason: '' },
             ])
         )
     })

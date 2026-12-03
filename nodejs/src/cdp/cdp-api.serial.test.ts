@@ -5178,10 +5178,10 @@ describe('CDP API', () => {
                     function_id: hogFlow.id,
                 }
                 expect(emailStatusRows()).toEqual([
-                    expect.objectContaining({ ...refusedSend, status: 'queued', reason: '' }),
                     expect.objectContaining({ ...refusedSend, status: 'failed', reason: code }),
+                    expect.objectContaining({ ...refusedSend, status: 'queued', reason: '' }),
                 ])
-                const [queuedRow, failedRow] = emailStatusRows()
+                const [failedRow, queuedRow] = emailStatusRows()
                 expect(failedRow.message_id).toEqual(queuedRow.message_id)
 
                 const retry = await sendOn(route, hogFlow.id, headers, keyed)
@@ -5333,7 +5333,7 @@ describe('CDP API', () => {
 
         it.each([
             ['a workflow with another trigger', 'schedule', 'active', []],
-            ['a transactional email that is not active', 'api', 'draft', ['queued', 'failed']],
+            ['a transactional email that is not active', 'api', 'draft', ['failed', 'queued']],
         ] as const)('refuses to run %s', async (_desc, trigger, status, loggedStatuses) => {
             const other = await insertHogFlow(transactionalFlow(trigger, status))
 
@@ -5378,8 +5378,8 @@ describe('CDP API', () => {
             expect(
                 rows.filter((row) => !underAcceptedId(row)).map(({ status, reason }) => ({ status, reason }))
             ).toEqual([
-                { status: 'queued', reason: '' },
                 { status: 'failed', reason: 'transactional_email_paused' },
+                { status: 'queued', reason: '' },
             ])
         })
 
@@ -5618,8 +5618,8 @@ describe('CDP API', () => {
                         function_id: hogFlow.id,
                     }
                     return [
-                        expect.objectContaining({ ...row, status: 'queued' }),
                         expect.objectContaining({ ...row, status: 'failed', reason }),
+                        expect.objectContaining({ ...row, status: 'queued' }),
                     ]
                 }
                 // An address the request schema refuses gets no row, as on a single send.
@@ -5829,12 +5829,12 @@ describe('CDP API', () => {
                             [accepted, refused].map(({ to }) =>
                                 loggedReason
                                     ? [
-                                          expect.objectContaining({ recipient: to, status: 'queued', reason: '' }),
                                           expect.objectContaining({
                                               recipient: to,
                                               status: 'failed',
                                               reason: loggedReason,
                                           }),
+                                          expect.objectContaining({ recipient: to, status: 'queued', reason: '' }),
                                       ]
                                     : []
                             )
