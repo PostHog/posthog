@@ -169,7 +169,7 @@ describe('transactionalEmailLogLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         router.actions.push(
-            `/transactional/log?status=failed&reason=${reason}&email=flow-2&date_from=-3d&date_to=2026-03-14&${pageParam}`
+            `/transactional/log?status=failed&reason=${reason}&email=0193a1b2-0000-7000-8000-000000000002&date_from=-3d&date_to=2026-03-14&${pageParam}`
         )
         await expectLogic(logic).toFinishAllListeners()
 
@@ -177,7 +177,7 @@ describe('transactionalEmailLogLogic', () => {
             search: 'ada',
             status: 'failed',
             reason,
-            workflow_id: 'flow-2',
+            workflow_id: '0193a1b2-0000-7000-8000-000000000002',
             date_from: '2026-03-12T00:00:00.000Z',
             date_to: '2026-03-14T00:00:00.000Z',
             limit: '50',
