@@ -65,13 +65,12 @@ RESTART_FIX = f"re-activate flox, then {_shared.RESTART_COMMAND}"
 BOX_RESTART_FIX = f"re-activate flox, then {funnel.LENT_RESTART_COMMAND}"
 REACTIVATE_FIX = "re-activate flox"
 MODAL_FIX = SETUP_FIX
-ORG_PLAN_FIX = "add posthog_code_usage to the org's product features"
 DEVBOX_SSH_FIX = "hogli devbox:setup"
 BOX_DOCTOR_FIX = "hogli tasks:doctor"
 LAPTOP_PREFIX = "on the laptop: "
 LAPTOP_FIX_PATTERN = re.compile(r"hogli tasks:funnel up --devbox [\w.-]+")
 BOX_FIX_PATTERN = re.compile(r"keep [A-Z0-9_, ]+ in one file")
-BOX_FIXES = frozenset({SETUP_FIX, REFRESH_FIX, PRODUCTS_FIX, REACTIVATE_FIX, ORG_PLAN_FIX, BOX_RESTART_FIX})
+BOX_FIXES = frozenset({SETUP_FIX, REFRESH_FIX, PRODUCTS_FIX, REACTIVATE_FIX, BOX_RESTART_FIX})
 
 HTTP_TIMEOUT_SECONDS = (2.0, 3.0)
 TOKEN_CHECK_TIMEOUT_SECONDS = 3.0
@@ -79,11 +78,8 @@ TAILSCALE_TIMEOUT_SECONDS = 3.0
 MODAL_TIMEOUT_SECONDS = 8.0
 REMOTE_TIMEOUT_SECONDS = 90
 PS_TIMEOUT_SECONDS = 3.0
-DB_CONNECT_TIMEOUT_SECONDS = 3
 BUDGET_WARN_USD = 2.0
 WORKER_MARKERS = ("start_temporal_worker", "development-task-queue")
-ORG_LIMIT = 50
-DATABASE_URL_DEFAULT = "postgres://posthog:posthog@127.0.0.1:5432/posthog"
 MODAL_REJECTED_EXIT_CODE = 3
 MODAL_MISSING_EXIT_CODE = 4
 
@@ -99,16 +95,6 @@ try:
     Client.verify(config["server_url"], (os.environ["MODAL_TOKEN_ID"], os.environ["MODAL_TOKEN_SECRET"]))
 except AuthError:
     sys.exit({MODAL_REJECTED_EXIT_CODE})
-"""
-ORG_PLAN_SQL = """
-SELECT name,
-       is_active IS NOT FALSE AND EXISTS (
-           SELECT 1 FROM unnest(coalesce(available_product_features, '{}')) AS feature
-           WHERE feature->>'key' = 'posthog_code_usage'
-       )
-FROM posthog_organization
-ORDER BY created_at
-LIMIT %s
 """
 
 STATUS_NAMES: Mapping[CheckStatus, Status] = {
@@ -250,7 +236,6 @@ def run_checks(
             ("shell", lambda: check_shell(env)),
             ("worker", lambda: check_worker(env, restart_fix)),
             ("devbox", lambda: check_on_box(env, on_box, funnel_host)),
-            ("org_plan", lambda: check_org_plan(env)),
         ]
     )
 
@@ -624,35 +609,6 @@ def funnel_allowed() -> set[str] | None:
 
 def _tailscale_dns() -> str | None:
     return coder.tailscale_self_dns(timeout_seconds=TAILSCALE_TIMEOUT_SECONDS)
-
-
-def check_org_plan(env: Env) -> CheckResult:
-    orgs = org_plans(env.get("DATABASE_URL") or env.shell.get("DATABASE_URL") or DATABASE_URL_DEFAULT)
-    if orgs is None:
-        return CheckResult("org_plan", CheckStatus.SKIP, "Postgres unreachable")
-    if not orgs:
-        return CheckResult("org_plan", CheckStatus.SKIP, "no orgs yet")
-    free = [name for name, paid in orgs if not paid]
-    if not free:
-        return CheckResult("org_plan", CheckStatus.OK, "all paid")
-    names = ", ".join(free[:3]) + (f" and {len(free) - 3} more" if len(free) > 3 else "")
-    total = f"the first {ORG_LIMIT}" if len(orgs) == ORG_LIMIT else str(len(orgs))
-    reason = f"{len(free)} of {total} orgs on the free plan: {names}"
-    return CheckResult("org_plan", CheckStatus.WARNING, reason, ORG_PLAN_FIX)
-
-
-def org_plans(dsn: str) -> list[tuple[str, bool]] | None:
-    try:
-        import psycopg
-    except ImportError:
-        return None
-    try:
-        with psycopg.connect(dsn, connect_timeout=DB_CONNECT_TIMEOUT_SECONDS, autocommit=False) as connection:
-            connection.read_only = True
-            rows = connection.execute(ORG_PLAN_SQL, (ORG_LIMIT,)).fetchall()
-    except psycopg.Error:
-        return None
-    return [(str(name), bool(paid)) for name, paid in rows]
 
 
 def check_legacy_keys(env: Env) -> CheckResult:
