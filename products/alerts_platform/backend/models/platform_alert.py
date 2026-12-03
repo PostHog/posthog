@@ -104,6 +104,9 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     evaluation_periods = models.PositiveIntegerField(default=1, db_default=1)
     datapoints_to_alarm = models.PositiveIntegerField(default=1, db_default=1)
     cooldown_minutes = models.PositiveIntegerField(default=0, db_default=0)
+    # False sends no message when a firing ends. The state still moves, and an incident destination
+    # still hears the resolve, because an incident it opened would otherwise stay open.
+    send_resolved = models.BooleanField(default=True, db_default=True)
     schedule_restriction = models.JSONField(null=True, blank=True)
 
     next_check_at = models.DateTimeField(null=True, blank=True)

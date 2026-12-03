@@ -451,7 +451,7 @@ class TestPlatformAlertAPI(APIBaseTest):
         assert (configuration.source_config["condition"], configuration.grouping["mode"]) == (CONDITION, "single")
         assert (configuration.labels, configuration.annotations) == ({}, {})
 
-    def test_labels_and_annotations_are_stored_and_read_back(self) -> None:
+    def test_settings_a_full_update_may_leave_out_are_stored_and_kept(self) -> None:
         self._set_flag(True)
         configuration = self._create_configuration(self.team, "API errors", owner="platform")
         labels = {"team": "checkout", "severity": "critical"}
@@ -466,13 +466,14 @@ class TestPlatformAlertAPI(APIBaseTest):
                 "grouping": {"mode": "by_result_labels", "keys": ["service_name"]},
                 "labels": labels,
                 "annotations": annotations,
+                "send_resolved": False,
             },
             format="json",
         )
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         read = self.client.get(self._edit_url(configuration)).json()
-        assert (read["labels"], read["annotations"]) == (labels, annotations)
+        assert (read["labels"], read["annotations"], read["send_resolved"]) == (labels, annotations, False)
 
         full_update = {
             key: read[key]
@@ -491,7 +492,11 @@ class TestPlatformAlertAPI(APIBaseTest):
         response = self.client.put(self._edit_url(configuration), {**full_update, "name": "Renamed"}, format="json")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
-        assert (response.json()["labels"], response.json()["annotations"]) == (labels, annotations)
+        assert (response.json()["labels"], response.json()["annotations"], response.json()["send_resolved"]) == (
+            labels,
+            annotations,
+            False,
+        )
 
     @parameterized.expand(
         [
