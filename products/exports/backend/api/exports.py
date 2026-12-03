@@ -38,15 +38,19 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
-from products.exports.backend.facade.contracts import AssetRenderRequest, SourceAccess
+from products.exports.backend.asset_access import (
+    can_user_view_exported_asset,
+    can_view_logs,
+    denied_source,
+    is_logs_query,
+)
+from products.exports.backend.facade.contracts import AssetRenderRequest
 from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
     get_content_response,
     is_valid_session_recording_id,
 )
-from products.exports.backend.source_access import export_source_accesses
 from products.exports.backend.source_authentication import (
     get_export_source_authentication,
     required_scopes_for_export_target,
@@ -301,7 +305,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             raise ValidationError(
                 {"export_context": ["Exports from API endpoints do not support this authentication method."]}
             )
-        self._assert_may_export_session_recording(validated_data)
+        self._assert_may_export_sources(validated_data)
         self._assert_may_export_logs(validated_data)
         return self._create_asset(validated_data, user=request.user, reason=None)
 
@@ -313,26 +317,19 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         if not can_view_logs(user_access_control):
             raise PermissionDenied("You do not have access to logs.")
 
-    def _assert_may_export_session_recording(self, validated_data: dict) -> None:
+    def _assert_may_export_sources(self, validated_data: dict) -> None:
         """Rendering a source must need the access that viewing it needs, as the source's product decides."""
         user_access_control = self.user_access_control
         if user_access_control is None:
             return
-        export_context = validated_data.get("export_context") or {}
-        for registration in export_source_accesses():
-            source_id = export_context.get(registration.context_key)
-            if not source_id:
-                continue
-            key = (validated_data["team_id"], str(source_id))
-            access = registration.resolve([key], user_access_control).get(key, SourceAccess.UNKNOWN)
-            if access == SourceAccess.UNKNOWN:
-                allowed = user_access_control.check_access_level_for_resource(
-                    registration.resource, required_level="viewer"
-                )
-            else:
-                allowed = access == SourceAccess.ALLOWED
-            if not allowed:
-                raise PermissionDenied(registration.denied_message)
+        denied = denied_source(
+            validated_data.get("export_context") or {},
+            team_id=validated_data["team_id"],
+            user_access_control=user_access_control,
+            allow_unknown=False,
+        )
+        if denied is not None:
+            raise PermissionDenied(denied.denied_message)
 
     def _create_asset(
         self,

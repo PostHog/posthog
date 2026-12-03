@@ -17,8 +17,6 @@ def resolve_recording_access(
     sources: Collection[tuple[int, str]], user_access_control: "UserAccessControl"
 ) -> Mapping[tuple[int, str], SourceAccess]:
     """Viewer access per (team_id, session_id); a session with no recording row is left out, so exports treats it as unknown."""
-    if not sources:
-        return {}
     wanted = set(sources)
     rows = [
         row

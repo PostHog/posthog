@@ -28,6 +28,15 @@ class ExportSourceAccess:
 
 _export_source_access: dict[str, ExportSourceAccess] = {}
 
+# Context keys some product must register a check for; an export naming one with no check is denied.
+_REQUIRED_CONTEXT_KEYS = ("session_recording_id",)
+
+
+def _deny_all(
+    sources: Collection[tuple[int, str]], user_access_control: "UserAccessControl"
+) -> Mapping[tuple[int, str], SourceAccess]:
+    return dict.fromkeys(sources, SourceAccess.DENIED)
+
 
 def register(*, context_key: str, resolve: SourceAccessResolver, resource: APIScopeObject, denied_message: str) -> None:
     registration = ExportSourceAccess(
@@ -39,5 +48,15 @@ def register(*, context_key: str, resolve: SourceAccessResolver, resource: APISc
     _export_source_access[context_key] = registration
 
 
-def export_source_accesses() -> list[ExportSourceAccess]:
-    return list(_export_source_access.values())
+def export_source_accesses() -> tuple[ExportSourceAccess, ...]:
+    unchecked = tuple(
+        ExportSourceAccess(
+            context_key=context_key,
+            resolve=_deny_all,
+            resource="export",
+            denied_message="This export can't be checked right now. Try again later, and contact support if it keeps happening.",
+        )
+        for context_key in _REQUIRED_CONTEXT_KEYS
+        if context_key not in _export_source_access
+    )
+    return (*_export_source_access.values(), *unchecked)
