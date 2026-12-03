@@ -26,6 +26,7 @@ class Lane:
 
 DEPENDENCY = Lane("Dependency proof", "dependency update", "dependency file(s)")
 REVERT = Lane("Revert proof", "revert", "reverted file(s)")
+TIMING_MANIFEST = Lane("Timing manifest proof", "timing manifest refresh", "timing manifest file(s)")
 
 
 @dataclass(frozen=True, kw_only=True)
