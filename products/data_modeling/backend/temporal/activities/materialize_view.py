@@ -1302,6 +1302,11 @@ async def _compact(delta_table: deltalake.DeltaTable) -> None:
     await asyncio.to_thread(delta_table.optimize.compact)
 
 
+# object_store raises this when S3 answers a batch delete with a body it cannot read, such as an
+# error document.
+INVALID_DELETE_OBJECTS_RESPONSE_ERROR = "invalid DeleteObjects response"
+
+
 @tracer.start_as_current_span("materialize_view.vacuum")
 async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger) -> None:
     """Full vacuum, not the delta-rs 1.x default of lite.
@@ -1313,7 +1318,7 @@ async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogge
     The vacuum commits to the delta log, so it can lose a commit race with a concurrent writer. The
     run's data and watermark are already committed when this runs, and the next run vacuums again,
     so a conflict here only logs a warning. It must not fail the run and make Temporal redo all the
-    work.
+    work. The same holds when the object store cannot parse the S3 response to a batch delete.
     """
     await logger.ainfo("Vacuuming delta table")
     try:
@@ -1326,6 +1331,10 @@ async def _vacuum(delta_table: deltalake.DeltaTable, logger: FilteringBoundLogge
         )
     except deltalake.exceptions.CommitFailedError as e:
         await logger.awarning(f"Skipped the delta table vacuum because of a commit conflict: {e}")
+    except OSError as e:
+        if INVALID_DELETE_OBJECTS_RESPONSE_ERROR not in str(e):
+            raise
+        await logger.awarning(f"Skipped the delta table vacuum because S3 sent an unreadable delete response: {e}")
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
