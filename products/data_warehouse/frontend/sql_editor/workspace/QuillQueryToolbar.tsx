@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconBolt, IconSidePanel } from '@posthog/icons'
-import { Button, Separator } from '@posthog/quill'
+import { Button } from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
@@ -52,7 +52,6 @@ export function QuillQueryToolbar({
         <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
             {layout.inspector.side === 'left' ? panelToggle : null}
             <QuillRunButton runQueryDisabledReason={singleStatementDisabledReason ?? undefined} />
-            <Separator orientation="vertical" className="mx-1 h-4" />
             <QuillQueryFiltersPopover />
             {editingView ? (
                 <AccessControlAction

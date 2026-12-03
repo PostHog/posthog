@@ -1,6 +1,7 @@
 import './CodeEditorImpl.scss'
 
 import MonacoEditor, { type EditorProps, Monaco, DiffEditor as MonacoDiffEditor } from '@monaco-editor/react'
+import clsx from 'clsx'
 import { BuiltLogic, useActions, useMountedLogic, useValues } from 'kea'
 import * as monacoModule from 'monaco-editor'
 import { IDisposable, editor, editor as importedEditor } from 'monaco-editor'
@@ -33,6 +34,15 @@ import { inStorybookTestRunner } from 'lib/utils/dom'
 
 import { AnyDataNode, HogLanguage, HogQLMetadataResponse, NodeKind } from '~/queries/schema/schema-general'
 
+/**
+ * The quill editor sits on a card with an 8px inset before the line numbers (Monaco has no option for left
+ * padding). It drops the glyph column, and reserves two digits for line numbers instead of five; Monaco
+ * widens the gutter itself past 99 lines.
+ */
+const QUILL_GUTTER_OPTIONS: editor.IStandaloneEditorConstructionOptions = {
+    glyphMargin: false,
+    lineNumbersMinChars: 2,
+}
 export interface CodeEditorProps extends Omit<EditorProps, 'loading' | 'theme'> {
     queryKey?: string
     autocompleteContext?: string
@@ -508,6 +518,7 @@ export function CodeEditor({
             overflowWidgetsDomNode: monacoRoot,
             cursorBlinking,
             ...options,
+            ...(theme === 'quill' ? QUILL_GUTTER_OPTIONS : {}),
             padding: { bottom: enableVimMode ? 28 : 8, top: 8 },
             scrollbar: {
                 vertical: scrollbarRendering,
@@ -516,7 +527,7 @@ export function CodeEditor({
                 ...options?.scrollbar,
             },
         }),
-        [options, enableVimMode, scrollbarRendering, cursorBlinking, monacoRoot]
+        [options, theme, enableVimMode, scrollbarRendering, cursorBlinking, monacoRoot]
     )
     const diffEditorOptions = useMemo<editor.IStandaloneDiffEditorConstructionOptions>(
         () => ({
@@ -737,19 +748,26 @@ export function CodeEditor({
 
     return (
         <div className="CodeEditor relative h-full w-full" data-editor-ready={monacoAndEditor ? 'true' : 'false'}>
-            <MonacoEditor // eslint-disable-line react/forbid-elements
-                key={queryKey}
-                theme={monacoThemeName}
-                loading={<Spinner />}
-                value={normalizedValue}
-                options={editorOptions}
-                onMount={editorOnMount}
-                {...editorProps}
-            />
+            <div className={theme === 'quill' ? 'h-full ps-2' : 'contents'}>
+                <MonacoEditor // eslint-disable-line react/forbid-elements
+                    key={queryKey}
+                    theme={monacoThemeName}
+                    loading={<Spinner />}
+                    value={normalizedValue}
+                    options={editorOptions}
+                    onMount={editorOnMount}
+                    {...editorProps}
+                    // The quill inset takes its width from the caller's size, so Monaco fills what is left.
+                    {...(theme === 'quill' ? { width: '100%' } : {})}
+                />
+            </div>
             {enableVimMode && (
                 <div
                     ref={vimStatusBarRef}
-                    className="CodeEditor__vim-status-bar absolute bottom-0 left-0 right-0 font-mono text-xs px-2 py-0.5 bg-bg-light border-t z-10"
+                    className={clsx(
+                        'CodeEditor__vim-status-bar absolute bottom-0 left-0 right-0 font-mono text-xs px-2 py-0.5 border-t z-10',
+                        theme === 'quill' ? 'bg-background text-muted-foreground' : 'bg-bg-light'
+                    )}
                 />
             )}
         </div>

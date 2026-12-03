@@ -39,6 +39,13 @@
 // The results grid in the quill editor reads the quill tokens, so it follows the redesign's surfaces
 // and the light and dark themes without its own palette.
 .OutputPane--quill {
+    // The SQL charts draw a rounded card for insights and dashboards. Here the chart fills its pane, so the card goes.
+    // Tailwind's `rounded` and `bg-surface-primary` are !important, so set the variables they read instead.
+    .rounded.bg-surface-primary {
+        --radius: 0;
+        --color-bg-surface-primary: transparent;
+    }
+
     .rdg {
         --rdg-background-color: var(--background);
         --rdg-header-background-color: var(--muted);

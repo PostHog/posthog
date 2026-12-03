@@ -1,7 +1,16 @@
-import { IconGraph, IconPlay } from '@posthog/icons'
+import { IconColumns, IconGraph, IconPlay } from '@posthog/icons'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle, Kbd, KbdGroup } from '@posthog/quill'
 
 import { IconTableChart } from 'lib/lemon-ui/icons'
+
+/** 'both' is split view before the first run, where one state stands in for both panes. */
+type OutputEmptyKind = 'results' | 'chart' | 'both'
+
+const TITLES: Record<OutputEmptyKind, string> = {
+    results: 'Run a query to see results',
+    chart: 'Run a query to chart it',
+    both: 'Run a query to see results and a chart',
+}
 
 /**
  * What the results pane shows before the first run. It points at the shortcut and nothing else: the
@@ -12,16 +21,24 @@ export function QuillOutputEmptyState({
     kind,
     singleStatement,
 }: {
-    kind: 'results' | 'chart'
+    kind: OutputEmptyKind
     singleStatement: boolean
 }): JSX.Element {
     return (
         <Empty className="flex-1 border-0" data-attr="sql-editor-output-pane-empty-state">
             <EmptyHeader>
                 <EmptyMedia variant="icon">
-                    {kind === 'chart' ? <IconGraph /> : singleStatement ? <IconPlay /> : <IconTableChart />}
+                    {kind === 'chart' ? (
+                        <IconGraph />
+                    ) : kind === 'both' ? (
+                        <IconColumns />
+                    ) : singleStatement ? (
+                        <IconPlay />
+                    ) : (
+                        <IconTableChart />
+                    )}
                 </EmptyMedia>
-                <EmptyTitle>{kind === 'chart' ? 'Run a query to chart it' : 'Run a query to see results'}</EmptyTitle>
+                <EmptyTitle>{TITLES[kind]}</EmptyTitle>
                 <EmptyDescription>
                     Press{' '}
                     <KbdGroup>

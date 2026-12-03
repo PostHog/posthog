@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 
 import { IconSearch, IconX } from '@posthog/icons'
 import {
@@ -15,6 +15,7 @@ import {
     Text,
     Tree,
     type TreeNode,
+    type TreeRef,
 } from '@posthog/quill'
 
 import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
@@ -72,6 +73,8 @@ export function QuillSchemaPanel({ tabId }: { tabId: string }): JSX.Element {
     const nodes = useMemo(() => toSchemaTreeNodes(treeData), [treeData])
 
     const filtersActive = materializationStatusFilters.length > 0
+    const searchInputRef = useRef<HTMLInputElement>(null)
+    const treeRef = useRef<TreeRef>(null)
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -87,7 +90,14 @@ export function QuillSchemaPanel({ tabId }: { tabId: string }): JSX.Element {
                             placeholder="Search tables and columns"
                             aria-label="Search tables and columns"
                             value={searchTerm}
+                            ref={searchInputRef}
                             onChange={(event) => setSearchTerm(event.target.value)}
+                            onKeyDown={(event) => {
+                                if (event.key === 'ArrowDown' && nodes.length > 0) {
+                                    event.preventDefault()
+                                    treeRef.current?.focusItem(nodes[0].id)
+                                }
+                            }}
                             data-attr="sql-editor-schema-search"
                         />
                         {searchTerm ? (
@@ -140,7 +150,16 @@ export function QuillSchemaPanel({ tabId }: { tabId: string }): JSX.Element {
                 </div>
             </div>
             <Tree<SchemaTreeNode>
+                ref={treeRef}
                 aria-label="Schema"
+                onKeyDown={(event) => {
+                    // Up from the first row returns to the search, mirroring Down from the search into the tree.
+                    const row = event.target as HTMLElement
+                    if (event.key === 'ArrowUp' && nodes.length > 0 && row.dataset.treeItemId === nodes[0].id) {
+                        event.preventDefault()
+                        searchInputRef.current?.focus()
+                    }
+                }}
                 className="min-h-0 flex-1 px-1.5"
                 items={nodes}
                 virtualized

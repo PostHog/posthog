@@ -39,7 +39,7 @@ export function QuillRunButton({ runQueryDisabledReason, ...hostProps }: RunButt
                 {showCancel ? <IconStopFilled /> : <IconPlayFilled />}
                 {showCancel ? 'Cancel' : 'Run'}
                 {!showCancel ? (
-                    <KbdGroup aria-hidden="true">
+                    <KbdGroup aria-hidden="true" className={showRunOptions ? 'me-0.5' : undefined}>
                         <Kbd>⌘</Kbd>
                         <Kbd>↵</Kbd>
                     </KbdGroup>

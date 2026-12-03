@@ -373,7 +373,9 @@ export function SQLEditor({
                                         // sizing logic but keeps the same logic bindings as the Lemon scene.
                                         <BindLogic logic={editorSizingLogic} props={editorSizingLogicProps}>
                                             <div className="flex h-full min-h-0 flex-col overflow-hidden">
-                                                {showSceneTitle ? <SQLEditorSceneTitle /> : null}
+                                                {showSceneTitle ? (
+                                                    <SQLEditorSceneTitle onShareTab={onShareTab} />
+                                                ) : null}
                                                 <div className="relative flex min-h-0 flex-1" ref={ref}>
                                                     <ViewLoadingOverlay />
                                                     <QuillSqlEditorWorkspace
@@ -381,7 +383,6 @@ export function SQLEditor({
                                                         onSetMonacoAndEditor={(nextMonaco, nextEditor) =>
                                                             setMonacoAndEditor([nextMonaco, nextEditor])
                                                         }
-                                                        onShareTab={onShareTab}
                                                     />
                                                 </div>
                                             </div>
@@ -389,7 +390,9 @@ export function SQLEditor({
                                     ) : (
                                         <BindLogic logic={editorSizingLogic} props={editorSizingLogicProps}>
                                             <div className="flex h-full min-h-0 flex-col overflow-hidden">
-                                                {showSceneTitle ? <SQLEditorSceneTitle /> : null}
+                                                {showSceneTitle ? (
+                                                    <SQLEditorSceneTitle onShareTab={onShareTab} />
+                                                ) : null}
                                                 <div className="flex min-h-0 flex-1">
                                                     {showDatabaseTreePanel && (
                                                         <DatabaseTree
@@ -578,7 +581,7 @@ function AccessControlModal(): JSX.Element | null {
     )
 }
 
-function SQLEditorSceneTitle(): JSX.Element | null {
+function SQLEditorSceneTitle({ onShareTab }: { onShareTab?: () => void }): JSX.Element | null {
     const {
         titleSectionProps,
         updateInsightButtonEnabled,
@@ -945,6 +948,7 @@ function SQLEditorSceneTitle(): JSX.Element | null {
                             saveAsTargets={saveAsTargets}
                             onSaveAsTargetSelect={onSaveAsTargetSelect}
                             onSaveAsMenuOpen={openSaveAsMenu}
+                            onShareTab={onShareTab}
                         />
                     ) : (
                         <div className="flex flex-wrap items-center gap-2">

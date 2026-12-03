@@ -91,8 +91,10 @@ import { QueryTrustNotice } from './components/QueryTrustNotice'
 import { RESULTS_COPY_FORMATS, copyResults } from './outputPaneCopy'
 import { OutputTab, outputPaneLogic } from './outputPaneLogic'
 import { OutputErrorViewProps, OutputStateViews } from './outputStateViews'
+import { QuillOutputFooter } from './QuillOutputFooter'
 import { QUILL_OUTPUT_STATE_VIEWS } from './quillOutputStateViews'
 import { QuillOutputToolbar } from './QuillOutputToolbar'
+import { QuillSplitOutput } from './QuillSplitOutput'
 import { sqlEditorLogic } from './sqlEditorLogic'
 import TabScroller from './TabScroller'
 
@@ -834,6 +836,18 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
         onToggleChartSettingsPanel: toggleVisualizationSettingsPanel,
     }
 
+    const speedTips = (
+        <QuerySpeedTips
+            predicates={metadata?.index_usage ?? []}
+            queryScan={biMode ? null : queryScan}
+            refreshing={metadataLoading}
+            stale={indexReportStale}
+            onApplyQuickfix={applyIndexQuickfix}
+            onFixWithAI={fixIndexUsageWithAI}
+            fixWithAILoading={fixWithAILoading}
+        />
+    )
+
     const outputContent = biMode ? (
         <div className="relative flex flex-1 min-h-0 bg-dark">
             {showToolbar ? (
@@ -850,6 +864,8 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
             ) : null}
             <Content activeTab={OutputTab.Visualization} {...sharedContentProps} />
         </div>
+    ) : splitView && quillSurface ? (
+        <QuillSplitOutput renderContent={(tab) => <Content activeTab={tab} {...sharedContentProps} />} />
     ) : splitView ? (
         <div className="flex flex-1 min-h-0 bg-dark @max-[48rem]/sql-output:flex-col @max-[48rem]/sql-output:overflow-y-auto">
             <div
@@ -939,24 +955,20 @@ export function OutputPane({ tabId, showToolbar = true, biMode = false, onShareT
                     {outputContent}
                 </>
             )}
-            <div className="flex flex-wrap justify-between gap-x-4 px-2 border-t">
-                <div className="flex min-h-4 flex-wrap items-center gap-x-4">
-                    {response && !responseError ? <LoadPreviewText localResponse={response} /> : null}
+            {quillSurface ? (
+                <QuillOutputFooter response={responseError ? undefined : response} speedTips={speedTips} />
+            ) : (
+                <div className="flex flex-wrap justify-between gap-x-4 px-2 border-t">
+                    <div className="flex min-h-4 flex-wrap items-center gap-x-4">
+                        {response && !responseError ? <LoadPreviewText localResponse={response} /> : null}
+                    </div>
+                    <div className="flex items-center gap-4">
+                        {speedTips}
+                        <ElapsedTime />
+                        <QueryExecutionDetails />
+                    </div>
                 </div>
-                <div className="flex items-center gap-4">
-                    <QuerySpeedTips
-                        predicates={metadata?.index_usage ?? []}
-                        queryScan={biMode ? null : queryScan}
-                        refreshing={metadataLoading}
-                        stale={indexReportStale}
-                        onApplyQuickfix={applyIndexQuickfix}
-                        onFixWithAI={fixIndexUsageWithAI}
-                        fixWithAILoading={fixWithAILoading}
-                    />
-                    <ElapsedTime />
-                    <QueryExecutionDetails />
-                </div>
-            </div>
+            )}
             <RowDetailsModal
                 isOpen={!!selectedRow}
                 onClose={() => setSelectedRow(null)}
@@ -1262,6 +1274,7 @@ const Content = ({
     isEmbeddedMode,
     stateViews,
 }: any): JSX.Element | null => {
+    const quillSurface = useQuillSurface()
     const { selectedDirectSource } = useValues(sqlEditorLogic)
     const { responseErrorObject } = useValues(dataNodeLogic)
     // dataNodeLogic's timer resets on every loadData dispatch, so a rerun issued while a
@@ -1341,7 +1354,7 @@ const Content = ({
         }
 
         return (
-            <div className="absolute inset-0 flex flex-col border-t overflow-hidden">
+            <div className={clsx('absolute inset-0 flex flex-col overflow-hidden', !quillSurface && 'border-t')}>
                 <QueryTrustNotice warnings={response?.warnings} />
                 <div className="flex flex-col flex-1 min-h-0 hide-scrollbar overflow-auto">
                     <InternalDataTableVisualization

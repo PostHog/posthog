@@ -29,29 +29,22 @@ const DOCKED_INSPECTOR_MIN_WORKSPACE_WIDTH = 760
 
 // The workspace renders on every keystroke, because the query pane reads the query text. The
 // results pane doesn't depend on it, so memo keeps the grid and chart off that path.
-const WorkspaceResults = memo(function WorkspaceResults({
-    tabId,
-    onShareTab,
-}: {
-    tabId: string
-    onShareTab?: () => void
-}): JSX.Element | null {
+const WorkspaceResults = memo(function WorkspaceResults({ tabId }: { tabId: string }): JSX.Element | null {
     const { finishedLoading } = useValues(sqlEditorLogic)
     // The logic sets finishedLoading while a tab tears down, and the pane must not render against it.
-    return finishedLoading ? null : <OutputPane tabId={tabId} onShareTab={onShareTab} />
+    return finishedLoading ? null : <OutputPane tabId={tabId} />
 })
 
 export interface QuillSqlEditorWorkspaceProps {
     tabId: string
     onSetMonacoAndEditor: (monaco: Monaco, editor: importedEditor.IStandaloneCodeEditor) => void
-    onShareTab?: () => void
 }
 
-export function QuillSqlEditorWorkspace({
-    tabId,
-    onSetMonacoAndEditor,
-    onShareTab,
-}: QuillSqlEditorWorkspaceProps): JSX.Element {
+// Panels default to `overflow: auto`. The editor and results size themselves to the panel and scroll inside,
+// so a panel scrollbar only shows for a frame mid-resize, narrows the panel, and makes Monaco relayout in a loop.
+const CLIP_PANEL = { overflow: 'hidden' } as const
+
+export function QuillSqlEditorWorkspace({ tabId, onSetMonacoAndEditor }: QuillSqlEditorWorkspaceProps): JSX.Element {
     const codeEditorKey = `hogql-editor-${tabId}`
     const { layout, workspaceSizes, editorSizes, inspectorOverlayOpen } = useValues(sqlEditorLayoutLogic)
     const { setWorkspaceSizes, setEditorSizes, setInspectorOverlayOpen } = useActions(sqlEditorLayoutLogic)
@@ -80,12 +73,18 @@ export function QuillSqlEditorWorkspace({
             defaultLayout={editorSizes ?? undefined}
             onLayoutChanged={setEditorSizes}
         >
-            <ResizablePanel id="query" defaultSize={40} minSize="6rem">
+            <ResizablePanel id="query" defaultSize={40} minSize="6rem" style={CLIP_PANEL}>
                 <QueryPane {...queryPaneProps} constrainHeight={false} />
             </ResizablePanel>
             <ResizableHandle withHandle />
-            <ResizablePanel id="results" defaultSize={60} minSize="8rem" className="flex min-h-0 flex-col">
-                <WorkspaceResults tabId={tabId} onShareTab={onShareTab} />
+            <ResizablePanel
+                id="results"
+                defaultSize={60}
+                minSize="8rem"
+                className="flex min-h-0 flex-col"
+                style={CLIP_PANEL}
+            >
+                <WorkspaceResults tabId={tabId} />
             </ResizablePanel>
         </ResizablePanelGroup>
     )
@@ -109,15 +108,15 @@ export function QuillSqlEditorWorkspace({
                         {inspectorOnLeft && inspectorPanel ? (
                             <>
                                 {inspectorPanel}
-                                <ResizableHandle />
+                                <ResizableHandle withHandle />
                             </>
                         ) : null}
-                        <ResizablePanel id="workspace" minSize="20rem">
+                        <ResizablePanel id="workspace" minSize="20rem" style={CLIP_PANEL}>
                             {queryAndResults}
                         </ResizablePanel>
                         {!inspectorOnLeft && inspectorPanel ? (
                             <>
-                                <ResizableHandle />
+                                <ResizableHandle withHandle />
                                 {inspectorPanel}
                             </>
                         ) : null}

@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import posthog from 'posthog-js'
 
-import { IconBook, IconChevronDown, IconDownload, IconNotebook, IconWarning, IconX } from '@posthog/icons'
+import { IconBook, IconChevronDown, IconDownload, IconNotebook, IconShare, IconWarning, IconX } from '@posthog/icons'
 import {
     Button,
     ButtonGroup,
@@ -41,6 +41,7 @@ export interface QuillSQLEditorSceneActionsProps {
     saveAsTargets: SaveAsTarget[]
     onSaveAsTargetSelect: (target: SaveAsTargetId) => void
     onSaveAsMenuOpen: () => void
+    onShareTab?: () => void
 }
 
 export function QuillSQLEditorSceneActions({
@@ -58,6 +59,7 @@ export function QuillSQLEditorSceneActions({
     saveAsTargets,
     onSaveAsTargetSelect,
     onSaveAsMenuOpen,
+    onShareTab,
 }: QuillSQLEditorSceneActionsProps): JSX.Element {
     const { updateInsightButtonEnabled, notebooksLoading } = useValues(editorSceneLogic)
     const {
@@ -162,6 +164,21 @@ export function QuillSQLEditorSceneActions({
         </DropdownMenuTrigger>
     )
 
+    const shareButton = onShareTab ? (
+        <Button
+            variant="outline"
+            size="icon"
+            onClick={onShareTab}
+            disabledReason={!queryInput?.trim() ? 'No query to share' : undefined}
+            aria-label="Copy a link to this query"
+            tooltip="Copy a link to this query"
+            id="sql-editor-share"
+            data-attr="sql-editor-share"
+        >
+            <IconShare />
+        </Button>
+    ) : null
+
     const saveWarning = needsSaveConfirmation ? (
         <IconWarning data-attr="sql-editor-save-warning" aria-hidden="true" />
     ) : null
@@ -172,6 +189,7 @@ export function QuillSQLEditorSceneActions({
                 <>
                     {historyButton()}
                     {discardChangesButton}
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <ButtonGroup>
                             <AccessControlAction
@@ -217,6 +235,7 @@ export function QuillSQLEditorSceneActions({
                 <>
                     {historyButton('sql-editor-insight-history-button')}
                     {discardChangesButton}
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <ButtonGroup>
                             <Button
@@ -250,6 +269,7 @@ export function QuillSQLEditorSceneActions({
                 </>
             ) : editingMetricName ? (
                 <>
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <ButtonGroup>
                             <Button
@@ -280,6 +300,7 @@ export function QuillSQLEditorSceneActions({
                 </>
             ) : (
                 <>
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <DropdownMenuTrigger
                             render={<Button variant="outline" data-attr="sql-editor-save-options-button" />}
