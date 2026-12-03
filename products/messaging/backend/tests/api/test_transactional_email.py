@@ -724,7 +724,7 @@ class TestTransactionalEmail(APIBaseTest):
                 "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
             ),
             (
-                "workflow_off_in_the_pipeline",
+                "another_trigger_in_the_pipeline",
                 400,
                 "transactional_email_paused",
                 None,
@@ -768,7 +768,7 @@ class TestTransactionalEmail(APIBaseTest):
                 422,
                 "sandbox_recipient_not_member",
                 None,
-                ("/project/{team}/workflows/channels/email/new", "/settings/organization-members"),
+                ("/project/{team}/workflows/channels/email/new", "/project/{team}/settings/organization-members"),
                 "https://posthog.com/docs/workflows/email/test-sender",
             ),
         ]
@@ -779,7 +779,7 @@ class TestTransactionalEmail(APIBaseTest):
         pipeline_refusals = {
             "suppressed": (422, "recipient_suppressed"),
             "unreachable": (422, "recipient_unreachable"),
-            "workflow_off_in_the_pipeline": (400, "not_sendable"),
+            "another_trigger_in_the_pipeline": (400, "not_sendable"),
             "sandbox_recipient_not_member": (422, "sandbox_recipient_not_member"),
         }
         if case in pipeline_refusals:

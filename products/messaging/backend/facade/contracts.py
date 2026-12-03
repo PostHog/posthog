@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Self
 from uuid import UUID
 
 from posthog.dataclasses import frozen
@@ -60,7 +60,7 @@ class TransactionalEmailError(Exception):
     attachment_bytes: int | None = None
     explanation: RefusalExplanation | None = None
 
-    def explained(self, explanation: RefusalExplanation) -> "TransactionalEmailError":
+    def explained(self, explanation: RefusalExplanation) -> Self:
         self.explanation = explanation
         return self
 

@@ -1037,12 +1037,9 @@ def _queue(
             )
         if refusal is None:
             raise DeliveryUnavailable()
-        setup_url = cache(
-            lambda: sandbox_warning.setup_url if sandbox_warning else sending_domain_setup(team_id).setup_url
-        )
         error = _pipeline_refusal(
             refusal_code if refusal_code in PIPELINE_REFUSALS else "invalid_request",
-            RefusalPages(team_id=team_id, hog_flow_id=hog_flow_id, setup_url=setup_url),
+            _refusal_pages(team_id, hog_flow_id, sandbox_warning.setup_url if sandbox_warning else None),
         )
         error.attachment_bytes = _attachment_bytes(answer)
         raise error
@@ -1113,9 +1110,7 @@ def _batch_answers(
     CDP_BATCH_DURATION.observe(time.monotonic() - started_at)
     answer = _answer(response)
     answered = answer.get("results")
-    pages = RefusalPages(
-        team_id=team_id, hog_flow_id=hog_flow_id, setup_url=cache(lambda: sending_domain_setup(team_id).setup_url)
-    )
+    pages = _refusal_pages(team_id, hog_flow_id)
     if response.status_code == 200 and _answers_each(answered, recipients):
         CDP_BATCH_RESULTS.labels(result="success").inc()
         return tuple(
@@ -1196,6 +1191,21 @@ def _recipient_result(
             refusal_code=refusal_code if refusal_code in PIPELINE_REFUSALS else None,
         )
     return EmailNotQueued(message_id=message_id, error=error)
+
+
+def _refusal_pages(team_id: int, hog_flow_id: UUID, setup_url: str | None = None) -> RefusalPages:
+    def workflow_status() -> str | None:
+        try:
+            return get_workflow_summary(team_id=team_id, workflow_id=str(hog_flow_id)).status
+        except WorkflowNotFound:
+            return None
+
+    return RefusalPages(
+        team_id=team_id,
+        hog_flow_id=hog_flow_id,
+        setup_url=cache(lambda: setup_url or sending_domain_setup(team_id).setup_url),
+        workflow_status=cache(workflow_status),
+    )
 
 
 def _pipeline_refusal(code: str, pages: RefusalPages) -> TransactionalEmailError:
