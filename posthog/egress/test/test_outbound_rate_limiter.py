@@ -10,7 +10,13 @@ import posthog.egress.limiter.policies as policies_module
 from posthog.egress.github.limiter import GitHubRateResource, acquire_github_installation, github_installation_key
 from posthog.egress.limiter.backends import LimitsBackend
 from posthog.egress.limiter.outbound import OutboundRateLimiter
-from posthog.egress.limiter.policies import Priority, RatePolicy, register_policy, resolve_policy
+from posthog.egress.limiter.policies import (
+    Priority,
+    RatePolicy,
+    per_minute_and_window_policy,
+    register_policy,
+    resolve_policy,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -116,6 +122,20 @@ def test_provider_receives_the_full_limiter_key() -> None:
     register_policy("test-keyed", provider)
     resolve_policy("test-keyed:scope:42")
     assert seen == ["test-keyed:scope:42"]
+
+
+def test_window_policy_reads_both_counts_from_settings(settings) -> None:
+    settings.TEST_EGRESS_PER_MINUTE_BUDGET = 7
+    settings.TEST_EGRESS_DAILY_BUDGET = 900
+    provider = per_minute_and_window_policy(
+        per_minute_setting="TEST_EGRESS_PER_MINUTE_BUDGET",
+        per_minute_default=1,
+        window_setting="TEST_EGRESS_DAILY_BUDGET",
+        window_default=1,
+        window_seconds=86400.0,
+    )
+
+    assert provider("test-daily:account:default").limits == ((7, 60.0), (900, 86400.0))
 
 
 @pytest.mark.parametrize("bad_key", ["totally-unregistered:scope:1", "nocolon"])

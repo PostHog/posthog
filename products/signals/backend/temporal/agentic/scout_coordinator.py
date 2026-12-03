@@ -67,6 +67,7 @@ from products.signals.backend.scout_harness.limits import (
     DUE_GRACE_SECONDS,
     dispatch_ticks_per_interval,
 )
+from products.signals.backend.scout_harness.spend_limits import has_spend_limit, over_spend_limit_config_ids
 
 # Per-team cap resolution + the flag-payload read live in the temporalio-free `team_limits` module
 # so the HTTP metadata surface can share them. Imported by name so the planning code below calls
@@ -671,6 +672,9 @@ def _collect_planned_runs(
             lane_team_ids[lane.skill_name] = listed_team_ids
     paused_by_team = _breaker_paused_configs_by_team()
     skipped_without_consent = 0
+    # Due configs that carry a spend limit. Read together after the loop, so a tick with no limits
+    # anywhere runs no spend query.
+    spend_limit_candidates: list[SignalScoutConfig] = []
     reconcile_by_team = operational_configs_needing_reconcile() if enrollment.wildcard else {}
     for team, needs_seed in _participating_teams(enrollment, reconcile_team_ids=set(reconcile_by_team)):
         # Scouts held back from this team via the `withheld_skills` denylist (resolved most-
@@ -712,8 +716,8 @@ def _collect_planned_runs(
                 # on the scout's NEXT RUN for any harness-seeded row the team hasn't forked. What the
                 # per-tick skip drops is only the eager refresh on ticks where nothing dispatches, plus
                 # the `prune=True` tombstoning of disk-deleted canonicals and first-appearance of
-                # brand-new canonical scouts as rows — both rare, and both catch up on the team's next
-                # `sync` (follow-up if needed: a slow fleet-wide prune/seed sweep off the dispatch path).
+                # brand-new canonical scouts as rows. Both catch up on the team's next `sync`, or from
+                # the fleet sweep off the dispatch path (`scout_harness/fleet_sweep.py`).
                 live_skills = live_scout_skill_names(team.id, withheld_skill_names=withheld_for_team)
                 # The one part of the reconcile the wildcard path still runs: an operational scout
                 # that stays off stops the checks and validation that run on it. Only teams with a
@@ -743,6 +747,8 @@ def _collect_planned_runs(
             overdue_s = _overdue_seconds(config, now, team.timezone_info)
             if overdue_s is None:
                 continue
+            if has_spend_limit(config):
+                spend_limit_candidates.append(config)
             due.append(
                 _DueRun(
                     overdue_s,
@@ -752,7 +758,9 @@ def _collect_planned_runs(
                     _config_start_delay_seconds(config, start_delay_spread_seconds),
                 )
             )
-        due.extend(_collect_probe_runs(paused_by_team.get(team.id, []), live_skills, now))
+        paused_configs = paused_by_team.get(team.id, [])
+        spend_limit_candidates.extend(config for config in paused_configs if has_spend_limit(config))
+        due.extend(_collect_probe_runs(paused_configs, live_skills, now))
 
     if skipped_without_consent:
         logger.info(
@@ -781,6 +789,8 @@ def _collect_planned_runs(
         due.extend(admitted)
         lane_ticks.append(_BackgroundLaneTick(lane=lane, due=lane_due, runs_last_24h=runs_last_24h))
 
+    due, spend_limited = _drop_over_spend_limit(due, spend_limit_candidates, now)
+
     selected: list[_DueRun] = []
     runs_today: dict[int, int] = {}
     if due:
@@ -793,7 +803,9 @@ def _collect_planned_runs(
         }
         runs_today = _runs_today_by_team(capped_team_ids, now - DAILY_BUDGET_WINDOW)
         selected = _allocate_tick_budget(due, team_configs, default_team_config, runs_today, max_runs_per_tick)
-    _capture_capacity_tick(due, selected, team_configs, default_team_config, runs_today, max_runs_per_tick)
+    _capture_capacity_tick(
+        due, selected, team_configs, default_team_config, runs_today, max_runs_per_tick, spend_limited
+    )
     for lane_tick in lane_ticks:
         _capture_background_tick(lane_tick, selected)
     pending_lanes = _pending_trigger_lanes_for(selected)
@@ -811,6 +823,29 @@ def _collect_planned_runs(
     # Stable order for predictable child-workflow ids within the tick.
     planned.sort(key=lambda p: (p.team_id, p.skill_name))
     return planned
+
+
+def _drop_over_spend_limit(
+    due: list[_DueRun], candidates: list[SignalScoutConfig], now: datetime
+) -> tuple[list[_DueRun], Counter[int]]:
+    """Leave out the due runs of scouts at or over their spend limit, before any cap counts them.
+
+    Dropped before the per-project budget is allocated, so an over-limit scout does not take a slot
+    from the project's tick or daily budget. Returns the kept runs and the dropped count per project.
+    """
+    if not candidates:
+        return due, Counter()
+    over_limit = {str(pk) for pk in over_spend_limit_config_ids(candidates, now=now)}
+    if not over_limit:
+        return due, Counter()
+    kept = [d for d in due if d.config_pk not in over_limit]
+    dropped = Counter(d.team_id for d in due if d.config_pk in over_limit)
+    logger.info(
+        "signals_scout coordinator: skipped scouts at their spend limit",
+        skipped=sum(dropped.values()),
+        project_count=len(dropped),
+    )
+    return kept, dropped
 
 
 def _pending_trigger_lanes_for(selected: list[_DueRun]) -> dict[tuple[int, str], PendingTriggerLane]:
@@ -909,15 +944,24 @@ def _capture_capacity_tick(
     default_team_config: dict,
     runs_today: dict[int, int],
     max_runs_per_tick: int | None,
+    spend_limited: Counter[int] | None = None,
 ) -> None:
-    """Capture the coordinator tick event and one capacity event per project with due runs.
+    """Capture the coordinator tick event and one capacity event per project with due runs, or with
+    runs skipped at a scout spend limit.
 
     Telemetry only: a failure here logs and never fails the tick.
     """
     try:
-        enabled_scouts = _enabled_scouts_by_team({d.team_id for d in due})
+        enabled_scouts = _enabled_scouts_by_team({d.team_id for d in due} | set(spend_limited or ()))
         fleet, projects = _tick_capacity_properties(
-            due, selected, team_configs, default_team_config, runs_today, max_runs_per_tick, enabled_scouts
+            due,
+            selected,
+            team_configs,
+            default_team_config,
+            runs_today,
+            max_runs_per_tick,
+            enabled_scouts,
+            spend_limited,
         )
         for properties in projects:
             posthoganalytics.capture(
@@ -946,20 +990,25 @@ def _tick_capacity_properties(
     runs_today: dict[int, int],
     max_runs_per_tick: int | None,
     enabled_scouts: dict[int, int],
+    spend_limited: Counter[int] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The coordinator tick properties and the capacity properties of each project with due runs.
 
     `deferred_reason` names the cap that held back a project's due runs. The per-team caps apply
     before the global cap in `_allocate_tick_budget`, so a project trimmed by its own cap reports
     that cap, and a project that lost runs only to the global cap reports `global`.
+
+    `skipped_spend_limit` counts the scouts left off the due list because they reached their spend
+    limit. They are not in `due`, so a project whose every due scout is over its limit still reports.
     """
     global_cap = max_runs_per_tick if max_runs_per_tick is not None else MAX_RUNS_PER_TICK
+    spend_limited = spend_limited or Counter()
     due_by_team = Counter(d.team_id for d in due)
     dispatched_by_team = Counter(d.team_id for d in selected)
     projects: list[dict[str, Any]] = []
     due_after_team_caps = 0
     projects_at_daily_budget = 0
-    for team_id in sorted(due_by_team):
+    for team_id in sorted(due_by_team.keys() | spend_limited.keys()):
         cap = _resolve_team_tick_cap(team_id, team_configs, default_team_config, runs_today)
         team_due = due_by_team[team_id]
         dispatched = dispatched_by_team[team_id]
@@ -979,6 +1028,7 @@ def _tick_capacity_properties(
                 "dispatched": dispatched,
                 "deferred": team_due - dispatched,
                 "deferred_reason": deferred_reason,
+                "skipped_spend_limit": spend_limited[team_id],
                 "max_runs_per_tick": cap.max_runs_per_tick,
                 "max_runs_per_day": cap.max_runs_per_day,
                 "runs_last_24h": cap.runs_last_24h,
@@ -1000,6 +1050,7 @@ def _tick_capacity_properties(
         "dispatched": len(selected),
         "deferred_global": due_after_team_caps - len(selected),
         "projects_with_due_runs": len(due_by_team),
+        "skipped_spend_limit": sum(spend_limited.values()),
         "projects_at_daily_budget": projects_at_daily_budget,
     }
     return fleet, projects

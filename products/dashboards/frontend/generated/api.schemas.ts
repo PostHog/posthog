@@ -604,6 +604,7 @@ export interface QueryBatchTimeApi {
 /**
  * * `event` - Event
  * * `person` - Person
+ * * `cohort` - Cohort
  */
 export type QueryBatchPropertyTypeEnumApi =
     (typeof QueryBatchPropertyTypeEnumApi)[keyof typeof QueryBatchPropertyTypeEnumApi]
@@ -611,18 +612,20 @@ export type QueryBatchPropertyTypeEnumApi =
 export const QueryBatchPropertyTypeEnumApi = {
     Event: 'event',
     Person: 'person',
+    Cohort: 'cohort',
 } as const
 
 export interface QueryBatchPropertyApi {
     /**
-     * The property's name, such as `$browser`.
+     * The property's name, such as `$browser`. For a cohort, the cohort's ID.
      * @maxLength 400
      */
     key: string
-    /** Whether `key` is an event or a person property.
+    /** Whether `key` is an event property, a person property, or a cohort the person is in.
      *
      * * `event` - Event
-     * * `person` - Person */
+     * * `person` - Person
+     * * `cohort` - Cohort */
     type: QueryBatchPropertyTypeEnumApi
     /**
      * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
@@ -3487,6 +3490,14 @@ export const AnnotationScopeApi = {
     Organization: 'organization',
 } as const
 
+export type AnnotationsStyleApi = (typeof AnnotationsStyleApi)[keyof typeof AnnotationsStyleApi]
+
+export const AnnotationsStyleApi = {
+    Markers: 'markers',
+    Lines: 'lines',
+    Hover: 'hover',
+} as const
+
 export type CurveApi = (typeof CurveApi)[keyof typeof CurveApi]
 
 export const CurveApi = {
@@ -3685,6 +3696,8 @@ export interface TrendsFilterApi {
     aggregationAxisPrefix?: string | null
     /** Render only annotations with this scope. Unset renders every scope. */
     annotationsScope?: AnnotationScopeApi | null
+    /** How annotations are drawn: badges on the x-axis only, badges with a dashed line through the plot, or a line only for the badge being hovered. */
+    annotationsStyle?: AnnotationsStyleApi | null
     breakdown_histogram_bin_count?: number | null
     /** Chart rendering style overrides (line shape). */
     chartStyle?: ChartStyleApi | null
@@ -6200,6 +6213,7 @@ export const IntegrationKindApi = {
     S3Compatible: 's3-compatible',
     Snowflake: 'snowflake',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     YoutubeAnalytics: 'youtube-analytics',
     TwitterAds: 'twitter-ads',
 } as const
@@ -12197,6 +12211,10 @@ export type DashboardsListParams = {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string
 }
 
 export type DashboardsListFormat = (typeof DashboardsListFormat)[keyof typeof DashboardsListFormat]

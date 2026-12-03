@@ -42,7 +42,6 @@ import { observedNames } from '@/lib/request-properties'
 import { byteLength } from '@/lib/response-budget'
 import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
-import { isSkillServed } from '@/skills/served-skills'
 import type { SkillCatalog } from '@/skills/skill-catalog'
 import {
     createExecTool,
@@ -82,7 +81,7 @@ import {
     trackToolsList,
     type ToolCallAnalyticsMeta,
 } from './analytics'
-import { MCP_SERVED_SKILLS_LIST_FLAG, MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
+import { MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
 import {
     type GuidanceEngine,
     type GuidanceNotice,
@@ -98,6 +97,7 @@ import {
     resolveSessionKey,
 } from './mcp-context'
 import { toolCallDurationSeconds, toolCallsTotal, toolErrorsTotal, toolResponsesShortenedTotal } from './metrics'
+import { servedSkillCatalog } from './request-skill-filter'
 import type { ResolvedState } from './request-state-resolver'
 import type { SkillCatalogService } from './skill-catalog-service'
 import type { ToolCatalog } from './tool-catalog'
@@ -1062,14 +1062,7 @@ export class ToolExecutor {
 
     private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
         const service = this.skillCatalogService
-        const catalog = service?.getCatalog()
-        if (!service || !catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
-            return catalog
-        }
-        const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
-        return catalog.filter((name) =>
-            isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }, service.getServedSkills())
-        )
+        return service && servedSkillCatalog(service.getCatalog(), state, service.getServedSkills())
     }
 
     /**

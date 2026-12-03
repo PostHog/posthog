@@ -444,7 +444,9 @@ After changing the ruleset, run `bin/refresh-required-status-checks` and commit 
 
 ## Runners
 
-`depot-ubuntu-<version>[-<vCPU>]` for build/compute-heavy jobs (the `-4`/`-8` suffix bumps CPU from the 2-vCPU default); GitHub-hosted for light jobs, except light jobs on the critical path of a merge-queue required check, which pick Depot on `trunk-merge/` runs only because GitHub-hosted runners queue longer at busy hours.
+`depot-ubuntu-<version>[-<vCPU>]` for build/compute-heavy jobs (the `-4`/`-8` suffix bumps CPU from the 2-vCPU default); GitHub-hosted for light jobs.
+Two kinds of light job go on Depot instead, because their GitHub-hosted queue costs more than their work: one on the critical path of a merge-queue required check, which picks Depot on `trunk-merge/` runs only, and one whose queue lands on a required-check lane a pull request waits on. The second kind is any job whose `started_at - created_at` is minutes for seconds of work: a `changes` detector first in its workflow, or a gate that only reads `needs` results.
+A job that runs fork-controlled code keeps the GitHub-hosted fallback, because Depot injects cache credentials ambiently and withheld fork secrets do not cover it. The expression in `ci-frontend.yml` is the shape to copy.
 **Name the OS version, never `ubuntu-latest`.**
 GitHub moves the `-latest` aliases to a new image on its own schedule (24.04 became `latest` in 2025, 26.04 follows), which changes the toolchain and system packages under every job at once with nothing in this repo to bisect.
 `WF011` rejects `ubuntu-latest`, `macos-latest`, `windows-latest` and the `depot-*-latest` mirrors in `runs-on` and in `strategy.matrix`, so use `ubuntu-24.04` (or `depot-ubuntu-24.04`) and land an image bump as its own PR.
@@ -453,6 +455,13 @@ New Depot labels must be added to the allow-list in `.github/actionlint.yaml` or
 **Size a test job from its own queue, not from its average.** A shard count that hides setup work, or a runner that cannot host the workers a test phase needs, is a wall-clock floor no cache removes. Compare the same job on the two sizes before you pick one: the merge queue and a pull request run the same suite, so a queue run is the A/B.
 
 Sizing the Playwright job: the E2E `playwright` job runs on `depot-ubuntu-24.04-16` with 12 Playwright workers and 8 Granian workers in the merge queue, and on `depot-ubuntu-24.04-8` with 6 and 4 on a pull request. Ten full runs a side, the test step takes a median 426s at 6 workers on 8 vCPU against 252s at 12 workers on 16 vCPU, and the job wall 12.6 min against 9.1 min. Workers scale together: extra Playwright workers without extra Granian workers added test failures and no speedup, so the size is what buys the wall. The larger runner costs about 45% more billed vCPU minutes for that job, which is why it stays with the queue: a queue run's wall gates a merge, and a pull request mostly runs selected specs where setup dominates. Sizing every pull request run up was measured at about +$1.9k a month, so it needs a week of `runner_billing_multiplier` telemetry from the capture job before anyone proposes it again.
+
+**A job that runs on `push`, `schedule` or `workflow_run` also runs in the private mirror.**
+That mirror gets every master commit and is the repository with `CD_DEPLOY_ENABLED`, but it is private, so its GitHub-hosted minutes are billed where this repository's are free.
+Give such a job `runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}`, the way the fan-in gates and the CD jobs do.
+Key the expression on this repository and never name the mirror in a workflow.
+The owner check keeps personal forks on GitHub-hosted runners, because Depot serves only repositories the organization owns.
+Do not guard CD out of the mirror with `github.repository == 'PostHog/posthog'`: deploys run there.
 
 Details: `/depot-github-runners`.
 
@@ -473,7 +482,7 @@ What draft state _does_ decide is the fallback when a selection cannot be truste
 
 The real test is not draft-vs-ready, it is whether a later run on this PR exists to defer to.
 So **draft → skip is only valid when the workflow lists `ready_for_review` in its `pull_request` types and its "... Tests Pass" aggregator treats `skipped` as success.**
-Otherwise the fallback is full on drafts too: `ci-nodejs.yml` has a bare `pull_request:` trigger, so a skipped draft would never get a second run, and `ci-e2e-playwright.yml` skips drafts entirely, so there is no draft run to fall back from.
+Otherwise the fallback is full on drafts too: `ci-e2e-playwright.yml` skips drafts entirely, so there is no draft run to fall back from.
 
 `turbo-discover.js` (`draft ? 'skip' : 'full'`) and `ci-frontend.yml`'s `fall_back` are the two reference implementations of the draft/ready split; `ci-nodejs.yml` and `ci-e2e-playwright.yml` are the reference for always-full.
 Foot-gun: if the job that selects tests is cancelled mid-flight, its `mode` output is empty — normalize empty-mode **on a draft** to `skip`, or the draft grabs the full matrix and serializes the ready run behind it.
@@ -578,7 +587,7 @@ The judgment calls when you adopt or change it:
   After a reuse, `false` means "unchanged since a green run", not "nothing here".
   Backend's coverage cleanup is the example: it clears stale coverage only when `needs.changes.outputs.reused != 'true'`.
 - **Without `ready_for_review` in the trigger types, the first push after a draft is marked ready always runs.**
-  The action refuses a previous run that started before the PR was ready, and `ci-rust.yml` and `ci-nodejs.yml` have a bare `pull_request:` trigger.
+  The action refuses a previous run that started before the PR was ready, and `ci-rust.yml` has a bare `pull_request:` trigger.
 - **Declaring outputs in the action's `action.yml` changes the object type** that the ignore pattern in `.github/actionlint.yaml` anchors on.
   Update both patterns in the same change, or actionlint fails on every per-filter output.
 
