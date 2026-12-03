@@ -4,6 +4,7 @@ import { router } from 'kea-router'
 import { IconArrowLeft } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { ProviderImportModal } from '../../OptOuts/ProviderImportModal'
 import { AgentHandoffModal } from './components/AgentHandoffModal'
 import { StepIndicator } from './components/StepIndicator'
 import { emailDomainLogic } from './emailDomainLogic'
@@ -28,12 +29,14 @@ export function EmailDomainSetup(): JSX.Element {
                 <StepIndicator phase={phase} />
                 <EmailDomainSteps
                     domainLogicKey="page"
+                    readyOffersImport
                     onDomainCreated={(integration) =>
                         router.actions.replace(emailDomainSetupPath(integration.id, origin))
                     }
                 />
             </div>
             <AgentHandoffModal />
+            <ProviderImportModal />
         </div>
     )
 }
