@@ -12,15 +12,12 @@ from posthog.models import Organization, Team
 
 from products.data_catalog.backend.logic.proposed_metrics_gate import (
     ComputeListUnavailable,
-    OrganizationConsent,
     compute_list,
-    eligible_organization_ids,
     team_may_compute,
     teams_due_for_proposed_metrics,
 )
 
 LISTED = UUID("00000000-0000-0000-0000-00000000000a")
-UNLISTED = UUID("00000000-0000-0000-0000-00000000000b")
 
 _MODULE = "products.data_catalog.backend.logic.proposed_metrics_gate"
 
@@ -30,25 +27,6 @@ def _flags(payload: object) -> SimpleNamespace:
 
 
 class TestComputeGate(SimpleTestCase):
-    @parameterized.expand(
-        [
-            ("listed_approved_no_baa", LISTED, True, False, True),
-            ("signed_baa", LISTED, True, True, False),
-            ("ai_processing_not_approved", LISTED, False, False, False),
-            ("not_on_the_list", UNLISTED, True, False, False),
-        ]
-    )
-    def test_eligible_organizations(
-        self, _name: str, organization_id: UUID, approved: bool, signed_baa: bool, eligible: bool
-    ) -> None:
-        consent = OrganizationConsent(
-            organization_id=organization_id, ai_data_processing_approved=approved, signed_baa=signed_baa
-        )
-
-        assert eligible_organization_ids([consent], frozenset({LISTED})) == (
-            frozenset({organization_id}) if eligible else frozenset()
-        )
-
     @parameterized.expand(
         [
             ("listed", {"organization_ids": [str(LISTED)]}, frozenset({LISTED})),
@@ -101,7 +79,13 @@ class TestTeamsDue(BaseTest):
 
         assert due == [self.team.id]
 
-    def test_the_per_team_check_takes_a_team_with_consent_and_skips_a_deleted_team(self) -> None:
-        deleted_team_id = Team.objects.order_by("-id").values_list("id", flat=True)[0] + 1
+    def test_the_per_team_check_takes_only_an_existing_team_with_consent(self) -> None:
+        declined = Organization.objects.create(name="declined", is_ai_data_processing_approved=False)
+        declined_team = Team.objects.create(organization=declined, name="declined project")
+        deleted_team_id = declined_team.id + 1
 
-        assert (team_may_compute(self.team.id), team_may_compute(deleted_team_id)) == (True, False)
+        assert [team_may_compute(team_id) for team_id in (self.team.id, declined_team.id, deleted_team_id)] == [
+            True,
+            False,
+            False,
+        ]
