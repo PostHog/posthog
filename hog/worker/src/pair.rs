@@ -20,7 +20,7 @@ use crate::{
         CHUNKID_COMMENT_PREFIX, CHUNKID_PLACEHOLDER, CHUNK_ID_NAMESPACE, CODE_SNIPPET_TEMPLATE,
         CODE_SNIPPET_WITH_RELEASE_TEMPLATE, QUOTED_CHUNKID_PLACEHOLDER, RELEASE_ID_PLACEHOLDER,
     },
-    node,
+    native, node,
 };
 
 // A release id longer than this between the snippet halves is not one hog or posthog-cli wrote.
@@ -29,10 +29,7 @@ pub const SOURCEMAP_REFERENCE_PREFIXES: [&str; 2] =
     ["//# sourceMappingURL=", "//@ sourceMappingURL="];
 pub const CHUNK_ID_COMMENT: &str = "//# chunkId=";
 pub const DEBUG_ID_COMMENT: &str = "//# debugId=";
-const HASHBANG: &str = "#!";
-const BUN_PRAGMA: &str = "// @bun";
 const MAP_EXTENSION: &str = "map";
-const BUNDLE_EXTENSIONS: [&str; 6] = ["js", "mjs", "cjs", "bundle", "jsbundle", "css"];
 
 fn build_code_snippet(chunk_id: &str, release_id: Option<&str>) -> Result<String> {
     let Some(release_id) = release_id else {
@@ -76,36 +73,6 @@ fn find_release_snippet(source: &str, chunk_id: &str) -> Option<ReleaseSnippetSp
         release_id_start,
         release_id_end,
     })
-}
-
-// Mirrors `header_end` in cli/src/sourcemaps/content.rs, which says why these lines stay on top.
-fn header_end(source: &str) -> Option<usize> {
-    let line_end = |start: usize| {
-        source[start..]
-            .find('\n')
-            .map_or(source.len(), |offset| start + offset)
-    };
-    let mut end = None;
-    let mut next_line = 0;
-    if source.starts_with(HASHBANG) {
-        let hashbang_end = line_end(0);
-        end = Some(hashbang_end);
-        next_line = hashbang_end + 1;
-    }
-    if source
-        .get(next_line..)
-        .is_some_and(|rest| rest.starts_with(BUN_PRAGMA))
-    {
-        end = Some(line_end(next_line));
-    }
-    end
-}
-
-fn snippet_removal_start(source: &str, snippet_start: usize) -> usize {
-    match header_end(source) {
-        Some(end) if end + 1 == snippet_start => end,
-        _ => snippet_start,
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -280,7 +247,10 @@ pub fn read_pair(
     })
 }
 
-// Mirrors `SourcePair::map_only` in cli/src/sourcemaps/source_pairs.rs.
+// posthog-cli has no counterpart. `bun build --compile --sourcemap=external` writes this map next to
+// the executable, and no bundle exists, so the source is a stub that names the debug id. Bun maps
+// the executable's frames to the original files when it runs, so PostHog only reads the map's
+// `sources` and `sourcesContent` for them.
 pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
     let map_path = dunce::canonicalize(path).map_err(|error| {
         Unreadable::Skipped(format!(
@@ -308,21 +278,14 @@ pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
     })
 }
 
+// A map left behind by an old bundle stays skipped, as in posthog-cli, so only a map next to a
+// compiled executable uploads on its own.
 fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
     path.extension()
         .is_some_and(|extension| extension == MAP_EXTENSION)
         && debug_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         && !composed
-        && !describes_a_bundle(path)
-}
-
-fn describes_a_bundle(map_path: &Path) -> bool {
-    let described = map_path.with_extension("");
-    described
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| BUNDLE_EXTENSIONS.contains(&extension))
-        && described.is_file()
+        && native::magic_format(&path.with_extension("")).is_some()
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
@@ -466,15 +429,9 @@ impl SourcePair {
             return Err(anyhow!("Chunk ID already set"));
         }
         let mut magic = MagicString::new(&self.source);
-        let code_snippet = build_code_snippet(chunk_id, release_id)?;
-        match header_end(&self.source) {
-            Some(end) => magic
-                .prepend_right(end as u32, &format!("\n{code_snippet}"))
-                .map_err(|err| anyhow!("Failed to insert code snippet: {err}"))?,
-            None => magic
-                .prepend(&code_snippet)
-                .map_err(|err| anyhow!("Failed to prepend code snippet: {err}"))?,
-        };
+        magic
+            .prepend(&build_code_snippet(chunk_id, release_id)?)
+            .map_err(|err| anyhow!("Failed to prepend code snippet: {err}"))?;
         magic
             .append(&CHUNKID_COMMENT_PREFIX.replace(CHUNKID_PLACEHOLDER, chunk_id))
             .map_err(|err| anyhow!("Failed to append chunk comment: {err}"))?;
@@ -499,17 +456,13 @@ impl SourcePair {
                 .map_err(|err| anyhow!("Failed to remove chunk comment: {err}"))?;
         }
         let code_snippet = substitute_chunk_id(CODE_SNIPPET_TEMPLATE, chunk_id)?;
-        let snippet_span = self
-            .source
-            .find(&code_snippet)
-            .map(|start| (start, start + code_snippet.len()))
-            .or_else(|| {
-                find_release_snippet(&self.source, chunk_id).map(|span| (span.start, span.end))
-            });
-        if let Some((start, end)) = snippet_span {
-            let start = snippet_removal_start(&self.source, start);
+        if let Some(start) = self.source.find(&code_snippet) {
             magic
-                .remove(start as i64, end as i64)
+                .remove(start as i64, (start + code_snippet.len()) as i64)
+                .map_err(|err| anyhow!("Failed to remove code snippet {err}"))?;
+        } else if let Some(span) = find_release_snippet(&self.source, chunk_id) {
+            magic
+                .remove(span.start as i64, span.end as i64)
                 .map_err(|err| anyhow!("Failed to remove code snippet {err}"))?;
         }
         let adjustment = magic_adjustment(&mut magic)?;

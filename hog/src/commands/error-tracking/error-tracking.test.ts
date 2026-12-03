@@ -20,7 +20,6 @@ import { deriveBaseName } from '@/error-tracking/symbols'
 import { Worker } from '@/error-tracking/worker'
 import { runHog, TEST_CREDENTIALS } from '@/testing'
 
-import { BUN_BUILD, BUN_COMPILED_DEBUG_ID, BUN_EXECUTABLE } from '../../../test/parity/bun-fixtures'
 import { GIT_REPO, SMALL_MAPPING } from '../../../test/parity/fixtures'
 import { HERMES_BUILD } from '../../../test/parity/hermes-fixtures'
 import { writeSymbolData, writeZip } from '../../../test/parity/symbol-set-writer'
@@ -386,8 +385,17 @@ describe('hog error-tracking upload', () => {
         }
     })
 
-    test('upload sends the map next to a Bun executable under its debug ID, and --delete-after deletes only the map', async () => {
-        const folder = project({ 'compiled/app.map': BUN_BUILD['compiled/app.map']! })
+    // `bun build --compile --minify --sourcemap=external --outfile app` output from Bun 1.4.2. A Mach-O
+    // header stands in for the executable, which is about 60 MB.
+    const BUN_COMPILED_MAP =
+        '{\n  "version": 3,\n  "sources": ["src/lib/helper.ts", "src/index.ts"],\n  "sourcesContent": [\n    "export function checkout(cart: string[]): number {\\n    if (cart.length === 0) {\\n        throw new Error(\'The cart is empty\')\\n    }\\n    return cart.length\\n}\\n",\n    "import { checkout } from \'./lib/helper\'\\n\\ntry {\\n    checkout([])\\n} catch (error) {\\n    console.log((error as Error).stack)\\n}\\n"\n  ],\n  "mappings": ";AAAO,SAAS,CAAQ,CAAC,EAAwB,CAC7C,GAAI,EAAK,SAAW,EAChB,MAAU,MAAM,mBAAmB,EAEvC,OAAO,EAAK,OCFhB,GAAI,CACA,EAAS,CAAC,CAAC,EACb,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",\n  "debugId": "0DEC47A8FA89B47E64756E2164756E21",\n  "names": []\n}'
+    const BUN_COMPILED_DEBUG_ID = '0DEC47A8FA89B47E64756E2164756E21'
+    const BUN_EXECUTABLE = new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01])
+
+    test('upload sends only the map next to a Bun executable, under its debug ID, and --delete-after deletes only that map', async () => {
+        const staleMap =
+            '{"version":3,"sources":["src/old.ts"],"sourcesContent":["export const old = 1"],"names":[],"mappings":"AAAA","debugId":"6C1D3A7F0E2B4C9864756E2164756E21"}'
+        const folder = project({ 'compiled/app.map': BUN_COMPILED_MAP, 'compiled/stale.js.map': staleMap })
         writeFileSync(join(folder, 'compiled/app'), BUN_EXECUTABLE)
 
         const result = await runHog(['et', 'upload', 'compiled', '--delete-after'], {
@@ -407,23 +415,6 @@ describe('hog error-tracking upload', () => {
             deletedMaps: ['compiled/app.map'],
         })
         expect(readFileSync(join(folder, 'compiled/app'))).toEqual(Buffer.from(BUN_EXECUTABLE))
-    })
-
-    test.each([
-        ['its `// @bun @bun-cjs` pragma', 'cjs/index.js', 1],
-        ['a hashbang and the pragma under it', 'hashbang/cli.js', 2],
-    ])('inject keeps %s at the top of a Bun bundle', async (_name, bundle, headerLines) => {
-        const original = BUN_BUILD[bundle]!
-        const folder = project({ [bundle]: original, [`${bundle}.map`]: BUN_BUILD[`${bundle}.map`]! })
-
-        const result = await runHog(['et', 'inject', '.'], { env: { CLAUDECODE: '1' }, cwd: folder, useDisk: true })
-
-        expect(result.exitCode).toBe(EXIT_SUCCESS)
-        const originalLines = original.split('\n')
-        const injectedLines = readFileSync(join(folder, bundle), 'utf8').split('\n')
-        expect(injectedLines.slice(0, headerLines)).toEqual(originalLines.slice(0, headerLines))
-        expect(injectedLines[headerLines]).toStartWith('!function(){try{')
-        expect(injectedLines.slice(headerLines + 1, -1)).toEqual(originalLines.slice(headerLines))
     })
 
     test.skipIf(process.getuid?.() === 0)('inject changes no bundle when a map cannot be written', async () => {
