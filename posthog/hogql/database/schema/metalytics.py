@@ -12,6 +12,7 @@ from posthog.hogql.database.models import (
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE, AppMetrics2Table
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.parser import parse_expr, parse_select
+from posthog.hogql.visitor import clone_expr
 
 from posthog.scopes.catalog import APIScopeObject
 
@@ -20,19 +21,21 @@ if TYPE_CHECKING:
 
 # The frontend writes `<activity scope>:<object id>` as the instance id, with the scopes of `ActivityScope` in
 # `frontend/src/types.ts`. The object id holds whatever the scene puts in its URL, so it can hold a colon.
-_OBJECT_TYPE = "splitByChar(':', instance_id)[1]"
-_OBJECT_ID = f"substring(instance_id, length({_OBJECT_TYPE}) + 2, length(instance_id))"
+_OBJECT_TYPE: ast.Expr = parse_expr("splitByChar(':', instance_id)[1]")
+_OBJECT_ID: ast.Expr = parse_expr(
+    "substring(instance_id, length({object_type}) + 2, length(instance_id))", {"object_type": _OBJECT_TYPE}
+)
 
-_METALYTICS_SELECT = f"""
+_METALYTICS_SELECT = """
     SELECT
         instance_id,
-        {_OBJECT_TYPE} AS object_type,
-        {_OBJECT_ID} AS object_id,
+        {object_type} AS object_type,
+        {object_id} AS object_id,
         toInt(app_source_id) AS user_id,
         timestamp,
         count AS views
     FROM app_metrics
-    WHERE app_source = {{app_source}}
+    WHERE app_source = {app_source}
 """
 
 # An insight or a notebook URL can carry the short id as well as the id.
@@ -88,38 +91,60 @@ RESOURCE_GATED_OBJECT_TYPES: dict[str, APIScopeObject] = {
 }
 
 
-def metalytics_access_scopes() -> frozenset[str]:
+def metalytics_access_scopes() -> frozenset[APIScopeObject]:
     """Every resource whose rules decide which rows `system.metalytics` returns, for the query cache key."""
     return frozenset(
         {resource for resource, _, _ in TABLE_GATED_OBJECT_TYPES.values()} | set(RESOURCE_GATED_OBJECT_TYPES.values())
     )
 
 
-def _resource_narrowed(user_access_control: "UserAccessControl", resource: APIScopeObject) -> bool:
-    """Whether the reader may view fewer than all objects of `resource`: they have no resource-level access, or an
-    object rule denies or grants them one object. An object rule on the parent a resource falls back to counts too."""
-    from products.access_control.backend.facade.user_access_control import (  # noqa: PLC0415
-        RESOURCE_FALLBACK_MAP,
-        RESOURCE_INHERITANCE_MAP,
-    )
+def _narrowed_resources(
+    user_access_control: "UserAccessControl", team_id: int, resources: frozenset[APIScopeObject]
+) -> frozenset[str]:
+    """The resources whose objects the reader may query only some of: the query guard would narrow their rows."""
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
 
-    if not user_access_control.has_resource_access(resource):
-        return True
-    related = {resource, RESOURCE_FALLBACK_MAP.get(resource), RESOURCE_INHERITANCE_MAP.get(resource)} - {None}
-    return any(
-        r in user_access_control.blocked_resource_ids_by_scope
-        or r in user_access_control.allowlisted_resource_ids_by_scope
-        for r in related
-    )
+    narrowed: set[str] = set()
+    user_id = user_access_control.user.pk
+    with authorization.authorization_session():
+        authorization.reuse_current_rules(user_access_control)
+        for resource in sorted(resources):
+            try:
+                readable = authorization.list_objects(
+                    resource=Resource(type=ResourceType(resource), project_id=team_id),
+                    action=Action.QUERY,
+                    subject=Subject(user_id=user_id),
+                )
+            except NotImplementedError:
+                # The SDK cannot list a resource whose objects fall back to a parent yet, so assume it narrows.
+                narrowed.add(resource)
+                continue
+            if not (readable.complete and readable.excluded and not readable.ids):
+                narrowed.add(resource)
+    return frozenset(narrowed)
 
 
 def _object_type_is(object_type: str) -> ast.Expr:
-    return parse_expr(f"{_OBJECT_TYPE} = {{object_type}}", {"object_type": ast.Constant(value=object_type)})
+    return ast.CompareOperation(
+        op=ast.CompareOperationOp.Eq, left=clone_expr(_OBJECT_TYPE), right=ast.Constant(value=object_type)
+    )
 
 
 def _readable_by_table(object_type: str, table: str, id_columns: tuple[str, ...]) -> ast.Expr:
     # `toString` keeps one set type for every row: object ids are strings, and a table id can be a number or a UUID.
-    not_listed = [parse_expr(f"{_OBJECT_ID} NOT IN (SELECT toString({column}) FROM {table})") for column in id_columns]
+    not_listed = [
+        ast.CompareOperation(
+            op=ast.CompareOperationOp.NotIn,
+            left=clone_expr(_OBJECT_ID),
+            right=ast.SelectQuery(
+                select=[ast.Call(name="toString", args=[ast.Field(chain=[column])])],
+                select_from=ast.JoinExpr(table=ast.Field(chain=list[str | int](table.split(".")))),
+            ),
+        )
+        for column in id_columns
+    ]
     return ast.Not(expr=ast.And(exprs=[_object_type_is(object_type), *not_listed]))
 
 
@@ -136,18 +161,19 @@ def object_access_guards(context: HogQLContext) -> list[Expr]:
     table is not in their schema, or no table lists the object by the id the row holds, their views are all dropped.
     """
     user_access_control = context.database.user_access_control if context.database else None
-    if user_access_control is None:
+    if user_access_control is None or context.team_id is None:
         return []
+    narrowed = _narrowed_resources(user_access_control, context.team_id, metalytics_access_scopes())
     guards: list[Expr] = []
     for object_type, (resource, table, id_columns) in TABLE_GATED_OBJECT_TYPES.items():
-        if not _resource_narrowed(user_access_control, resource):
+        if resource not in narrowed:
             continue
         if context.database is not None and context.database.has_table(table):
             guards.append(_readable_by_table(object_type, table, id_columns))
         else:
             guards.append(_hidden(object_type))
     for object_type, resource in RESOURCE_GATED_OBJECT_TYPES.items():
-        if _resource_narrowed(user_access_control, resource):
+        if resource in narrowed:
             guards.append(_hidden(object_type))
     return guards
 
@@ -167,7 +193,14 @@ class _MetalyticsTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        rows = parse_select(_METALYTICS_SELECT, placeholders={"app_source": ast.Constant(value=METALYTICS_APP_SOURCE)})
+        rows = parse_select(
+            _METALYTICS_SELECT,
+            placeholders={
+                "object_type": clone_expr(_OBJECT_TYPE),
+                "object_id": clone_expr(_OBJECT_ID),
+                "app_source": ast.Constant(value=METALYTICS_APP_SOURCE),
+            },
+        )
         assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.where is not None
         # The resolver reads the table from here and does not look `app_metrics` up in the Database.
         rows.select_from.table_schema = _MetalyticsRowsTable()
