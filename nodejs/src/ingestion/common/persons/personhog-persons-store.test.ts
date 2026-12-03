@@ -914,8 +914,9 @@ describe('PersonhogPersonsStore', () => {
 
         // Identity holds no properties, so the person it answers with has none.
         const identityAnswers = (outcome: string): void => {
+            const { properties: _properties, ...identityRecord } = leaderDocument()
             repository.mergePersons = jest.fn().mockResolvedValue({
-                survivor: { ...leaderDocument(), properties: {} },
+                survivor: identityRecord,
                 results: [{ sourceDistinctId: 'alias-1', outcome, sourcePersonId: null, settled: true }],
             })
         }
