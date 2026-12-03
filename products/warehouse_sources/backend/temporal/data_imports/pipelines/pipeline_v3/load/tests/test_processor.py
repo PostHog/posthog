@@ -592,7 +592,7 @@ class TestMarkJobCompleted:
         "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.release_v3_pipeline_lock"
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataJob.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.ExternalDataJob.objects"
     )
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.finish_row_tracking",
@@ -705,7 +705,7 @@ class TestMarkJobCompleted:
     @patch(f"{_TRIGGERS}.resume_schedule_after_ad_hoc_run")
     @patch(f"{_RUN_COMPLETION}.transaction")
     @patch(f"{_RUN_COMPLETION}.release_v3_pipeline_lock")
-    @patch(f"{_PROCESSOR}.ExternalDataJob.objects")
+    @patch(f"{_RUN_COMPLETION}.ExternalDataJob.objects")
     @patch(f"{_RUN_COMPLETION}.finish_row_tracking", new_callable=AsyncMock)
     @patch(f"{_CURSOR_PROMOTION}.ExternalDataSchema.objects")
     @patch(f"{_RUN_COMPLETION}.update_external_job_status")

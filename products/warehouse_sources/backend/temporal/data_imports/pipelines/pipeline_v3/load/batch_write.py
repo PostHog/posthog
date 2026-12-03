@@ -45,7 +45,7 @@ DeltaWriteType = Literal["incremental", "full_refresh", "append"]
 WriteMode = Literal["history_stage", "scd2_append", "keep_table"] | DeltaWriteType
 
 
-def _get_write_type(sync_type: SyncTypeLiteral) -> Literal["incremental", "full_refresh", "append"]:
+def _get_write_type(sync_type: SyncTypeLiteral) -> DeltaWriteType:
     """Convert sync type to write type for DeltaTableRef."""
     if sync_type in ("incremental", "cdc"):
         return "incremental"

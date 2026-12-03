@@ -2,7 +2,6 @@
 
 from django.conf import settings
 
-import deltalake as deltalake
 from asgiref.sync import async_to_sync
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob

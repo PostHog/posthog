@@ -300,12 +300,11 @@ def _load_batches(
     )
     for transform in row_transforms.ROW_TRANSFORMS:
         if transform.applies(transform_inputs):
-            with timer.step(transform.step):
+            with batch.timer.step(transform.step):
                 pa_table = _apply_row_transform(batch, transform, pa_table, transform_inputs)
 
-    if verify_ownership is not None:
-        with timer.step("ownership_check"):
-            verify_ownership()
+    with batch.step("ownership_check"):
+        batch.check_ownership()
 
     # The row metrics count the batch as read, before the dedupe below drops repeated keys.
     source_rows = pa_table.num_rows
@@ -313,7 +312,7 @@ def _load_batches(
     # The writer narrows this to `merge` for an upsert; an append stays `write` to its commit.
     report_phase("write")
     plan = batch_write.plan_write(export_signal, is_scope_carrier=is_scope_carrier)
-    with batch_write.measure_write(plan, timer):
+    with batch_write.measure_write(plan, batch.timer):
         if plan.dedupes:
             # Rebinds the batch, so the rows as read are freed before the upsert holds the deduplicated copy.
             pa_table = batch_write.dedupe_before_write(pa_table, export_signal.primary_keys or [])
@@ -326,7 +325,7 @@ def _load_batches(
     # Marked as soon as the commit lands, before post-load: the final row of a run carries its own
     # data now, so a post-load failure must send the retry down the post-load-only path rather
     # than through the write again.
-    with timer.step("mark_processed"):
+    with batch.timer.step("mark_processed"):
         for run_uuid, index in batches.members:
             mark_batch_as_processed(export_signal.team_id, export_signal.schema_id, run_uuid, index)
 
@@ -339,7 +338,7 @@ def _load_batches(
                 schema=schema,
                 cdc_write_mode=export_signal.cdc_write_mode,
                 rows=source_rows,
-                write_seconds=timer.seconds("write"),
+                write_seconds=batch.timer.seconds("write"),
                 file_count=after_write.file_count,
                 oldest_commit_time=oldest_cdc_commit_time,
             )
@@ -357,7 +356,7 @@ def _load_batches(
         delta_version=batch.table_ref.latest_known_version(after_write.delta_table),
         file_count=after_write.file_count,
         table_handle="reused" if table_handle_reused else "opened",
-        **timer.log_fields(),
+        **batch.timer.log_fields(),
     )
 
     async_to_sync(partial_loading.handle_partial_data_loading)(
@@ -524,9 +523,10 @@ def _apply_row_transform(
         # next scheduled sync resets and re-syncs the table, and reword the failure so
         # latest_error stops telling the customer to reset manually. Unsafe transitions
         # (and everything with the flag off) re-raise unchanged.
-        amended_message = maybe_schedule_auto_widen_resync(schema=batch.schema, job=batch.job, error=e)
-        if amended_message is not None:
-            e.args = (amended_message,)
+        if isinstance(transform, row_transforms.SchemaEvolve):
+            amended_message = maybe_schedule_auto_widen_resync(schema=batch.schema, job=batch.job, error=e)
+            if amended_message is not None:
+                e.args = (amended_message,)
         raise
     if result.partitioning is not None:
         _record_partitioning(batch.schema, batch.signal, result.partitioning)

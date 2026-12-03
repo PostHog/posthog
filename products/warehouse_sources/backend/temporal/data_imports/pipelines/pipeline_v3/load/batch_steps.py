@@ -27,6 +27,7 @@ BatchStep = Literal[
     "table_open",
     "table_refresh",
     "partition",
+    "cdc_enrich",
     "cdc_resolve",
     "schema_evolve",
     "ownership_check",

@@ -4,7 +4,6 @@ import uuid
 
 from django.conf import settings
 
-import deltalake as deltalake
 import structlog
 from asgiref.sync import async_to_sync
 from temporalio.common import WorkflowIDReusePolicy

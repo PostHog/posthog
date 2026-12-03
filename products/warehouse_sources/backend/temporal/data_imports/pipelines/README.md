@@ -111,7 +111,7 @@ flowchart TD
     read --> transforms
     subgraph transforms ["ROW_TRANSFORMS, in order (row_transforms.py)"]
         direction LR
-        partition["Partition"] --> cdc["CdcRows<br/>cdc_rows.py"] --> evolve["SchemaEvolve"]
+        partition["Partition"] --> enrich["CdcEnrich<br/>cdc_rows.py"] --> resolve["CdcResolve<br/>cdc_rows.py"] --> evolve["SchemaEvolve"]
     end
     transforms --> write["Plan, dedupe and write<br/>batch_write.py"]
     write --> mark["Mark the batch processed<br/>idempotency.py"]

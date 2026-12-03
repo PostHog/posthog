@@ -122,37 +122,52 @@ class Partition(RowTransform):
         return apply_partitioning(inputs.signal, table, inputs.existing_table)
 
 
-class CdcRows(RowTransform):
-    """Fill CDC rows from the table's current state, then keep one row for each key.
+def _resolves_cdc_rows(inputs: TransformInputs) -> bool:
+    # An incremental history batch holds source rows, not change events, so no CDC row handling applies.
+    return inputs.signal.cdc_write_mode is not None and not stages_history(
+        inputs.signal.cdc_write_mode, inputs.signal.sync_type
+    )
 
-    Enrichment comes first: resolution keeps one row per key, so it can drop the delete rows that
-    enrichment fills.
-    """
+
+class CdcEnrich(RowTransform):
+    """Fill the CDC rows that only the table's current state can complete: deletes and unchanged TOAST columns."""
+
+    step: BatchStep = "cdc_enrich"
+
+    def applies(self, inputs: TransformInputs) -> bool:
+        return _resolves_cdc_rows(inputs)
+
+    def apply(self, table: pa.Table, inputs: TransformInputs) -> TransformResult:
+        signal = inputs.signal
+        return TransformResult(
+            table=cdc_rows.enrich_cdc_rows(
+                table,
+                primary_keys=signal.primary_keys,
+                cdc_write_mode=signal.cdc_write_mode,
+                existing_delta_table=inputs.existing_table,
+                batch_index=signal.batch_index,
+                verify_deletes=True,
+            )
+        )
+
+
+class CdcResolve(RowTransform):
+    """Keep one row for each key, because the write engine rejects a batch with a repeated key."""
 
     step: BatchStep = "cdc_resolve"
 
     def applies(self, inputs: TransformInputs) -> bool:
-        # An incremental history batch holds source rows, not change events, so no CDC row handling applies.
-        return inputs.signal.cdc_write_mode is not None and not stages_history(
-            inputs.signal.cdc_write_mode, inputs.signal.sync_type
-        )
+        return _resolves_cdc_rows(inputs)
 
     def apply(self, table: pa.Table, inputs: TransformInputs) -> TransformResult:
         signal = inputs.signal
-        table = cdc_rows.enrich_cdc_rows(
-            table,
-            primary_keys=signal.primary_keys,
-            cdc_write_mode=signal.cdc_write_mode,
-            existing_delta_table=inputs.existing_table,
-            batch_index=signal.batch_index,
-            verify_deletes=True,
+        return TransformResult(
+            table=cdc_rows.resolve_cdc_positions(
+                table,
+                primary_keys=signal.primary_keys or [],
+                cdc_write_mode=signal.cdc_write_mode,
+            )
         )
-        table = cdc_rows.resolve_cdc_positions(
-            table,
-            primary_keys=signal.primary_keys or [],
-            cdc_write_mode=signal.cdc_write_mode,
-        )
-        return TransformResult(table=table)
 
 
 class SchemaEvolve(RowTransform):
@@ -180,9 +195,13 @@ class SchemaEvolve(RowTransform):
 
 # Partition runs before SchemaEvolve. The evolve adds each table column that the batch lacks, so
 # the reverse order adds the partition column once there and once here, and the write fails.
+# CdcEnrich runs before CdcResolve: resolution keeps one row per key, so it can drop the delete
+# rows that enrichment fills. They are two transforms so that the orchestrator frees the rows as
+# read before resolution runs.
 # The writer's dedupe also keys on the partition column, and it runs after all of these.
 ROW_TRANSFORMS: tuple[RowTransform, ...] = (
     Partition(),
-    CdcRows(),
+    CdcEnrich(),
+    CdcResolve(),
     SchemaEvolve(),
 )

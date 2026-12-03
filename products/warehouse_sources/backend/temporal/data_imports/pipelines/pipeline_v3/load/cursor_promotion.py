@@ -4,7 +4,6 @@ from typing import Any
 
 from django.conf import settings
 
-import deltalake as deltalake
 import structlog
 
 from posthog.exceptions_capture import capture_exception

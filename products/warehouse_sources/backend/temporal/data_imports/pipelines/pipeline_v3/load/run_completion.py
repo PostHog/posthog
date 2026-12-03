@@ -8,7 +8,6 @@ from typing import Any
 from django.conf import settings
 from django.db import close_old_connections, transaction
 
-import deltalake as deltalake
 import structlog
 import posthoganalytics
 from asgiref.sync import async_to_sync
@@ -343,41 +342,6 @@ def _delete_consumed_webhook_files(export_signal: ExportSignalMessage) -> None:
         external_data_schema_id=export_signal.schema_id,
         file_count=deleted,
     )
-
-
-def _mark_job_failed(export_signal: ExportSignalMessage, error: Exception) -> None:
-    # Short-circuit if the job is already FAILED: redelivered DLQ'd messages
-    # (the retry state stays in Redis until its 72h TTL) would otherwise spam
-    # status updates and latest_error rewrites for a terminal job.
-    existing = ExternalDataJob.objects.filter(
-        id=export_signal.job_id, team_id=export_signal.team_id, status=ExternalDataJob.Status.FAILED
-    ).first()
-    if existing is not None:
-        logger.info(
-            "job_already_marked_failed",
-            external_data_job_id=export_signal.job_id,
-            team_id=export_signal.team_id,
-            external_data_schema_id=export_signal.schema_id,
-        )
-        return
-
-    update_external_job_status(
-        job_id=export_signal.job_id,
-        team_id=export_signal.team_id,
-        status=ExternalDataJob.Status.FAILED,
-        logger=logger,
-        latest_error=str(error),
-    )
-
-    logger.info(
-        "job_marked_failed",
-        external_data_job_id=export_signal.job_id,
-        team_id=export_signal.team_id,
-        external_data_schema_id=export_signal.schema_id,
-        error=str(error),
-    )
-
-    _release_pipeline_lock_for_job(export_signal)
 
 
 def _post_load_rss_sampler() -> RssPeakSampler | None:
