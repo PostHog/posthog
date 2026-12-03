@@ -27,7 +27,12 @@ if TYPE_CHECKING:
     from rest_framework.request import Request
     from rest_framework.views import APIView
 
-from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, ProjectSecretAPIKeyAuthentication
+from posthog.auth import (
+    OAuthAccessTokenAuthentication,
+    PersonalAPIKeyAuthentication,
+    ProjectSecretAPIKeyAuthentication,
+    SessionAuthentication,
+)
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.metrics import LABEL_PATH, LABEL_ROUTE, LABEL_TEAM_ID
@@ -728,6 +733,53 @@ class ClickHouseSustainedRateThrottle(PersonalApiKeyRateThrottle):
     rate = "1200/hour"
 
 
+class _BillingReadRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    """Holds two budgets: one for token callers and one for the app's browser sessions.
+
+    Token callers are personal keys, OAuth tokens, the MCP and project secret keys. They spend
+    `scope` at `rate`. A browser session spends `session_scope` at `session_rate`. The two scopes
+    are separate, so a person's reads in the app do not use up the budget of their agent, and the
+    reverse. Each budget keys a request by personal key, else by project on a project route, else
+    by user.
+    """
+
+    session_scope: str
+    session_rate: str
+
+    def allow_request(self, request, view):
+        if isinstance(getattr(request, "successful_authenticator", None), SessionAuthentication):
+            # DRF makes a new throttle object for each request, so these assignments change the
+            # budget of this request only.
+            self.scope = self.session_scope
+            self.rate = self.session_rate
+            self.num_requests, self.duration = self.parse_rate(self.rate)
+        return super().allow_request(request, view)
+
+
+class BillingReadBurstRateThrottle(_BillingReadRateThrottle):
+    """Burst limit on the organization and project billing reads. Its own scopes, so a client that
+    hammers billing does not spend the caller's general budget, and the reverse. The token rate
+    starts low and loosens with production evidence.
+
+    The session rate sits above what the app's pages can send. One filter change on the usage or
+    spend page sends one read, after the 200 ms debounce in `billingUsageLogic` and
+    `billingSpendLogic`. So filter changes send at most 300 reads a minute from one page.
+    """
+
+    scope = "billing_read_burst"
+    rate = "30/minute"
+    session_scope = "billing_read_session_burst"
+    session_rate = "480/minute"
+
+
+class BillingReadSustainedRateThrottle(_BillingReadRateThrottle):
+    # To reach the session rate, a person changes a filter more than once a second for a full hour.
+    scope = "billing_read_sustained"
+    rate = "300/hour"
+    session_scope = "billing_read_session_sustained"
+    session_rate = "4800/hour"
+
+
 # copy_flags fans out to up to 50 target projects per call, creating a feature flag (and any
 # missing cohorts) in each one, a much heavier write than most endpoints, so it gets its own
 # tighter budget instead of the general per-project Burst/SustainedRateThrottle. It's a plain
@@ -737,21 +789,6 @@ class ClickHouseSustainedRateThrottle(PersonalApiKeyRateThrottle):
 # flagSelectionLogic.ts) awaits one copy_flags call per flag, sequentially, for up to 100 flags
 # in one operation, and does not retry on 429, so the burst rate has to clear a full legitimate
 # session (which can complete in well under a minute when each call is fast) without tripping.
-class BillingReadBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
-    """Burst limit on the organization billing API's reads, per personal key or, for session,
-    OAuth and MCP callers, per user. Its own scope, so a client hammering billing does not spend
-    the caller's general budget and vice versa. The rates start low and loosen with production
-    evidence."""
-
-    scope = "billing_read_burst"
-    rate = "30/minute"
-
-
-class BillingReadSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
-    scope = "billing_read_sustained"
-    rate = "300/hour"
-
-
 class CopyFlagsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
     # 120/minute clears a full 100-call session with headroom even if every call returns quickly,
     # while still catching a tight scripted loop well beyond normal bulk-copy usage.
