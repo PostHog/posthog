@@ -1682,7 +1682,7 @@ filters:
         - 'posthog/{hogql,hogql_queries,clickhouse,query_cache,schema_migrations}/**'
         - 'posthog/{llm,integrations,credentials_service,egress,slack}/**'
         - 'products/{canvas,cdp,cohorts,data_tools,endpoints,feature_flags}/backend/{*.py,{facade,models,logic}/**}'
-        - 'products/{mcp_analytics,posthog_ai,replay_vision,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks}/**}'
+        - 'products/{mcp_analytics,posthog_ai,replay_vision,session_replay,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks,api,queries,recordings,ai_data}/**}'
         - 'posthog/*.py'
         - 'posthog/{api/{element,id_jag,person,utils},tasks/{alerts/utils,usage_report}}.py'
         - 'posthog/{helpers,session_recordings,temporal/entitlement_reactions}/**'
