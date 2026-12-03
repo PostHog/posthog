@@ -148,8 +148,9 @@ The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tas
 | `hog mcp add`                             | Connects PostHog's MCP server to your agent, with OAuth and no key in the file. See [MCP server](#mcp-server).                              |
 | `hog error-tracking inject [paths...]`    | Adds chunk IDs to JavaScript bundles and their sourcemaps. `hog et` is an alias for `hog error-tracking`.                                   |
 | `hog error-tracking clone <from> <to>`    | Copies the chunk ID from Metro's map to the map Hermes composed, for React Native.                                                          |
-| `hog error-tracking upload [paths...]`    | Uploads symbols for readable stack traces: JavaScript sourcemaps, Hermes maps, ProGuard mappings, dSYMs and ELF files.                      |
-| `hog error-tracking process [paths...]`   | Runs `inject`, then `upload`. Use it in CI after the build.                                                                                 |
+| `hog error-tracking bundle [paths...]`    | Bundles Java and Kotlin source files, so PostHog can show the code around each JVM stack frame.                                             |
+| `hog error-tracking upload [paths...]`    | Uploads symbols for readable stack traces: JavaScript sourcemaps, Hermes maps, ProGuard mappings, dSYMs, ELF files and JVM bundles.         |
+| `hog error-tracking process [paths...]`   | Runs `inject` and `bundle`, then `upload`. Use it in CI after the build.                                                                    |
 | `hog error-tracking release`              | Finds or creates the release for this build. `-o text` prints just its ID.                                                                  |
 | `hog error-tracking download <id/ref>`    | Downloads a symbol set from PostHog and unpacks it.                                                                                         |
 | `hog error-tracking extract <file>`       | Unpacks a symbol set file.                                                                                                                  |
@@ -420,6 +421,7 @@ posthog-cli rewrites `posthog.json` with only `languages` when it pulls, so it d
 - a `.txt` file is a ProGuard or R8 mapping when its content parses as one
 - a `.dSYM` folder is an Apple debug symbol bundle, and hog uploads each architecture in it separately
 - any other file is an ELF or Mach-O binary when its first bytes say so. hog uploads it when it has debug info and a build ID or UUID, and lists why it skipped the others
+- a `.jvmbundle` file is a JVM source bundle that `hog error-tracking bundle` wrote
 
 Without paths, the commands read `errorTracking.sources` from `posthog.json`, where `ignore` globs skip files. Each folder there must be inside the project. Pass a folder outside it on the command line.
 `upload` and `process` take `-` to read the paths from stdin, one per line, so a build tool can pass every file it wrote.
@@ -432,6 +434,20 @@ JavaScript releases work in two modes, as in posthog-cli:
 - `symbol-set` puts the release in the sourcemap, and gives a bundle a new random chunk ID when its release changes.
 
 Release names and versions default to Git or supported CI metadata when omitted. Without that metadata, incomplete coordinates do not stop a build: `hog error-tracking release` returns `null`, and JavaScript and Hermes symbols can upload without a release. Symbol-set uploads warn when they cannot associate the symbols with a release. Pass both `--release-name` and `--release-version` to associate them in a Git-free build. Git read failures needed to complete the coordinates and release API failures still stop the command.
+
+Java and Kotlin source files upload as one bundle, so PostHog can show the code around each JVM stack frame.
+hog never detects a source folder, so it uploads source code only from a folder of the `jvm` kind: pass `--kind jvm`, or set `"kind": "jvm"` on the source in `posthog.json`.
+
+- `bundle` keys each file by the package it declares, because Kotlin allows a folder that doesn't match the package. It skips hidden folders, `node_modules`, test source sets such as `src/test` and `src/jvmTest`, and `build`, `target` and `out` folders next to a build file or `src` folder. Two different files with the same package and file name are left out with a warning, because a stack frame can't tell them apart.
+- The bundle ID comes from the files alone, so the same sources give the same ID in every build, checkout folder and release, and an unchanged bundle uploads nothing. The bundle uploads without a release.
+- `--meta-out <folder>` writes `posthog-meta.properties` after a successful upload, with the bundle ID as `io.posthog.proguard.mapid` and the release ID as `io.posthog.release.id`. Package it on the classpath, and the PostHog server SDK sends both with each exception. hog removes the file from an earlier run first, so a failed upload never leaves an old ID behind. A dry run leaves the file as it is.
+
+```bash
+hog error-tracking bundle src/main/java src/main/kotlin --output-dir build/posthog
+hog error-tracking upload build/posthog --meta-out build/generated/posthog
+# or both in one step
+hog error-tracking process src/main/java src/main/kotlin --kind jvm --meta-out build/generated/posthog
+```
 
 React Native with Hermes takes three steps, because the Hermes build runs between them:
 
