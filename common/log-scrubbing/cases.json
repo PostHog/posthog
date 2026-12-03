@@ -294,6 +294,25 @@
         ["Authorization: Basic ZmFrZTpmYWtlLXB3", "Authorization: Basic [REDACTED]"],
         ["Authorization: Api-Key fake0token0value0x1", "Authorization: [REDACTED]"],
         ["Authorization: Api-Key fake0token0value0x1 retrying", "Authorization: [REDACTED] retrying"],
+        ["Proxy-Authorization: Api-Key fake0token0value0x1 retrying", "Proxy-Authorization: [REDACTED] retrying"],
+        [
+            "sent cookie=fake-session-1 and sessionid: fake-session-2",
+            "sent cookie=[REDACTED] and sessionid: [REDACTED]"
+        ],
+        [
+            "https://example.com/?secret_key=a&private_key=b&signing_key=c&passcode=d&aws_secret_access_key=e&django.secret_key=f&set-cookie=g&page=2",
+            "https://example.com/?secret_key=[REDACTED]&private_key=[REDACTED]&signing_key=[REDACTED]&passcode=[REDACTED]&aws_secret_access_key=[REDACTED]&django.secret_key=[REDACTED]&set-cookie=[REDACTED]&page=2"
+        ],
+        [
+            "keys sk_live_fake-fake-fake-fake-fake sk_test_fake-fake-fake-fake-fake rk_live_fake-fake-fake-fake-fake rejected",
+            "keys [REDACTED] [REDACTED] [REDACTED] rejected"
+        ],
+        ["ids AKIAFAKE-FAKE-FAKE-1 ASIAFAKE-FAKE-FAKE-2 rejected", "ids [REDACTED] [REDACTED] rejected"],
+        ["jwt eyJfake_header_value.fake_payload.fake_signature. rejected", "jwt [REDACTED]. rejected"],
+        [
+            "short sk_live_fake AKIAFAKE eyJustText ASIAN-markets stay",
+            "short sk_live_fake AKIAFAKE eyJustText ASIAN-markets stay"
+        ],
         [
             "Rejected: Authorization: Api-Key password=\"fake-pw\"",
             "Rejected: Authorization: [REDACTED] password=\"[REDACTED]\""
@@ -369,6 +388,22 @@
         ]
     ],
     "fields": [
+        [
+            {
+                "cookie": "fake-session-1",
+                "sessionid": "fake-session-2",
+                "private_key": { "pem": "fake" },
+                "db_secret_key": "fake",
+                "event": "signup"
+            },
+            {
+                "cookie": "[REDACTED]",
+                "sessionid": "[REDACTED]",
+                "private_key": "[REDACTED]",
+                "db_secret_key": "[REDACTED]",
+                "event": "signup"
+            }
+        ],
         [
             {
                 "url": "https://u:fake-pw@example.com/a?token=fake&page=2",

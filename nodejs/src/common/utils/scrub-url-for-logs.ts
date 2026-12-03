@@ -1,14 +1,43 @@
+import { readFileSync } from 'fs'
+import path from 'path'
+
 const REDACTED = '[REDACTED]'
 const MAX_DEPTH = 6
 
-const EXPLICIT_NAMES = new Set(
-    `token api_key personal_api_key access_token refresh_token id_token client_secret secret password passwd
-    signature x-amz-signature x-amz-credential x-amz-security-token x-goog-signature x-goog-credential apikey
-    api-key authorization auth_token code_verifier client_assertion subject_token actor_token id_token_hint`.split(
-        /\s+/
-    )
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+type CredentialKind = 'name' | 'suffix' | 'param' | 'prefix'
+
+const readCredentials = (): Record<CredentialKind, string[][]> => {
+    const credentials: Record<CredentialKind, string[][]> = { name: [], suffix: [], param: [], prefix: [] }
+    const file = path.join(__dirname, '../../../../common/log-scrubbing/credentials.txt')
+    for (const line of readFileSync(file, 'utf8').split('\n')) {
+        const [kind, ...values] = line.trim().split(/\s+/)
+        if (kind && !kind.startsWith('#')) {
+            credentials[kind as CredentialKind].push(values)
+        }
+    }
+    return credentials
+}
+
+const CREDENTIALS = readCredentials()
+const EXPLICIT_NAMES = new Set(CREDENTIALS.name.map(([name]) => name))
+const CREDENTIAL_SUFFIX = new RegExp(
+    `[_.-](?:${CREDENTIALS.suffix.map(([suffix]) => escapeRegExp(suffix)).join('|')})$`
 )
-const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$/
+const KEY_LENGTHS = new Map(CREDENTIALS.prefix.map(([prefix, length]) => [prefix, Number(length)]))
+// The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
+const KEY_PREFIXES = new RegExp(
+    `(\\b|%[0-9A-Fa-f]{2})(${[...KEY_LENGTHS.keys()]
+        .sort((a, b) => b.length - a.length)
+        .map(escapeRegExp)
+        .join('|')})([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*)`,
+    'g'
+)
+const AMBIGUOUS_ASSIGNMENT = new RegExp(
+    `([?&#;]|%3F|%26|%23)(${CREDENTIALS.param.map(([param]) => escapeRegExp(param)).join('|')})(=|%3D)[^\\s&#"'<>\\\\,;]+`,
+    'gi'
+)
 
 const VALUE = /[^\s&#"'<>\\,;]+/y
 const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
@@ -25,10 +54,8 @@ const NAME_PREFIX = /^%(?:3F|26|23)$/i
 const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
-const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
-const KEY_PREFIXES =
-    /(\b|%[0-9A-Fa-f]{2})(?:ph[sxarhe]_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9]+|github_pat_\w+|sk-ant-[\w-]+|sk-[\w-]{16,}|xox[bpa]-[A-Za-z0-9-]+)/g
+const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 
 const decodeOnce = (text: string): string =>
     text.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
@@ -129,7 +156,7 @@ const redactAssignments = (text: string): string => {
             continue
         }
         const scheme = separator[1]
-        const isAuthorization = decodeOnce(text.slice(start, runEnd)).toLowerCase() === 'authorization'
+        const isAuthorization = SCHEMED_NAME.test(decodeOnce(text.slice(start, runEnd)).toLowerCase())
         const keepsScheme = !scheme || isAuthorization
         const valueEnd = isAuthorization && !scheme ? secondWordEnd(text, end, VALUE.lastIndex) : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
@@ -150,7 +177,9 @@ export const scrubLogText = (text: string): string => {
             .replace(BEARER, (match, scheme: string, token: string) =>
                 looksLikeToken(token) ? scheme + REDACTED : match
             )
-            .replace(KEY_PREFIXES, `$1${REDACTED}`)
+            .replace(KEY_PREFIXES, (match, start: string, prefix: string, key: string) =>
+                key.length >= (KEY_LENGTHS.get(prefix) ?? 1) ? start + REDACTED : match
+            )
     } catch {
         return REDACTED
     }
