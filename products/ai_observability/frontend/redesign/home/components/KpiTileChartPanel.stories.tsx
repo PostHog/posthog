@@ -22,6 +22,7 @@ const meta: Meta<typeof KpiTileChartPanel> = {
         tile: tileOf(TraceMetricKeyApi.ErrorRate),
         bucketStarts: METRICS.bucketStarts,
         bucketSize: METRICS.bucketSize,
+        lastBucketPartial: false,
         dateFrom: '-7d',
         dateTo: null,
         timezone: 'UTC',
@@ -42,6 +43,8 @@ export default meta
 type Story = StoryObj<typeof KpiTileChartPanel>
 
 export const WithActivityLink: Story = {}
+
+export const PartialLastDay: Story = { args: { lastBucketPartial: true } }
 
 export const HourlyWithGapsAndNoActivityLink: Story = {
     args: {

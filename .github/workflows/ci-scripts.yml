@@ -11,6 +11,7 @@ on:
             - common/storybook/test-sequencer.js
             - bin/find-affected-stories
             - bin/find-affected-stories.test.mjs
+            - .github/workflows/cd-aeo-image.yml
             - .github/workflows/cd-credentials-service-image.yml
             - .github/workflows/cd-llm-analytics-image.yml
             - .github/workflows/ci-nodejs-container.yml
