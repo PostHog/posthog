@@ -352,7 +352,7 @@ def asset_for_token(token: str) -> tuple[ExportedAsset, str | None]:
 _DIRECT_CONTENT_FORMATS = frozenset({ExportedAsset.ExportFormat.PNG})
 
 
-def get_content_response(asset: ExportedAsset, download: bool = False, direct: bool = False):
+def get_content_response(asset: ExportedAsset, download: bool = False, direct: bool = False) -> HttpResponse:
     # direct=True serves the bytes instead of redirecting to a presigned object-storage URL,
     # for API clients (e.g. sandboxed agents) that can reach PostHog but not the storage host.
     direct = direct and asset.export_format in _DIRECT_CONTENT_FORMATS
@@ -368,13 +368,7 @@ def get_content_response(asset: ExportedAsset, download: bool = False, direct: b
         if presigned_url and not (DEBUG and urlparse(presigned_url).hostname in ("localhost", "127.0.0.1")):
             return HttpResponseRedirect(presigned_url)
 
-    content = asset.content
-    if content is None and asset.content_location:
-        content = object_storage.read_bytes(asset.content_location)
-    if content is None:
-        raise NotFound()
-
-    res = HttpResponse(content, content_type=asset.export_format)
+    res = HttpResponse(read_content(asset), content_type=asset.export_format)
     if download:
         res["Content-Disposition"] = f'attachment; filename="{asset.filename}"'
 
@@ -382,6 +376,15 @@ def get_content_response(asset: ExportedAsset, download: bool = False, direct: b
         res["Cache-Control"] = f"max-age={MAX_AGE_CONTENT}"
 
     return res
+
+
+def read_content(asset: ExportedAsset) -> bytes | memoryview:
+    content = asset.content
+    if content is None and asset.content_location:
+        content = object_storage.read_bytes(asset.content_location)
+    if content is None:
+        raise NotFound()
+    return content
 
 
 def save_content(exported_asset: ExportedAsset, content: bytes) -> None:

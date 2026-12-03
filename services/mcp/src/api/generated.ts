@@ -57118,7 +57118,10 @@ export namespace Schemas {
       readonly has_content: boolean;
       export_context?: unknown;
       readonly filename: string;
-      /** @nullable */
+      /**
+         * When the export expires. Expired exports no longer appear in the API, and their content is deleted.
+         * @nullable
+         */
       readonly expires_after: string | null;
       /** @nullable */
       readonly exception: string | null;
@@ -57178,8 +57181,8 @@ export namespace Schemas {
       readonly has_content: boolean;
       export_context?: unknown;
       readonly filename: string;
-      /** @nullable */
-      readonly expires_after: string | null;
+      /** When the export expires, as an ISO 8601 datetime. Use it to delete a short-lived export sooner than the default. Must be in the future and no later than the default expiry for the format: 7 days for CSV and XLSX, 30 days for video, and 180 days for other formats. Rounded up to the next UTC midnight. Omit it to use the default. */
+      expires_after?: string;
       /** @nullable */
       readonly exception: string | null;
       /**
@@ -153735,6 +153738,28 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type ExportsContentRetrieveParams = {
+    /**
+     * Height in pixels of the band to return, from 100 to 5000. A band that runs past the bottom of the image ends at the bottom. Requires crop_top.
+     * @minimum 100
+     * @maximum 5000
+     */
+    crop_height?: number;
+    /**
+     * First pixel row of a horizontal band to return from a PNG export. Must be less than the image height. Requires crop_height. The response is always the PNG bytes, and its X-PostHog-Image-Width and X-PostHog-Image-Height headers give the size of the full image.
+     * @minimum 0
+     */
+    crop_top?: number;
+    /**
+     * Set to `true` to serve a PNG export's bytes from PostHog instead of redirecting to a presigned object storage URL. Other formats ignore it.
+     */
+    direct?: string;
+    /**
+     * Set to `true` to serve the file as an attachment download.
+     */
+    download?: string;
     };
 
     export type ExternalDataDestinationsListParams = {
