@@ -136,7 +136,7 @@ class _RepointedColumnFinder(TraversingVisitor):
 
 
 class _ExportedPropertiesNarrower:
-    def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode"):
+    def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode") -> None:
         self.optimizer = optimizer
         self.context = context
         self.root = root
