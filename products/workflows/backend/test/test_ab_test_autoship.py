@@ -205,6 +205,15 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
                 None,
             ),
             (
+                "a cached control winner that fresh results flip to the challenger stays running",
+                True,
+                False,
+                "fine",
+                False,
+                "flipped",
+                None,
+            ),
+            (
                 "a decisive lift whose interval crosses zero ships the challenger",
                 True,
                 False,
@@ -240,6 +249,9 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         def runner(*, query: Any, team: Any) -> MagicMock:
             def run(execution_mode: ExecutionMode) -> CachedExperimentQueryResponse:
                 features.add(get_query_tags().feature)
+                if query.metric.name == "primary" and primary == "flipped":
+                    fresh = execution_mode == ExecutionMode.CALCULATE_BLOCKING_ALWAYS
+                    return _response(True, interval=[0.1, 0.3] if fresh else [-0.3, -0.1])
                 if query.metric.name == "primary":
                     significant = not (primary == "stale" and execution_mode == ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
                     return _response(significant, interval=[-0.02, 0.32] if primary == "decisive" else None)

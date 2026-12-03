@@ -151,8 +151,9 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
         return variant
 
     # The runner serves results up to a day old, so a cached winner is confirmed on fresh results before it ships.
-    variant = judge(fresh=False) and judge(fresh=True)
-    if variant is None:
+    variant = judge(fresh=False)
+    # A fresh read that names the other arm is no confirmation.
+    if variant is None or judge(fresh=True) != variant:
         return None
     # A person may have stopped the test while the queries ran, and shipping would overwrite their choice.
     current = get_experiment(team=flow.team, experiment_id=experiment_id)
