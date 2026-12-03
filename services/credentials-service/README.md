@@ -538,21 +538,21 @@ Web-only routes (the web deployment is the only one whose policy holds these ops
 
 Errors are `{error: {code, message, details}}`:
 
-| Code                    | Status | When                                                                                |
-| ----------------------- | ------ | ----------------------------------------------------------------------------------- |
-| `validation`            | 400    | The body, query or a header is not valid                                            |
-| `unauthorized`          | 401    | The token is missing or not valid                                                   |
-| `forbidden_op`          | 403    | The token or the deployment policy does not allow the op                            |
-| `forbidden_kind`        | 403    | The token does not allow the kind of the row                                        |
-| `forbidden_ref`         | 403    | The token does not allow the ref, or the route lists rows                           |
-| `not_found`             | 404    | No live row of the owner has the ref                                                |
-| `conflict`              | 409    | The external id is taken, or an `Idempotency-Key` is reused                         |
-| `validation` (body)     | 413    | The body is larger than 1 MiB                                                       |
-| `version_mismatch`      | 412    | `If-Match` is not the current version                                               |
-| `unsupported_auth_type` | 422    | The auth type is not `oauth`, `token` or `credentials`                              |
-| `unreadable_secret`     | 422    | A write needs a stored secret that the service cannot decrypt                       |
-| `kms_unavailable`       | 503    | The KMS did not answer. Retry later                                                 |
-| `internal`              | 500    | An unexpected error. A write that runs longer than 20 s rolls back and answers this |
+| Code                    | Status | When                                                                                                                                                                                                                                      |
+| ----------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `validation`            | 400    | The body, query or a header is not valid                                                                                                                                                                                                  |
+| `unauthorized`          | 401    | The token is missing or not valid                                                                                                                                                                                                         |
+| `forbidden_op`          | 403    | The token or the deployment policy does not allow the op                                                                                                                                                                                  |
+| `forbidden_kind`        | 403    | The token does not allow the kind of the row                                                                                                                                                                                              |
+| `forbidden_ref`         | 403    | The token does not allow the ref, or the route lists rows                                                                                                                                                                                 |
+| `not_found`             | 404    | No live row of the owner has the ref                                                                                                                                                                                                      |
+| `conflict`              | 409    | The external id is taken, or an `Idempotency-Key` is reused                                                                                                                                                                               |
+| `validation` (body)     | 413    | The body is larger than 1 MiB                                                                                                                                                                                                             |
+| `version_mismatch`      | 412    | `If-Match` is not the current version                                                                                                                                                                                                     |
+| `unsupported_auth_type` | 422    | The auth type is not `oauth`, `token` or `credentials`                                                                                                                                                                                    |
+| `unreadable_secret`     | 422    | A write needs a stored secret that the service cannot decrypt                                                                                                                                                                             |
+| `kms_unavailable`       | 503    | The KMS did not answer. Retry later                                                                                                                                                                                                       |
+| `internal`              | 500    | An unexpected error. A write transaction that runs longer than 20 s rolls back and answers this. `DELETE /v1/integrations?owner=` commits each batch on its own, so batches that committed before the failure stay deleted. Call it again |
 
 Audit: one `audit_log` row for each record that a request returns or changes.
 A write stores its rows in its own transaction.
