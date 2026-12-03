@@ -598,8 +598,8 @@ class TestTransactionBufferGuard:
 
     def _decode(self, decoder: PgOutputDecoder, messages: list[bytes]) -> list[ChangeEvent]:
         decoder.decode_message(_make_begin(), "0/1")
-        for message in messages:
-            assert list(decoder.decode_message(message, "0/1")) == []
+        for index, message in enumerate(messages):
+            assert list(decoder.decode_message(message, f"0/{0x10 + index:X}")) == []
         return list(decoder.decode_message(_make_commit(end_lsn=0x500), "0/2"))
 
     def _mixed_transaction(self) -> list[bytes]:
@@ -625,7 +625,7 @@ class TestTransactionBufferGuard:
         assert spilled == in_memory
         assert {e.position_serialized for e in spilled} == {"0/500"}
         # The commit stamps its position on every change; each change keeps its own through the spill file.
-        assert {e.change_position_serialized for e in spilled} == {"0/1"}
+        assert len({e.change_position_serialized for e in spilled}) == len(spilled)
         assert spilled[4].omitted_columns == frozenset({"name"})
         assert spilled[4].previous_values == {"id": 1}
         assert spilled[0].column_types != spilled[-1].column_types

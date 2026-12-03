@@ -680,14 +680,18 @@ class TestSeqColumn:
     @parameterized.expand(
         [
             # Two changes of one commit share its position; only their own positions tell them apart.
-            ("every_change_has_its_own", ["0/110", "0/120"], [0x110, 0x120]),
-            ("an_engine_without_one", [None, None], None),
+            ("every_change_has_its_own", True, ["0/110", "0/120"], [0x110, 0x120]),
+            # A null proves nothing, so that change is never taken for a redelivery.
+            ("one_change_without_one", True, ["0/110", None], [0x110, None]),
+            ("an_engine_without_one", True, [None, None], None),
+            # Until every extraction worker drops it from the consolidated table.
+            ("flag_off", False, ["0/110", "0/120"], None),
         ]
     )
     def test_each_change_keeps_its_own_position(
-        self, _name: str, change_positions: list[str | None], expected: list[int] | None
+        self, _name: str, writes: bool, change_positions: list[str | None], expected: list[int | None] | None
     ) -> None:
-        batcher = ChangeEventBatcher(position_to_seq=_pg_position_to_seq)
+        batcher = ChangeEventBatcher(position_to_seq=_pg_position_to_seq, writes_change_positions=writes)
         for change_position in change_positions:
             batcher.add(_make_event(op="U", position="0/200", change_position=change_position))
         table = batcher.flush()["users"]

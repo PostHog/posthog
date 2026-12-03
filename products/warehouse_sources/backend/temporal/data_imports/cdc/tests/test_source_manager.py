@@ -888,7 +888,7 @@ class TestBuildOutputLanes:
         assert [(lane.name, lane.billable) for lane in lanes] == [(expected, True)]
 
     async def test_only_the_history_lane_keeps_each_change_position(self):
-        # The history table needs it to tell a redelivered change from a new one; the table keeps one row per key.
+        # The history table needs it to tell a redelivered change from a new one; the consolidated table does not.
         lanes, _ = await self._build(_schema(cdc_table_mode="both"), [_NO_POSITION, _NO_POSITION])
         batch = _ops([1, 1], [20, 20], ["I", "U"]).append_column(
             pa.field(CDC_CHANGE_SEQ_COLUMN, pa.int64(), metadata=CDC_CHANGE_SEQ_PROVENANCE), pa.array([21, 22])
