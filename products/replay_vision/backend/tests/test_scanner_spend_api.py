@@ -557,6 +557,19 @@ class TestScannerSpend(_VisionAPITestCase):
         self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
         self.assertEqual(by_name["matching"]["status"], "running")
 
+    def test_a_scanner_with_no_version_change_date_is_never_checked_for_matches(self) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        mark_edited_and_swept(scanner)
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(version_changed_at=None)
+
+        with patch(RECENT_RECORDINGS_PROBE, return_value=True), CaptureQueriesContext(connection) as queries:
+            row = self.client.get(self.scanners_url).json()["results"][0]
+
+        self.assertEqual((row["status"], row["status_reason"]), ("running", None))
+        self.assertFalse([q for q in queries if "scanner_snapshot" in q["sql"]])
+
     @parameterized.expand(
         [
             (f"{state} for {caller}", opt_in, recent, status, caller)
