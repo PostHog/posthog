@@ -1,12 +1,11 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { EditorRef, emailTemplaterLogic } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 
 import { useMocks } from '~/mocks/jest'
@@ -17,7 +16,7 @@ import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 import { NameStep } from './NameStep'
 import { SendStep } from './SendStep'
 
-jest.mock('lib/lemon-ui/LemonToast', () => ({ lemonToast: { success: jest.fn(), error: jest.fn() } }))
+const { ToastContainer, toast } = jest.requireActual('react-toastify')
 
 const TEST_SENDER_STATUS = {
     integration_id: null,
@@ -82,6 +81,7 @@ describe('SendStep', () => {
     afterEach(() => {
         jest.useRealTimers()
         cleanup()
+        toast.dismiss()
         logic.unmount()
     })
 
@@ -93,7 +93,8 @@ describe('SendStep', () => {
 
         expect(invocations).toHaveLength(1)
         expect(new URL(invocations[0].url).pathname).toMatch(/\/hog_flows\/new\/invocations\/$/)
-        const { configuration, globals, current_action_id } = invocations[0].body
+        const { configuration, globals, current_action_id, mock_async_functions } = invocations[0].body
+        expect(mock_async_functions).toBe(false)
         expect(configuration.origin_product ?? null).toBeNull()
         const sandboxStep = configuration.actions.find((action: any) => action.id === current_action_id)
         expect(sandboxStep).toMatchObject({
@@ -180,8 +181,9 @@ describe('SendStep', () => {
                 },
             },
         })
-        render(
+        const { container } = render(
             <Provider>
+                <ToastContainer />
                 <NameStep />
             </Provider>
         )
@@ -193,7 +195,9 @@ describe('SendStep', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(invocations).toEqual([])
-        expect(lemonToast.error).toHaveBeenCalledWith(TEST_SENDER_SENSITIVE_REASON)
+        expect(
+            await within(container.querySelector<HTMLElement>('.Toastify')!).findByText(TEST_SENDER_SENSITIVE_REASON)
+        ).toBeInTheDocument()
     })
 
     it('takes the person back to the content step instead of testing an email without a subject', async () => {

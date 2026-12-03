@@ -257,10 +257,9 @@ describe('messageTemplateTestSendLogic', () => {
             )
             fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
 
-            await waitFor(() =>
-                expect(mockToast.success).toHaveBeenCalledWith('Test email sent to john.doe@posthog.com')
-            )
+            await expectLogic(logic).toDispatchActions(['sendTestEmailSuccess']).toFinishAllListeners()
 
+            expect(capturedBody.mock_async_functions).toBe(false)
             const testStep = capturedBody.configuration.actions.find(
                 (a: any) => a.id === capturedBody.current_action_id
             )
@@ -314,7 +313,6 @@ describe('messageTemplateTestSendLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             expect(capturedBody).toBeNull()
-            expect(mockToast.success).not.toHaveBeenCalled()
         })
 
         it('does not offer the PostHog test sender for a sensitive template', async () => {
