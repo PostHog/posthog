@@ -162,6 +162,25 @@ pub(crate) fn make_consumer(
     kafka: &KafkaConfig,
     group_id: &str,
 ) -> Result<StreamConsumer, rdkafka::error::KafkaError> {
+    consumer_config(kafka, group_id)
+        // A warm learns it reached the end from an empty fetch, held 500ms by default.
+        .set("fetch.wait.max.ms", "10")
+        .create()
+}
+
+/// A client for one long read of a growing log, where the warm's short fetch wait would
+/// have it ask the brokers for data all the time.
+pub(crate) fn make_follow_consumer(
+    kafka: &KafkaConfig,
+    group_id: &str,
+) -> Result<StreamConsumer, rdkafka::error::KafkaError> {
+    consumer_config(kafka, group_id)
+        // A broker holds an empty fetch this long, so a committed record is read this late at most.
+        .set("fetch.wait.max.ms", "100")
+        .create()
+}
+
+fn consumer_config(kafka: &KafkaConfig, group_id: &str) -> ClientConfig {
     let mut cfg = ClientConfig::new();
     cfg.set("bootstrap.servers", &kafka.kafka_hosts)
         .set("group.id", group_id)
@@ -171,9 +190,7 @@ pub(crate) fn make_consumer(
         // Only committed transactions: with fencing on, aborted windows
         // and zombie leftovers must never reach the cache. Identical
         // behavior on a topic without transactional records.
-        .set("isolation.level", "read_committed")
-        // A warm learns it reached the end from an empty fetch, held 500ms by default.
-        .set("fetch.wait.max.ms", "10");
+        .set("isolation.level", "read_committed");
     if kafka.kafka_tls {
         cfg.set("security.protocol", "ssl")
             .set("enable.ssl.certificate.verification", "false");
@@ -181,7 +198,7 @@ pub(crate) fn make_consumer(
     if !kafka.kafka_client_rack.is_empty() {
         cfg.set("client.rack", &kafka.kafka_client_rack);
     }
-    cfg.create()
+    cfg
 }
 
 /// A checkout stack of assign-only Kafka clients sharing one group id.
@@ -588,7 +605,7 @@ async fn warm_source(
         partition_i32,
         partition,
         start_offset,
-        Some(hwm),
+        hwm,
         |offset, cached| {
             // An old partition also holds keys that now belong elsewhere.
             if let Some(keep) = &source.keep {
@@ -617,7 +634,6 @@ async fn warm_source(
             }
             cache.warm_put(partition, key, cached);
         },
-        |_| {},
     )
     .await?;
 
@@ -637,9 +653,34 @@ async fn warm_source(
     ))
 }
 
+pub(crate) fn decode_record(
+    payload: Option<&[u8]>,
+    partition: u32,
+    offset: i64,
+) -> CoordResult<Option<CachedPerson>> {
+    let Some(payload) = payload else {
+        // The writer produces no such record. One would mean a deletion, which the cache
+        // cannot apply, so it is skipped and counted for an operator to notice.
+        counter!("personhog_leader_warm_tombstones_skipped_total").increment(1);
+        tracing::warn!(
+            partition,
+            offset,
+            "skipped null-payload (tombstone) record; the writer is not expected to produce these"
+        );
+        return Ok(None);
+    };
+    let person = <Person as ProtoMessage>::decode(payload).map_err(|e| {
+        CoordError::invalid_state(format!("warm decode failed at offset {offset}: {e}"))
+    })?;
+    CachedPerson::try_from(person).map(Some).map_err(|e| {
+        CoordError::invalid_state(format!(
+            "warm properties decode failed at offset {offset}: {e}"
+        ))
+    })
+}
+
 /// Deliver every record from `start`, oldest first, up to `end`, which must not pass the
-/// log's end. With no end it follows the log until it fails. `on_progress` gets the next
-/// offset to read, which also moves past the control records `on_record` never sees.
+/// log's end.
 #[allow(clippy::too_many_arguments)]
 async fn consume_range(
     cfg: &WarmingConfig,
@@ -648,9 +689,8 @@ async fn consume_range(
     partition_i32: i32,
     partition: u32,
     start: i64,
-    end: Option<i64>,
+    end: i64,
     mut on_record: impl FnMut(i64, CachedPerson),
-    mut on_progress: impl FnMut(i64),
 ) -> CoordResult<()> {
     let mut assign_tpl = TopicPartitionList::new();
     assign_tpl
@@ -712,7 +752,7 @@ async fn consume_range(
                 if quiet_since.elapsed() >= cfg.recv_timeout {
                     return Err(CoordError::invalid_state(format!(
                         "warm stalled on repeated consumer errors (last: {code:?}); \
-                         consumed {consumed} msgs, last_offset={last_offset}, end={end:?}",
+                         consumed {consumed} msgs, last_offset={last_offset}, end={end}",
                     )));
                 }
                 counter!(
@@ -745,14 +785,6 @@ async fn consume_range(
                         Offset::Offset(position) => Some(position),
                         _ => None,
                     });
-                if let Some(position) = position {
-                    on_progress(position);
-                }
-                let Some(end) = end else {
-                    // A followed log that is quiet is idle, not stalled.
-                    quiet_since = Instant::now();
-                    continue;
-                };
                 if position.is_some_and(|position| position >= end) {
                     break;
                 }
@@ -768,40 +800,18 @@ async fn consume_range(
 
         let offset = msg.offset();
         // A range whose tail holds no records delivers the one after it.
-        if end.is_some_and(|end| offset >= end) {
+        if offset >= end {
             break;
         }
         last_offset = offset;
 
-        if let Some(payload) = msg.payload() {
-            let person = <Person as ProtoMessage>::decode(payload).map_err(|e| {
-                CoordError::invalid_state(format!("warm decode failed at offset {offset}: {e}"))
-            })?;
-            let cached = CachedPerson::try_from(person).map_err(|e| {
-                CoordError::invalid_state(format!(
-                    "warm properties decode failed at offset {offset}: {e}"
-                ))
-            })?;
+        if let Some(cached) = decode_record(msg.payload(), partition, offset)? {
             consumed += 1;
             on_record(offset, cached);
-        } else {
-            // The writer never produces null-payload (tombstone) records
-            // to `personhog_updates` today. If one ever appears it would
-            // semantically represent a deletion, but the warming pipeline
-            // has no concept of evictions — so we silently skip and
-            // surface the occurrence via metrics + logs so an operator
-            // notices if this assumption ever stops holding.
-            counter!("personhog_leader_warm_tombstones_skipped_total").increment(1);
-            tracing::warn!(
-                partition,
-                offset,
-                "skipped null-payload (tombstone) record; the writer is not expected to produce these"
-            );
         }
 
-        on_progress(offset + 1);
         // end is exclusive — it's one past the last offset present.
-        if end.is_some_and(|end| offset + 1 >= end) {
+        if offset + 1 >= end {
             break;
         }
         }
@@ -811,67 +821,12 @@ async fn consume_range(
     consume_result
 }
 
-/// One past the last record a reader of `source` can see. The clients read committed
-/// transactions only, so this is the last stable offset.
-pub async fn end_offset(
-    cfg: &WarmingConfig,
-    pools: &WarmClientPools,
-    source: &WarmSource,
-) -> CoordResult<i64> {
-    let partition_i32 = i32::try_from(source.partition).map_err(|_| {
-        CoordError::invalid_state(format!("partition {} exceeds i32::MAX", source.partition))
-    })?;
-    let pools = pools.on(source.cluster.as_ref());
-    let consumer = pools.warming.checkout()?;
-    let topic = Arc::clone(&source.topic);
-    let timeout = cfg.fetch_watermarks_timeout;
-    let (consumer, watermarks) = tokio::task::spawn_blocking(move || {
-        let watermarks = consumer
-            .fetch_watermarks(&topic, partition_i32, timeout)
-            .map_err(|e| CoordError::invalid_state(format!("fetch watermarks: {e}")));
-        (consumer, watermarks)
-    })
-    .await
-    .map_err(|e| CoordError::invalid_state(format!("fetch_watermarks join: {e}")))?;
-    let (_, end) = watermarks?;
-    pools.warming.give_back(consumer);
-    Ok(end)
-}
-
 /// The offsets a warm replayed from its live source: a fill reads below `start`, and a
 /// follower continues from `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LiveRange {
     pub start: i64,
     pub end: i64,
-}
-
-/// Follow a source from `start` until the read fails; a follower keeps a partition current
-/// with it once the warm has built that partition.
-pub async fn follow_source(
-    cfg: &WarmingConfig,
-    pools: &WarmClientPools,
-    source: &WarmSource,
-    start: i64,
-    on_record: impl FnMut(i64, CachedPerson),
-    on_progress: impl FnMut(i64),
-) -> CoordResult<()> {
-    let partition_i32 = i32::try_from(source.partition).map_err(|_| {
-        CoordError::invalid_state(format!("partition {} exceeds i32::MAX", source.partition))
-    })?;
-    let consumer = pools.on(source.cluster.as_ref()).warming.checkout()?;
-    consume_range(
-        cfg,
-        &consumer,
-        &source.topic,
-        partition_i32,
-        source.partition,
-        start,
-        None,
-        on_record,
-        on_progress,
-    )
-    .await
 }
 
 /// Each replay runs to a known end: for a leader every source is sealed or fenced, and a
@@ -1105,7 +1060,7 @@ pub async fn fill_source(
             partition_i32,
             source.partition,
             chunk_start,
-            Some(chunk_end),
+            chunk_end,
             |_offset, cached| {
                 stats.records += 1;
                 counter!("personhog_leader_cache_fill_records_total").increment(1);
@@ -1129,7 +1084,6 @@ pub async fn fill_source(
                     overflowed = true;
                 }
             },
-            |_| {},
         )
         .await?;
         pools.warming.give_back(consumer);

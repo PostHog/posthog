@@ -11,8 +11,6 @@ from temporalio.exceptions import ApplicationError
 from posthog.models import Team
 from posthog.storage import object_storage
 from posthog.sync import database_sync_to_async_pool
-from posthog.temporal.session_replay.rasterize_recording.activities.rasterize import rasterization_input_from_context
-from posthog.temporal.session_replay.rasterize_recording.types import FINGERPRINT_EXCLUDE, RasterizationActivityInput
 
 from products.replay_vision.backend.benchmark.labeling_api import LabelingExportClient
 from products.replay_vision.backend.benchmark.layout import BenchmarkCase, BenchmarkLayout
@@ -34,6 +32,8 @@ from products.replay_vision.backend.temporal.benchmark_types import (
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError
 from products.replay_vision.backend.temporal.types import ScannerLlmInputs
+from products.session_replay.backend.facade.api import rasterization_input_from_context
+from products.session_replay.backend.facade.contracts import FINGERPRINT_EXCLUDE, RasterizationActivityInput
 
 # The rasterizer refuses a render without a positive team id; a source render reads no team data.
 BENCHMARK_RENDER_TEAM_ID = 1
