@@ -701,6 +701,7 @@ export class RequestStateResolver {
                             key !== MCP_INBOX_FIRST_FLAG &&
                             key !== MCP_SELF_DRIVING_NUDGE_FLAG &&
                             key !== MCP_TIME_SERIES_CHARTS_FLAG &&
+                            key !== MCP_FEATURE_FLAGS_LAUNCH_FLAG &&
                             !GUIDANCE_RULE_FLAGS.includes(key),
                     ])
                 ),

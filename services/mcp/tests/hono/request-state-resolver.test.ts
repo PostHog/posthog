@@ -801,13 +801,28 @@ describe('RequestStateResolver MCP client contexts', () => {
             .spyOn(servedSkills, 'getServedSkillFeatureFlags')
             .mockReturnValue(['flag-only-a-served-skill-names'])
         vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({ flags: { [flag]: true }, payloads: {} })
+        mockAnalyticsContext.current = { organizationId: 'org-a', projectUuid: 'project-a' }
         try {
             const result = await makeResolver().resolve(makeProps())
 
-            expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
+            expect(evaluateFeatureFlags).toHaveBeenLastCalledWith(expect.arrayContaining([flag]), 'distinct-id', {
+                organization: 'org-a',
+                project: 'project-a',
+            })
             expect(result.toolFeatureFlags?.[flag]).toBe(true)
         } finally {
             servedSkillFlags.mockRestore()
+        }
+    })
+
+    it('keeps the feature flags launch flag off on a local stack', async () => {
+        vi.stubEnv('POSTHOG_API_BASE_URL', 'http://localhost:8000')
+        try {
+            const result = await makeResolver().resolve(makeProps())
+
+            expect(result.toolFeatureFlags?.[MCP_FEATURE_FLAGS_LAUNCH_FLAG]).toBe(false)
+        } finally {
+            vi.unstubAllEnvs()
         }
     })
 
