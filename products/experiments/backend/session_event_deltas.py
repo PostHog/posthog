@@ -128,7 +128,6 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.utils import get_safe_cache, pluralize, safe_cache_set
 
 from products.access_control.backend.facade.property_access import sort_restricted_properties
@@ -168,6 +167,7 @@ from products.experiments.backend.replay_linkage import (
     resolve_exposure_linkage,
 )
 from products.experiments.backend.session_exposure import never_session_linked_events
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 # Ceiling on the exposed people one comparison covers, most recent first exposure first. Bounds
 # the aggregation state rather than the rows read. The cut is on first exposure time across all

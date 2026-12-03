@@ -30,7 +30,6 @@ from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
 from products.replay_vision.backend.models.replay_vision_admission_budget import (
     ReplayVisionAdmissionBudget,
-    copy_admission_budget_to_scanner,
     write_scanner_admission_budget,
 )
 from products.replay_vision.backend.models.replay_vision_org_admission_budget import ReplayVisionOrgAdmissionBudget
@@ -154,8 +153,6 @@ def _try_cached_admission(scanner_pk: UUID, cost: int, period: BillingPeriod, cr
         refreshed_at__gte=fresh_after,
         credit_limit=credit_limit,
     ).update(credits_since_refresh=F("credits_since_refresh") + cost)
-    if admitted:
-        copy_admission_budget_to_scanner(scanner_pk)
     return bool(admitted)
 
 
@@ -168,7 +165,7 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     insert rolls its admission back.
     """
     locked = (
-        # NO KEY UPDATE before the budget row, so admissions serialize with previous-release pods without blocking an insert's foreign-key check.
+        # Locked before any budget row on every path so a concurrent limit edit lands first, and NO KEY UPDATE so an insert's foreign-key check does not wait.
         ReplayScanner.all_origins.select_for_update(of=("self",), no_key=True)
         .filter(pk=scanner.pk)
         .only("pk", "credit_limit")
@@ -187,12 +184,6 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     # commit, so this refresh either saw its committed in-flight row in the aggregates or timed
     # out against it — no admission can be uncommitted here with its increment surviving.
     credits_since_refresh = cost if admitted else 0
-    ReplayScanner.all_origins.filter(pk=scanner.pk).update(
-        admission_budget_used=budget.credits_used,
-        admission_budget_refreshed_at=refreshed_at,
-        admission_budget_period_start=period.start,
-        admission_credits_since_refresh=credits_since_refresh,
-    )
     write_scanner_admission_budget(
         scanner_id=scanner.pk,
         organization_id=scanner.team.organization_id,
@@ -450,8 +441,8 @@ def _create_observation(inputs: CreateObservationInputs) -> CreateObservationOut
             # save()), which NOWAIT would turn into instant admission failures.
             with connection.cursor() as cursor:
                 cursor.execute("SET LOCAL lock_timeout = '2s'")
-            # Capped scanners admit against the cached admission budget so concurrent applies cannot
-            # overshoot the cap. The scanner row always locks before the org row, so they cannot deadlock.
+            # Capped scanners admit against the cached admission budget so concurrent applies cannot overshoot the cap.
+            # Every path locks the scanner row, then its budget row, then the org row, so admissions cannot deadlock.
             if scanner.credit_limit is not None:
                 refused_budget = _admit_within_cap(scanner, cost, cap.period)
                 if refused_budget is not None:
