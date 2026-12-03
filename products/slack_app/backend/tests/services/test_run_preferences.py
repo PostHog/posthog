@@ -13,7 +13,6 @@ from products.slack_app.backend.services.model_catalogue import (
     available_model_choices,
     describe_run_model,
     offered_model_choices,
-    runtime_adapter_for,
 )
 from products.slack_app.backend.services.run_preferences import (
     SLACK_DEFAULT_MODEL,
@@ -23,7 +22,7 @@ from products.slack_app.backend.services.run_preferences import (
 )
 from products.slack_app.backend.services.slack_app_home import get_picker_choices
 from products.slack_app.backend.services.slack_settings import AIPreferences
-from products.tasks.backend.facade.model_catalogue import GatewayModel, display_name_for_model
+from products.tasks.backend.facade.model_catalogue import GatewayModel, display_name_for_model, runtime_adapter_for
 from products.tasks.backend.facade.model_listing_testing import serve_gateway_listing
 
 # Real model ids: the resolver validates efforts against the tasks catalogue (the
