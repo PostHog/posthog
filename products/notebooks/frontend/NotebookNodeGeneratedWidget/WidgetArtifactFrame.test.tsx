@@ -142,6 +142,22 @@ describe('WidgetArtifactFrame', () => {
         rerender(<WidgetArtifactFrame {...props} canvas={{ ...changed, pendingFrames: [] }} />)
         await request
         expect(props.onReadFrame).toHaveBeenCalledWith('sales', 0, 100, undefined, expect.any(AbortSignal))
+        rerender(
+            <WidgetArtifactFrame
+                {...props}
+                canvas={{ ...changed, pendingFrames: ['sales'], availableFrames: ['sales'] }}
+            />
+        )
+        await port.addEventListener.mock.calls[0][1]({
+            data: {
+                channel: 'posthog-canvas',
+                type: 'data-request',
+                method: 'stateGet',
+                id: 'cached-sales',
+                payload: { key: `${NOTEBOOK_FRAME_KEY_PREFIX}sales:0:100` },
+            },
+        })
+        expect(port.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'cached-sales', ok: true }))
     })
 
     it('pins concurrent pages for one dataframe to the first resolved run', async () => {

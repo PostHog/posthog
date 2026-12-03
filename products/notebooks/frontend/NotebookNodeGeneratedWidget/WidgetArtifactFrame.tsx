@@ -117,12 +117,19 @@ export function WidgetArtifactFrame({
         const pageRequests = new Map<string, Promise<WidgetFrameApi>>()
         const waitingForFrames = new Set<() => void>()
         const waitForFrame = (name: string, signal: AbortSignal): Promise<void> => {
-            if (!latest.current.pendingFrames?.includes(name)) {
+            if (
+                !latest.current.pendingFrames?.includes(name) ||
+                latest.current.canvas?.availableFrames?.includes(name)
+            ) {
                 return Promise.resolve()
             }
             return new Promise((resolve, reject) => {
                 const settle = (): void => {
-                    if (signal.aborted || !latest.current.pendingFrames?.includes(name)) {
+                    if (
+                        signal.aborted ||
+                        !latest.current.pendingFrames?.includes(name) ||
+                        latest.current.canvas?.availableFrames?.includes(name)
+                    ) {
                         waitingForFrames.delete(settle)
                         signal.removeEventListener('abort', settle)
                         if (signal.aborted) {
@@ -141,6 +148,7 @@ export function WidgetArtifactFrame({
             waitForFrame(name, signal)
         let lastUpdates = latest.current.frameUpdates
         let sentPending = '[]'
+        let sentAvailable: string | undefined
         let sentInputs: string | undefined
         let sentRefresh: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
@@ -154,12 +162,16 @@ export function WidgetArtifactFrame({
             const pending = latest.current.pendingFrames ?? []
             const nextPending = JSON.stringify(pending)
             const sendPending = nextPending !== sentPending
+            const available = latest.current.canvas?.availableFrames ?? []
+            const nextAvailable = JSON.stringify(available)
+            const sendAvailable = nextAvailable !== sentAvailable
             const refreshState = latest.current.canvas?.refreshState
             const nextRefresh = JSON.stringify(refreshState)
             const sendRefresh = nextRefresh !== sentRefresh
-            if (frames.length || sendInputs || sendPending || sendRefresh) {
+            if (frames.length || sendInputs || sendPending || sendAvailable || sendRefresh) {
                 sentRefresh = nextRefresh
                 sentPending = nextPending
+                sentAvailable = nextAvailable
                 sentInputs = serialized
                 port.postMessage({
                     channel: 'posthog-canvas',
@@ -167,6 +179,7 @@ export function WidgetArtifactFrame({
                     frames,
                     ...(sendRefresh ? { refreshState } : {}),
                     ...(sendPending ? { pending } : {}),
+                    ...(sendAvailable ? { available } : {}),
                     ...(sendInputs ? { inputs: inputs ?? [] } : {}),
                 })
             }

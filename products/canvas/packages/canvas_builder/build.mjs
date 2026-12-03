@@ -43,6 +43,7 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet, loadFrame) {
     const frameListeners = new Map()
     const loadingListeners = new Map()
     let pending = new Set()
+    let available = new Set()
     let initialized = false
     const waitingFrameReads = new Set()
     const fallbackControls = new Map()
@@ -75,7 +76,7 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet, loadFrame) {
                     resolve(undefined)
                     return
                 }
-                if (!initialized || pending.has(name)) {
+                if (!initialized || (pending.has(name) && !available.has(name))) {
                     waitingFrameReads.add(schedule)
                     return
                 }
@@ -322,6 +323,9 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet, loadFrame) {
         const previous = pending
         if (data.pending) {
             pending = new Set(data.pending)
+        }
+        if (data.available) {
+            available = new Set(data.available)
         }
         initialized = true
         for (const name of new Set([...previous, ...pending])) {

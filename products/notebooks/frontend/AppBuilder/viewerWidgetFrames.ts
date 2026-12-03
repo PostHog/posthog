@@ -51,6 +51,13 @@ export function viewerWidgetSession(
     states: Record<string, ViewerQueryState> = {}
 ): WidgetFrameSession {
     const frames = viewerWidgetFrames(outputs, widgetId, versionId)
+    const sourceStates = Object.entries(states)
+        .filter(([nodeId, state]) =>
+            (state.widgetSlots ?? outputs[nodeId]?.widgetSlots)?.some(
+                (slot) => slot.node_id === widgetId && slot.version_id === versionId
+            )
+        )
+        .map(([, state]) => state)
     const revisions = Object.assign(
         Object.create(null) as Record<string, string>,
         Object.fromEntries(
@@ -67,12 +74,19 @@ export function viewerWidgetSession(
     }
     return {
         revision: JSON.stringify(revisions),
+        queryState: {
+            loading: sourceStates.some((state) => state.loading),
+            error: sourceStates.some((state) => state.error)
+                ? 'Could not refresh data for this widget. Any displayed results are from an earlier run.'
+                : undefined,
+        },
         canvas:
             canvasExports && controls
                 ? {
                       ...controls,
                       frames: revisions,
                       exports: canvasExports,
+                      availableFrames: Array.from(frames.keys()),
                       pendingFrames: canvasExports
                           .filter((entry) => states[entry.source_node_id]?.loading)
                           .map((entry) => entry.slot),
@@ -89,7 +103,7 @@ export function viewerWidgetSession(
             ) {
                 throw new Error('This dataframe is unavailable for this canvas release.')
             }
-            if (state?.error || state?.loading) {
+            if (!viewer && (state?.error || state?.loading)) {
                 throw new Error(
                     state.loading
                         ? 'This source is updating. Wait for it to finish.'

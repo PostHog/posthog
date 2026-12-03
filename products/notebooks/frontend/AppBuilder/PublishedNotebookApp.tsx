@@ -141,8 +141,8 @@ function AppSession({
                 )}
             {error && (
                 <LemonBanner type="error" className="mb-3">
-                    Could not update results. The last available results are still shown. Try again or reload the app
-                    for the latest version.
+                    Some sources could not be refreshed. Updated results are shown alongside older results. Retry the
+                    failed sources.
                 </LemonBanner>
             )}
             <LemonTabs
@@ -170,7 +170,16 @@ function AppSession({
                 }}
             >
                 <WidgetFrameSessionContext.Provider
-                    value={(nodeId, versionId) => viewerWidgetSession(results?.outputs ?? {}, nodeId, versionId)}
+                    value={(nodeId, versionId) =>
+                        viewerWidgetSession(
+                            results?.outputs ?? {},
+                            nodeId,
+                            versionId,
+                            undefined,
+                            undefined,
+                            queryStates
+                        )
+                    }
                 >
                     <NotebookAppTableCanvas
                         layout={layout}

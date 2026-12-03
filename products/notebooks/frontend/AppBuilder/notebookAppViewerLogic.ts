@@ -60,6 +60,7 @@ export interface ViewerResults {
 export interface ViewerQueryState {
     loading: boolean
     error?: string
+    widgetSlots?: ViewerOutput['widgetSlots']
 }
 
 function exposedVariables(release: NotebookAppReleaseApi): NotebookVariable[] {
@@ -135,7 +136,7 @@ async function resolveViewerOutputs(
     for (const plan of plans) {
         const previous =
             previousOutputs && Object.hasOwn(previousOutputs, plan.node_id) ? previousOutputs[plan.node_id] : undefined
-        states[plan.node_id] = { loading: false }
+        states[plan.node_id] = { loading: false, widgetSlots: plan.widget_slots ?? [] }
         if (!canvas && !force && !previous && plan.matches_defaults) {
             continue
         }
@@ -144,7 +145,7 @@ async function resolveViewerOutputs(
             outputs[plan.node_id] = { ...previous, widgetSlots: plan.widget_slots ?? [] }
             continue
         }
-        states[plan.node_id] = { loading: true }
+        states[plan.node_id] = { ...states[plan.node_id], loading: true }
         if (previous) {
             outputs[plan.node_id] = previous
         }
@@ -153,7 +154,12 @@ async function resolveViewerOutputs(
                 abortController: controller,
                 fn: async () => {
                     try {
-                        const result = await executeViewerQuery(plan, project, controller, force)
+                        const result = await executeViewerQuery(
+                            plan,
+                            project,
+                            controller,
+                            force || retryIds.has(plan.node_id)
+                        )
                         if (controller.signal.aborted) {
                             throw new DOMException('Aborted', 'AbortError')
                         }
@@ -164,13 +170,14 @@ async function resolveViewerOutputs(
                                 canvas && !force ? frameGeneration(previous, result) : (previous?.generation ?? 0) + 1,
                             widgetSlots: plan.widget_slots ?? [],
                         }
-                        states[plan.node_id] = { loading: false }
+                        states[plan.node_id] = { ...states[plan.node_id], loading: false }
                         completed++
                     } catch (error) {
                         if (controller.signal.aborted) {
                             throw new DOMException('Aborted', 'AbortError')
                         }
                         states[plan.node_id] = {
+                            ...states[plan.node_id],
                             loading: false,
                             error: readableErrorMessage(error) || 'Could not load this source. Refresh to try again.',
                         }

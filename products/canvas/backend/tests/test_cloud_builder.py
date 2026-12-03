@@ -492,6 +492,31 @@ class TestCanvasCloudBuilder(SimpleTestCase):
             initial_pending=pending,
         )
 
+    def test_notebook_reads_available_rows_while_the_source_is_pending(self) -> None:
+        result = run_cloud_builder(self._notebook_project("void ph.watchFrame", ["cached"]))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            """
+            const assert = require('node:assert/strict');
+            let loading;
+            host.postMessage({channel:'posthog-canvas', type:'notebook-update', frames:[],
+                pending:['cached'], available:['cached']});
+            host.on('message', message => {
+                if (message.method !== 'stateGet') return;
+                host.postMessage({channel:'posthog-canvas', type:'data-response', id:message.id,
+                    ok:true, result:{name:'cached', rows:[[42]]}});
+            });
+            ph.watchFrame('cached', frame => {
+                assert.deepEqual(frame.rows, [[42]]);
+                assert.equal(loading, true);
+                process.exit(0);
+            }, error => {console.error(error);process.exit(1)}, {onLoadingChange: value => loading = value});
+            require('node:timers').setTimeout(() => {console.error('cached rows blocked');process.exit(1)}, 1000);
+            """,
+            initial_pending=["cached"],
+        )
+
     def _check_notebook_runtime(self, runtime: str, checks: str, initial_pending: list[str] | None = None) -> None:
         harness = "\n".join(
             [

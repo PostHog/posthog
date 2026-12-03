@@ -18,6 +18,7 @@ export interface NotebookCanvasSession {
     inputs: CanvasInput[]
     frames: Record<string, string>
     pendingFrames?: string[]
+    availableFrames?: string[]
     changeInput: (name: string, value: NotebookVariableValue) => void
     refreshState: { auto: boolean; busy: boolean; dirty: boolean; failed: boolean }
     apply: () => void
@@ -28,6 +29,7 @@ export interface NotebookCanvasSession {
 export interface WidgetFrameSession {
     revision: string
     refreshVersionBindings?: () => void
+    queryState?: { loading: boolean; error?: string }
     canvas?: NotebookCanvasSession
     read: (
         slot: string,

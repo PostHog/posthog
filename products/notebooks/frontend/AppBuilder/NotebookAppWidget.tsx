@@ -26,11 +26,11 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
     const session = useContext(WidgetFrameSessionContext)(props.nodeId, versionId)
     const previousVersion = useRef(versionId)
     useEffect(() => {
-        if (versionId && previousVersion.current !== versionId) {
+        if (!props.versionId && previousVersion.current && versionId && previousVersion.current !== versionId) {
             session.refreshVersionBindings?.()
         }
         previousVersion.current = versionId
-    }, [versionId, session.refreshVersionBindings])
+    }, [versionId, props.versionId, session.refreshVersionBindings])
     const inputNames = session.canvas?.inputs.map(({ name }) => name).sort() ?? []
     const frames = status?.frame_names ?? []
     const inputScope = JSON.stringify([

@@ -125,9 +125,18 @@ describe('viewer widget frames', () => {
         const failedBound = viewerWidgetSession({ weekly: output }, 'card', 'active', exports, controls, {
             weekly: { loading: false, error: 'Unknown table private_warehouse_table' },
         })
-        await expect(failedBound.read('records', 0, 1, async () => authorized)).rejects.toThrow(
-            'This source could not be refreshed.'
-        )
+        expect((await failedBound.read('records', 0, 1, async () => authorized)).rows).toEqual([['first']])
+        expect(failedBound.queryState?.error).toContain('earlier run')
+        const refreshing = viewerWidgetSession({ weekly: output }, 'card', 'active', exports, controls, {
+            weekly: { loading: true },
+        })
+        expect(refreshing.canvas?.availableFrames).toEqual(['records'])
+        expect(refreshing.canvas?.pendingFrames).toEqual(['records'])
+        expect((await refreshing.read('records', 0, 1, async () => authorized)).rows).toEqual([['first']])
+        const firstFailure = viewerWidgetSession({}, 'card', 'active', undefined, undefined, {
+            weekly: { loading: false, error: 'failed', widgetSlots: output.widgetSlots },
+        })
+        expect(firstFailure.queryState?.error).toContain('earlier run')
     })
 
     it('pages viewer rows and refuses a changed source or an unexpected column', () => {

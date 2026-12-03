@@ -89,7 +89,7 @@ export function PublishedNotebookCanvas({
                                     refreshState: { auto, busy, dirty, failed },
                                     apply: () => {
                                         if (!logic.values.resultsLoading) {
-                                            refresh(!logic.values.dirty)
+                                            refresh(!logic.values.dirty && !logic.values.refreshFailed)
                                         }
                                     },
                                     setAuto,
