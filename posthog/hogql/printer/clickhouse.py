@@ -28,6 +28,7 @@ from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable,
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
+    is_nondeterministic_function,
 )
 from posthog.hogql.errors import ImpossibleASTError, InternalHogQLError, QueryError
 from posthog.hogql.escape_sql import (
@@ -56,7 +57,7 @@ from posthog.hogql.restricted_properties import (
     restricted_property_keys_for_table_type,
 )
 from posthog.hogql.type_system import infer_tuple_access_constant_type, parse_sql_runtime_type
-from posthog.hogql.visitor import GetFieldsTraverser, clone_expr
+from posthog.hogql.visitor import GetFieldsTraverser, TraversingVisitor, clone_expr
 
 from posthog.clickhouse.client.connection import MAX_QUERY_SIZE_BYTES
 from posthog.clickhouse.client.escape import placeholder_keys, substitute_params, substituted_size
@@ -249,6 +250,17 @@ class _CarriedDocument:
     columns: list[str] | None = None
     as_marker: bool = False
     printed: bool = False
+
+
+class _NondeterministicCallFinder(TraversingVisitor):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found = False
+
+    def visit_call(self, node: ast.Call) -> None:
+        if is_nondeterministic_function(node.name):
+            self.found = True
+        super().visit_call(node)
 
 
 def _group_type_index_of_blob(column_name: str) -> int | None:
@@ -852,8 +864,20 @@ class ClickHousePrinter(BasePrinter):
         resolved_field = self._events_json_document_field(value.type)
         if resolved_field is None:
             return None
+        if node.distinct:
+            # DISTINCT compares the masked document text, and the stored columns hold the unmasked values.
+            return None
+        other_exprs = [*node.args[1:], *(node.order_by or [])]
+        if node.filter_expr is not None:
+            other_exprs.append(node.filter_expr)
         # ClickHouse types the aggregation over a literal NULL as Nullable(Nothing), which has no tuple to read.
-        if any(isinstance(arg, ast.Constant) and arg.value is None for arg in node.args[1:]):
+        if any(isinstance(expr, ast.Constant) and expr.value is None for expr in other_exprs):
+            return None
+        # The aggregation prints twice, and each copy of a nondeterministic call would pick its own row.
+        finder = _NondeterministicCallFinder()
+        for expr in other_exprs:
+            finder.visit(expr)
+        if finder.found:
             return None
         return _CarriedDocument(field_type=value.type, field=resolved_field)
 

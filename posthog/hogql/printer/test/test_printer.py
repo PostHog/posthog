@@ -1552,6 +1552,18 @@ class TestPrinter(BaseTest):
         )
         self.assertEqual(json.loads(document) if document else document, expected)
 
+    @parameterized.expand(
+        [
+            ("anyLast(DISTINCT properties)",),
+            ("anyIf(properties, rand() % 2 = 0)",),
+            ("any(properties) FILTER (WHERE NULL)",),
+            ("argMax(properties, NULL)",),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    def test_new_events_schema_value_picking_aggregation_keeps_the_document_text(self, expression: str) -> None:
+        self.assertIn("toJSONString(events.properties)", self._expr(expression))
+
     def test_new_events_schema_value_picking_aggregation_masks_only_the_rebuilt_document(self) -> None:
         context = HogQLContext(team_id=self.team.pk, enable_select_queries=True, use_new_events_schema=True)
         context.restricted_properties = {RestrictedProperty(name="secret", property_type=PropertyDefinition.Type.EVENT)}
