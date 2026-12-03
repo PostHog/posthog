@@ -29,7 +29,7 @@ from posthog.dataclasses import frozen
 from products.signals.backend.constants import SCRATCHPAD_REVISIONS_PER_KEY
 from products.signals.backend.models import SignalScoutRun, SignalScratchpad, SignalScratchpadRevision
 from products.signals.backend.scout_harness.note_targets import PIPELINE_AUDIENCE_PREFIX
-from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX
+from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX, MEMORY_UPKEEP_SCOUT
 from products.signals.backend.scout_harness.tools.runs import _build_task_url
 
 logger = logging.getLogger(__name__)
@@ -97,6 +97,29 @@ class ScratchpadConflictError(Exception):
         else:
             message = f"the entry '{key}' changed since you read it, so nothing was written"
         super().__init__(message)
+
+
+class ScratchpadForgetRefusedError(Exception):
+    """The calling run's scout may not delete entries, so it must retire them by expiry instead."""
+
+    def __init__(self, *, skill_name: str) -> None:
+        self.skill_name = skill_name
+        super().__init__(
+            f"`{skill_name}` runs cannot forget scratchpad entries, so nothing was deleted. To retire an entry, "
+            "rewrite it with `remember`, keep its content, and set `expires_at` a few minutes ahead. "
+            "A retired entry stays readable with `include_expired=true` and keeps its creator."
+        )
+
+
+def assert_skill_may_forget(skill_name: str | None) -> None:
+    """Refuse a `forget` from the memory upkeep scout.
+
+    The upkeep scout rewrites every other scout's memory. A `forget` deletes the entry, and the janitor later
+    deletes its revisions, so one wrong call loses memory another scout relies on with no way back. A
+    retirement by expiry keeps the entry readable and attributed to the scout that wrote it.
+    """
+    if skill_name == MEMORY_UPKEEP_SCOUT:
+        raise ScratchpadForgetRefusedError(skill_name=skill_name)
 
 
 @dataclass(frozen=True)
@@ -512,7 +535,17 @@ def forget(
 
     The deleted state is stored as a revision first, so it stays readable by key until the
     janitor removes it.
+
+    Raises `ScratchpadForgetRefusedError` when `changed_by_run_id` names a run of the memory upkeep
+    scout, whether or not the key exists.
     """
+    if changed_by_run_id is not None:
+        assert_skill_may_forget(
+            SignalScoutRun.objects.for_team(team_id)
+            .filter(pk=changed_by_run_id)
+            .values_list("skill_name", flat=True)
+            .first()
+        )
     with transaction.atomic():
         _lock_scratchpad_key(team_id=team_id, key=key)
         existing = SignalScratchpad.objects.select_for_update().filter(team_id=team_id, key=key).first()

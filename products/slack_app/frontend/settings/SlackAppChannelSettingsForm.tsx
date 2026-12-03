@@ -16,6 +16,7 @@ const INHERIT = 'inherit'
 
 const QUESTION_MODE_OPTIONS: { value: SlackChannelQuestionModeEnumApi | typeof INHERIT; label: string }[] = [
     { value: INHERIT, label: "Use each person's setting" },
+    { value: 'auto', label: 'Answer automatically' },
     { value: 'ask', label: 'Ask first' },
     { value: 'never', label: 'Only answer @-mentions' },
 ]
@@ -115,7 +116,7 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Questions without a tag"
-                help="What PostHog does with a question in this channel that doesn't tag it. A channel can only make this stricter than each person's own setting."
+                help="What PostHog does with a question in this channel that doesn't tag it, when it can answer it. Answer automatically applies only to people who haven't picked their own setting."
             >
                 <LemonSelect
                     fullWidth

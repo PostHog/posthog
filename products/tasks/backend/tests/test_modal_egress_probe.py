@@ -439,6 +439,7 @@ with HTTPServer(('127.0.0.1', 0), Handler) as server:
 
         files = {call.args[1]: call.args[0] for call in self.sidecar.filesystem.write_text.call_args_list}
         configuration = json.loads(files["/run/egress/relay.json"])
+        self.assertEqual(configuration["request_timeout_seconds"], 330)
         if client_ca is None:
             self.assertNotIn("client_ca_file", configuration)
         else:

@@ -5,12 +5,13 @@ import json
 import time
 import zlib
 import random
+import logging
 import threading
 import statistics
 from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
@@ -29,7 +30,7 @@ from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.query_log_archive import QUERY_LOG_ARCHIVE_DATA_TABLE
 from posthog.clickhouse.query_tagging import Feature, Product, reset_query_tags, tag_queries, tags_context
-from posthog.dags.common import JobOwners
+from posthog.dags.common import JobOwners, LogContext, ProcessLogContext, run_in_processes
 from posthog.event_usage import EventSource
 from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
@@ -69,7 +70,12 @@ from products.web_analytics.backend.hogql_queries.web_stats_paths_lazy_precomput
 from products.web_analytics.backend.hogql_queries.web_vitals_paths_lazy_precompute import (
     can_use_lazy_precompute as can_use_vitals_paths_lazy_precompute,
 )
-from products.web_analytics.backend.warming.predictive import READ_HISTORY_HOURS, ShapeDemand, WarmingArm, warming_arm
+from products.web_analytics.backend.warming.predictive import (
+    READ_HISTORY_HOURS,
+    ShapeDemand,
+    arm_for,
+    predictive_rollout_percent,
+)
 from products.web_analytics.backend.warming.read_history import shape_read_hours
 from products.web_analytics.dags.web_preaggregated_utils import check_for_concurrent_runs
 
@@ -556,7 +562,7 @@ def _apply_preset_lane(
     context: dagster.OpExecutionContext,
     rows: list[dict],
     minimum_query_count: int,
-    experiment_team_ids: frozenset[int] = frozenset(),
+    rollout_percent: int = 0,
 ) -> list[dict]:
     """Validate the preset ids ClickHouse reported and hold the lane to its caps.
 
@@ -629,7 +635,7 @@ def _apply_preset_lane(
         # Not (or no longer) a preset shape: it has to earn its place on demand alone,
         # against the same floor and per-team cap as everything else.
         row["preset_ids"] = []
-        below_floor = row["query_count"] < minimum_query_count and team_id not in experiment_team_ids
+        below_floor = row["query_count"] < minimum_query_count and arm_for(team_id, rollout_percent) == "current"
         if below_floor or demand_shapes_per_team.get(team_id, 0) >= MAX_SHAPES_PER_TEAM:
             continue
         demand_shapes_per_team[team_id] = demand_shapes_per_team.get(team_id, 0) + 1
@@ -657,7 +663,7 @@ def queries_to_keep_fresh(
     minimum_query_count: int = 2,
     max_shapes: int = 40000,
     preset_lane: bool = False,
-    experiment_team_ids: frozenset[int] = frozenset(),
+    rollout_percent: int = 0,
 ) -> list[dict]:
     """Fleet-wide demand selection: every (team, query shape) with at least
     `minimum_query_count` runs in the window, hottest first, capped at
@@ -758,7 +764,11 @@ def queries_to_keep_fresh(
         preset_order_by = ""
         max_shapes_per_team = MAX_SHAPES_PER_TEAM
 
-    having = f"({preset_having}) OR has(%(experiment_team_ids)s, team_id)" if experiment_team_ids else preset_having
+    having = (
+        f"({preset_having}) OR modulo(team_id, 100) < %(predictive_rollout_percent)s"
+        if rollout_percent > 0
+        else preset_having
+    )
 
     if preset_lane:
         row_columns, source, demand_filter = _QUERY_LOG_ROW_COLUMNS, _QUERY_LOG_SOURCE, _QUERY_LOG_DEMAND_FILTER
@@ -848,7 +858,7 @@ def queries_to_keep_fresh(
             "minimum_query_count": minimum_query_count,
             "max_shapes": max_shapes,
             "max_shapes_per_team": max_shapes_per_team,
-            "experiment_team_ids": sorted(experiment_team_ids),
+            "predictive_rollout_percent": rollout_percent,
             "shape_ignored_fields": sorted(SHAPE_CAP_KEY_IGNORED_QUERY_FIELDS),
             "kind_prefix": WARMABLE_QUERY_KIND_PREFIX,
             "unwarmable_kinds": UNWARMABLE_QUERY_KINDS,
@@ -887,7 +897,7 @@ def queries_to_keep_fresh(
         for result in results
     ]
     if preset_lane:
-        rows = _apply_preset_lane(context, rows, minimum_query_count, experiment_team_ids)
+        rows = _apply_preset_lane(context, rows, minimum_query_count, rollout_percent)
     return rows
 
 
@@ -909,7 +919,7 @@ def queries_to_keep_fresh(
 # the selection query (new filter, different grouping) would otherwise keep replaying
 # a stale blob written by the old logic until its TTL expired. Bump the version
 # whenever the selection query changes so the new logic takes effect on deploy.
-_WARMABLE_QUERIES_STORAGE_KEY = "web_analytics/warmable_queries/v7.json.gz"
+_WARMABLE_QUERIES_STORAGE_KEY = "web_analytics/warmable_queries/v8.json.gz"
 
 
 def _read_cached_warmable_queries(
@@ -917,7 +927,7 @@ def _read_cached_warmable_queries(
     minimum_query_count: int,
     max_shapes: int,
     preset_lane: bool,
-    experiment_team_ids: frozenset[int],
+    rollout_percent: int,
     ttl_seconds: int,
 ) -> Optional[list[dict]]:
     # Fail open: any storage, decode, or unexpected-payload problem is treated as
@@ -937,8 +947,8 @@ def _read_cached_warmable_queries(
             # next run rather than at the end of the TTL — otherwise the kill switch is
             # cosmetic for up to six hours.
             payload["preset_lane"],
-            payload.get("experiment_team_ids", []),
-        ) == (days, minimum_query_count, max_shapes, preset_lane, sorted(experiment_team_ids))
+            payload["predictive_rollout_percent"],
+        ) == (days, minimum_query_count, max_shapes, preset_lane, rollout_percent)
         is_fresh = time.time() - payload["generated_at"] < ttl_seconds
         if not params_match or not is_fresh:
             return None
@@ -953,7 +963,7 @@ def _write_cached_warmable_queries(
     minimum_query_count: int,
     max_shapes: int,
     preset_lane: bool,
-    experiment_team_ids: frozenset[int],
+    rollout_percent: int,
     queries: list[dict],
 ) -> None:
     payload = {
@@ -961,7 +971,7 @@ def _write_cached_warmable_queries(
         "minimum_query_count": minimum_query_count,
         "max_shapes": max_shapes,
         "preset_lane": preset_lane,
-        "experiment_team_ids": sorted(experiment_team_ids),
+        "predictive_rollout_percent": rollout_percent,
         "generated_at": time.time(),
         "queries": queries,
     }
@@ -1040,14 +1050,6 @@ def publish_volume_floor_op(context: dagster.OpExecutionContext) -> bool:
     return True
 
 
-def _predictive_warming_team_ids() -> frozenset[int]:
-    return frozenset(
-        team_id
-        for team_id in Team.objects.values_list("id", flat=True).iterator(chunk_size=5000)
-        if warming_arm(team_id) == "predictive"
-    )
-
-
 _ReadHistory = tuple[dict[str, list[datetime]], set[datetime]]
 
 
@@ -1085,8 +1087,6 @@ class _TeamDemand:
         except Exception:
             logger.warning("web_analytics_warming_read_history_failed", team_id=team_id, exc_info=True)
             return None
-        if not shape_hours:
-            return None
         return shape_hours, {hour for hours in shape_hours.values() for hour in hours}
 
 
@@ -1098,10 +1098,10 @@ def get_warmable_queries_op(context: dagster.OpExecutionContext, floor_published
     ttl_seconds = get_instance_setting("WEB_ANALYTICS_WARMING_SELECTION_TTL_SECONDS")
     preset_lane = bool(get_instance_setting("WEB_ANALYTICS_WARMING_PRESET_LANE_ENABLED"))
 
-    experiment_team_ids = _predictive_warming_team_ids()
+    rollout_percent = predictive_rollout_percent()
 
     queries = _read_cached_warmable_queries(
-        days, minimum_query_count, max_shapes, preset_lane, experiment_team_ids, ttl_seconds
+        days, minimum_query_count, max_shapes, preset_lane, rollout_percent, ttl_seconds
     )
     from_cache = queries is not None
     if queries is None:
@@ -1111,9 +1111,9 @@ def get_warmable_queries_op(context: dagster.OpExecutionContext, floor_published
             minimum_query_count=minimum_query_count,
             max_shapes=max_shapes,
             preset_lane=preset_lane,
-            experiment_team_ids=experiment_team_ids,
+            rollout_percent=rollout_percent,
         )
-        _write_cached_warmable_queries(days, minimum_query_count, max_shapes, preset_lane, experiment_team_ids, queries)
+        _write_cached_warmable_queries(days, minimum_query_count, max_shapes, preset_lane, rollout_percent, queries)
 
     # `selection_cap_reached` reflects the selection query alone: sticky entries
     # are appended below and floor-dropped shapes still consumed cap slots, so
@@ -1187,10 +1187,19 @@ def get_warmable_queries_op(context: dagster.OpExecutionContext, floor_published
             else ""
         )
     )
+    predictive_queries = [q for q in queries if arm_for(int(q["team_id"]), rollout_percent) == "predictive"]
+    predictive_team_count = len({q["team_id"] for q in predictive_queries})
+    context.log.info(
+        f"Predictive warming rollout at {rollout_percent}%: {len(predictive_queries)} shapes across "
+        f"{predictive_team_count} teams are in the predictive arm"
+    )
     context.add_output_metadata(
         {
             "query_count": len(queries),
             "team_count": team_count,
+            "predictive_rollout_percent": rollout_percent,
+            "predictive_query_count": len(predictive_queries),
+            "predictive_team_count": predictive_team_count,
             "sticky_count": len(sticky),
             "sticky_added": sticky_added,
             "floor_dropped": floor_dropped,
@@ -1232,7 +1241,7 @@ PRESET_LANE_MAX_RAW_SHAPES_PER_TEAM = PRESET_LANE_MAX_SHAPES_PER_PRESET
 # the next run starts. This is the fallback when the setting is unset.
 WARMING_SHARD_THREADS = 6
 
-# Fallback shard count for the sharded warm pass (see split_warmable_queries_op);
+# Fallback shard count for the sharded warm pass (see split_warmable_queries);
 # overridable live via WEB_ANALYTICS_WARMING_SHARDS. Total ClickHouse-side
 # concurrency is shards x per-shard threads.
 WARMING_SHARDS = 8
@@ -1283,9 +1292,10 @@ WARMING_CANCEL_GRACE_SECONDS = 60
 
 # The hourly schedule starts each team at its own offset inside this window, so
 # the pass does not send every team's first queries to the offline ClickHouse
-# pool in the same minute. The window is far below the stall timeout, so a
-# pass that is still releasing teams never looks stalled.
-WARMING_RELEASE_WINDOW_SECONDS = 10 * 60
+# pool in the same minute. Keep the window well below WARMING_STALL_TIMEOUT_SECONDS:
+# a shard whose first team is released later than the stall timeout completes
+# nothing in that time, and the stall guard then kills a healthy pass.
+WARMING_RELEASE_WINDOW_SECONDS = 20 * 60
 
 
 # The warmer shares its per-user ClickHouse query budget with every other
@@ -1371,18 +1381,18 @@ def _scope_queries(config: WarmQueriesConfig, queries: list[dict]) -> tuple[str,
 @dagster.op(retry_policy=cache_warming_retry_policy)
 def warm_queries_op(context: dagster.OpExecutionContext, config: WarmQueriesConfig, queries: list[dict]) -> None:
     mode, queries = _scope_queries(config, queries)
-    _warm_queries(context, mode, queries, release_window=timedelta(seconds=config.release_window_seconds))
+    context.add_output_metadata(
+        _warm_queries(context, mode, queries, release_window=timedelta(seconds=config.release_window_seconds))
+    )
 
 
-@dagster.op(out=dagster.DynamicOut(dict), retry_policy=cache_warming_retry_policy)
-def split_warmable_queries_op(context: dagster.OpExecutionContext, config: WarmQueriesConfig, queries: list[dict]):
-    """Scope the selection and fan it out into team-disjoint shards.
+def split_warmable_queries(config: WarmQueriesConfig, queries: list[dict]) -> list[dict]:
+    """Scope the selection and split it into team-disjoint shards.
 
-    Each shard becomes its own mapped op — a separate subprocess under the
-    multiprocess executor, with its own GIL. HogQL compilation is CPU-bound
-    Python, so threads inside one process serialize on the interpreter; real
-    parallelism needs processes. Sharding by team keeps every potential
-    duplicate cache key inside one shard (the dedupe set is keyed on
+    Each shard runs in its own process with its own GIL. HogQL compilation is
+    CPU-bound Python, so threads inside one process serialize on the
+    interpreter; real parallelism needs processes. Sharding by team keeps every
+    potential duplicate cache key inside one shard (the dedupe set is keyed on
     (team_id, cache_key)), so no cross-process coordination is needed.
     """
     mode, queries = _scope_queries(config, queries)
@@ -1393,28 +1403,44 @@ def split_warmable_queries_op(context: dagster.OpExecutionContext, config: WarmQ
     buckets: dict[int, list[dict]] = {}
     for query_info in queries:
         buckets.setdefault(query_info["team_id"] % shards, []).append(query_info)
-    context.log.info(f"Split {len(queries)} shapes into {len(buckets)} shards (mode={mode})")
-    for shard_index in sorted(buckets):
-        yield dagster.DynamicOutput(
-            {
-                "mode": mode,
-                "queries": buckets[shard_index],
-                "release_window_seconds": config.release_window_seconds,
-            },
-            mapping_key=f"shard_{shard_index}",
-        )
+    return [
+        {"mode": mode, "queries": buckets[shard_index], "release_window_seconds": config.release_window_seconds}
+        for shard_index in sorted(buckets)
+    ]
 
 
-@dagster.op(retry_policy=cache_warming_retry_policy)
-def warm_queries_shard_op(context: dagster.OpExecutionContext, shard: dict) -> None:
-    _warm_queries(
+def _warm_shard(shard: dict) -> dict[str, Any]:
+    context = ProcessLogContext(log=logging.getLogger(__name__))
+    return _warm_queries(
         context, shard["mode"], shard["queries"], release_window=timedelta(seconds=shard["release_window_seconds"])
     )
 
 
+def _merge_shard_metadata(results: list[dict[str, Any]]) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    for result in results:
+        for key, value in result.items():
+            merged[key] = merged.get(key, 0) + value if isinstance(value, int) else value
+    return merged
+
+
+@dagster.op(retry_policy=cache_warming_retry_policy)
+def warm_query_shards_op(context: dagster.OpExecutionContext, config: WarmQueriesConfig, queries: list[dict]) -> None:
+    """Warm the selection with one process per team-disjoint shard, all inside this one op.
+
+    Dagster+ bills each op execution, so the shards run as processes here rather than as one mapped op
+    per shard. A failed shard fails the op only after every other shard finishes, and a retry warms the
+    whole selection again, where shapes already warm come back as skipped.
+    """
+    shards = split_warmable_queries(config, queries)
+    shape_count = sum(len(shard["queries"]) for shard in shards)
+    context.log.info(f"Split {shape_count} shapes into {len(shards)} shards (mode={config.mode})")
+    context.add_output_metadata(_merge_shard_metadata(run_in_processes(_warm_shard, shards)))
+
+
 def _warm_queries(
-    context: dagster.OpExecutionContext, mode: str, queries: list[dict], release_window: timedelta = timedelta(0)
-) -> None:
+    context: LogContext, mode: str, queries: list[dict], release_window: timedelta = timedelta(0)
+) -> dict[str, Any]:
     team_ids = {q["team_id"] for q in queries}
     teams: dict[int, Team] = {t.pk: t for t in Team.objects.filter(pk__in=team_ids)}
     missing_teams = team_ids - teams.keys()
@@ -1428,7 +1454,7 @@ def _warm_queries(
     raw_preset_replays_by_team: dict[int, int] = {}
     seen_lock = threading.Lock()
 
-    arms: dict[int, WarmingArm] = {team_id: warming_arm(team_id) for team_id in team_ids}
+    rollout_percent = predictive_rollout_percent()
     demand = _TeamDemand(
         now=datetime.now(UTC),
         history_available=bool(get_instance_setting("WEB_ANALYTICS_SHAPE_READ_HISTORY_ENABLED")),
@@ -1537,7 +1563,7 @@ def _warm_queries(
                 WARMING_QUERIES_COUNTER.labels(lane=lane, outcome="skipped_raw_low_demand").inc()
                 return "skipped_raw_low_demand"
 
-            arm = arms.get(team.pk, "current")
+            arm = arm_for(team.pk, rollout_percent)
             query_info["_warming_arm"] = arm
             if isinstance(runner, WebAnalyticsQueryRunner):
                 probability = demand.request_probability(team.pk, runner.shape_key)
@@ -1770,21 +1796,19 @@ def _warm_queries(
         f"Warmed {queries_warmed} queries in {(time.monotonic() - started_at) / 60:.1f}m "
         f"(mode={mode}: {final_breakdown})"
     )
-    context.add_output_metadata(
-        {
-            "queries_warmed": queries_warmed,
-            "queries_skipped": queries_skipped,
-            "queries_skipped_duplicate": outcomes.get("skipped_duplicate", 0),
-            "queries_skipped_raw_low_demand": outcomes.get("skipped_raw_low_demand", 0),
-            "queries_skipped_cold": outcomes.get("skipped_cold", 0),
-            "queries_skipped_already_warmed": outcomes.get("skipped_already_warmed", 0),
-            "teams_missing": outcomes.get("team_missing", 0),
-            "queries_failed": queries_failed,
-            "queries_unsupported": queries_unsupported,
-            "concurrency": concurrency,
-            "mode": mode,
-        }
-    )
+    return {
+        "queries_warmed": queries_warmed,
+        "queries_skipped": queries_skipped,
+        "queries_skipped_duplicate": outcomes.get("skipped_duplicate", 0),
+        "queries_skipped_raw_low_demand": outcomes.get("skipped_raw_low_demand", 0),
+        "queries_skipped_cold": outcomes.get("skipped_cold", 0),
+        "queries_skipped_already_warmed": outcomes.get("skipped_already_warmed", 0),
+        "teams_missing": outcomes.get("team_missing", 0),
+        "queries_failed": queries_failed,
+        "queries_unsupported": queries_unsupported,
+        "concurrency": concurrency,
+        "mode": mode,
+    }
 
 
 @dagster.op
@@ -1859,10 +1883,10 @@ def report_warming_plan_op(context: dagster.OpExecutionContext, queries: list[di
 def web_analytics_cache_warming_job():
     floor_published = publish_volume_floor_op()
     queries = get_warmable_queries_op(floor_published)
-    # Aliased so the config path stays ops.warm_queries_op.config — the split op
+    # Aliased so the config path stays ops.warm_queries_op.config — the shard op
     # takes the same WarmQueriesConfig, so saved Launchpad configs written for
     # the pre-sharding single op keep binding unchanged.
-    split_warmable_queries_op.alias("warm_queries_op")(queries).map(warm_queries_shard_op)
+    warm_query_shards_op.alias("warm_queries_op")(queries)
 
 
 @dagster.job(

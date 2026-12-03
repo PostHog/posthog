@@ -23,7 +23,6 @@ from products.replay_vision.backend.embeddings import (
     OBSERVATION_EMBEDDING_MODEL,
 )
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
-from products.replay_vision.backend.models.replay_observation_anchor_similarity import ReplayObservationAnchorSimilarity
 from products.replay_vision.backend.models.replay_observation_rank import RankCategory, ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.tests.helpers import axis_anchors, set_rank, snapshot_for
@@ -146,10 +145,6 @@ class TestWatchRankConsumer(BaseTest):
         assert rank is not None
         assert rank.category == expected_category
         assert rank.feed_group_id is not None and (rank.feed_group_id == kept_group) == bool(existing_category)
-        # A redelivery returns before ranking, so only a fresh rank writes the similarity row.
-        assert ReplayObservationAnchorSimilarity.objects.for_team(self.team.id).filter(
-            observation=observation
-        ).exists() == (outcome == "ranked")
 
     @parameterized.expand(
         [

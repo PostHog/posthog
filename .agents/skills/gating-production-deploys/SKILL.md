@@ -73,7 +73,9 @@ Counter-example, not gated: `build-phrocs.yml`.
 
 For a new monorepo publisher or independent releases of a shared built image,
 read [Ordered image releases](references/ordered-image-releases.md). Reuse the
-repository helper and canonical policy. Use `.github/actions/shared-image-releases`
+repository helper and canonical policy; an image built in a workflow of its own
+may use `PostHog/.github/.github/actions/container-image-metadata` in place of
+the helper. Use `.github/actions/shared-image-releases`
 for `inspect` and `publish`. The legacy paths-filter action owns manifest loading
 and projection. Selective channels compare each destination frontier with the
 successful build and publish only eligible digests. Keep channels empty until

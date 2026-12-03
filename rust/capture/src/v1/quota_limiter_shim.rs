@@ -113,6 +113,7 @@ fn over_quota_details(resource: &QuotaResource) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai_event_limits::AI_MAX_EVENT_BYTES_DEFAULT;
     use crate::v1::types::Destination;
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -227,9 +228,10 @@ mod tests {
             s3_fallback_endpoint: None,
             s3_fallback_prefix: String::new(),
             ai_max_sum_of_parts_bytes: 26_214_400,
-            ai_max_event_bytes: 8_388_608,
+            ai_max_event_bytes: AI_MAX_EVENT_BYTES_DEFAULT,
             ai_max_event_bytes_overrides_csv: None,
             ai_gateway_signing_secret: None,
+            capture_v1_gateway_provenance_in_options: false,
             http1_header_read_timeout_ms: Some(5000),
             body_chunk_read_timeout_ms: None,
             body_read_chunk_size_kb: 256,
@@ -237,7 +239,6 @@ mod tests {
             capture_v1_max_compressed_body_bytes: None,
             capture_v1_max_decompressed_body_bytes: None,
             capture_v1_scatter_gather_min_batch: 8,
-            capture_v1_legacy_property_splice: true,
             capture_ingestion_warnings_enabled: false,
             capture_ingestion_warnings_kafka_queue_mib: 16,
             capture_ingestion_warnings_kafka_message_max_bytes: 1048576,
@@ -326,6 +327,7 @@ mod tests {
             force_disable_person_processing: false,
             spread_partitions: false,
             is_gateway_verified: false,
+            gateway_provenance: None,
         }
     }
 

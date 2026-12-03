@@ -1,0 +1,94 @@
+{
+  "version": 2,
+  "return_type": "boolean",
+  "default_value": false,
+  "rules": [
+    {
+      "id": "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1",
+      "rule_type": "targeted_release",
+      "targeting": {
+        "properties": [
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "exact",
+            "value": "7"
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "is_not",
+            "value": [
+              "7.0",
+              "1e2",
+              true
+            ]
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "value": "9007199254740993"
+          },
+          {
+            "key": "beta_opt_in",
+            "type": "person",
+            "operator": "exact",
+            "value": false
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "icontains_multi",
+            "value": [
+              "4",
+              "2"
+            ]
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "starts_with",
+            "value": "4"
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "regex",
+            "value": "^[0-9]+$"
+          },
+          {
+            "key": "app_version",
+            "type": "person",
+            "operator": "semver_gte",
+            "value": "3.8.0"
+          },
+          {
+            "key": "signed_up_at",
+            "type": "person",
+            "operator": "is_date_after",
+            "value": "2024-01-01"
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "gte",
+            "value": 7
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "lt",
+            "value": "100"
+          },
+          {
+            "key": "app_build",
+            "type": "person",
+            "operator": "is_set",
+            "value": null
+          }
+        ]
+      },
+      "value": true
+    }
+  ]
+}

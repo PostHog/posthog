@@ -59,6 +59,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address, ip_address
+from itertools import batched
 from typing import Final, Literal
 
 from django.db import transaction
@@ -82,7 +83,7 @@ logger = structlog.get_logger(__name__)
 # Tune these to recalibrate the metric.
 
 WINDOW_DAYS: Final[int] = 30
-SWEEP_BATCH_SIZE: Final[int] = 5_000
+SWEEP_CHUNK_SIZE: Final[int] = 5_000
 
 # How long after an evaluation a still-unflagged team is left alone before the
 # sweep re-checks it. Production events stay detectable for WINDOW_DAYS, so a
@@ -644,21 +645,33 @@ def evaluate_and_mark_team_batch(team_ids: Iterable[int], now: datetime) -> tupl
     qualifying_count` because a concurrent run may have already marked
     rows under `SELECT FOR UPDATE SKIP LOCKED`.
     """
-    batch = list(team_ids)
-    if not batch:
-        return 0, 0
+    qualifying_total = marked_total = chunk_count = 0
+    chunk_errors: list[Exception] = []
+    for chunk in batched(team_ids, SWEEP_CHUNK_SIZE, strict=False):
+        chunk_count += 1
+        batch = list(chunk)
+        try:
+            qualifying_signals = _teams_meeting_criterion(batch)
+            if qualifying_signals:
+                marked_total += _mark_teams_ingested_production_event(qualifying_signals, now=now)
+            qualifying_total += len(qualifying_signals)
 
-    qualifying_signals = _teams_meeting_criterion(batch)
-    marked = _mark_teams_ingested_production_event(qualifying_signals, now=now) if qualifying_signals else 0
+            # Stamp `_last_checked_at` for the rest — the candidate query uses it to
+            # skip recently-checked teams (RECHECK_BACKOFF), so this write is what
+            # keeps the sweep's recurring cost bounded. Qualifying teams already had
+            # it set inside the transition helper, so don't double-write them here.
+            non_qualifying = [tid for tid in batch if tid not in qualifying_signals]
+            if non_qualifying:
+                Team.objects.filter(id__in=non_qualifying).update(
+                    ingested_production_event_last_checked_at=now,
+                )
+        except Exception as e:
+            # A failed chunk stays unstamped, so the next sweep selects its teams again. Raising here
+            # would make Dagster retry the whole batch and rescan every chunk that already finished.
+            capture_exception(e, {"team": "team-growth", "team_count": len(batch)})
+            logger.exception("production_event_activation_chunk_failed", team_count=len(batch))
+            chunk_errors.append(e)
 
-    # Stamp `_last_checked_at` for the rest — the candidate query uses it to
-    # skip recently-checked teams (RECHECK_BACKOFF), so this write is what
-    # keeps the sweep's recurring cost bounded. Qualifying teams already had
-    # it set inside the transition helper, so don't double-write them here.
-    non_qualifying = [tid for tid in batch if tid not in qualifying_signals]
-    if non_qualifying:
-        Team.objects.filter(id__in=non_qualifying).update(
-            ingested_production_event_last_checked_at=now,
-        )
-
-    return len(qualifying_signals), marked
+    if chunk_errors and len(chunk_errors) == chunk_count:
+        raise chunk_errors[0]
+    return qualifying_total, marked_total
