@@ -291,7 +291,9 @@ export const featureFlagReplicationLogic = kea<featureFlagReplicationLogicType>(
         availableTargets: [
             (s) => [s.targetLinks],
             (targetLinks: FeatureFlagReplicationLinkApi[]) =>
-                targetLinks.map((link) => ({ id: link.target_project.id, name: link.target_project.name })),
+                targetLinks.flatMap((link) =>
+                    link.target_project ? [{ id: link.target_project.id, name: link.target_project.name }] : []
+                ),
         ],
     }),
     listeners(({ actions, cache }) => {

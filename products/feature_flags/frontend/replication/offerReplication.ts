@@ -14,7 +14,7 @@ export async function offerReplicationAfterCreate(teamId: number, flagId: number
     } catch {
         return
     }
-    if (!links.some((link) => link.source_project.id === teamId)) {
+    if (!links.some((link) => link.source_project?.id === teamId)) {
         return
     }
     lemonToast.info('This project sends flags to other projects. Choose where this flag replicates to.', {

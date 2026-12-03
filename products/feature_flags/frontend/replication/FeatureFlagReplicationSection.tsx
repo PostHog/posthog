@@ -51,8 +51,8 @@ export function FeatureFlagReplicationSection({ id }: FeatureFlagLogicProps): JS
     if (sourceLink) {
         return (
             <p className="text-secondary mb-4">
-                This project receives flags from {sourceLink.source_project.name}, so its flags don't replicate to other
-                projects.
+                This project receives flags from {sourceLink.source_project?.name ?? 'another project'}, so its flags
+                don't replicate to other projects.
             </p>
         )
     }
