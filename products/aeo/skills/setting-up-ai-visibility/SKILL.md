@@ -79,7 +79,7 @@ Every check is a paid model call: prompts x engines x runs. Daily runs cost abou
 - Show the engines from `aeo-engines-list`: which are `available` on this deployment, which are `enabled`,
   and each `frequency`.
 - The web-search engines (Claude, ChatGPT) are the ones that cite. The no-search engines answer from
-  training data, so they measure mentions only. The Exa engine is a retrieval baseline, not an assistant.
+  training data, so they measure mentions only.
 - Recommend a starting point, for example Claude and ChatGPT with web search, daily, and explain the cost
   trade-off. Ask before you turn an engine on or make it daily, then apply the choice with `aeo-engines-update`.
 
