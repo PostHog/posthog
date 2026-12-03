@@ -245,6 +245,7 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
         # "Connection broken" is the urllib3 `ProtocolError` prefix for a body cut off mid-stream.
         # It carries the underlying reason (an incomplete read, an invalid chunk length, or a reset),
         # so only the reset variant matches the text above — match the prefix to cover them all.
+        # urllib3 2 reports a body cut off at a chunk boundary as "Response ended prematurely".
         #
         # "Max retries exceeded with url" is the urllib3 wrapper around a connect that never
         # succeeded (a DNS failure, a refused connection, or a connect timeout). `Retry.increment`
@@ -258,6 +259,7 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
             "Connection reset by peer",
             "Max retries exceeded with url",
             "Read timed out",
+            "Response ended prematurely",
             # `_run_report` already retries a 409 inline as Google's ABORTED concurrency conflict
             # (see `_is_retryable_server_error`); if it's still 409 once that budget is spent, the
             # conflict is still clearing on Google's end, so let Temporal retry the activity too.

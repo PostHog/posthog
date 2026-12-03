@@ -571,6 +571,8 @@ class ClickHouseSource(SimpleSource[ClickHouseSourceConfig], SSHTunnelMixin, Val
             # `_get_client`'s in-process retry never sees it; Temporal's activity retry
             # reopens a fresh tunnel + client and resumes from the last committed cursor.
             "Connection broken: IncompleteRead",
+            # The same drop landing between chunks of the chunked response.
+            "Response ended prematurely",
             # pyarrow raises this `OSError` from its own IPC framing (not urllib3) when the
             # connection carrying `query_arrow_stream` closes mid-message: the Arrow message
             # header already promised a body length, and the stream delivered fewer bytes

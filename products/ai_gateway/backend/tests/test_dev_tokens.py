@@ -250,6 +250,19 @@ class TestDevTokens(_DevGatewaySettings):
                 },
                 False,
             ),
+            (
+                "proxy_disconnect_after_send",
+                {
+                    "side_effect": requests.exceptions.ProxyError(
+                        MaxRetryError(
+                            HTTPConnectionPool("gateway"),
+                            "/v1/tokens",
+                            ProxyError("Unable to connect to proxy", ProtocolError("reset")),
+                        )
+                    )
+                },
+                True,
+            ),
             ("invalid_url", {"side_effect": requests.exceptions.InvalidURL()}, False),
         ]
     )

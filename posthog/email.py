@@ -35,6 +35,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import sanitize_display_name, sanitize_email_string
 from posthog.models.messaging import MessagingRecord, get_email_hashes
 from posthog.ph_client import ScopedCapture, ph_background_capture, ph_scoped_capture
+from posthog.proxy_tunnel_errors import never_reached_destination
 from posthog.service_accounts.emails import is_generated_service_account_email
 from posthog.utils import get_instance_region
 
@@ -260,7 +261,7 @@ RETRYABLE_HTTP_SEND_ERRORS = (WorkflowsEmailError, OperationalError, InterfaceEr
 
 def _never_connected(err: requests.ConnectionError) -> bool:
     """Whether the request failed before a connection existed, so Workflows cannot have received it."""
-    if isinstance(err, (requests.ConnectTimeout, requests.exceptions.ProxyError)):
+    if isinstance(err, requests.ConnectTimeout) or never_reached_destination(err):
         return True
     reason = err.args[0] if err.args else None
     if isinstance(reason, urllib3.exceptions.MaxRetryError):

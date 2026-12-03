@@ -6,6 +6,8 @@ from django.core.exceptions import ImproperlyConfigured
 
 import requests
 
+from posthog.proxy_tunnel_errors import never_reached_destination
+
 
 class TransactionalEmailRetryableError(Exception):
     """The API did not accept the email, so retrying cannot duplicate it."""
@@ -83,9 +85,10 @@ def send_transactional_email(
         )
     except requests.ConnectTimeout:
         raise TransactionalEmailRetryableError("connect_timeout") from None
-    except requests.exceptions.ProxyError:
-        # urllib3 raises a proxy error only before the tunnel opens, so the API never saw the request.
-        raise TransactionalEmailRetryableError("proxy_error") from None
+    except requests.exceptions.ProxyError as e:
+        if never_reached_destination(e):
+            raise TransactionalEmailRetryableError("proxy_error") from None
+        raise TransactionalEmailDeliveryUncertain("request_failed") from None
     except requests.RequestException:
         # Request exceptions may retain authorization headers and response bodies.
         raise TransactionalEmailDeliveryUncertain("request_failed") from None

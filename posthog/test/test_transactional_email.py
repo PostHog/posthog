@@ -1,3 +1,5 @@
+from http.client import RemoteDisconnected
+
 from unittest.mock import Mock, patch
 
 from django.core.exceptions import ImproperlyConfigured
@@ -6,6 +8,8 @@ from django.test import SimpleTestCase, override_settings
 import requests
 from celery.exceptions import Retry
 from parameterized import parameterized
+from urllib3 import HTTPConnectionPool
+from urllib3.exceptions import ConnectTimeoutError, MaxRetryError, ProxyError
 
 from posthog.tasks.transactional_email import send_transactional_email_task
 from posthog.transactional_email import (
@@ -14,6 +18,13 @@ from posthog.transactional_email import (
     TransactionalEmailRetryableError,
     send_transactional_email,
 )
+
+
+def _proxy_error(cause: Exception) -> requests.exceptions.ProxyError:
+    return requests.exceptions.ProxyError(
+        MaxRetryError(HTTPConnectionPool("api.example.com"), "/send", ProxyError("Unable to connect to proxy", cause))
+    )
+
 
 TEMPLATE_ID = "12345678-1234-5678-9abc-123456789abc"
 
@@ -134,9 +145,15 @@ class TestTransactionalEmail(SimpleTestCase):
         assert str(raised.exception) == "invalid_response"
         assert raised.exception.__suppress_context__
 
-    @parameterized.expand([(requests.ReadTimeout,), (requests.ConnectionError,)])
-    def test_task_does_not_retry_uncertain_requests(self, error_type: type[requests.RequestException]) -> None:
-        with patch("posthog.transactional_email.requests.post", side_effect=error_type("private request")) as post:
+    @parameterized.expand(
+        [
+            ("read_timeout", requests.ReadTimeout("private request")),
+            ("connection_error", requests.ConnectionError("private request")),
+            ("proxy_disconnect_after_send", _proxy_error(RemoteDisconnected("private request"))),
+        ]
+    )
+    def test_task_does_not_retry_uncertain_requests(self, _name: str, error: requests.RequestException) -> None:
+        with patch("posthog.transactional_email.requests.post", side_effect=error) as post:
             result = send_transactional_email_task.apply(
                 args=[TEMPLATE_ID], kwargs={"to": "recipient@example.com"}, throw=False
             )
@@ -150,7 +167,7 @@ class TestTransactionalEmail(SimpleTestCase):
             if failure == "connect_timeout":
                 post.side_effect = requests.ConnectTimeout("private request")
             elif failure == "proxy_error":
-                post.side_effect = requests.exceptions.ProxyError("private request")
+                post.side_effect = _proxy_error(ConnectTimeoutError(None, "private request"))
             else:
                 post.return_value = Mock(status_code=429)
             with self.assertRaises(Retry) as raised:

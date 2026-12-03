@@ -18,6 +18,7 @@ check and the Modal sandbox proxy check.
 import http.client
 
 from urllib3.connection import HTTPConnection
+from urllib3.exceptions import ConnectTimeoutError, ProxyError
 
 _PATCHED_MARKER = "_posthog_flags_proxy_after_tunnel"
 
@@ -45,3 +46,17 @@ def install() -> None:
 
     HTTPConnection._tunnel = _tunnel  # type: ignore[method-assign]
     setattr(HTTPConnection, _PATCHED_MARKER, True)
+
+
+def never_reached_destination(error: BaseException) -> bool:
+    """Whether a `requests` error proves the request never left for the destination.
+
+    A proxy error alone does not: urllib3 clears its proxy flag when it closes a connection, so a
+    disconnect after the request was sent also surfaces as one.
+    """
+    reason = getattr(error.args[0], "reason", None) if error.args else None
+    if isinstance(reason, ProxyError):
+        reason = reason.original_error
+    if isinstance(reason, OSError) and str(reason).startswith(_TUNNEL_STATUS_PREFIX):
+        return True
+    return isinstance(reason, (ConnectTimeoutError, EgressProxyTunnelDropped))

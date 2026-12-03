@@ -29,7 +29,6 @@ import structlog
 from requests.exceptions import (
     ConnectionError as RequestsConnectionError,
     ConnectTimeout,
-    ProxyError,
 )
 from urllib3.exceptions import NewConnectionError
 
@@ -38,6 +37,7 @@ from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.plugins.plugin_server_api import rerun_hog_invocations
+from posthog.proxy_tunnel_errors import never_reached_destination
 
 from products.cdp.backend.models.hog_functions.hog_function import TYPES_THAT_CAN_RERUN, HogFunction
 from products.cdp.backend.presentation.hog_invocations.rerun import (
@@ -835,7 +835,7 @@ def release_replay_claim(fingerprint: str, *, actor: str) -> bool:
 def _never_reached_cdp(error: Exception) -> bool:
     # A request that never opened a connection queued nothing. Any other error,
     # for example a read timeout, can come after the CDP API queued the rerun.
-    if isinstance(error, (ConnectTimeout, ProxyError)):
+    if isinstance(error, ConnectTimeout) or never_reached_destination(error):
         return True
     if isinstance(error, RequestsConnectionError) and error.args:
         return isinstance(getattr(error.args[0], "reason", None), NewConnectionError)

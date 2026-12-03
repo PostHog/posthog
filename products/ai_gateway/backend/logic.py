@@ -37,6 +37,7 @@ from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.ph_client import feature_enabled_or_false
+from posthog.proxy_tunnel_errors import never_reached_destination
 from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_policy_cache import update_team_llm_gateway_policy_cache
 
@@ -294,7 +295,7 @@ def _log(actor: User | None, owner: User, row: DevGatewayToken, activity: str, c
 
 
 def _never_sent(error: requests.RequestException) -> bool:
-    if isinstance(error, (requests.ConnectTimeout, requests.exceptions.ProxyError)):
+    if isinstance(error, requests.ConnectTimeout) or never_reached_destination(error):
         return True
     if not isinstance(error, (requests.Timeout, requests.ConnectionError)):
         return True
