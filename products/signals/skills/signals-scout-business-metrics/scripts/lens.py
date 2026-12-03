@@ -27,7 +27,9 @@ Modes (request `mode`):
     earlier also made. `continuing_since` marks a level shift that began in one of the 2 periods
     before the latest: the step lens then holds the latest period to the previous period grown at
     the trend (keeping the stale expectation as `expected_before_onset`). The drift lens does not
-    pass on a step inside its own windows, and names that step's period as its `continuing_since`.
+    pass on a step inside its current window, and builds its expectation from the base periods
+    after a step that splits its base; either way it names that step's period as its
+    `continuing_since`.
 
       Invented example, monthly: the 6 prior months are 980, 1,050, 1,120, 1,210, 1,280 and 1,370,
       so the changes are +7%, +7%, +8%, +6% and +7%, growth 7%, swing 7%, bar 20%, level 1,280
@@ -324,6 +326,23 @@ def _onset(steps: list[tuple[date, float]], direction: float) -> date | None:
     return onset
 
 
+def _run_start(steps: list[tuple[date, float]], direction: float, since: date) -> date | None:
+    """The first period of the newest run of same-way steps on or after `since`.
+
+    A step flags the 1 or 2 periods after it too, while the median catches up, so the run's
+    first period is where the level changed.
+    """
+    start = None
+    for day, deviation in steps:
+        if day < since:
+            break
+        if _same_way(deviation, direction):
+            start = day
+        elif start is not None:
+            break
+    return start
+
+
 def judge_period(
     grain: str, series: list[tuple[date, float]], counts: dict[date, float] | None, rate: bool = False
 ) -> dict:
@@ -370,10 +389,24 @@ def judge_period(
         last3_avg = (sum(base[-2:]) + value) / 3
         expected_avg = (sum(base[-5:-2]) / 3) * (1 + growth) ** 3
         drift_deviation = last3_avg / expected_avg - 1 if expected_avg else 0.0
-        # A step inside the drift windows is a level shift the step lens places, not a slide.
-        steps_in_window = [day for day, dev in prior_steps if day >= base_days[-5] and _same_way(dev, drift_deviation)]
-        step_onset = min(steps_in_window) if steps_in_window else None
-        drift_pass = abs(drift_deviation) >= drift_bar and step_onset is None and _floor_ok(counts, period, base_days)
+        # A step that splits the drift windows reads as a slide. Inside the current window the step
+        # lens owns it; inside the base, only the base periods after it set the expectation. A step at
+        # the base's first period leaves a base that is all one level, so the drift stands as it is.
+        step_onset = _run_start(prior_steps, drift_deviation, since=base_days[-5])
+        onset_fields: dict = {}
+        if step_onset is not None and step_onset > base_days[-5]:
+            onset_fields = {"continuing_since": step_onset.isoformat()}
+            if step_onset >= base_days[-2]:
+                drift_deviation = 0.0
+            else:
+                onset_fields["expected_before_onset"] = round(expected_avg, 2)
+                position = {day: i for i, (day, _) in enumerate(series)}
+                after = [(position[day], v) for day, v in base_rows if step_onset <= day <= base_days[-3]]
+                after_avg = sum(v for _, v in after) / len(after)
+                periods_ahead = (len(series) - 2) - sum(i for i, _ in after) / len(after)
+                expected_avg = after_avg * (1 + growth) ** periods_ahead
+                drift_deviation = last3_avg / expected_avg - 1 if expected_avg else 0.0
+        drift_pass = abs(drift_deviation) >= drift_bar and _floor_ok(counts, period, base_days)
         drift = _lens(
             last3_avg,
             expected_avg,
@@ -384,7 +417,7 @@ def judge_period(
                 "cur": _window(base_days[-2], period, grain),
                 "base": _window(base_days[-5], base_days[-3], grain),
             },
-            **({"continuing_since": step_onset.isoformat()} if step_onset else {}),
+            **onset_fields,
         )
     else:
         drift = _insufficient("fewer than 6 periods for the drift lens")

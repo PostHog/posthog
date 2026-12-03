@@ -31,8 +31,21 @@ def test_quarterly_step_after_a_level_shift(_name, values, step_verdict, continu
     assert step.get("continuing_since") == continuing_since
 
 
-def test_monthly_drift_does_not_recount_a_level_shift():
-    result = _judge("monthly", MONTHS, [100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 240, 245, 250])
+@parameterized.expand(
+    [
+        (
+            "step_in_current_window",
+            [100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 240, 245, 250],
+            "within",
+            "2025-11-01",
+        ),
+        ("step_splits_base_then_holds", [100] * 8 + [150] * 5, "within", "2025-09-01"),
+        ("step_splits_base_then_rise", [100] * 8 + [150] * 2 + [175] * 3, "move", "2025-09-01"),
+        ("step_at_base_start_then_rise", [100] * 7 + [150] * 3 + [175] * 3, "move", None),
+    ]
+)
+def test_monthly_drift_after_a_level_shift(_name, values, drift_verdict, continuing_since):
+    drift = _judge("monthly", MONTHS, values)["drift"]
 
-    assert result["verdict"] == "within"
-    assert result["drift"]["continuing_since"] == "2025-11-01"
+    assert drift["verdict"] == drift_verdict
+    assert drift.get("continuing_since") == continuing_since

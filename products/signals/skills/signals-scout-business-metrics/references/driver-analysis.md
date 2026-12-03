@@ -225,7 +225,10 @@ The `level` is a median of 3 periods, so it lags a step by up to 2 periods, and 
 When the latest period moves and 1 or 2 periods right before it already moved the same way, the script sets `continuing_since` to the earliest of them, keeps the median-based expectation as `expected_before_onset`, and judges the latest period against `previous × (1 + g)` instead.
 Invented example, a quarterly count: 112, 116, then a step to 230, then 240.
 Against the median the latest quarter reads +92%; against the new level it is within, `continuing_since` naming the quarter of the step.
-The drift lens does not pass on a step that falls inside its own windows, and carries that step's period as its `continuing_since`.
+The drift lens treats a step by where it falls, and names its period as `continuing_since` when it changes the verdict.
+A step inside the current window is the step lens's finding, so the drift does not pass on it.
+A step that splits the base leaves the expectation to the base periods after it, so a later rise on top of the new level still reads as drift.
+A step at the base's first period leaves a base that is all one level, so the drift stands as computed.
 
 ### Period drift lens (weekly, monthly, quarterly)
 
@@ -332,27 +335,35 @@ For a churn or contraction measure, run it before profiling: losing a few large 
 
 ### A bridge flow
 
-A bridge flow (new, expansion, contraction, churn) is not a column: the metric computes it per entity from the period-end value against the previous period-end value, so the query above cannot read it.
-Snapshot both period ends per entity and apply the classification the metric's own SQL uses (read it off `metric-describe`), one flow at a time:
+A bridge flow (new, expansion, contraction, churn) is not a column: the metric computes it per entity from each period-end value against the previous period-end value, so the query above cannot read it.
+Compute each entity's flow in every period of both comparison windows, each from its own pair of period ends, and attribute the difference: an entity whose flow fell to zero carries a drop as surely as one whose flow appeared carries a rise.
+Write the flow's per-entity rule from the metric's own SQL (read it off `metric-describe`) as `<flow>(prev, cur)`, one flow at a time, for example `if(prev <= 0 AND cur > 0, cur, 0)` for new or `if(prev > 0 AND cur > 0 AND cur < prev, prev - cur, 0)` for contraction.
+For the step lens windows (the latest period against the 3 before it) that takes 5 period ends, `<e0>` (the end before the first base period) to `<e4>` (the latest period's end); the drift windows take 7, in the same pattern:
 
 ```sql
-SELECT entity, prev_value, cur_value, <the flow's contribution, e.g. cur_value for new, prev_value - cur_value for contraction> AS contribution
+SELECT entity,
+       <flow>(v3, v4) AS cur,
+       (<flow>(v0, v1) + <flow>(v1, v2) + <flow>(v2, v3)) / 3 AS base,
+       cur - base AS delta
 FROM (
     SELECT <entity> AS entity,
-           COALESCE(sumIf(<measure_column>, <ts> = '<previous period end>'), 0) AS prev_value,
-           COALESCE(sumIf(<measure_column>, <ts> = '<period end>'), 0) AS cur_value
+           COALESCE(sumIf(<measure_column>, <ts> = '<e0>'), 0) AS v0,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e1>'), 0) AS v1,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e2>'), 0) AS v2,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e3>'), 0) AS v3,
+           COALESCE(sumIf(<measure_column>, <ts> = '<e4>'), 0) AS v4
     FROM <table>
-    WHERE <ts> IN ('<previous period end>', '<period end>')
+    WHERE <ts> IN ('<e0>', '<e1>', '<e2>', '<e3>', '<e4>')
     GROUP BY entity
 )
-WHERE <the flow's rule, e.g. prev_value <= 0 AND cur_value > 0 for new>
-ORDER BY contribution DESC
+WHERE cur != 0 OR base != 0
+ORDER BY abs(delta) DESC
 LIMIT 20
 ```
 
-An entity with no row at one end is a zero there, which is why both sums carry `COALESCE`: without it, every first-time entity drops out of a new flow.
-Feed `concentrate` each entity's contribution as `cur` with `base` 0, and the flow's value for the period as `total_cur` with `total_base` 0, so the verdict reads which entities carry the flow itself.
-A flow that moved and is 60% from 5 entities is a move those entities carry; a flow spread across many entities is broad.
+An entity with no row at a period end is a zero there, which is why every sum carries `COALESCE`: without it, every first-time entity drops out of a new flow.
+Feed `concentrate` each entity's `cur` and `base`, and take `total_cur` and `total_base` from the metric's own rows: the flow in the latest period, and its average over the base periods.
+The verdict then reads which entities carry the change in the flow, including one whose contribution disappeared.
 
 For a **new** flow, also ask whether it is new: an entity that had a value before the previous period end and was at zero there returned, it did not arrive.
 Count each entity's earlier periods with a value, `countIf(<ts> < '<previous period end>' AND <measure_column> > 0)`, inside the 13-period window.

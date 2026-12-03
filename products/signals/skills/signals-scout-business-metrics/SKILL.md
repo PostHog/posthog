@@ -159,8 +159,9 @@ The budget counts reads, not series: a read judges every series it returns (see 
 A metric is due when its latest closed period, inside the grain's judging window, is later than the `last_judged` on its `watchlist:` row.
 A closed month does not change, so a second read of it costs a call and a record to learn nothing; skip a metric that is not due without reading it.
 The only re-read of a judged period is a `pending:` entry, which decomposes it over its pinned windows.
-Re-read a `pending:` entry only when the next attempt has something new to work with: a dimension hint note, a metric or materialized view with a dimension for that measure, or changed rows in the source for its windows.
-Keep `attempts=<n>` on the entry; after 2 attempts that ended the same way, forget the entry, record the move on the watchlist row as remembered (below), and do not read that period again.
+A `pending:` entry the budget deferred has not been decomposed yet: take it first, like any candidate.
+Once a decomposition on an entry ended without a driver, re-read it only when the next attempt has something new to work with: a dimension hint note, a metric or materialized view with a dimension for that measure, or changed rows in the source for its windows.
+Keep `attempts=<n>` on the entry, counting the decompositions that ran; after 2 that ended without a driver, forget the entry, record the move on the watchlist row as remembered (below), and do not read that period again.
 
 Take, in this order: `pending:` candidates, every due daily metric, the due weekly, monthly and quarterly metrics, oldest `last_judged` first, and then **new candidates**: approved metrics with no `watchlist:` row yet, describing each and reading it for the first time.
 Prefer metrics on materialized views and small tables over metrics on large raw tables, because they cost less.
@@ -228,7 +229,7 @@ No lens passes: stamp `last_judged` on the `watchlist:` row and move on.
 Run the decomposition in [`references/driver-analysis.md`](references/driver-analysis.md#decomposition) over the `windows` of the result's `report_lens` (or of the lens that passed), never windows of your own, within the tier the table size allows: a metric with its own dimension column decomposes from its own rows; a warehouse-backed metric needs one query per profiled dimension; an insight-backed metric one `query-trends` call per dimension.
 Feed each dimension's segment rows to the script's `decompose` mode and read its `verdict`; the four verdicts and how to read them are in the reference's [Reading the result](references/driver-analysis.md#reading-the-result) table.
 On a table with one row per customer or account and period, with no low-cardinality dimension that explains the move, ask **who** moved it: the [concentration lens](references/driver-analysis.md#concentration) names the few entities that carry a move ("80% of the churn is 3 accounts"), which is often the whole story for revenue.
-A bridge flow is not a column, so the lens reads it per entity from the two period-end snapshots, as the [bridge flow recipe](references/driver-analysis.md#a-bridge-flow) shows.
+A bridge flow is not a column, so the lens reads it per entity from period-end snapshots in both comparison windows, as the [bridge flow recipe](references/driver-analysis.md#a-bridge-flow) shows.
 For a ratio, a mix effect is "more traffic from a low-converting country", not "the country converts worse".
 Drill down one more level only inside the top segment, only with the dimensions you already profiled, and only in the full-method tier.
 Stop at two levels.
@@ -256,7 +257,7 @@ key:     series:business_metrics:<measure>   (only for a series you read with yo
 content: "grain=daily, filled=2026-11-01, last=2026-11-24, reads=3, values=2026-10-21:40.8k,2026-10-22:41.9k,...,2026-11-24:29.1k"
 
 key:     pending:business_metrics:<measure>
-content: "step lens passed on 2026-11-23 (value 29.1k vs expected 41.2k); decomposition not run, budget spent; attempts=1; story:2026-11-23:eu-pro-plan"
+content: "step lens passed on 2026-11-23 (value 29.1k vs expected 41.2k); decomposition not run, budget spent; attempts=0; story:2026-11-23:eu-pro-plan"
 
 key:     noise:business_metrics:<measure>:<reason>
 content: "month-end invoicing spike every 1st, explained by billing cycle; skip day-1 steps"
