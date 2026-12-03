@@ -201,26 +201,29 @@ export function networkRuntime(runtime: Runtime, globals: GlobalOptions): Runtim
     }
     const started: number[] = []
     let queue = Promise.resolve()
-    const waitTurn = (): Promise<void> => {
+    // A request whose signal aborts leaves the queue without taking a turn, so no timer outlives it.
+    const waitTurn = (signal: AbortSignal | undefined): Promise<void> => {
         const turn = queue.then(async () => {
             if (limit === undefined) {
                 return
             }
+            signal?.throwIfAborted()
             while (started.length > 0 && runtime.now() - started[0]! >= WINDOW_MS) {
                 started.shift()
             }
             if (started.length >= limit) {
-                await runtime.sleep(WINDOW_MS - (runtime.now() - started[0]!))
+                await runtime.sleep(WINDOW_MS - (runtime.now() - started[0]!), signal)
+                signal?.throwIfAborted()
                 started.shift()
             }
             started.push(runtime.now())
         })
-        queue = turn
+        queue = turn.catch(() => undefined)
         return turn
     }
     const fetch: RuntimeFetch = async (input, init) => {
         if (!init?.skipRateLimit) {
-            await waitTurn()
+            await waitTurn(init?.signal ?? undefined)
         }
         if (!globals.debug) {
             return runtime.fetch(input, init)
