@@ -52,6 +52,16 @@ _RATE_LIMITED_TRIGGERS = frozenset(
         ExperimentMetricsRecalculation.Trigger.MANUAL,
         ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
         ExperimentMetricsRecalculation.Trigger.API,
+        ExperimentMetricsRecalculation.Trigger.API_RETRY,
+    }
+)
+
+# API clients also wait after a failed run, so a loop on metrics that keep failing cannot rerun their queries
+# back to back. Web retries after a failure stay immediate.
+_FAILED_RUN_RATE_LIMITED_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.API,
+        ExperimentMetricsRecalculation.Trigger.API_RETRY,
     }
 )
 
@@ -385,7 +395,10 @@ def _request_recalculation(
             latest = runs.terminal_recalculations(experiment).order_by("-created_at").first()
             if (
                 latest is not None
-                and latest.status == ExperimentMetricsRecalculation.Status.COMPLETED
+                and (
+                    latest.status == ExperimentMetricsRecalculation.Status.COMPLETED
+                    or trigger in _FAILED_RUN_RATE_LIMITED_TRIGGERS
+                )
                 and latest.trigger != ExperimentMetricsRecalculation.Trigger.TIMESERIES_SYNC
                 and latest.completed_at is not None
                 and latest.completed_at >= timezone.now() - MIN_USER_RECALCULATION_INTERVAL

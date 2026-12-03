@@ -426,8 +426,11 @@ class TestMetricsRecalculationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("session_manual", _session_headers, "manual"),
-            ("personal_api_key_window_advancing_trigger", _personal_api_key_headers, "stale_refresh"),
+            ("session_manual", _session_headers, "manual", "completed"),
+            ("personal_api_key_window_advancing_trigger", _personal_api_key_headers, "stale_refresh", "completed"),
+            ("personal_api_key_retry", _personal_api_key_headers, "manual_retry", "completed"),
+            ("personal_api_key_retry_after_failed_run", _personal_api_key_headers, "manual_retry", "failed"),
+            ("personal_api_key_manual_after_failed_run", _personal_api_key_headers, "manual", "failed"),
         ]
     )
     @mock.patch("products.experiments.backend.organization_flags.feature_enabled_or_false", return_value=True)
@@ -438,6 +441,7 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         _name: str,
         auth_headers: Callable[[APIBaseTest], dict[str, str]],
         trigger: str,
+        latest_status: str,
         mock_run,
         mock_connect,
         _mock_flag,
@@ -447,7 +451,7 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         ExperimentMetricsRecalculation.objects.create(
             team=self.team,
             experiment=exp,
-            status="completed",
+            status=latest_status,
             query_to=now - timedelta(minutes=3),
             completed_at=now - timedelta(minutes=2),
         )
@@ -461,6 +465,24 @@ class TestMetricsRecalculationAPI(APIBaseTest):
         assert 170 <= int(resp["Retry-After"]) <= 180
         assert not mock_connect.called
         assert ExperimentMetricsRecalculation.objects.filter(experiment=exp).count() == 1
+
+    @mock.patch("products.experiments.backend.organization_flags.feature_enabled_or_false", return_value=True)
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
+    @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
+    def test_post_manual_from_session_after_failed_run_is_not_rate_limited(self, mock_run, mock_connect, _mock_flag):
+        exp = self._launched_experiment()
+        now = timezone.now()
+        ExperimentMetricsRecalculation.objects.create(
+            team=self.team,
+            experiment=exp,
+            status="failed",
+            query_to=now - timedelta(minutes=3),
+            completed_at=now - timedelta(minutes=2),
+        )
+
+        resp = self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json")
+
+        assert resp.status_code == status.HTTP_201_CREATED, resp.content
 
     @parameterized.expand(
         [
