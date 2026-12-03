@@ -1,5 +1,6 @@
 import datetime as dt
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from posthog.models import Team, User
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.alerts_platform.backend.facade import testing as platform_testing
+from products.logs.backend import native_alerts
 from products.logs.backend.alert_check_query import AlertCheckQuery, BatchedAlertCheckQuery
 from products.logs.backend.anomaly_scan import TimeRange, fetch_bucket_counts
 from products.logs.backend.has_logs_query_runner import HasLogsQueryRunner
@@ -240,6 +242,38 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
             )
 
         assert response.status_code == 200, response.json()
+
+    def test_restricted_member_threshold_edit_rechecks_a_handed_over_alert_moved_onto_pipeline_logs_meanwhile(
+        self,
+    ) -> None:
+        with patch("posthoganalytics.feature_enabled", return_value=True):
+            alert = LogsAlertConfiguration.objects.create(
+                team=self.team,
+                created_by=self.user,
+                name="App alert",
+                filters={"serviceNames": [_APP]},
+                threshold_count=0,
+                threshold_operator="above",
+                window_minutes=5,
+            )
+            with transaction.atomic():
+                assert hand_over(LogsAlertConfiguration.objects.select_for_update().get(pk=alert.pk), timezone.now())
+            set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
+            locked_view = native_alerts._platform_view
+
+            def moved_onto_pipeline_logs(**kwargs: Any) -> Any:
+                view = locked_view(**kwargs)
+                if not kwargs.get("lock"):
+                    return view
+                filters = {**view.source_config["filters"], "serviceNames": [_PIPELINE]}
+                return replace(view, source_config={**view.source_config, "filters": filters})
+
+            with patch.object(native_alerts, "_platform_view", side_effect=moved_onto_pipeline_logs):
+                response = self.client.patch(
+                    f"/api/projects/{self.team.pk}/logs/alerts/{alert.id}/", {"threshold_count": 7}, format="json"
+                )
+
+        assert response.status_code == 403, response.json()
 
     def test_restricted_member_renames_a_pipeline_log_alert_by_sending_it_back_whole(self) -> None:
         with patch("posthoganalytics.feature_enabled", return_value=True):

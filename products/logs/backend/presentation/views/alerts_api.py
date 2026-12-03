@@ -1087,6 +1087,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             or (effective_enabled and not self.instance.enabled)
             or self._changes_reads_or_recipients(attrs)
         )
+        self._starts_reading = starts_reading
         if starts_reading:
             self._require_pipeline_log_access(filters)
             if self.instance is not None:
@@ -1263,6 +1264,11 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 send_resolved=send_resolved,
                 snooze_until=cast(datetime | None, snooze_data) if snooze_changed else None,
                 snooze_changed=snooze_changed,
+                # The checks in validate() read a snapshot taken before the lock, which a concurrent edit
+                # can have moved onto pipeline logs.
+                authorize_stored_filters=self._require_pipeline_log_access
+                if getattr(self, "_starts_reading", True)
+                else None,
             )
         )
         if updated is None:
