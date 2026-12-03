@@ -772,6 +772,22 @@ describe('findCostFromModel() match ties', () => {
         }
     )
 
+    const flexSample = row('aa/sample', { 'openai-flex': rate(1e-7) })
+    const prioritySample = row('bb/sample', { 'openai-priority': rate(2e-6) })
+
+    it.each(bothOrders(flexSample, prioritySample))('breaks a tie toward the served tier key', (costs) => {
+        const priority = findCostFromModel('sample', { $ai_provider: 'openai', $ai_service_tier: 'priority' }, costs)
+        expect(priority!.cost.model).toBe('bb/sample')
+        expect(priority!.cost.provider).toBe('openai-priority')
+        const flex = findCostFromModel('sample', { $ai_provider: 'openai', $ai_service_tier: 'flex' }, costs)
+        expect(flex!.cost.model).toBe('aa/sample')
+    })
+
+    it('reaches the fuzzy match for a model named after an inherited member', () => {
+        const costs = table(row('x/constructor-model', { openai: rate(1e-6) }))
+        expect(findCostFromModel('constructor', {}, costs)!.cost.model).toBe('x/constructor-model')
+    })
+
     // `~` sorts first under en-US collation, and a different model carrying the provider key is not a tie.
     it.each(
         bothOrders(

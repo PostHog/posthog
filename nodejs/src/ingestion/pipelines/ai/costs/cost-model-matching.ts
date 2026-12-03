@@ -1,7 +1,7 @@
 import { logger } from '~/common/utils/logger'
 import { Properties } from '~/plugin-scaffold'
 
-import { resolveModelCostForProvider, resolveProviderAliases } from './provider-matching'
+import { SERVICE_TIER_KEY_SUFFIXES, resolveModelCostForProvider, resolveProviderAliases } from './provider-matching'
 import { manualCostsByModel, openRouterCostsByModel } from './providers'
 import type { ModelCostRow, ResolvedModelCost } from './providers/types'
 
@@ -21,10 +21,13 @@ export interface CostModelResult {
     source: CostModelSource
 }
 
+const ownRow = (table: Record<string, ModelCostRow | undefined>, key: string): ModelCostRow | undefined =>
+    Object.hasOwn(table, key) ? table[key] : undefined
+
 const findManualCost = (model: string): ModelCostRow | undefined => {
     const lowerCaseModel: string = model.toLowerCase()
 
-    const exactMatch: ModelCostRow | undefined = manualCostsByModel[lowerCaseModel]
+    const exactMatch: ModelCostRow | undefined = ownRow(manualCostsByModel, lowerCaseModel)
 
     if (exactMatch) {
         return exactMatch
@@ -33,7 +36,7 @@ const findManualCost = (model: string): ModelCostRow | undefined => {
     if (lowerCaseModel.includes('/')) {
         const withoutProvider: string = lowerCaseModel.split('/').pop() ?? lowerCaseModel
 
-        return manualCostsByModel[withoutProvider]
+        return ownRow(manualCostsByModel, withoutProvider)
     }
 
     return undefined
@@ -108,7 +111,7 @@ export const findCostFromModel = (
         return { cost: resolvedManualMatch, source: CostModelSource.Manual }
     }
 
-    const openRouterMatch: ModelCostRow | undefined = searchModelInCosts(model, costsByModel, provider)
+    const openRouterMatch: ModelCostRow | undefined = searchModelInCosts(model, costsByModel, provider, serviceTier)
 
     const resolvedOpenRouterMatch: ResolvedModelCost | undefined = openRouterMatch
         ? resolveModelCostForProvider(
@@ -150,8 +153,26 @@ const getModelMatchVariants = (model: string): string[] => {
     return Array.from(variants).filter((variant) => variant.length > 0)
 }
 
-const carriesProvider = (row: ModelCostRow, provider: string | undefined): boolean =>
-    provider !== undefined && resolveModelCostForProvider(row.cost, provider, row.model)?.provider !== 'default'
+// Provider keys are short; a longer `$ai_provider` matches no key, so it is not resolved.
+const MAX_PROVIDER_LENGTH = 128
+
+const TIER_SUFFIXES: string[] = Object.values(SERVICE_TIER_KEY_SUFFIXES).flat()
+
+/** A row carries the provider through the served tier's key or a base key, never another tier's key. */
+const carriesProvider = (row: ModelCostRow, provider: string | undefined, serviceTier: unknown): boolean => {
+    if (provider === undefined || provider.length > MAX_PROVIDER_LENGTH) {
+        return false
+    }
+    const resolved = resolveModelCostForProvider(row.cost, provider, row.model, serviceTier)?.provider
+    if (resolved === undefined || resolved === 'default') {
+        return false
+    }
+    const servedSuffixes =
+        typeof serviceTier === 'string' && Object.hasOwn(SERVICE_TIER_KEY_SUFFIXES, serviceTier)
+            ? SERVICE_TIER_KEY_SUFFIXES[serviceTier]
+            : []
+    return !TIER_SUFFIXES.some((suffix) => resolved.endsWith(suffix) && !servedSuffixes.includes(suffix))
+}
 
 const MODEL_NAME_COLLATOR = new Intl.Collator('en-US')
 
@@ -165,9 +186,13 @@ const precedesByName = (candidate: ModelCostRow, current: ModelCostRow): boolean
 const bareModelName = (model: string): string => normalizeModelForMatching(model.split('/').pop() ?? model)
 
 // Breaks step 2 ties so the result never depends on insertion order.
-const preferSubMatch = (candidate: ModelCostRow, current: ModelCostRow, provider: string | undefined): boolean => {
-    const candidateCarries = carriesProvider(candidate, provider)
-    if (candidateCarries !== carriesProvider(current, provider)) {
+const preferSubMatch = (
+    candidate: ModelCostRow,
+    current: ModelCostRow,
+    carries: (row: ModelCostRow) => boolean
+): boolean => {
+    const candidateCarries = carries(candidate)
+    if (candidateCarries !== carries(current)) {
         return candidateCarries
     }
     if (candidate.model.length !== current.model.length) {
@@ -201,12 +226,22 @@ const indexRows = (costsDict: Record<string, ModelCostRow>): IndexedRow[] => {
 const searchModelInCosts = (
     model: string,
     costsDict: Record<string, ModelCostRow>,
-    provider?: string
+    provider?: string,
+    serviceTier?: unknown
 ): ModelCostRow | undefined => {
     const lowerCaseModel: string = model.toLowerCase()
+    const carriesByRow = new Map<ModelCostRow, boolean>()
+    const carries = (row: ModelCostRow): boolean => {
+        let result = carriesByRow.get(row)
+        if (result === undefined) {
+            result = carriesProvider(row, provider, serviceTier)
+            carriesByRow.set(row, result)
+        }
+        return result
+    }
 
     // 1. Exact match keeps the model as-is (for example, `gpt-4` stays `gpt-4`)
-    const cost: ModelCostRow | undefined = costsDict[lowerCaseModel]
+    const cost: ModelCostRow | undefined = ownRow(costsDict, lowerCaseModel)
 
     if (cost) {
         return cost
@@ -229,7 +264,7 @@ const searchModelInCosts = (
                         (entryVariant.length === longestMatchLength &&
                             bestSubMatch !== undefined &&
                             bestSubMatch !== entry &&
-                            preferSubMatch(entry, bestSubMatch, provider))
+                            preferSubMatch(entry, bestSubMatch, carries))
                     ) {
                         longestMatchLength = entryVariant.length
 
@@ -257,7 +292,7 @@ const searchModelInCosts = (
             firstSuperMatch = entry
         }
     }
-    if (firstSuperMatch === undefined || carriesProvider(firstSuperMatch.row, provider)) {
+    if (firstSuperMatch === undefined || carries(firstSuperMatch.row)) {
         return firstSuperMatch?.row
     }
 
@@ -267,7 +302,7 @@ const searchModelInCosts = (
         if (
             bareName === tiedName &&
             (carryingTie === undefined || precedesByName(entry, carryingTie)) &&
-            carriesProvider(entry, provider)
+            carries(entry)
         ) {
             carryingTie = entry
         }

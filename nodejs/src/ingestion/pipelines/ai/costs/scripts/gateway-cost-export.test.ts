@@ -269,10 +269,10 @@ describe('fetchCostExport()', () => {
         expect(rows.map((parsed) => parsed.model)).toContain('openai/gpt-5.5')
     })
 
-    it('passes a timeout signal to the fetcher', async () => {
+    it('passes a timeout signal to the fetcher and refuses redirects', async () => {
         const fetcher = jest.fn(respond(200, exportFixture))
         await fetchCostExport(URL, fetcher)
-        expect(fetcher).toHaveBeenCalledWith(URL, { signal: expect.any(AbortSignal) })
+        expect(fetcher).toHaveBeenCalledWith(URL, { signal: expect.any(AbortSignal), redirect: 'error' })
         expect(fetcher.mock.calls[0][1].signal.aborted).toBe(false)
     })
 
@@ -291,7 +291,13 @@ describe('fetchCostExport()', () => {
     it('rejects a body that is not JSON', async () => {
         const fetcher: ExportFetcher = () =>
             Promise.resolve({ status: 200, json: () => Promise.reject(new Error('bad json')) } as Response)
-        await expect(fetchCostExport(URL, fetcher)).rejects.toThrow(`GET ${URL} body is not JSON: bad json`)
+        const error = await fetchCostExport(URL, fetcher).catch((caught: Error) => caught)
+        expect((error as Error).message).toBe(`GET ${URL} body is not JSON`)
+    })
+
+    it.each(['__proto__', 'constructor', 'CONSTRUCTOR'])('rejects the model id %s', (model) => {
+        const body = { data: [{ model, cost: { default: { prompt_token: 1, completion_token: 1 } } }] }
+        expect(() => parseCostExport(body)).toThrow(`data[0].model must not name an Object.prototype member`)
     })
 
     it('rejects a malformed body', async () => {

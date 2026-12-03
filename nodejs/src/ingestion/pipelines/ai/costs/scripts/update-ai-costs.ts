@@ -49,7 +49,7 @@ export const generatedSourceProblems = (rows: ExportedModelRow[], canonicalProvi
     return problems
 }
 
-/** A run whose export has more than this fraction fewer rows than the committed file writes nothing. */
+/** A run whose export lacks more than this fraction of the committed models writes nothing. */
 export const MAX_ROW_DROP_FRACTION = 0.1
 
 /** Name of the env var carrying the summary path, shared with the workflow that sets it. */
@@ -58,10 +58,13 @@ export const COST_SUMMARY_ENV = 'COST_SUMMARY_PATH'
 /** Set to `true` by a manual workflow run to accept a larger row drop. */
 export const ALLOW_ROW_DROP_ENV = 'AI_COSTS_ALLOW_ROW_DROP'
 
-export const checkRowCount = (next: number, previous: number): void => {
-    if (next < previous * (1 - MAX_ROW_DROP_FRACTION)) {
+/** Counts committed models the export lacks, so new rows cannot offset lost ones. */
+export const checkRetention = (next: ExportedModelRow[], previous: ExportedModelRow[]): void => {
+    const exported = new Set(next.map((row) => row.model.toLowerCase()))
+    const missing = previous.filter((row) => !exported.has(row.model.toLowerCase())).length
+    if (missing > previous.length * MAX_ROW_DROP_FRACTION) {
         throw new Error(
-            `data has ${next} rows; the committed ${COSTS_FILENAME} has ${previous}, more than ${MAX_ROW_DROP_FRACTION * 100}% fewer`
+            `data lacks ${missing} of the ${previous.length} models in the committed ${COSTS_FILENAME}, more than ${MAX_ROW_DROP_FRACTION * 100}%`
         )
     }
 }
@@ -128,9 +131,9 @@ export const generateCosts = async ({
         throw new Error(OVERLAY_MISSING)
     }
     if (allowRowDrop) {
-        console.warn(`${ALLOW_ROW_DROP_ENV} is set; skipping the row count check`)
+        console.warn(`${ALLOW_ROW_DROP_ENV} is set; skipping the retention check`)
     } else {
-        checkRowCount(rows.length, previousRows.length)
+        checkRetention(rows, previousRows)
     }
     const sections = [
         renderCoverageReport(compareCoverage(previousRows, rows), url),

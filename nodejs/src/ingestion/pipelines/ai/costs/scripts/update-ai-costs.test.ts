@@ -19,7 +19,7 @@ import {
     COST_SUMMARY_ENV,
     MAX_ROW_DROP_FRACTION,
     OVERLAY_KEY,
-    checkRowCount,
+    checkRetention,
     generateCosts,
     generatedSourceProblems,
     main,
@@ -43,19 +43,28 @@ const rowsNamed = (count: number): typeof fixtureRows =>
         cost: { default: { prompt_token: 1, completion_token: 1 } },
     }))
 
-describe('checkRowCount()', () => {
-    it('accepts a drop of exactly the limit', () => {
-        expect(() => checkRowCount(90, 100)).not.toThrow()
+describe('checkRetention()', () => {
+    const previous = rowsNamed(100)
+
+    it('accepts losing exactly the limit', () => {
+        expect(() => checkRetention(previous.slice(10), previous)).not.toThrow()
     })
 
-    it('rejects a larger drop, naming both counts', () => {
-        expect(() => checkRowCount(89, 100)).toThrow(
-            `data has 89 rows; the committed llm-costs.json has 100, more than ${MAX_ROW_DROP_FRACTION * 100}% fewer`
+    it('rejects losing more, naming both counts', () => {
+        expect(() => checkRetention(previous.slice(11), previous)).toThrow(
+            `data lacks 11 of the 100 models in the committed llm-costs.json, more than ${MAX_ROW_DROP_FRACTION * 100}%`
         )
     })
 
-    it('accepts growth', () => {
-        expect(() => checkRowCount(500, 100)).not.toThrow()
+    it('rejects lost models that new rows replace one for one', () => {
+        const replaced = [...previous.slice(50), ...rowsNamed(150).slice(100)]
+        expect(replaced).toHaveLength(previous.length)
+        expect(() => checkRetention(replaced, previous)).toThrow('data lacks 50 of the 100 models')
+    })
+
+    it('matches model ids case-insensitively and accepts growth', () => {
+        const upper = previous.map((row) => ({ ...row, model: row.model.toUpperCase() }))
+        expect(() => checkRetention([...upper, ...rowsNamed(500)], previous)).not.toThrow()
     })
 })
 
@@ -157,7 +166,7 @@ describe('generateCosts()', () => {
     it('rejects an export more than 10% smaller than the committed file', async () => {
         await expect(
             generateCosts({ url: URL, previousRows: rowsNamed(100), fetchImpl: respond(200, exportFixture) })
-        ).rejects.toThrow(`data has ${fixtureRows.length} rows; the committed llm-costs.json has 100`)
+        ).rejects.toThrow('data lacks 100 of the 100 models in the committed llm-costs.json')
     })
 
     it('rejects an empty export even when allowRowDrop is set', async () => {
@@ -197,7 +206,11 @@ describe('main()', () => {
 
     it.each([
         ['a 500', respond(500, {}), 'returned 500'],
-        ['a row drop against the committed file', respond(200, exportFixture), 'the committed llm-costs.json has'],
+        [
+            'a row drop against the committed file',
+            respond(200, exportFixture),
+            'models in the committed llm-costs.json',
+        ],
     ])('writes nothing on %s', async (_label, fetchImpl, message) => {
         process.env[ALLOW_ROW_DROP_ENV] = 'false'
         const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {})
@@ -207,7 +220,7 @@ describe('main()', () => {
 
     it('enforces the row count when the override is unset', async () => {
         const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {})
-        await expect(main(respond(200, exportFixture))).rejects.toThrow('the committed llm-costs.json has')
+        await expect(main(respond(200, exportFixture))).rejects.toThrow('models in the committed llm-costs.json')
         expect(writeSpy).not.toHaveBeenCalled()
     })
 
@@ -301,7 +314,6 @@ describe('writeOutputs()', () => {
     })
 
     it('keeps alias targets in the union when the export lacks their key', () => {
-        // Without them the regenerated union fails typecheck in provider-matching.ts.
         const writes = captureWrites()
 
         writeOutputs({

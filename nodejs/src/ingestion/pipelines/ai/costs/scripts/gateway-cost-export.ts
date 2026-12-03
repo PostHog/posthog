@@ -58,7 +58,7 @@ export interface ExportedModelRow {
     cost: Record<string, ModelCost>
 }
 
-export type ExportFetcher = (url: string, init: { signal: AbortSignal }) => Promise<Response>
+export type ExportFetcher = (url: string, init: { signal: AbortSignal; redirect: 'error' }) => Promise<Response>
 
 export const costExportUrl = (): string => {
     const base = process.env[COST_EXPORT_BASE_URL_ENV] || DEFAULT_COST_EXPORT_BASE_URL
@@ -134,6 +134,9 @@ export const parseCostExport = (body: unknown): ExportedModelRow[] => {
             throw new Error(`${at}.model must be a non-empty string, got ${describeValue(model)}`)
         }
         const modelKey = model.toLowerCase()
+        if (modelKey in Object.prototype) {
+            throw new Error(`${at}.model must not name an Object.prototype member, got ${describeValue(model)}`)
+        }
         if (seen.has(modelKey)) {
             throw new Error(`${at}.model ${describeValue(model)} appears more than once`)
         }
@@ -176,7 +179,8 @@ export const fetchCostExport = async (
 ): Promise<ExportedModelRow[]> => {
     let res: Response
     try {
-        res = await fetchImpl(url, { signal: AbortSignal.timeout(EXPORT_REQUEST_TIMEOUT_MS) })
+        // A redirect would commit another origin's prices under the configured URL.
+        res = await fetchImpl(url, { signal: AbortSignal.timeout(EXPORT_REQUEST_TIMEOUT_MS), redirect: 'error' })
     } catch (error) {
         throw new Error(`GET ${url} failed: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -187,8 +191,9 @@ export const fetchCostExport = async (
     let body: unknown
     try {
         body = await res.json()
-    } catch (error) {
-        throw new Error(`GET ${url} body is not JSON: ${error instanceof Error ? error.message : String(error)}`)
+    } catch {
+        // The parser's message quotes the body, which reaches the Actions log.
+        throw new Error(`GET ${url} body is not JSON`)
     }
     try {
         return parseCostExport(body)
