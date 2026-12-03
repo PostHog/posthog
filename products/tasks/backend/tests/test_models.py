@@ -1852,7 +1852,7 @@ class TestTaskRun(TestCase):
             TaskRun.update_state_atomic(run.id, updates={"reasoning_effort": "low", "sandbox_id": "sb-1"})
 
         self.task.refresh_from_db()
-        self.assertEqual(self.task.options["reasoning_effort"], "low")
+        self.assertEqual((self.task.options or {})["reasoning_effort"], "low")
 
     def test_ownership_version_read_makes_no_query_when_the_column_is_not_loaded(self):
         self.task.state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "owner"}

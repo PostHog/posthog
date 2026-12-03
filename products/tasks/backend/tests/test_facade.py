@@ -3061,7 +3061,7 @@ class TestApplyTaskRunModelConfig(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.state["model"], "claude-fable-5")
         self.assertEqual(run.state["reasoning_effort"], "xhigh")
-        options = Task.objects.get(pk=run.task_id).options
+        options = Task.objects.get(pk=run.task_id).options or {}
         self.assertEqual((options["model"], options["reasoning_effort"]), ("claude-fable-5", "xhigh"))
 
     @patch("products.tasks.backend.logic.services.agent_command.send_set_config_option")
