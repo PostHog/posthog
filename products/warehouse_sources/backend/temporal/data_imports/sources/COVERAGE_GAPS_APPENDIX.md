@@ -2883,7 +2883,7 @@ Note: CQC publishes no reachable OpenAPI of its own (api.cqc.org.uk/public/v1/sw
 
 ## CAST AI — **thin**
 
-Today (11): `cluster_cost_reports`, `cluster_nodes`, `cluster_resource_usage`, `cluster_savings_history`, `cluster_savings_reports`, `clusters`, `platform_usage_details`, `workload_cost_reports`, `workload_data_transfer_costs`, `workload_efficiency_reports`, `workload_event_metrics`
+Today (12): `audit_events`, `cluster_cost_reports`, `cluster_nodes`, `cluster_resource_usage`, `cluster_savings_history`, `cluster_savings_reports`, `clusters`, `platform_usage_details`, `workload_cost_reports`, `workload_data_transfer_costs`, `workload_efficiency_reports`, `workload_event_metrics`
 
 Diffed against: <https://api.cast.ai/v1/spec/openapi.json>
 
@@ -2894,7 +2894,7 @@ Diffed against: <https://api.cast.ai/v1/spec/openapi.json>
 - [x] `Cluster resource usage (GET /v1/cost-reports/clusters/{clusterId}/resource-usage)` — compare resource consumption with cluster costs over time (medium)
 - [x] `Cluster nodes (GET /v1/kubernetes/external-clusters/{clusterId}/nodes)` — analyze node inventory, instance types, and capacity within each imported cluster (medium)
 - [x] `Workload event metrics (GET /v1/cost-reports/clusters/{clusterId}/workload-event-metrics)` — connect memory failures and workload events with optimization and cost changes (medium)
-- [ ] `Audit events (GET /v2/audit/events)` — explain infrastructure changes and correlate optimization actions with cost movements (medium)
+- [x] `Audit events (GET /v2/audit/events)` — explain infrastructure changes and correlate optimization actions with cost movements (medium)
 - [x] `Platform usage detail (GET /v1/billing/platform-usage-detail)` — attribute CAST AI feature usage to clusters for billing analysis (medium)
 
 Note: Fetched the official OpenAPI specification and checked collection GET operations, nested reports, and response fields. Existing cost rows contain cluster totals; estimated savings history does not contain the realized savings breakdown. Most additions require requests for each cluster, with time ranges and endpoint-specific pagination. Authentication, deployment scripts, configuration writes, and deprecated alternatives are excluded.
@@ -3101,7 +3101,7 @@ Note (2026-11-19): Diffed the 70-route swagger.json against the current tables a
 
 ## Checkly — gaps
 
-Today (14): `alert_channels`, `alert_notifications`, `check_alerts`, `check_groups`, `check_reports`, `check_results`, `check_statuses`, `checks`, `error_groups`, `locations`, `private_locations`, `status_page_incident_updates`, `status_page_incidents`, `status_pages`
+Today (16): `alert_channels`, `alert_notifications`, `check_alerts`, `check_groups`, `check_reports`, `check_results`, `check_statuses`, `checks`, `error_groups`, `locations`, `private_locations`, `status_page_incident_updates`, `status_page_incidents`, `status_pages`, `test_sessions`, `usage_series`
 
 Diffed against: <https://api.checklyhq.com/openapi.json>
 
@@ -3113,8 +3113,8 @@ Diffed against: <https://api.checklyhq.com/openapi.json>
 - [x] `Alert notifications (GET /v1/alert-notifications)` — measure notification delivery failures and connect alerts with delivery channels (medium). Added as `alert_notifications`, read in 24-hour windows over 30 days, without alert configs and delivery responses.
 - [x] `Error groups (GET /v1/error-groups)` — group recurring failures and measure their impact across checks (medium). Added as `error_groups`, without raw error messages and root cause analyses.
 - [x] `Status pages, incidents, and updates (GET /v3/status-pages; GET /v3/status-pages/{statusPageId}/incidents; GET /v3/status-pages/{statusPageId}/incidents/{incidentId}/incident-updates)` — track customer-visible incidents, recovery times, and communication history (medium). Added as `status_pages`, `status_page_incidents`, and `status_page_incident_updates`.
-- [ ] `Test sessions (GET /v1/test-sessions)` — compare deployment and branch test outcomes across development workflows (medium)
-- [ ] `Usage series (GET /v1/usage/series)` — measure check consumption over time and attribute usage to accounts and check types (medium)
+- [x] `Test sessions (GET /v1/test-sessions)` — compare deployment and branch test outcomes across development workflows (medium). Added as `test_sessions`, without repository URLs.
+- [x] `Usage series (GET /v1/usage/series)` — measure check consumption over time and attribute usage to accounts and check types (medium). Added as `usage_series`, read from `GET /v2/usage/series` because v1 is deprecated, one row per UTC day, account, usage term, pricing rule, and check type.
 
 Note: Fetched the official OpenAPI document and checked all GET paths, including heartbeat events and nested status page incidents. Existing check results use /v2 and retain runLocation, making the public location catalog a direct lookup gap. Alert requests require six-hour windows; notification requests require 24-hour windows, and nested collections need parent IDs. Secrets, scripts, certificates, trigger configuration, and asset downloads are excluded.
 
@@ -3553,9 +3553,9 @@ Diffed against: <https://www.clockodo.com/en/api/>
 - [x] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
 - [x] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
 - [x] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
-- [ ] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
-- [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low)
-- [ ] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
+- [x] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
+- [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low). Skipped: `/v3/entriesTexts` is an autocomplete search that needs a `mode`, has no paging and returns at most 800 texts; entries hold their text inline, not a reference to it.
+- [x] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
 
 Note: Endpoint list taken from the API doc index navigation. Excluded /register, /webhooks, and /clock (ephemeral running-timer state). Source config is static, no dynamic discovery.
 
@@ -3600,7 +3600,7 @@ Note: The source targets the PMS API v1.2 (base https://api.cloudbeds.com/api/v1
 
 ## Cloudinary — gaps
 
-Today (9): `folders`, `images`, `last_access_report_resources`, `raw_files`, `subfolders`, `transformations`, `upload_presets`, `usage`, `videos`
+Today (13): `folders`, `images`, `last_access_report_resources`, `metadata_fields`, `metadata_rules`, `people`, `raw_files`, `subfolders`, `tags`, `transformations`, `upload_presets`, `usage`, `videos`
 
 Diffed against: <https://cloudinary.com/documentation/admin_api.md>
 
@@ -3613,13 +3613,13 @@ Note: The official Admin API index, linked reference pages, and Python SDK GET m
 
 Re-audited 2026-11-19 against: <https://cloudinary.com/documentation/admin_api.md>
 
-- [ ] `Tags (GET /v1_1/{cloud_name}/tags/{resource_type})` — List of all tags in use per resource type, for tag inventory next to the asset tables (medium)
-- [ ] `Metadata fields (GET /v1_1/{cloud_name}/metadata_fields)` — Definitions of structured metadata fields and their allowed values, to read the metadata carried on assets (medium)
-- [ ] `People (GET /v1_1/{cloud_name}/people)` — People detected by facial recognition, with names and timestamps (low)
+- [x] `Tags (GET /v1_1/{cloud_name}/tags/{resource_type})` — List of all tags in use per resource type, for tag inventory next to the asset tables (medium). Added as `tags`, one row per tag and resource type (image, video, raw), full refresh.
+- [x] `Metadata fields (GET /v1_1/{cloud_name}/metadata_fields)` — Definitions of structured metadata fields and their allowed values, to read the metadata carried on assets (medium). Added as `metadata_fields`, full refresh.
+- [x] `People (GET /v1_1/{cloud_name}/people)` — People detected by facial recognition, with names and timestamps (low). Added as `people` (`name_status=all`), full refresh; needs the People Search add-on.
 - [ ] `Collections (GET /v2/asset_management/{cloud_name}/collections)` — Asset collections in the Collections API, for organizing and sharing analysis (low)
 - [ ] `Streaming profiles (GET /v1_1/{cloud_name}/streaming_profiles)` — Built-in and custom adaptive streaming profiles used for video delivery (low)
 - [ ] `Upload mappings (GET /v1_1/{cloud_name}/upload_mappings)` — Folder to remote URL mappings for auto-upload (low)
-- [ ] `Metadata rules (GET /v1_1/{cloud_name}/metadata_rules)` — Rules that set dependencies between metadata fields and options (low)
+- [x] `Metadata rules (GET /v1_1/{cloud_name}/metadata_rules)` — Rules that set dependencies between metadata fields and options (low). Added as `metadata_rules`, full refresh.
 
 Note (2026-11-19): Read the Admin API index and the per-group .md pages (tags, metadata_fields, metadata_rules, people, streaming_profiles, upload_mappings, triggers, config) and the Collections API spec. Excluded triggers (notification config), config, ping, folder role operations, resource search and by-tag, by-folder or by-context filtered views of resources we already sync, and all write routes. Collections is an Assets Enterprise feature on a different base path (api.cloudinary.com/v2/asset_management). The existing appendix items are not repeated.
 
@@ -3712,10 +3712,10 @@ Note: Coda has been rebranded to Superhuman Docs, but the OpenAPI spec is still 
 
 Re-audited 2026-11-19 against: <https://coda.io/apis/v1/openapi.json>
 
-- [ ] `Page content (GET /docs/{docId}/pages/{pageIdOrName}/content)` — Text content elements of each page we sync, for content search and doc quality analysis (medium)
-- [ ] `Doc categories (GET /categories)` — Lookup of the published doc categories used to classify docs (low)
-- [ ] `Pack formula analytics (GET /analytics/packs/{packId}/formulas)` — Usage per formula inside each Pack, one grain below the pack analytics table (low)
-- [ ] `Packs (GET /packs)` — Packs the token can see, parent list for Pack releases, versions and reviews (low)
+- [x] `Page content (GET /docs/{docId}/pages/{pageIdOrName}/content)` — Text content elements of each page we sync, for content search and doc quality analysis (medium) — synced as `page_content` (plain text, canvas pages only; embed and sync pages have no content elements)
+- [x] `Doc categories (GET /categories)` — Lookup of the published doc categories used to classify docs (low) — synced as `categories`, keyed on `name` (the only field)
+- [x] `Pack formula analytics (GET /analytics/packs/{packId}/formulas)` — Usage per formula inside each Pack, one grain below the pack analytics table (low) — synced as `pack_formula_analytics`, fanned out over the Packs that `/analytics/packs` returns
+- [x] `Packs (GET /packs)` — Packs the token can see, parent list for Pack releases, versions and reviews (low) — synced as `packs`
 - [ ] `Pack reviews (GET /packs/{packId}/reviews)` — Ratings and reviews of published Packs, for Pack makers (low)
 
 Note (2026-11-19): Parsed the current OpenAPI spec (v1.7.0) and listed all GET routes against the synced tables. Excluded single-record GETs, summary scalars already skipped, mutation and export status, link resolution, ACL search, custom domain routes, Pack source code, diff, OAuth and listing draft routes, and the Go tenant agent log routes (a separate agent product with its own IDs). Page content needs a fan-out per page and is paged with pageToken. Pack routes only return data for Pack makers.
@@ -3798,7 +3798,7 @@ Re-audited 2026-11-19 against <https://docs.codemagic.io/sitemap.xml>: no new ga
 
 ## Codescene — **thin**
 
-Today (11): `Analyses`, `AuthorStatistics`, `BranchStatistics`, `CommitActivity`, `Commits`, `Components`, `DeltaAnalyses`, `Files`, `Issues`, `Projects`, `TechnicalDebt`
+Today (15): `ActiveAuthors`, `Analyses`, `AuthorStatistics`, `BranchStatistics`, `CommitActivity`, `Commits`, `Components`, `CoverageGateOutcomes`, `DeltaAnalyses`, `Files`, `Issues`, `LanguageExperience`, `PrSafeguardOutcomes`, `Projects`, `TechnicalDebt`
 
 Diffed against: <https://docs.enterprise.codescene.io/latest/integrations/rest-api.html>
 
@@ -3810,12 +3810,12 @@ Diffed against: <https://docs.enterprise.codescene.io/latest/integrations/rest-a
 - [x] `projects/{project-id}/analyses/latest/commit-activity` — commit activity time series for delivery-rate dashboards (medium)
 - [x] `projects/{project-id}/analyses/latest/branch-statistics` — per-branch stats for branching-strategy and lead-time analysis (medium)
 - [x] `projects/{project-id}/delta-analyses` — per-PR delta analyses - the state/transition history of quality per change (medium)
-- [ ] `code-coverage/projects/{project-id}/gate-results/outcomes` — coverage quality-gate pass/fail outcomes over a date range (medium)
-- [ ] `code-health/projects/{project-id}/safeguards/pr/outcomes` — PR safeguard outcomes, the enforcement signal teams report on (medium)
-- [ ] `active-authors` — authoritative author roster; a lookup table for the author ids appearing in analyses (medium)
-- [ ] `projects/{project-id}/analyses/latest/experience/languages` — author language experience, used for knowledge-risk and bus-factor reporting (low)
+- [x] `code-coverage/projects/{project-id}/gate-results/outcomes` — coverage quality-gate pass/fail outcomes over a date range (medium)
+- [x] `code-health/projects/{project-id}/safeguards/pr/outcomes` — PR safeguard outcomes, the enforcement signal teams report on (medium)
+- [x] `active-authors` — authoritative author roster; a lookup table for the author ids appearing in analyses (medium)
+- [x] `projects/{project-id}/analyses/latest/experience/languages` — author language experience, used for knowledge-risk and bus-factor reporting (low)
 
-Note: Static endpoint list; no dynamic table discovery in products/warehouse_sources/sources/codescene/settings.py (hardcoded CODESCENE_ENDPOINTS). The v2 API exposes ~100 paths; PostHog covers 11. The per-analysis tables still read the 'latest' analysis only, but `Analyses` now carries the run history so an analysis id can be pinned.
+Note: Static endpoint list; no dynamic table discovery in products/warehouse_sources/sources/codescene/settings.py (hardcoded CODESCENE_ENDPOINTS). The v2 API exposes ~100 paths; PostHog covers 15. The per-analysis tables still read the 'latest' analysis only, but `Analyses` now carries the run history so an analysis id can be pinned.
 
 ## Cody — adequate
 
@@ -3881,7 +3881,7 @@ Diffed against: <https://docs.coingecko.com/llms.txt>
 - [x] `/exchange_rates` — BTC-to-currency rates, the standard normaliser for cross-currency reporting (medium)
 - [x] `/derivatives/exchanges and /derivatives/tickers` — derivatives venues and open interest, entirely absent from current coverage (medium)
 - [x] `/nfts/markets` — NFT collections with floor price, market cap and volume - a whole product surface with no table today (medium)
-- [ ] `/coins/{id}/supply_breakdown` — per-coin circulating/non-circulating supply split with non-circulating wallet detail (Pro, Analyst plan and above); fans out per coin over the configured coin list, like the chart tables (medium)
+- [x] `/coins/{id}/supply_breakdown` — per-coin circulating/non-circulating supply split with non-circulating wallet detail (Pro, Analyst plan and above); fans out per coin over the configured coin list, like the chart tables (medium)
 - [x] `/rwas/markets` — tokenized real-world assets (stocks, commodities, ETFs) with aggregated onchain price, market cap and volume; all plans (medium)
 - [x] `/rwas/list` — reference list of supported RWAs with id, name, symbol and asset type (medium)
 - [x] `/rwas/issuers/list` — reference list of RWA issuers, the values /rwas/markets filters by (low)
@@ -3890,7 +3890,7 @@ Note: docs.coingecko.com/reference/\* pages are client-rendered and unparseable 
 
 ## CoinMarketCap — gaps
 
-Today (17): `categories`, `cmc_ai_coins_latest`, `cmc_ai_latest`, `cryptocurrency_info`, `cryptocurrency_map`, `exchange_info`, `exchange_listings_latest`, `exchange_map`, `exchange_quotes_historical`, `fiat_map`, `global_metrics_quotes_historical`, `liquidations_by_cryptocurrency_latest`, `liquidations_by_exchange_latest`, `listings_historical`, `listings_latest`, `ohlcv_historical`, `quotes_historical`
+Today (21): `categories`, `category_coins`, `cmc_ai_coins_latest`, `cmc_ai_latest`, `cryptocurrency_info`, `cryptocurrency_map`, `cryptocurrency_market_pairs_latest`, `exchange_info`, `exchange_listings_latest`, `exchange_map`, `exchange_market_pairs_latest`, `exchange_quotes_historical`, `fear_and_greed_historical`, `fiat_map`, `global_metrics_quotes_historical`, `liquidations_by_cryptocurrency_latest`, `liquidations_by_exchange_latest`, `listings_historical`, `listings_latest`, `ohlcv_historical`, `quotes_historical`
 
 Diffed against: <https://pro.coinmarketcap.com/api/documentation/pro-api-reference/cryptocurrency.md>
 
@@ -3901,17 +3901,17 @@ Diffed against: <https://pro.coinmarketcap.com/api/documentation/pro-api-referen
 - [x] `GET /v1/exchange/listings/latest` — ranked exchanges with volume and liquidity; exchange_map alone carries no metrics (high)
 - [x] `GET /v1/exchange/info` — exchange metadata lookup resolving the ids in the synced exchange_map (medium)
 - [x] `GET /v1/cryptocurrency/listings/historical` — historical ranked snapshots, letting you reconstruct rank changes without polling listings/latest (medium)
-- [ ] `GET /v2/cryptocurrency/market-pairs/latest` — per-coin market pairs and where volume actually trades (medium)
-- [ ] `GET /v1/exchange/market-pairs/latest` — per-exchange market pairs; joins exchanges to cryptocurrencies (medium)
+- [x] `GET /v2/cryptocurrency/market-pairs/latest` — per-coin market pairs and where volume actually trades (medium)
+- [x] `GET /v1/exchange/market-pairs/latest` — per-exchange market pairs; joins exchanges to cryptocurrencies (medium)
 - [x] `GET /v1/exchange/quotes/historical` — historical exchange volume for venue share analysis (medium)
-- [ ] `GET /v1/cryptocurrency/category` — coin membership per category - the categories table we sync lists categories but not their constituents (medium)
-- [ ] `GET /v3/fear-and-greed/historical` — CMC's proprietary sentiment index over time, a commonly requested signal (medium)
+- [x] `GET /v1/cryptocurrency/category` — coin membership per category - the categories table we sync lists categories but not their constituents (medium)
+- [x] `GET /v3/fear-and-greed/historical` — CMC's proprietary sentiment index over time, a commonly requested signal (medium)
 - [x] `GET /v5/derivatives/liquidations/cryptocurrency/list/latest` — latest long/short liquidations per coin over rolling 1h/4h/24h windows (medium)
 - [x] `GET /v5/derivatives/liquidations/exchange/list/latest` — latest long/short liquidations per derivatives exchange over rolling 1h/4h/24h windows (medium)
 - [x] `GET /v5/cmc-ai/latest` — market-wide CMC AI questions, answers and top news from the homepage (low)
 - [x] `GET /v5/cmc-ai/coins/latest` — per-coin CMC AI questions and answers from Coin Detail Pages (low)
 
-Note: coinmarketcap.com/api/documentation is a client-rendered zudoku app, but every page is served as markdown by appending .md, and pro.coinmarketcap.com/llms.txt indexes the whole reference by family (Cryptocurrency 19, Exchange 7, Global Metrics 6, DEX/Token 16, Holder 5, Derivatives 3, RWA 7, CMC Index 4...). The cryptocurrency and global-metrics historical families are now covered, as is the exchange family apart from market pairs, assets and proof-of-reserves. The DEX (Token/Pool/Holder/OHLCV) and Real World Assets families are also entirely uncovered but are treated as separate products rather than enumerated here.
+Note: coinmarketcap.com/api/documentation is a client-rendered zudoku app, but every page is served as markdown by appending .md, and pro.coinmarketcap.com/llms.txt indexes the whole reference by family (Cryptocurrency 19, Exchange 7, Global Metrics 6, DEX/Token 16, Holder 5, Derivatives 3, RWA 7, CMC Index 4...). The cryptocurrency and global-metrics historical families are now covered, as is the exchange family apart from assets and proof-of-reserves. The DEX (Token/Pool/Holder/OHLCV) and Real World Assets families are also entirely uncovered but are treated as separate products rather than enumerated here.
 
 ## Commercetools — gaps
 
@@ -3991,8 +3991,8 @@ Diffed against: <https://api.doc.concordnow.com/concord-openapi-bundled.yaml>
 - [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/summary` — clause instances per agreement - the junction to the clauses lookup table already synced (high). The listed `/summary/clauses` and `/summary/endclauses` paths are POST-only; the clause and end-clause arrays are only readable from `GET /summary`, which is what the `agreement_clauses` and `agreement_endclauses` tables sync.
 - [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/versions` — contract version history for redline/negotiation-cycle analysis (medium)
 - [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/metadata` — structured metadata fields beyond the agreement record (medium)
-- [ ] `GET /organizations/{organizationId}/agreements/{agreementUid}/comments` — negotiation comment thread per agreement (medium)
-- [ ] `GET /organizations/{organizationId}/folders/{folderId}/agreements` — folder->agreement membership; resolves the folders table already synced to its contents (low)
+- [x] `GET /organizations/{organizationId}/agreements/{agreementUid}/comments` — negotiation comment thread per agreement (medium). Synced as `agreement_comments`; the response is an object keyed by comment uuid, one row per comment.
+- [x] `GET /organizations/{organizationId}/folders/{folderId}/agreements` — folder->agreement membership; resolves the folders table already synced to its contents (low). Skipped: the `agreements` table already carries `folderId` on every row (same `AgreementListItemDto`), and an agreement sits in exactly one folder, so a per-folder walk would only re-read the agreements list.
 
 Note: Bundled OpenAPI 3.1 spec (redoc spec-url from api.doc.concordnow.com). Top-level collections are well covered; every gap is a per-agreement sub-resource, so implementing them means fanning out over the agreements table.
 
@@ -4100,7 +4100,7 @@ Note: Kit (formerly ConvertKit) publishes a complete llms.txt index of its v4 AP
 
 ## Coolify — gaps
 
-Today (15): `application_task_executions`, `applications`, `audit_events`, `backup_executions`, `databases`, `deployments`, `preview_deployments`, `project_environments`, `projects`, `servers`, `service_applications`, `service_databases`, `service_task_executions`, `services`, `teams`
+Today (19): `application_task_executions`, `applications`, `audit_events`, `backup_executions`, `databases`, `deployments`, `destinations`, `docker_cleanup_executions`, `preview_deployments`, `project_environments`, `projects`, `servers`, `service_applications`, `service_databases`, `service_task_executions`, `services`, `tags`, `teams`, `vulnerabilities`
 
 Diffed against: <https://raw.githubusercontent.com/coollabsio/coolify/main/openapi.json>
 
@@ -4116,10 +4116,10 @@ Note: The official OpenAPI specification was parsed for every GET operation and 
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/coollabsio/coolify/main/openapi.json>
 
-- [ ] `Vulnerabilities (GET /vulnerabilities)` — Image-scan security status per application, service and database (medium)
-- [ ] `Tags (GET /tags)` — Lookup for tags attached to applications, services and databases (low)
-- [ ] `Docker network destinations (GET /destinations)` — Docker networks that resources deploy to (low)
-- [ ] `Docker cleanup executions (GET /servers/{uuid}/docker-cleanup/executions)` — History of cleanup runs per server, for disk-hygiene reporting (low)
+- [x] `Vulnerabilities (GET /vulnerabilities)` — Image-scan security status per application, service and database (medium)
+- [x] `Tags (GET /tags)` — Lookup for tags attached to applications, services and databases (low)
+- [x] `Docker network destinations (GET /destinations)` — Docker networks that resources deploy to (low)
+- [x] `Docker cleanup executions (GET /servers/{uuid}/docker-cleanup/executions)` — History of cleanup runs per server, for disk-hygiene reporting (low)
 
 Note (2026-11-19): Listed every GET path in the official OpenAPI file and removed everything already built in the existing appendix. Docker cleanup executions need a request per server. Vulnerabilities depends on image scanning being enabled. Excluded env vars, keys, tokens, logs, notification settings and cloud-provider catalogs.
 
@@ -5881,7 +5881,7 @@ Diffed against: <https://docs.firstpromoter.com/llms.txt>
 - [x] `Get reports for overview (GET /api/v2/company/reports/overview)` — measure affiliate clicks, conversion rates, earnings per click, and churn over time (high)
 - [x] `Get reports for campaigns (GET /api/v2/company/reports/campaigns)` — compare campaign clicks, conversions, and revenue by period, beyond current promoter campaign snapshots (high)
 - [x] `Get reports for traffic sources (GET /api/v2/company/reports/traffic_sources)` — compare referral channels by traffic, conversion rates, and attributed revenue (medium)
-- [ ] `Get reports for URLs (GET /api/v2/company/reports/urls)` — find landing pages that generate affiliate traffic and paying customers (medium)
+- [x] `Get reports for URLs (GET /api/v2/company/reports/urls)` — find landing pages that generate affiliate traffic and paying customers (medium)
 - [x] `Get promoter referral links (GET /api/v2/company/promoters/{id}/referral_links)` — identify custom referral links and sub-IDs beyond the default campaign link (medium)
 
 Note: Parsed the official documentation index and the embedded OpenAPI definitions on the V2 report and referral-link pages. Reports need date windows and metric selection; referral links need promoter fan-out. Campaign metadata already appears inside promoter_campaigns, so a separate campaign lookup is not a gap. Excluded tracking writes, batch progress, and payout summaries that repeat synced data.
@@ -8120,7 +8120,7 @@ Note: Jellyfish publishes no public OpenAPI; the export API at https://app.jelly
 
 ## Jenkins — gaps
 
-Today (6): `build_changes`, `builds`, `jobs`, `nodes`, `queue_items`, `test_reports`
+Today (9): `build_artifacts`, `build_changes`, `build_stages`, `builds`, `jobs`, `nodes`, `queue_items`, `test_reports`, `views`
 
 Diffed against: <https://www.jenkins.io/doc/book/using/remote-access-api/>
 
@@ -8128,10 +8128,10 @@ Diffed against: <https://www.jenkins.io/doc/book/using/remote-access-api/>
 - [x] `/queue/api/json (build queue items)` — queued items with blocked/waiting reasons - the only way to measure build wait time vs run time (high)
 - [x] `/job/{job}/{n}/testReport/api/json (JUnit test report)` — per-build suite and case pass/fail/skip and durations, the headline CI quality metric (high)
 - [x] `build changeSet / culprits (on /job/{job}/{n}/api/json)` — SCM commits and authors attached to each build, needed to join builds to code changes (high)
-- [ ] `/view/{name}/api/json (views)` — lookup grouping jobs into views, referenced from the root API's views array (medium)
-- [ ] `/job/{job}/{n}/wfapi/describe (pipeline stage descriptions)` — per-stage status and duration for Pipeline jobs, the breakdown dimension for build-time analysis (medium)
-- [ ] `build artifacts array (on /job/{job}/{n}/api/json)` — artifacts produced per build; the connector's tree selection does not pull them (low)
-- [ ] `/overallLoad/api/json` — executor and queue-length load statistics over time (low)
+- [x] `/view/{name}/api/json (views)` — lookup grouping jobs into views, referenced from the root API's views array (medium)
+- [x] `/job/{job}/{n}/wfapi/describe (pipeline stage descriptions)` — per-stage status and duration for Pipeline jobs, the breakdown dimension for build-time analysis (medium)
+- [x] `build artifacts array (on /job/{job}/{n}/api/json)` — artifacts produced per build; the connector's tree selection does not pull them (low)
+- [ ] `/overallLoad/api/json` — executor and queue-length load statistics over time (low) Skipped: only rolling moving averages with no sample timestamps, so no time series to store.
 
 Note: Jenkins has no vendor OpenAPI spec and no hosted instance; the jenkins.io page describes the /api/json convention but lists no resources. I enumerated the real object list against the publicly readable instance https://jenkins.debian.net (root /api/json, /queue/api/json, /computer/api/json, /overallLoad/api/json, and a build's /api/json showing changeSet, culprits, artifacts). testReport and wfapi are plugin-provided sub-resources I could NOT confirm live (the public instances I reached had no JUnit/Pipeline builds or blocked those paths), so treat those two as lower confidence than the rest. The connector fans builds out per job, so it does scale with the job catalog, but it is genuinely only jobs + builds.
 
@@ -14276,11 +14276,11 @@ Diffed against: <https://api.stackoverflowteams.com/v3/swagger.json>
 - [x] `GET /teams/{team}/questions/{questionId}/comments` — comment volume is a core engagement signal and is entirely missing (high)
 - [x] `GET /teams/{team}/questions/{questionId}/answers/{answerId}/comments` — same engagement signal on answers, which we already sync (high)
 - [x] `GET /teams/{team}/communities` — lookup resolving the community a question/user belongs to; needed to slice knowledge activity by group (medium)
-- [ ] `GET /teams/{team}/user-groups` — user group membership, the join table for per-team adoption reporting (medium)
+- [x] `GET /teams/{team}/user-groups` — user group membership, the join table for per-team adoption reporting (medium)
 - [x] `GET /teams/{team}/tags/{tagId}/subject-matter-experts` — lookup mapping the tags we already sync to their designated experts (medium)
-- [ ] `GET /teams/{team}/articles/{articleId}/comments` — engagement on articles, which we already sync (medium)
-- [ ] `GET /teams/{team}/tags/{tagId}/tag-watchers and GET /teams/{team}/users/{userId}/watched-tags` — who follows which topic, an interest/expertise mapping (low)
-- [ ] `GET /teams/{team}/questions/{questionId}/linked and /related` — question-to-question graph for duplicate and topic-cluster analysis (low)
+- [x] `GET /teams/{team}/articles/{articleId}/comments` — engagement on articles, which we already sync (medium)
+- [x] `GET /teams/{team}/tags/{tagId}/tag-watchers and GET /teams/{team}/users/{userId}/watched-tags` — who follows which topic, an interest/expertise mapping (low). Built as `TagWatchers` from `tag-watchers`; `watched-tags` returns the same tag-to-user pairs from the user side.
+- [x] `GET /teams/{team}/questions/{questionId}/linked and /related` — question-to-question graph for duplicate and topic-cluster analysis (low). Built as `LinkedQuestions` from `/linked`; `/related` is a list that the vendor computes, not links that users make.
 - [ ] `GET /teams/{team}/articles/{articleId}/linked-questions` — links articles to the questions they answer (low)
 
 Note: The swagger.json is public at https://api.stackoverflowteams.com/v3/swagger.json (the /v3/swagger/v1/swagger.json and /v3/swagger/v3/swagger.json paths 401). The readable API is small - 33 GET operations - so coverage of the six top-level collections is reasonable; the real gap is the comments sub-resources, which the vendor only exposes nested under questions/answers/articles.

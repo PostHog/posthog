@@ -10695,6 +10695,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum =
         | "open_feature_flag"
@@ -10707,7 +10708,8 @@ export namespace Schemas {
         | "edit_release_conditions"
         | "end_experiment"
         | "freeze_exposure"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     /**
      * * `flag_state` - Flag State
      * * `flag_shared` - Flag Shared
@@ -11923,7 +11925,8 @@ export namespace Schemas {
         | "edit_exposure_criteria"
         | "adjust_distribution"
         | "use_first_seen_variant"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     export type ExperimentExposureHealthFindingCode =
         | "zero_exposures"
         | "srm"

@@ -94,10 +94,9 @@ export function EventDefinitionsTable(): JSX.Element {
         ...(showQueryUsage
             ? [
                   {
-                      title: 'Queries · 30d',
+                      title: 'Queries (last 30 days)',
                       key: 'query_usage',
                       align: 'right',
-                      tooltip: 'How often queries used this event in the last 30 days, including today.',
                       sorter: true,
                       render: function Render(_, definition: EventDefinition) {
                           return (
