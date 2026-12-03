@@ -35,7 +35,7 @@ DJANGO_SUITE = "django"
 # PostMono's own policy and code: a change to them never judges itself.
 SELF_PATHS = ("postmono.toml", "tools/postmono/**", "tools/postmono-posthog/**")
 # Tables the builder consumes and drops, so the core's unknown-key check never sees them.
-ADAPTER_TABLES = {"model": ("builder",)}
+ADAPTER_TABLES = {"model": ("builder",), "producers": ("inputs",)}
 # Lists of path globs the builder places itself, adding any `!`, so the core sees them only after they moved.
 ADAPTER_LISTS = (("units", "extra_tests"), ("shared", "exclude"), ("shared", "reach_too"))
 # Keys of [suites.django] that only the builder reads.
@@ -103,6 +103,7 @@ class ModelBuilder:
         self._check_adapter_tables(decisions)
         model = copy.deepcopy(decisions)
         del model["model"]
+        listed_inputs = model.pop("producers")["inputs"]
         workflow = WorkflowText(self.root / WORKFLOW)
         filters = PathsFilterReader(workflow, FILTER_JOB, FILTER_STEP).groups(
             [BACKEND_FILTER, *RUNTIME_FILTERS, SCHEMA_FILTER]
@@ -125,7 +126,7 @@ class ModelBuilder:
         ]
 
         evidence_files = {name: source.get("file") for name, source in model.get("evidence", {}).items()}
-        registered = ProducerRegistry(self.root, workflow, PLAN_JOB).read(evidence_files)
+        registered = ProducerRegistry(self.root, workflow, PLAN_JOB).read(evidence_files, listed_inputs)
         producers = sorted({path for producer in registered for path in (producer.script, *producer.inputs)})
         self._check_started(backend, [*producers, *pytest.plugin_files], SELF_PATHS)
         inert = [pattern.removeprefix("**/") for pattern in backend.excludes if pattern.startswith("**/*.")]
@@ -189,6 +190,15 @@ class ModelBuilder:
                 if value.startswith("!") or not is_repo_path(value):
                     raise DiscoveryError(
                         f"{POLICY} [{table}] {key} names {value!r}, which is no relative path inside the repo"
+                    )
+
+        for script, inputs in decisions["producers"]["inputs"].items():
+            if not isinstance(inputs, list) or not all(isinstance(value, str) and value for value in inputs):
+                raise DiscoveryError(f"{POLICY} [producers.inputs] {script!r} must be a list of non-empty strings")
+            for path in (script, *inputs):
+                if path.startswith("!") or not is_repo_path(path):
+                    raise DiscoveryError(
+                        f"{POLICY} [producers.inputs] names {path!r}, which is no relative path inside the repo"
                     )
 
     def _run_elsewhere(self, django: dict[str, Any]) -> list[RunElsewhere]:

@@ -7,6 +7,11 @@
 [model]
 builder = "uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json"
 
+[producers.inputs]
+# Inputs of producers whose script PostMono does not own, so it carries no PRODUCER_INPUTS. Each runs everything.
+# hoglint_run.py's step installs the fact database with hoglint_fact_cache.py before Hoglint runs.
+".github/scripts/hoglint_run.py" = [".github/scripts/hoglint_fact_cache.py"]
+
 [admit]
 # No backend test acts on these files, so alone they run nothing. Beside a product test they still make the
 # cascade untrusted, because `[units] tests_beside` judges every changed file.

@@ -12,7 +12,7 @@ from postmono_posthog.django_matrix import DjangoMatrixCheck
 from postmono_posthog.hoglint_config import HoglintConfigReader
 from postmono_posthog.model import GroupComposer, ModelBuilder, glob_overlap
 from postmono_posthog.paths_filter import FilterGroup, PathsFilterReader
-from postmono_posthog.producer_registry import ProducerRegistry
+from postmono_posthog.producer_registry import Producer, ProducerRegistry
 from postmono_posthog.pytest_config import PytestConfigReader
 from postmono_posthog.unit_tests import UnitTestFileCheck
 from postmono_posthog.unit_tree import UnitTreeReader
@@ -334,7 +334,7 @@ PRODUCERS = {
 
 def test_producer_registry_reads_the_marked_steps(tmp_path: Path) -> None:
     root = git_repo(tmp_path, {**PRODUCERS, "ci.yml": PLAN_JOB})
-    producers = ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"})
+    producers = ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"}, {})
     assert [(p.name, p.script, p.inputs) for p in producers] == [
         ("facts", ".github/scripts/facts.js", (".github/scripts/skips.js",)),
         ("graph", ".github/scripts/graph.py", ()),
@@ -357,7 +357,7 @@ def test_producer_registry_refuses_a_step_it_cannot_tie_to_its_evidence(
 ) -> None:
     root = git_repo(tmp_path, {**PRODUCERS, "ci.yml": PLAN_JOB.replace(old, new, 1) if old else PLAN_JOB})
     with pytest.raises(DiscoveryError):
-        ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read(evidence)
+        ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read(evidence, {})
 
 
 @pytest.mark.parametrize(
@@ -368,7 +368,48 @@ def test_producer_registry_refuses_a_step_it_cannot_tie_to_its_evidence(
 def test_producer_registry_refuses_an_undeclared_or_missing_input(tmp_path: Path, script: str) -> None:
     root = git_repo(tmp_path, {**PRODUCERS, ".github/scripts/graph.py": script, "ci.yml": PLAN_JOB})
     with pytest.raises(DiscoveryError):
-        ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"})
+        ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"}, {})
+
+
+def read_graph_producers(root: Path, listed: dict[str, list[str]]) -> list[Producer]:
+    return ProducerRegistry(root, WorkflowText(root / "ci.yml"), "plan").read({"graph": "graph.json"}, listed)
+
+
+def test_producer_registry_takes_the_inputs_of_a_script_without_a_declaration_from_the_table(tmp_path: Path) -> None:
+    root = git_repo(tmp_path, {**PRODUCERS, ".github/scripts/graph.py": "import os\n", "ci.yml": PLAN_JOB})
+    producers = read_graph_producers(root, {".github/scripts/graph.py": [".github/scripts/skips.js"]})
+    assert [p.inputs for p in producers if p.name == "graph"] == [(".github/scripts/skips.js",)]
+
+
+@pytest.mark.parametrize(
+    "script, listed",
+    [
+        ("PRODUCER_INPUTS = []\n", {".github/scripts/graph.py": [".github/scripts/skips.js"]}),
+        ("import os\n", {}),
+        ("PRODUCER_INPUTS = []\n", {".github/scripts/unknown.py": []}),
+        ("import os\n", {".github/scripts/graph.py": [".github/scripts/gone.py"]}),
+    ],
+    ids=["both-sources", "neither-source", "row-for-unknown-script", "listed-input-not-tracked"],
+)
+def test_producer_registry_refuses_inputs_not_from_exactly_one_source(
+    tmp_path: Path, script: str, listed: dict[str, list[str]]
+) -> None:
+    root = git_repo(tmp_path, {**PRODUCERS, ".github/scripts/graph.py": script, "ci.yml": PLAN_JOB})
+    with pytest.raises(DiscoveryError):
+        read_graph_producers(root, listed)
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    ['"x.py" = "yy"', '"x.py" = [""]', '"x.py" = ["../y.py"]', '"../x.py" = []', '"x.py" = ["!y.py"]'],
+    ids=["not-a-list", "empty-entry", "path-escapes-repo", "script-escapes-repo", "negated-glob"],
+)
+def test_model_refuses_a_malformed_producer_inputs_table(tmp_path: Path, inputs: str) -> None:
+    lists = "[units]\nextra_tests = []\n[shared]\nexclude = []\nreach_too = []\n"
+    policy = '[model]\nbuilder = "x"\n' + lists + "[producers.inputs]\n" + inputs + "\n"
+    (tmp_path / "postmono.toml").write_text(policy)
+    with pytest.raises(DiscoveryError, match="producers.inputs"):
+        ModelBuilder(tmp_path).build()
 
 
 @pytest.mark.parametrize(

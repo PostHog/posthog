@@ -8,7 +8,9 @@ A step is marked by a comment line inside it: `# postmono: producer <evidence na
 `# postmono: facts <output flag>` for the step that resolves the stage. Its `run:` names one entry script under
 `.github/scripts/` or `tools/`, and passes the output flag a path that ends in the evidence file's name. Each entry
 script lists what else it reads in a literal `PRODUCER_INPUTS`: a module-level assignment in Python, and in JS the
-line after a `// postmono: producer-inputs` marker.
+line after a `// postmono: producer-inputs` marker. A script that its owner keeps free of PostMono's model has its
+inputs in postmono.toml `[producers.inputs]` instead. Each script takes them from exactly one of the two, so a new
+producer cannot be left out and no row outlives its script.
 """
 
 import re
@@ -43,7 +45,7 @@ class ProducerRegistry:
         self.workflow = workflow
         self.job = job
 
-    def read(self, evidence_files: dict[str, str]) -> list[Producer]:
+    def read(self, evidence_files: dict[str, str], listed_inputs: dict[str, list[str]]) -> list[Producer]:
         producers: dict[str, Producer] = {}
         for name, flag, run in self._marked_steps():
             if name in producers:
@@ -56,10 +58,16 @@ class ProducerRegistry:
                 raise DiscoveryError(f"the {name} producer step must run one script, not {scripts or 'none'}")
             if name != FACTS:
                 self._check_output(name, flag, run, evidence_files[name])
-            producers[name] = Producer(name=name, script=scripts[0], inputs=self._inputs(scripts[0]))
+            producers[name] = Producer(
+                name=name, script=scripts[0], inputs=self._inputs(scripts[0], listed_inputs.get(scripts[0]))
+            )
         missing = sorted({*evidence_files, FACTS} - set(producers))
         if missing:
             raise DiscoveryError(f"the {self.job} job marks no producer step for {', '.join(missing)}")
+        marked = {producer.script for producer in producers.values()}
+        stale = sorted(set(listed_inputs) - marked)
+        if stale:
+            raise DiscoveryError(f"[producers.inputs] names {', '.join(stale)}, which no marked producer step runs")
         return [producers[name] for name in sorted(producers)]
 
     def _marked_steps(self) -> list[tuple[str, str, str]]:
@@ -90,20 +98,25 @@ class ProducerRegistry:
         if not any(PurePosixPath(output).name == file for output in outputs):
             raise DiscoveryError(f"the {name} producer step passes {flag} no path ending in {file}")
 
-    def _inputs(self, script: str) -> tuple[str, ...]:
+    def _inputs(self, script: str, listed: list[str] | None) -> tuple[str, ...]:
         path = self.root / script
         try:
             text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise DiscoveryError(f"cannot read the producer {script}: {error}") from error
-        inputs = self._python_inputs(script, text) if script.endswith(".py") else self._js_inputs(script, text)
+        declared = self._python_inputs(script, text) if script.endswith(".py") else self._js_inputs(script, text)
+        if declared is not None and listed is not None:
+            raise DiscoveryError(f"{script} declares {INPUTS_NAME} and is also listed in [producers.inputs]")
+        inputs = declared if declared is not None else listed
+        if inputs is None:
+            raise DiscoveryError(f"{script} declares no {INPUTS_NAME} and is not listed in [producers.inputs]")
         tracked = set(self._tracked(inputs))
         for declared in inputs:
             if declared not in tracked:
                 raise DiscoveryError(f"{script} declares the input {declared}, which is no tracked file")
         return tuple(inputs)
 
-    def _python_inputs(self, script: str, text: str) -> list[str]:
+    def _python_inputs(self, script: str, text: str) -> list[str] | None:
         try:
             tree = ast.parse(text)
         except SyntaxError as error:
@@ -118,12 +131,14 @@ class ProducerRegistry:
                 if isinstance(value, list) and all(isinstance(item, str) and item for item in value):
                     return value
                 raise DiscoveryError(f"{script} {INPUTS_NAME} is not a list of paths")
-        raise DiscoveryError(f"{script} declares no {INPUTS_NAME}")
+        return None
 
-    def _js_inputs(self, script: str, text: str) -> list[str]:
+    def _js_inputs(self, script: str, text: str) -> list[str] | None:
         lines = text.split("\n")
+        if lines.count(JS_INPUTS_MARKER) == 0:
+            return None
         if lines.count(JS_INPUTS_MARKER) != 1:
-            raise DiscoveryError(f"{script} has no single `{JS_INPUTS_MARKER}` line")
+            raise DiscoveryError(f"{script} has more than one `{JS_INPUTS_MARKER}` line")
         following = lines[lines.index(JS_INPUTS_MARKER) + 1]
         match = JS_INPUTS.match(following)
         if match is None:
