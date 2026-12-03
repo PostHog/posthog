@@ -37,6 +37,7 @@ import { confirmWorkflowStatusChange } from './confirmWorkflowStatusChange'
 import { getHogFlowStep } from './hogflows/steps/HogFlowSteps'
 import { HogFlow } from './hogflows/types'
 import { workflowSuggestionsAvailabilityLogic } from './suggestions/workflowSuggestionsAvailabilityLogic'
+import { WorkflowABTestTag } from './WorkflowABTestTag'
 import { workflowLogic } from './workflowLogic'
 import { findMatchingWorkflowSteps } from './workflowSearchMatches'
 import {
@@ -207,6 +208,9 @@ export function WorkflowsTable(): JSX.Element {
             sorter: (a, b) => (a.name || '').localeCompare(b.name || ''),
             render: (_, item) => {
                 const stepMatches = findMatchingWorkflowSteps(item, filters.search)
+                const abTestConfig = item.actions.find((action) => action.type === 'ab_test')?.config
+                const abTestExperimentId =
+                    abTestConfig && 'experiment_id' in abTestConfig ? abTestConfig.experiment_id : undefined
                 return (
                     <div className="min-w-48">
                         {item.status === 'archived' ? (
@@ -222,6 +226,9 @@ export function WorkflowsTable(): JSX.Element {
                                 title={
                                     <span className="flex items-center gap-2 flex-wrap">
                                         {item.name}
+                                        {typeof abTestExperimentId === 'number' && (
+                                            <WorkflowABTestTag experimentId={abTestExperimentId} />
+                                        )}
                                         {suggestionsAvailable &&
                                             item.status === 'active' &&
                                             item.suggestions_enabled && (
