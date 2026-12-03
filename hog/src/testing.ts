@@ -259,12 +259,32 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
             options.useDisk
                 ? existsSync(path) && statSync(path).isDirectory()
                 : Object.keys(files).some((file) => file.startsWith(`${path.replace(/\/$/, '')}/`)),
+        fileSize: async (path) => {
+            if (options.useDisk) {
+                const stats = statSync(path, { throwIfNoEntry: false })
+                return stats?.isFile() ? stats.size : undefined
+            }
+            const contents = files[path]
+            return contents === undefined ? undefined : Buffer.byteLength(contents, 'utf8')
+        },
         listFiles: async (folder) => {
             const prefix = `${folder.replace(/\/$/, '')}/`
             return Object.keys(files)
                 .filter((file) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
                 .map((file) => file.slice(prefix.length))
                 .sort()
+        },
+        listEntries: async (folder) => {
+            const prefix = `${folder.replace(/\/$/, '')}/`
+            const below = Object.keys(files)
+                .filter((file) => file.startsWith(prefix))
+                .map((file) => file.slice(prefix.length))
+            return {
+                files: below.filter((name) => !name.includes('/')).sort(),
+                folders: [
+                    ...new Set(below.filter((name) => name.includes('/')).map((name) => name.split('/')[0] ?? '')),
+                ].sort(),
+            }
         },
         glob: async (pattern, cwd) => {
             const prefix = `${cwd.replace(/\/$/, '')}/`

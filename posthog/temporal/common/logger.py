@@ -43,6 +43,7 @@ from structlog._frames import _find_first_app_frame_and_name
 from structlog._log_levels import LEVEL_TO_NAME, NAME_TO_LEVEL
 from structlog.processors import EventRenamer
 
+from posthog.helpers.url_scrubbing import scrub_log_event
 from posthog.kafka_client.topics import KAFKA_LOG_ENTRIES
 from posthog.logging.exceptions import add_otel_exception_attributes
 
@@ -122,6 +123,24 @@ class LogMessages(typing.TypedDict):
 
 
 DEFAULT_SERIALIZER = functools.partial(json.dumps, default=str)
+
+
+ROUTING_KEYS = frozenset(
+    {
+        "team_id",
+        "workflow_type",
+        "workflow_id",
+        "workflow_run_id",
+        "instance_id",
+        "log_source",
+        "log_source_id",
+        "level",
+        "timestamp",
+        "write_only",
+        "produce_only",
+    }
+)
+scrub_routed_log_event = functools.partial(scrub_log_event, kept=ROUTING_KEYS)
 
 
 class LogMessagesRenderer:
@@ -579,7 +598,7 @@ def configure_logger(
 
     # Before the renderers, so the mirror sees the structured event dict (message still under `event`).
     if otel_log_mirror is not None:
-        base_processors.append(otel_log_mirror)
+        base_processors += [scrub_routed_log_event, otel_log_mirror]
 
     log_queue = queue if queue is not None else asyncio.Queue(maxsize=0)
     log_producer = None
@@ -593,6 +612,8 @@ def configure_logger(
     if is_test_or_tty:
         logger_factory = LoggerFactory(file=file, is_test_or_tty=is_test_or_tty)
         base_processors += [
+            structlog.processors.format_exc_info,
+            scrub_routed_log_event,
             EventRenamer("msg"),
             structlog.dev.ConsoleRenderer(event_key="msg"),
         ]
@@ -616,6 +637,7 @@ def configure_logger(
 
         base_processors += [
             add_otel_exception_attributes,
+            scrub_routed_log_event,
             EventRenamer("msg"),
             LogMessagesRenderer(event_key="msg", log_sources=log_sources),
         ]

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -371,6 +372,12 @@ def organization_has_detected_tool(*, organization_id: str, kinds: Collection[st
     )
 
 
+# A Postgres that runs on Supabase would otherwise show up as both, and import the same tables twice.
+def _superseded(kind: str, kinds_in_workspace: set[str]) -> bool:
+    classification = classify_tool(kind)
+    return classification is not None and any(other in kinds_in_workspace for other in classification.superseded_by)
+
+
 def list_detected_warehouse_sources(
     team_id: int, *, seen_since: datetime | None = None
 ) -> tuple[WizardDetectedWarehouseSource, ...]:
@@ -381,11 +388,20 @@ def list_detected_warehouse_sources(
     if seen_since is not None:
         rows = rows.filter(last_seen_at__gte=seen_since)
 
+    detected = list(
+        rows.order_by("-last_seen_at").only(
+            "kind", "workspace_fingerprint", "warehouse_source_type", "first_seen_at", "last_seen_at"
+        )
+    )
+    kinds_by_workspace: dict[str, set[str]] = defaultdict(set)
+    for row in detected:
+        kinds_by_workspace[row.workspace_fingerprint].add(row.kind)
+
     # One workspace per row, so two repositories of one project can report the same source.
     sources: dict[str, WizardDetectedWarehouseSource] = {}
-    for row in rows.order_by("-last_seen_at").only("kind", "warehouse_source_type", "first_seen_at", "last_seen_at"):
+    for row in detected:
         source_type = row.warehouse_source_type
-        if not source_type:
+        if not source_type or _superseded(row.kind, kinds_by_workspace[row.workspace_fingerprint]):
             continue
         sources.setdefault(
             source_type,
