@@ -155,6 +155,7 @@ def _shared_metrics_calls(domain: Path) -> list[ast.Call]:
 
 
 def _recorded_domain_name(call: ast.Call) -> str | None:
+    name: ast.expr | None
     if call.args:
         name = call.args[0]
     else:
