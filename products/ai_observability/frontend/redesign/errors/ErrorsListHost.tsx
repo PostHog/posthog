@@ -138,49 +138,49 @@ export function ErrorsListHost(): JSX.Element {
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}
             />
-            <ListTable<ErrorListItemApi>
-                state={state}
-                columns={columns}
-                rows={items}
-                rowKey={(item) => item.key}
-                refreshing={refreshing}
-                onRow={rowProps}
-                onPrevious={canShowPrevious ? () => setPageIndex(pageIndex - 1) : undefined}
-                onNext={canShowNext ? () => setPageIndex(pageIndex + 1) : undefined}
-                emptyState={
-                    nothingCaptured ? (
-                        <ErrorsSetupState tracesHref={urls.aiObservabilityTraces()} data-attr={DATA_ATTR} />
-                    ) : (
+            {state === 'empty' && nothingCaptured ? (
+                <ErrorsSetupState tracesHref={urls.aiObservabilityTraces()} data-attr={DATA_ATTR} />
+            ) : (
+                <ListTable<ErrorListItemApi>
+                    state={state}
+                    columns={columns}
+                    rows={items}
+                    rowKey={(item) => item.key}
+                    refreshing={refreshing}
+                    onRow={rowProps}
+                    onPrevious={canShowPrevious ? () => setPageIndex(pageIndex - 1) : undefined}
+                    onNext={canShowNext ? () => setPageIndex(pageIndex + 1) : undefined}
+                    emptyState={
                         <ListEmptyState
                             title="No errors in this date range"
                             description="Pick a wider date range to see older errors."
                         />
-                    )
-                }
-                emptyFilteredState={
-                    <ListEmptyState
-                        title="No errors match"
-                        description="Change or clear the filters to see more errors."
-                        action={{
-                            label: 'Clear filters',
-                            onClick: clearFilters,
-                            'data-attr': `${DATA_ATTR}-clear-filters`,
-                        }}
-                    />
-                }
-                errorState={
-                    rangeTooLongDetail ? (
-                        <HomeRangeTooLong detail={rangeTooLongDetail} />
-                    ) : (
-                        <ListErrorState
-                            title="Could not load errors"
-                            description="Try again. If it keeps happening, contact support."
-                            retry={{ onClick: reload, 'data-attr': `${DATA_ATTR}-retry` }}
+                    }
+                    emptyFilteredState={
+                        <ListEmptyState
+                            title="No errors match"
+                            description="Change or clear the filters to see more errors."
+                            action={{
+                                label: 'Clear filters',
+                                onClick: clearFilters,
+                                'data-attr': `${DATA_ATTR}-clear-filters`,
+                            }}
                         />
-                    )
-                }
-                data-attr={DATA_ATTR}
-            />
+                    }
+                    errorState={
+                        rangeTooLongDetail ? (
+                            <HomeRangeTooLong detail={rangeTooLongDetail} />
+                        ) : (
+                            <ListErrorState
+                                title="Could not load errors"
+                                description="Try again. If it keeps happening, contact support."
+                                retry={{ onClick: reload, 'data-attr': `${DATA_ATTR}-retry` }}
+                            />
+                        )
+                    }
+                    data-attr={DATA_ATTR}
+                />
+            )}
             <ErrorDrawerHost />
         </div>
     )
