@@ -125,6 +125,7 @@ describe('Logger', () => {
                     *[Symbol.iterator]() {},
                 }),
                 note: { message: 'saved', constructor: 'https://u:fake-pw@example.com' },
+                key: `sk-${'a'.repeat(9_000_000)}`,
             })
         )
         const logged = records()
@@ -152,6 +153,7 @@ describe('Logger', () => {
                 self: { url: 'https://example.com/g?token=[REDACTED]' },
                 filtered: ['https://example.com/i?token=[REDACTED]'],
                 note: { message: 'saved', constructor: 'https://example.com' },
+                key: '[REDACTED]',
             }),
         ])
     })

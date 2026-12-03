@@ -70,10 +70,18 @@ export const scrubLogText = (text: string): string => {
     if (typeof text !== 'string') {
         return text
     }
-    return redactAssignments(text.replace(USER_INFO, '$1'))
-        .replace(AMBIGUOUS_ASSIGNMENT, `$1$2$3${REDACTED}`)
-        .replace(BEARER, (match, scheme: string, token: string) => (looksLikeToken(token) ? scheme + REDACTED : match))
-        .replace(KEY_PREFIXES, `$1${REDACTED}`)
+    // V8 keeps one regex backtrack entry per character of a match, so a run of several million key characters throws
+    // RangeError. The whole text is redacted then, because a logger must not throw and must not write it unscrubbed.
+    try {
+        return redactAssignments(text.replace(USER_INFO, '$1'))
+            .replace(AMBIGUOUS_ASSIGNMENT, `$1$2$3${REDACTED}`)
+            .replace(BEARER, (match, scheme: string, token: string) =>
+                looksLikeToken(token) ? scheme + REDACTED : match
+            )
+            .replace(KEY_PREFIXES, `$1${REDACTED}`)
+    } catch {
+        return REDACTED
+    }
 }
 
 const ERROR_FIELDS = ['name', 'message', 'stack', 'cause', 'errors'] as const
@@ -104,7 +112,7 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
         ancestors.add(value)
         try {
             if (Array.isArray(value)) {
-                return Array.from({ length: value.length }, (_, index) => walk('', value[index], depth + 1, ancestors))
+                return Array.prototype.map.call(value, (item) => walk('', item, depth + 1, ancestors))
             }
             const walked = Object.fromEntries(
                 Object.entries(value).map(([name, item]) => [
@@ -138,7 +146,8 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
 
 export const scrubLogFields = (fields: object): Record<string, unknown> => {
     try {
-        return walk('', { ...fields }, 0, new WeakSet(), true) as Record<string, unknown>
+        const walked = walk('', { ...fields }, 0, new WeakSet(), true)
+        return walked !== null && typeof walked === 'object' ? (walked as Record<string, unknown>) : {}
     } catch {
         return {}
     }

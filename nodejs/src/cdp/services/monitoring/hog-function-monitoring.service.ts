@@ -218,17 +218,16 @@ export class HogFunctionMonitoringService {
         if (!this.internalLogsSources.has(source)) {
             return
         }
+        if (aboutInternalLogs) {
+            this.internalLogsProducer?.skipLooping(source, sourcedLogEntries)
+            return
+        }
         // A team reads its own log_entries in full, including what its functions print. The copy for the
         // internal logs product lands in PostHog's own project, so only that copy is scrubbed.
-        const internalLogEntries = sourcedLogEntries.map((logEntry) => ({
-            ...logEntry,
-            message: scrubLogText(logEntry.message),
-        }))
-        if (aboutInternalLogs) {
-            this.internalLogsProducer?.skipLooping(source, internalLogEntries)
-        } else {
-            this.internalLogsProducer?.enqueue(source, internalLogEntries)
-        }
+        this.internalLogsProducer?.enqueue(
+            source,
+            sourcedLogEntries.map((logEntry) => ({ ...logEntry, message: scrubLogText(logEntry.message) }))
+        )
     }
 
     queueInvocationResults(results: CyclotronJobInvocationResult[]): void {
