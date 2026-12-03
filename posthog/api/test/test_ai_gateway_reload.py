@@ -4,6 +4,7 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
 from django.test import override_settings
 
 import requests
@@ -143,3 +144,16 @@ class TestAIGatewayReload(BaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
         manager.return_value.reload_ai_balance.assert_not_called()
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @patch("posthog.rate_limit.BurstRateThrottle.rate", new="1/minute")
+    def test_the_api_rate_limits_never_hold_back_the_gateway(
+        self, _rate_limits: MagicMock, manager: MagicMock, license: MagicMock
+    ):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        manager.return_value.reload_ai_balance.return_value = {"result": "accepted"}
+
+        responses = [self._reload(self._envelope(reload_key=f"low-balance-{index}")) for index in range(3)]
+
+        self.assertEqual([response.status_code for response in responses], [status.HTTP_202_ACCEPTED] * 3)
