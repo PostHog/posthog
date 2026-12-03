@@ -221,7 +221,6 @@ class TestAudienceV2(ClickhouseTestMixin, BaseTest):
         [
             ("preview", "preview", "cohort", "dynamic_uncalculated", True),
             ("dedupe_preview", "dedupe_preview", "cohort", "dynamic_uncalculated", True),
-            # The send refuses every never-calculated cohort before the expansion, with a message that names none.
             ("send", "send", "cohort", "dynamic_uncalculated", False),
             # The query compiler resolves these declared types to the same cohort, so they must not slip past.
             ("send_declared_static", "send", "static-cohort", "dynamic_uncalculated", False),

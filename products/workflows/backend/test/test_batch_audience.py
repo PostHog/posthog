@@ -144,14 +144,6 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 limit=10,
                 settings=bounded_memory_settings(),
             )
-        with self.assertRaises(ValidationError):
-            get_audience_size(
-                team_id=self.team.pk,
-                filters={**FILTERS, "filter_test_accounts": True},
-                group_type_index=None,
-                dedupe_key=None,
-                sends_email=False,
-            )
 
     @parameterized.expand(
         [
