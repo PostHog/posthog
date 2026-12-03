@@ -30,7 +30,7 @@ export const EXIT_CODES: readonly ExitCodeEntry[] = [
     {
         code: EXIT_NEEDS_PERSON,
         meaning:
-            'A person has to act before the command can go on, such as logging in, approving in the browser, letting hog through a proxy or answering a question. The hint or the output says what',
+            'A person has to act before the command can go on, such as logging in, approving in the browser or answering a question. The hint or the output says what',
         noFail: true,
     },
     {
