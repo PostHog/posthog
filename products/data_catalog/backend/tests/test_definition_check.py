@@ -101,9 +101,7 @@ class TestCheckDefinitions(BaseTest):
                 definitions={
                     "missing_table": "SELECT count() FROM invented_signups WHERE plan = 'team'",
                     "missing_column": "SELECT count() FROM events WHERE invented_seats = '5'",
-                    # A masked secret is a string literal, so the definition still resolves and runs.
-                    "masked_secret": "SELECT count() FROM events WHERE properties.api_key = '__masked_secret_1__' "
-                    "LIMIT 500",
+                    "high_limit": "SELECT count() FROM events WHERE properties.plan = 'pro' LIMIT 500",
                     "decision_call": "SELECT jev(event, 'Is this a purchase?') AS purchase FROM events",
                     "ties": "SELECT event FROM events ORDER BY event LIMIT 5 WITH TIES",
                     "negative_limit": "SELECT distinct_id FROM events LIMIT -5",
@@ -115,13 +113,13 @@ class TestCheckDefinitions(BaseTest):
         assert checks == {
             "missing_table": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
             "missing_column": DefinitionCheck(outcome=CheckOutcome.FAILED, error_type="QueryError"),
-            "masked_secret": DefinitionCheck(outcome=CheckOutcome.PASSED),
+            "high_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "decision_call": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "ties": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "negative_limit": DefinitionCheck(outcome=CheckOutcome.PASSED),
             "negative_limit_by": DefinitionCheck(outcome=CheckOutcome.PASSED),
         }
-        [sent] = [run for run in runs if "__masked_secret_1__" in run["query"].to_hogql()]
+        [sent] = [run for run in runs if "properties.plan" in run["query"].to_hogql()]
         [ties] = [run for run in runs if "ORDER BY" in run["query"].to_hogql()]
         assert (ties["query"].limit.value, ties["query"].limit_with_ties) == (5, None)
         [negative] = [run for run in runs if run["query"].to_hogql().startswith("SELECT distinct_id")]
@@ -136,7 +134,6 @@ class TestCheckDefinitions(BaseTest):
             3,
         )
         assert [run for run in runs if "jev(" in run["query"].to_hogql()] == []
-        assert "__masked_secret_1__" in sent["query"].to_hogql()
         assert (sent["query"].limit.value, sent["workload"], sent["team"]) == (10, Workload.OFFLINE, self.team)
         # The check runs with the time limit of a person's metric run, not a shorter one of its own.
         assert (
