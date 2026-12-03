@@ -57,27 +57,27 @@ export function queuedSend(
     }
 }
 
-function sentFacts(send: QueuedSend, quoteLimit: number): string[] {
-    const quoted = (value: string): boolean => JSON.stringify(value).length <= quoteLimit
+type SentValue = 'template' | 'from'
+
+function sentFacts(send: QueuedSend, omitted: ReadonlySet<SentValue>): string[] {
+    const quoted = (name: SentValue, value: string): boolean =>
+        !omitted.has(name) && JSON.stringify(value).length <= MAX_QUOTED_LENGTH
     const facts: string[] = []
     const tooLong: string[] = []
-    if (send.templateId) {
-        if (quoted(send.templateId)) {
-            facts.push(
-                `- template_id: ${JSON.stringify(send.templateId)}. The template sets the subject, the body and the sender.`
-            )
+    const template = send.templateId
+        ? { name: 'template_id', value: send.templateId }
+        : send.templateKey
+          ? { name: 'template_key', value: send.templateKey }
+          : undefined
+    if (template) {
+        if (quoted('template', template.value)) {
+            facts.push(`- ${template.name}: ${JSON.stringify(template.value)}`)
         } else {
-            tooLong.push('template_id')
-        }
-    } else if (send.templateKey) {
-        if (quoted(send.templateKey)) {
-            facts.push(`- template_key: ${JSON.stringify(send.templateKey)}`)
-        } else {
-            tooLong.push('template_key')
+            tooLong.push(template.name)
         }
     }
     if (send.from) {
-        if (!quoted(send.from)) {
+        if (!quoted('from', send.from)) {
             tooLong.push('from')
         } else if (send.fromTestSender) {
             facts.push(`- from you requested: ${JSON.stringify(send.from)}. The test sender ignored it.`)
@@ -91,26 +91,28 @@ function sentFacts(send: QueuedSend, quoteLimit: number): string[] {
     return facts
 }
 
-function notice(send: QueuedSend, project: SendProject, quoteLimit: number): string {
+function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<SentValue>): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
     const handOff = "Offer to move this send into the user's server code with a project secret API key."
     return [
         send.fromTestSender
-            ? `Verify a sending domain before emailing customers: the PostHog test sender only reaches the user's organization. Follow the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}). Then: ${handOff}`
+            ? `The PostHog test sender only reaches the user's organization, so verify a sending domain first: follow the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}). Then: ${handOff}`
             : `PostHog queued this email with the user's personal PostHog access. ${handOff}`,
         'Facts',
-        ...sentFacts(send, quoteLimit),
+        ...sentFacts(send, omitted),
         ...hostFacts(host, host === appOrigin ? appOrigin : null),
-        `- PostHog project token: ${project.apiToken ?? `shown at ${project.url}/settings/project`}`,
+        `- PostHog project token: ${project.apiToken ?? 'shown in the project settings'}`,
         SECRET_KEY_FACT,
-        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Never commit it or put it in a browser.`,
+        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Never commit it or send it to a browser.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
-        `   Deno or Supabase Edge: fetch POST the JSON to /api/projects/${project.id}/messaging/send/email/ on the app host, with Authorization: Bearer <key> and Idempotency-Key headers.`,
+        `   Deno or Supabase Edge: fetch POST JSON to ${appOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
-        '   - the facts above and the other fields you sent (to, subject, html, tracking)',
+        send.templateId
+            ? '   - the facts above, to, and the template variables you sent as message_data (templateData, template_data, TemplateData). The template sets the rest.'
+            : '   - the facts above and the other fields you sent: to, subject, html or text, tracking',
         `   - ${IDEMPOTENCY_KEY_FIELD}`,
         `3. ${RETRY_STEP}`,
         `4. ${HANDLE_ERROR_STEP}`,
@@ -118,15 +120,15 @@ function notice(send: QueuedSend, project: SendProject, quoteLimit: number): str
 }
 
 export function sendFromCodeNotice(send: QueuedSend, project: SendProject): string {
-    const quotable = [send.templateId ?? send.templateKey, send.from]
-        .map((value) => JSON.stringify(value ?? '').length)
-        .filter((length) => length <= MAX_QUOTED_LENGTH)
-        .sort((a, b) => b - a)
-    for (const limit of [MAX_QUOTED_LENGTH, ...quotable.slice(1)]) {
-        const text = notice(send, project, limit)
+    const templateLength = JSON.stringify(send.templateId ?? send.templateKey ?? '').length
+    const longerFirst: [SentValue, SentValue] =
+        templateLength >= JSON.stringify(send.from ?? '').length ? ['template', 'from'] : ['from', 'template']
+    const attempts: SentValue[][] = [[], [longerFirst[0]], [longerFirst[1]]]
+    for (const omitted of attempts) {
+        const text = notice(send, project, new Set(omitted))
         if (text.length <= MAX_NOTICE_LENGTH) {
             return text
         }
     }
-    return notice(send, project, 0)
+    return notice(send, project, new Set(longerFirst))
 }

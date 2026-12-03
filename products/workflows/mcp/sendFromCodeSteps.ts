@@ -4,7 +4,7 @@ export const SECRET_KEY_FACT =
     '- Secret API key: the env var POSTHOG_PROJECT_SECRET_API_KEY, with the transactional_email:write scope.'
 
 export function hostFacts(host: string, appHost: string | null): string[] {
-    const appHostNames = 'passed as appHost in Node.js and app_host in Python'
+    const appHostNames = 'passed as appHost (Node.js), app_host (Python) or AppHost (Go)'
     if (appHost === null) {
         return [`- PostHog host: ${host}`]
     }
@@ -21,15 +21,16 @@ export function verifiedFromFact(from: string): string {
 export const INSTALL_SDK_STEP = `Install posthog-node@6 (Node.js), posthog~=8.0 (Python) or posthog-go (Go). Other languages: ${SEND_FROM_CODE_DOCS_URL}`
 
 export const CREATE_CLIENT_STEP =
-    "Create the client with the project token, the host and the secret key. Send with emails.send (Emails().Send in Go), in the SDK's field names (templateKey, template_key, TemplateKey):"
+    "Create the client with the project token, host and secret key. Call emails.send (Emails().Send in Go) with these, in the SDK's field names (templateKey, template_key, TemplateKey):"
 
 export const NODE_LOCAL_EVALUATION_NOTE =
-    'In Node.js, also pass enableLocalEvaluation: false, since the key cannot read feature flags.'
+    'In Node.js, also pass enableLocalEvaluation: false, as the key cannot read feature flags.'
 
-export const IDEMPOTENCY_KEY_FIELD = 'a new idempotency key per email, such as the sign-up id plus the template key'
+export const IDEMPOTENCY_KEY_FIELD =
+    'a new idempotency key per email, at most 255 characters, such as welcome:<sign-up id>'
 
 export const RETRY_STEP =
-    'No retry loop of your own: PostHog retries delivery once it accepts a send. With no answer, or an error that says to retry, send once more within 7 days with the same idempotency key.'
+    'No retry loop: PostHog retries delivery once it accepts a send. With no answer or a retryable error, send once more within 7 days with the same idempotency key.'
 
 export const HANDLE_ERROR_STEP =
-    'Handle the returned error, so a failed send does not break the request that triggered it.'
+    'Handle the returned error so a failed send does not break the request that triggered it.'
