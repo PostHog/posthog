@@ -32,7 +32,8 @@ DREAM = TaskProfile(
     personal_mcp=False,
     mcp_agent=None,
     mcp_scopes="full",
-    mcp_store_servers=True,
+    # The dream reads activity anyone can write into, so it gets no third-party tools.
+    mcp_store_servers=False,
     mcp_exclude_tools=(),
     oauth_app=OAuthApp.ARRAY,
     github_resolution=GithubResolution.WITH_REPOSITORY,
