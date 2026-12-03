@@ -739,7 +739,7 @@ class EventDefinitionViewSet(
                 params,
                 ordering=usage_ordering,
                 total=None if count_is_capped else definition_count,
-                manager=event_definition_object_manager,
+                queryset=event_definition_queryset,
             )
 
         sql = create_event_definitions_sql(
@@ -762,7 +762,7 @@ class EventDefinitionViewSet(
         *,
         ordering: QueryUsageOrdering,
         total: int | None,
-        manager: Manager,
+        queryset: QuerySet[EventDefinition],
     ) -> list[EventDefinition]:
         """One page of the list sorted by query usage. Every statement applies the same filters as the count."""
         prefix = event_usage_instance_id("")
@@ -798,7 +798,7 @@ class EventDefinitionViewSet(
         if plan.unused_limit:
             # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through params)
             unused_rows = list(
-                manager.raw(
+                queryset.raw(
                     create_event_definitions_sql(
                         event_type,
                         is_enterprise=EE_AVAILABLE,
@@ -828,7 +828,7 @@ class EventDefinitionViewSet(
         used_rows: list[EventDefinition] = []
         if plan.used:
             # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through params)
-            fetched = manager.raw(
+            fetched = queryset.raw(
                 create_event_definitions_sql(
                     event_type,
                     is_enterprise=EE_AVAILABLE,
