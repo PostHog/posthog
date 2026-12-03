@@ -706,6 +706,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 if s.enabled
                 and s.sampling_rate > 0
                 and no_matches_possible(s.updated_at, s.sweep_state.last_swept_at, now)
+                # Without the date its version last changed, the lookup below would read the scanner's whole history.
+                and s.version_changed_at is not None
                 # Its observations are filtered out below for this viewer, so any answer would read as matching nothing.
                 and self._can_view_scanner_experiment(s)
             ]
