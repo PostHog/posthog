@@ -3,6 +3,7 @@ import './ChartPanel.css'
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
+import { COMPARE_FILTER_TYPE } from '../../filters/compare/compareFilterSpec'
 import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
 import { TIME_FILTER_TYPE } from '../../filters/time/timeFilterSpec'
 import type { DataFrame, RunQuery } from '../../query/queryTypes'
@@ -139,8 +140,12 @@ function ChartData({
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
     const filterKinds = useContext(FilterControlsContext).filters?.kinds
     const ignoredTypes = useMemo(
-        () => [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])],
-        [panel.config.ignoredFilterTypes, viz.ignoredFilterTypes]
+        () => [
+            ...(panel.config.ignoredFilterTypes ?? []),
+            ...(viz.ignoredFilterTypes ?? []),
+            ...(viz.comparesPeriods ? [] : [COMPARE_FILTER_TYPE]),
+        ],
+        [panel.config.ignoredFilterTypes, viz.ignoredFilterTypes, viz.comparesPeriods]
     )
     const filters = useMemo(
         () => chartFilters(surroundingFilters, panel.config.filterOverrides, ignoredTypes, filterKinds),

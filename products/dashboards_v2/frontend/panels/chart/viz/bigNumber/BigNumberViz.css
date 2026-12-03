@@ -16,3 +16,28 @@
     line-height: 1;
     white-space: nowrap;
 }
+
+.BigNumberViz--compared {
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+/* The change line takes part of the height, so the value leaves room for it. */
+.BigNumberViz--compared .BigNumberViz__value {
+    font-size: max(1.5rem, min(55cqh, calc(170cqw / var(--chars))));
+}
+
+.BigNumberViz__change {
+    font-size: max(0.75rem, min(12cqh, 1rem));
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.BigNumberViz__change--good {
+    color: var(--success-foreground);
+}
+
+.BigNumberViz__change--bad {
+    color: var(--destructive-foreground);
+}

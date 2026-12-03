@@ -9,6 +9,7 @@ import type { SavedFilter } from '../../dashboard/document/dashboardTypes'
 import type { FilterDefinition } from '../filterDefinition'
 import { activeFirst, clearedValue, filterValue } from '../filtersContext'
 import { findFilterKind } from '../filterSpec'
+import { TIME_FILTER_TYPE } from '../time/timeFilterSpec'
 import { AddFilterMenu } from './AddFilterMenu'
 import { FilterPill } from './FilterPill'
 
@@ -106,8 +107,8 @@ export function FilterBar({
             kinds={kinds}
             value={filterValue(values, filter.id)}
             onChange={(value) => onValueChange(filter.id, value)}
-            // A pinned filter, such as the time range, always shows, so it has nothing to remove.
-            onRemove={onRemove && (isSplit(filter) || !isRowed(filter)) ? () => onRemove(filter.id) : undefined}
+            // The time range always shows, so it has nothing to remove. Other pinned filters, such as compare, can go.
+            onRemove={onRemove && filter.type !== TIME_FILTER_TYPE ? () => onRemove(filter.id) : undefined}
             placement={
                 onPlace && !isRowed(filter)
                     ? { pinned: isOnBar(filter), onChange: (next) => onPlace(filter.id, next ? 'bar' : 'menu') }

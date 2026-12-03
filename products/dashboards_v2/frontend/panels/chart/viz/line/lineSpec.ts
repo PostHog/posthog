@@ -5,4 +5,5 @@ export const lineSpec: VizSpec<NoOptions> = {
     label: 'Line chart',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
     optionsSchema: NO_OPTIONS,
+    comparesPeriods: true,
 }

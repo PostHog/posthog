@@ -20,6 +20,8 @@ export type VizSpec<Options = unknown> = {
     optionsSchema: z.ZodType<Options>
     /** Filter types this kind of chart never takes, such as a breakdown on a chart of one number. */
     ignoredFilterTypes?: string[]
+    /** Whether it draws the frames marked `meta.previous`. Left out, its charts never get the compare filter. */
+    comparesPeriods?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
 }
