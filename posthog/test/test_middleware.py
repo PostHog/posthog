@@ -466,6 +466,25 @@ class TestIPRestrictionsMiddleware(APIBaseTest):
             self.assertFalse(self.user.organization_memberships.filter(organization=self.organization).exists())
 
 
+class TestCsrfOnSessionRequests(APIBaseTest):
+    @parameterized.expand(
+        [
+            ("query_parameter", "/logout?personal_api_key=phx_example", {}),
+            ("authorization_header", "/logout", {"Authorization": "Bearer phx_example"}),
+        ]
+    )
+    def test_session_post_needs_a_csrf_token_with_an_api_key_value(
+        self, _name: str, path: str, headers: dict[str, str]
+    ) -> None:
+        client = DjangoClient(enforce_csrf_checks=True)
+        client.force_login(self.user)
+
+        response = client.post(path, headers=headers)
+
+        assert response.status_code == 403
+        assert client.get("/api/users/@me/").status_code == 200
+
+
 class TestAccessMiddleware(APIBaseTest):
     CONFIG_AUTO_LOGIN = False
 
