@@ -22,20 +22,16 @@ function unitOf(frame: DataFrame): string {
     return frame.fields.find((field) => field.type === 'number')?.unit ?? ''
 }
 
-function hash(text: string): number {
-    return [...text].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 7)
-}
-
 // Series names can change on every refresh, so only this many slots are kept across the dashboard. Past it, keys this
 // chart does not draw are forgotten first.
-export const MAX_REMEMBERED_COLORS = 5000
+export const MAX_REMEMBERED_COLORS = 500
 
 /**
- * Picks a palette colour from each series' key rather than its position, so a series keeps its colour when another
- * series comes or goes. `assigned` holds the palette slots given out before, by key, and is added to: share one map
- * between charts and a key gets the same slot in each, whichever palette a chart draws with. A key keeps its
- * remembered slot unless an earlier key drawn alongside it holds that slot. Keys without one take their hashed slot,
- * or the next free one, in key order.
+ * Gives each series key a palette colour that sticks to the key, so a series keeps its colour when another series
+ * comes or goes. `assigned` holds the palette slots given out before, by key, and is added to: share one map between
+ * charts and a key gets the same slot in each, whichever palette a chart draws with. A key keeps its remembered slot
+ * unless an earlier key drawn alongside it holds that slot. Other keys take the first free slot, in series order, so a
+ * chart whose keys are all new reads like the palette in order.
  */
 export function stableSeriesColors(
     keys: string[],
@@ -46,9 +42,9 @@ export function stableSeriesColors(
     if (palette.length === 0) {
         return colors
     }
-    const sorted = [...new Set(keys)].sort()
+    const unique = [...new Set(keys)]
     const taken = new Set<number>()
-    for (const key of sorted) {
+    for (const key of unique) {
         const remembered = assigned.get(key)
         // A shorter palette wraps the slot, so a tile with a smaller theme still agrees with the rest of the board.
         const slot = remembered === undefined ? undefined : remembered % palette.length
@@ -57,13 +53,19 @@ export function stableSeriesColors(
             colors.set(key, palette[slot])
         }
     }
-    for (const key of sorted) {
+    // Past the palette's length, extra series cycle through it again.
+    let overflow = 0
+    for (const key of unique) {
         if (colors.has(key)) {
             continue
         }
-        let slot = hash(key) % palette.length
-        for (let tries = 0; taken.has(slot) && tries < palette.length; tries++) {
-            slot = (slot + 1) % palette.length
+        let slot = 0
+        if (taken.size < palette.length) {
+            while (taken.has(slot)) {
+                slot++
+            }
+        } else {
+            slot = overflow++ % palette.length
         }
         taken.add(slot)
         // A key that only collided here keeps its slot for the other charts that draw it.

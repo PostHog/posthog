@@ -2,7 +2,6 @@ import { createContext, useContext } from 'react'
 
 import type { FiltersController } from '../../filters/useFiltersController'
 import type { MenuAction } from '../../menu/menuAction'
-import type { ColorTheme } from '../../panels/core/colorThemes'
 import type { PanelType } from '../../panels/core/panelDefinition'
 import { type SizeOf } from '../../panels/core/panelSpec'
 import type { AutoRefreshProps } from '../actions/AutoRefreshButton'
@@ -55,11 +54,6 @@ export type DashboardController = {
      * dashboard. `useFiltersController` keeps them in component state.
      */
     filters?: FiltersController
-    /**
-     * The saved color themes an editor can pick for the dashboard and for each tile. Left out, there is no theme menu,
-     * and charts draw with the theme from above, such as a `ChartThemeProvider` around the dashboard.
-     */
-    colorThemes?: ColorTheme[]
     /** Left out, the dashboard shows no undo or redo. */
     history?: { canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void }
 }

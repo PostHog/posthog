@@ -7,6 +7,7 @@ import { ACCENT_COLOR_KEYS, ACCENT_COLORS, HEX_COLOR } from './accentColors'
  * does not know still opens, and its charts keep the theme from above.
  */
 export const colorThemeIdSchema = z.union([z.int().positive(), z.string().min(1)])
+export type ColorThemeId = z.infer<typeof colorThemeIdSchema>
 
 /** Which parts of a content tile show. A part that is missing shows. */
 export const contentPanelPartsSchema = z.object({

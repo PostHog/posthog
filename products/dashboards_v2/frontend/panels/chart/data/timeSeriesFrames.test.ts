@@ -81,11 +81,13 @@ describe('timeSeriesFromFrames', () => {
     it("keeps each series' colour when another target returns nothing", () => {
         const latency = frame('p95', ['2026-11-01'], [1], { refId: 'B' })
         const errors = frame('errors', ['2026-11-01'], [2], { refId: 'C' })
+        const assigned = new Map<string, number>()
         const both = timeSeriesFromFrames(
             [frame('deploys', ['2026-11-01'], [3], { refId: 'A' }), latency, errors],
-            PALETTE
+            PALETTE,
+            assigned
         )
-        const withoutA = timeSeriesFromFrames([latency, errors], PALETTE)
+        const withoutA = timeSeriesFromFrames([latency, errors], PALETTE, assigned)
 
         expect(withoutA.series.map((one) => one.color)).toEqual(both.series.slice(1).map((one) => one.color))
         expect(new Set(both.series.map((one) => one.color)).size).toBe(3)
@@ -136,12 +138,11 @@ describe('stableSeriesColors', () => {
         expect(colors.get('B:requests')).not.toEqual(colors.get('C:value'))
     })
 
-    it('gives a new series a colour no drawn series has, even when older series used every colour', () => {
-        const assigned = new Map<string, number>()
-        stableSeriesColors(['old-1', 'old-2', 'old-3', 'old-4', 'old-5'], PALETTE, assigned)
-        const colors = stableSeriesColors(['B:requests', 'C:value'], PALETTE, assigned)
+    it('cycles through the palette again when a chart draws more series than it has colours', () => {
+        const keys = Array.from({ length: PALETTE.length * 2 }, (_, index) => `k${index}`)
+        const colors = stableSeriesColors(keys, PALETTE)
 
-        expect(colors.get('B:requests')).not.toEqual(colors.get('C:value'))
+        expect(keys.map((key) => colors.get(key))).toEqual([...PALETTE, ...PALETTE])
     })
 
     it('keeps each key on its slot when charts on one board draw with palettes of different lengths', () => {

@@ -1,11 +1,11 @@
-import { useContext, useMemo } from 'react'
+import { useMemo } from 'react'
 
 import { IconEllipsis } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@posthog/quill'
 
 import type { MenuAction } from '../../menu/menuAction'
 import { DROPDOWN_PARTS, MenuActionList } from '../../menu/MenuActionList'
-import { ColorThemesContext } from '../../panels/core/colorThemes'
+import { useAppearance } from '../../panels/core/appearance'
 import { colorThemeAction, showAction } from '../../tiles/menu/appearanceActions'
 import { useDashboard } from '../core/dashboardContext'
 import { gridTabs } from '../document/dashboardTypes'
@@ -31,7 +31,7 @@ function useDashboardActions(): MenuAction[] {
         showSlideshow,
         showLockFilters,
     } = useDashboard()
-    const colorThemes = useContext(ColorThemesContext)
+    const colorThemes = useAppearance().themes
     const hasFilterKinds = !!filters && filters.kinds.length > 0
     const showFilterBar = !!dashboard.showFilterBar
     const hasFilters = (dashboard.filters ?? []).length > 0
@@ -73,14 +73,14 @@ function useDashboardActions(): MenuAction[] {
         if (appearance) {
             actions.push(appearance)
         }
-        const colorTheme = colorThemeAction(
-            { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-color-theme' },
-            colorThemes,
-            dashboard.colorTheme,
-            'Default',
-            disabledReasonFor('setColorTheme'),
-            (themeId) => onEdit({ edit: 'setColorTheme', themeId })
-        )
+        const colorTheme = colorThemeAction({
+            menu: { key: 'color-theme', label: 'Color theme', dataAttr: 'dashboard-v2-color-theme' },
+            themes: colorThemes,
+            current: dashboard.colorTheme,
+            defaultLabel: 'Default',
+            disabledReason: disabledReasonFor('setColorTheme'),
+            onPick: (themeId) => onEdit({ edit: 'setColorTheme', themeId }),
+        })
         if (colorTheme) {
             actions.push(colorTheme)
         }
@@ -126,7 +126,7 @@ function useDashboardActions(): MenuAction[] {
         hasFilters,
         showLockFilters,
         colorThemes,
-        dashboard,
+        dashboard.colorTheme,
     ])
 }
 

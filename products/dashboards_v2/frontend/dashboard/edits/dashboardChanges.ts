@@ -33,8 +33,9 @@ function tileName(tile: Tile): string {
 }
 
 // A section's tiles are compared one by one, so its own content leaves them out.
-function panelContent(tile: Tile): unknown {
-    return isSectionPanel(tile.panel) ? { ...tile.panel, tiles: undefined } : tile.panel
+function panelContent({ panel }: Tile): unknown {
+    const { colorTheme: _, ...appearance } = panel.appearance ?? {}
+    return { ...panel, appearance, ...(isSectionPanel(panel) ? { tiles: undefined } : {}) }
 }
 
 /** What changed between two versions of a dashboard, one sentence per change, for a person to read. */
@@ -80,6 +81,9 @@ export function describeChanges(before: Dashboard, after: Dashboard): string[] {
             changes.push(`Moved ${tileName(tile)} to another tab or section`)
         } else if (!objectsEqual(old.tile.place, tile.place)) {
             changes.push(`Moved or resized ${tileName(tile)}`)
+        }
+        if (old.tile.panel.appearance?.colorTheme !== tile.panel.appearance?.colorTheme) {
+            changes.push(`Changed the color theme of ${tileName(tile)}`)
         }
         if (!objectsEqual(panelContent(old.tile), panelContent(tile))) {
             changes.push(`Changed ${tileName(tile)}`)

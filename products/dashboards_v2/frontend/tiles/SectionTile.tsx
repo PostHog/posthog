@@ -31,7 +31,7 @@ import {
 import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
 import { ActionContextMenu, hasMenuActions } from '../menu/ActionContextMenu'
-import { ColorThemeScope } from '../panels/core/colorThemes'
+import { AppearanceScope } from '../panels/core/appearance'
 import { ErrorBoundary } from '../panels/core/ErrorBoundary'
 import { shownDescription } from '../panels/core/panelSchema'
 import { PanelMessage } from '../panels/core/PanelView'
@@ -175,7 +175,7 @@ export function SectionTile({
                             }
                         >
                             <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
-                                <ColorThemeScope themeId={panel.appearance?.colorTheme}>
+                                <AppearanceScope themeId={panel.appearance?.colorTheme}>
                                     {renderGrid({
                                         gridId: id,
                                         tiles: panel.tiles,
@@ -184,7 +184,7 @@ export function SectionTile({
                                         editable,
                                         onLiveRows,
                                     })}
-                                </ColorThemeScope>
+                                </AppearanceScope>
                             </SectionBody>
                         </ErrorBoundary>
                     )}

@@ -35,8 +35,7 @@ import type { MenuAction } from '../menu/menuAction'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
 import { ACCENT_COLORS } from '../panels/core/accentColors'
-import { BUILT_IN_COLOR_THEMES } from '../panels/core/builtInColorThemes'
-import type { ColorTheme } from '../panels/core/colorThemes'
+import { AppearanceProvider, type ColorTheme } from '../panels/core/appearance'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -131,6 +130,14 @@ function useTileLinks(
         []
     )
 }
+
+const BUILT_IN_COLOR_THEMES: ColorTheme[] = [
+    {
+        id: 'ocean',
+        name: 'Ocean',
+        colors: ['#0b5394', '#1c8ad6', '#2bb3c0', '#5fd3a6', '#1a3a5c', '#7fb3e0', '#127a77', '#a8e6cf'],
+    },
+]
 
 function DashboardV2(): JSX.Element {
     const { dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
@@ -242,33 +249,34 @@ function DashboardV2(): JSX.Element {
     }
     return (
         <ChartThemeProvider value={chartTheme}>
-            <DashboardView
-                surface="dashboard-v2-scene"
-                colorThemes={colorThemes}
-                timezone={timezone}
-                dashboard={dashboard}
-                activeTabId={activeTabId}
-                panels={panels}
-                disabledReasonFor={disabledReasonFor}
-                onEdit={applyDashboardEdit}
-                onActiveTabChange={setActiveTab}
-                tileActions={tileActions}
-                history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
-                dashboardActions={dashboardActions}
-                refresh={{}}
-                filters={filters}
-                header={<DashboardHeader dashboard={dashboard} />}
-            />
-            <SaveConflictDialog />
-            <ImportDashboardDialog
-                open={importing}
-                onClose={() => setImporting(false)}
-                onOpenBoard={(imported) => {
-                    openDashboard(imported)
-                    // Values picked on the last board would override the ranges and filters the import saved.
-                    Object.keys(filterValues).forEach((id) => setFilterValue(id, undefined))
-                }}
-            />
+            <AppearanceProvider themes={colorThemes}>
+                <DashboardView
+                    surface="dashboard-v2-scene"
+                    timezone={timezone}
+                    dashboard={dashboard}
+                    activeTabId={activeTabId}
+                    panels={panels}
+                    disabledReasonFor={disabledReasonFor}
+                    onEdit={applyDashboardEdit}
+                    onActiveTabChange={setActiveTab}
+                    tileActions={tileActions}
+                    history={{ canUndo, canRedo, onUndo: undo, onRedo: redo }}
+                    dashboardActions={dashboardActions}
+                    refresh={{}}
+                    filters={filters}
+                    header={<DashboardHeader dashboard={dashboard} />}
+                />
+                <SaveConflictDialog />
+                <ImportDashboardDialog
+                    open={importing}
+                    onClose={() => setImporting(false)}
+                    onOpenBoard={(imported) => {
+                        openDashboard(imported)
+                        // Values picked on the last board would override the ranges and filters the import saved.
+                        Object.keys(filterValues).forEach((id) => setFilterValue(id, undefined))
+                    }}
+                />
+            </AppearanceProvider>
         </ChartThemeProvider>
     )
 }

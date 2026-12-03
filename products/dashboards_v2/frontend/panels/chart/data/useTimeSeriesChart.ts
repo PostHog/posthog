@@ -8,7 +8,7 @@ import { dayjs } from 'lib/dayjs'
 import { useTimeFilter } from '../../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../../filters/time/timeRangeSchema'
 import type { DataFrame } from '../../../query/queryTypes'
-import { SeriesSlotsContext } from '../../core/colorThemes'
+import { useAppearance } from '../../core/appearance'
 import { PanelHostContext } from '../../core/panelHostContext'
 import { type TimeSeriesData, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
@@ -92,8 +92,9 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
 } {
     const theme = useResolvedChartTheme()
     const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    // A chart outside a dashboard keeps its own slots, so its colors hold across refreshes.
     const ownSlots = useRef(new Map<string, number>())
-    const slots = useContext(SeriesSlotsContext) ?? ownSlots.current
+    const slots = useAppearance().slots ?? ownSlots.current
     const data = useMemo(() => timeSeriesFromFrames(frames, theme.colors, slots), [frames, theme.colors, slots])
     const baseConfig = useMemo(
         (): BaseConfig => ({
