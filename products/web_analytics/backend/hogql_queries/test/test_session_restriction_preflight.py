@@ -168,18 +168,24 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
         assert (lookup.counts, lookup.cached) == (COUNTS, True)
         assert count.runs == 0
 
-    def test_concurrent_read_counts_for_itself_when_the_first_read_fails(self) -> None:
+    def test_concurrent_read_takes_the_lock_and_counts_when_the_first_read_fails(self) -> None:
         client = redis.get_client()
         client.set(f"{KEY}:lock", "1")
-        count = _Counter(COUNTS)
+        other_waiters = []
 
         def first_read_fails(_seconds: float) -> None:
             client.delete(f"{KEY}:lock")
 
-        lookup = lookup_session_counts(KEY, count, sleep=first_read_fails)
+        def count_with_another_read_waiting() -> Optional[SessionCounts]:
+            other_waiters.append(lookup_session_counts(KEY, _Counter(None), sleep=lambda _seconds: None))
+            return COUNTS
+
+        lookup = lookup_session_counts(KEY, count_with_another_read_waiting, sleep=first_read_fails)
 
         assert (lookup.counts, lookup.cached) == (COUNTS, False)
-        assert count.runs == 1
+        # The read that arrives during the retry finds the lock held, so it waits and does not count as well.
+        assert [(waiter.counts, waiter.count_in_flight) for waiter in other_waiters] == [(None, True)]
+        assert not client.exists(f"{KEY}:lock")
 
     def test_concurrent_read_declines_when_the_first_read_is_still_counting(self) -> None:
         redis.get_client().set(f"{KEY}:lock", "1")
