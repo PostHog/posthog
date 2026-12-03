@@ -6,9 +6,9 @@ never appears in the process list.
 The recorded intents and arguments are sent to the model provider through the AI gateway. Outside
 the dev stack, set ``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1`` and
 ``AI_GATEWAY_API_KEY=$(hogli gateway:token)``. The gateway records each request in the project that
-owns its credential. The recorded calls stay off that record, except with a developer-mode token,
-which cannot opt out. With that credential, run this only on a project whose data may be read in
-the gateway's developer project.
+owns its credential. The recorded calls stay off that record, which a developer-mode token cannot
+ask for. The command refuses that credential unless ``--allow-recorded-prompts`` is passed. Pass
+it only for a project whose data may be read in the gateway's developer project.
 
 A generated file is derived from real usage, so ``--out`` must be outside this public repository.
 Each intent is text an MCP client recorded: ``run_mcp_evals`` refuses the file until someone has
@@ -28,7 +28,11 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 import httpx
 
-from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
+from products.mcp_analytics.backend.agent_evals.model_client import (
+    ModelUnavailable,
+    add_allow_recorded_prompts,
+    eval_model_client,
+)
 from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     DEFAULT_DRAFT_MODEL,
     CallSample,
@@ -66,6 +70,7 @@ class Command(BaseCommand):
         )
         parser.add_argument("--model", default=DEFAULT_DRAFT_MODEL)
         parser.add_argument("--concurrency", type=int, default=4)
+        add_allow_recorded_prompts(parser)
 
     def handle(self, *args: object, **options: object) -> None:
         key = os.environ.get(KEY_ENV, "").strip()
@@ -75,7 +80,9 @@ class Command(BaseCommand):
             # Checked here so the HTTP client never rejects it, because its error would quote the value.
             raise CommandError(f"{KEY_ENV} contains a control character")
         try:
-            model_client = eval_model_client("eval_scenario_draft")
+            model_client = eval_model_client(
+                "eval_scenario_draft", allow_recorded_prompts=cast(bool, options["allow_recorded_prompts"])
+            )
         except ModelUnavailable as unavailable:
             raise CommandError(str(unavailable)) from None
         for name in ("days", "limit", "concurrency"):

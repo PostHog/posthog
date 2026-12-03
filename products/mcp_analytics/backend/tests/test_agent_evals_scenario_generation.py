@@ -337,19 +337,21 @@ class TestGenerateCommand(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("that_is_not_configured", "", "", "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
-            ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", "AI_GATEWAY_URL must be https"),
+            ("that_is_not_configured", "", "", {}, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", {}, "AI_GATEWAY_URL must be https"),
+            ("whose_credential_records_prompts", "https://gateway.example.com/v1", "phe_invented", {}, "--allow-recorded-prompts"),
+            ("whose_recording_is_accepted_then_the_next_check", "https://gateway.example.com/v1", "phe_invented", {"allow_recorded_prompts": True, "limit": 0}, "--limit must be a positive integer"),
         ]
     )  # fmt: skip
     def test_the_command_fails_before_any_request_for_a_gateway(
-        self, _name: str, url: str, key: str, message: str
+        self, _name: str, url: str, key: str, options: dict[str, object], message: str
     ) -> None:
         with (
             override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY=key),
             mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
             self.assertRaisesMessage(CommandError, message),
         ):
-            self._run(host="https://unreachable.invalid")
+            self._run(host="https://unreachable.invalid", **options)
 
     @parameterized.expand(
         [
