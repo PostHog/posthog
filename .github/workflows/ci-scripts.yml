@@ -196,6 +196,9 @@ jobs:
         timeout-minutes: 15
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            # The replay tests drive the old planner, which B2 removed, from the last revision that had it.
+            - name: Fetch the old planner revision
+              run: git fetch --no-tags --depth=1 origin "$(cat tools/postmono-replay/OLD_PLANNER_REVISION)"
             - name: Install uv
               uses: ./.github/actions/setup-uv
               with:

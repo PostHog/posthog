@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from old_planner import copy_old_scripts
 from oracle import (
     REPO_ROOT,
     UV_SHIM,
@@ -373,9 +374,7 @@ def lib_tree(tmp_path: Path, core_imports: bool) -> tuple[Path, str]:
     for path, text in files.items():
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
         (tree / path).write_text(text)
-    for script in ("turbo-discover.js", "schema-impact.js", "hoglint-evidence.js"):
-        (tree / ".github/scripts").mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO_ROOT / ".github/scripts" / script, tree / ".github/scripts" / script)
+    copy_old_scripts(REPO_ROOT, tree / ".github/scripts")
     git(tree, "init", "--quiet")
     git(tree, "add", "--all")
     git(tree, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "b")

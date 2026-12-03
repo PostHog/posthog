@@ -1,6 +1,5 @@
 import sys
 import json
-import shutil
 import zipfile
 import subprocess
 from pathlib import Path
@@ -9,6 +8,7 @@ from typing import Any
 import pytest
 
 import record
+from old_planner import copy_old_scripts
 from record import (
     ChangesLog,
     Checkout,
@@ -669,10 +669,7 @@ def test_graph_evidence_reads_the_answer_with_the_revisions_own_code(
     tmp_path: Path, graph: dict[str, list[str]] | None, complete: bool, imports: dict[str, list[str]]
 ) -> None:
     checkout = Checkout(tmp_path / "work")
-    scripts = checkout.path / ".github/scripts"
-    scripts.mkdir(parents=True)
-    for script in ("turbo-discover.js", "schema-impact.js", "hoglint-evidence.js"):
-        shutil.copy(record.REPO_ROOT / ".github/scripts" / script, scripts / script)
+    copy_old_scripts(record.REPO_ROOT, checkout.path / ".github/scripts")
     groups = {
         "alpha": {
             "passes": True,
