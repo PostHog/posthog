@@ -264,6 +264,10 @@ EDITED_MENTION_WINDOW_SECONDS = 60 * 60
 # Outlives the window, because an expired marker would let an edit start a second run.
 MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
 
+# Slack retries a failed delivery up to 3 times over about 5 minutes. The marker that lets a retry
+# through must outlive that window, or the last retry is dropped like a duplicate.
+EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS = 60 * 10
+
 ROUTE_HANDLED_LOCALLY = "handled_locally"
 ROUTE_PROXIED = "proxied"
 ROUTE_PROXY_FAILED = "proxy_failed"
@@ -798,7 +802,9 @@ def _proxy_request_headers(request: HttpRequest) -> dict[str, str]:
     # Drop Host plus the host-identifying forwarded headers so the receiver computes its own
     # host from the new TCP connection rather than mirroring the sender's edge. X-Forwarded-For
     # is intentionally preserved so the original Slack client IP survives the inter-region hop.
-    stripped = {"host", "x-forwarded-host", "forwarded"}
+    # The retry headers are stripped because the receiver drops every request that carries them.
+    # A replayed Slack retry must reach the receiver as a first delivery.
+    stripped = {"host", "x-forwarded-host", "forwarded", "x-slack-retry-num", "x-slack-retry-reason"}
     headers = {key: value for key, value in request.headers.items() if key.lower() not in stripped}
     headers[REGION_PROXY_HEADER] = "1"
     return headers
@@ -5464,6 +5470,36 @@ def _decode_picker_context(context_token: str) -> dict[str, Any] | None:
     return None
 
 
+def _event_route_failed_cache_key(event_id: str) -> str:
+    return f"slack_app:event_route_failed:v1:{event_id}"
+
+
+def _event_id_from_body(body: bytes) -> str | None:
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    event_id = data.get("event_id") if isinstance(data, dict) else None
+    return event_id if isinstance(event_id, str) and event_id else None
+
+
+def _set_event_route_failed_marker(event_id: str) -> None:
+    try:
+        cache.set(_event_route_failed_cache_key(event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS)
+    except Exception:
+        # Without the marker the retry is dropped, which is the behaviour before markers existed.
+        logger.warning("slack_app_event_route_failed_marker_set_failed", event_id=event_id, exc_info=True)
+
+
+def _claim_event_route_failed_marker(event_id: str) -> bool:
+    # delete() is the atomic claim: when two retries arrive together, only one of them deletes the key.
+    try:
+        return bool(cache.delete(_event_route_failed_cache_key(event_id)))
+    except Exception:
+        logger.warning("slack_app_event_route_failed_marker_claim_failed", event_id=event_id, exc_info=True)
+        return False
+
+
 @csrf_exempt
 def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if request.method != "POST":
@@ -5478,8 +5514,18 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
 
     retry_num = request.headers.get("X-Slack-Retry-Num")
     if retry_num:
-        logger.info("slack_app_event_retry", retry_num=retry_num)
-        return HttpResponse(status=200)
+        # Drop retries by default, because a slow first attempt can succeed after Slack gave up on it.
+        # Replay only a retry of an event that this region answered with a 502.
+        event_id = _event_id_from_body(request.body)
+        if not event_id or not _claim_event_route_failed_marker(event_id):
+            logger.info("slack_app_event_retry", retry_num=retry_num, event_id=event_id)
+            return HttpResponse(status=200)
+        logger.info(
+            "slack_app_event_retry_replayed",
+            retry_num=retry_num,
+            retry_reason=request.headers.get("X-Slack-Retry-Reason"),
+            event_id=event_id,
+        )
 
     try:
         data = json.loads(request.body)
@@ -5529,6 +5575,8 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                 event_id=event_id,
             )
             if result == ROUTE_PROXY_FAILED:
+                if isinstance(event_id, str) and event_id:
+                    _set_event_route_failed_marker(event_id)
                 return HttpResponse(status=502)
 
         return HttpResponse(status=202)
