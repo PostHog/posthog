@@ -1,5 +1,5 @@
 # Runs the warehouse destination tests against the real vendor, one matrix row per warehouse destination.
-# The tests live under products/batch_exports/. Today the only row is Snowflake. To add a destination, add a paths filter and a row in the `changes` job,
+# The tests live under products/batch_exports/. Today the only row is Snowflake. To add a destination, extend the PR paths filter and add a matrix row,
 # mark its tests `requires_vendor_credentials(vendor="<destination>")`, and add a test step and a cleanup step
 # for it that map its own secrets by name. Its secrets use the same prefix, for example WAREHOUSE_DESTINATIONS_BIGQUERY_*.
 #
@@ -13,7 +13,7 @@
 #
 # They point at a CI-only Snowflake account with no production data:
 #   service user WAREHOUSE_DESTINATIONS_CI_USER (TYPE = SERVICE, RSA key only),
-#   role WAREHOUSE_DESTINATIONS_CI_ROLE (CREATE DATABASE on the account, USAGE on the warehouse),
+#   role WAREHOUSE_DESTINATIONS_CI_ROLE (CREATE DATABASE, CREATE USER, CREATE ROLE on the account, and USAGE on the warehouse),
 #   warehouse WAREHOUSE_DESTINATIONS_CI_WH (XSMALL, AUTO_SUSPEND 60),
 #   resource monitor WAREHOUSE_DESTINATIONS_CI_RM (20 credits a month, suspends at 100%).
 # The role and warehouse secrets must hold these exact uppercase names, because the test fixtures quote them.
@@ -25,13 +25,55 @@ name: Warehouse destinations CI
 on:
     pull_request:
         types: [opened, synchronize, reopened, ready_for_review]
+        paths:
+            - '.github/workflows/ci-warehouse-destinations.yml'
+            - '.github/scripts/warehouse_destinations_drop_test_databases.py'
+            - '.github/scripts/warehouse-destinations-snowflake-credentials.sh'
+            # The destination and the shared batch export modules it imports
+            - 'products/batch_exports/backend/temporal/destinations/snowflake_batch_export.py'
+            - 'products/batch_exports/backend/temporal/destinations/constants.py'
+            - 'products/batch_exports/backend/temporal/destinations/utils.py'
+            - 'products/batch_exports/backend/destination_tests/base.py'
+            - 'products/batch_exports/backend/destination_tests/snowflake.py'
+            - 'products/batch_exports/backend/temporal/pipeline/**'
+            - 'products/batch_exports/backend/temporal/sql/**'
+            - 'products/batch_exports/backend/temporal/batch_exports.py'
+            - 'products/batch_exports/backend/temporal/clickhouse.py'
+            - 'products/batch_exports/backend/temporal/errors.py'
+            - 'products/batch_exports/backend/temporal/queue.py'
+            - 'products/batch_exports/backend/temporal/record_batch_model.py'
+            - 'products/batch_exports/backend/temporal/temporary_file.py'
+            - 'products/batch_exports/backend/temporal/utils.py'
+            - 'products/batch_exports/backend/service.py'
+            - 'products/batch_exports/backend/models/batch_export.py'
+            - 'posthog/models/integration/**'
+            - 'posthog/temporal/common/**'
+            # Its tests and their fixtures
+            - 'products/batch_exports/backend/tests/conftest.py'
+            - 'products/batch_exports/backend/tests/temporal/conftest.py'
+            - 'products/batch_exports/backend/tests/temporal/utils/**'
+            - 'products/batch_exports/backend/tests/temporal/destinations/snowflake/**'
+            - 'products/batch_exports/backend/tests/destination_tests/conftest.py'
+            - 'products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py'
+            # Stack configuration and test dependencies
+            - '.github/actions/setup-sqlx-cli/**'
+            - '.github/actions/setup-uv/**'
+            - 'bin/ci-wait-for-docker'
+            - 'docker-compose.base.yml'
+            - 'docker-compose.dev.yml'
+            - 'docker-compose.profiles.yml'
+            - 'posthog/test/test_vendor_credential_gate.py'
+            - 'posthog/conftest.py'
+            - pytest.ini
+            - pyproject.toml
+            - uv.lock
     schedule:
         # Nightly on master. Also sweeps test databases that cancelled runs left behind.
         - cron: '41 4 * * *'
     workflow_dispatch:
 
 concurrency:
-    group: warehouse-destinations-${{ github.event_name == 'schedule' && 'scheduled' || github.head_ref || github.ref }}
+    group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -52,113 +94,17 @@ env:
     OIDC_RSA_PRIVATE_KEY: ${{ vars.OIDC_RSA_FAKE_PRIVATE_KEY }}
 
 jobs:
-    # See .github/actions/paths-filter/README.md for filter semantics.
-    changes:
-        # Schedule and dispatch runs only belong in this repo. Mirrors run CI on their own PRs only.
-        if: github.repository == 'PostHog/posthog' || github.event_name == 'pull_request'
-        runs-on: ubuntu-24.04
-        timeout-minutes: 5
-        name: Determine which warehouse destinations to test
-        permissions:
-            contents: read
-            pull-requests: read
-        outputs:
-            matrix: ${{ steps.matrix.outputs.matrix }}
-        steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-              with:
-                  clean: false
-                  sparse-checkout: .github/actions/paths-filter
-                  sparse-checkout-cone-mode: false
-
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
-              id: app-token
-              if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-              with:
-                  client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
-
-            # A schedule or dispatch has nothing to diff against, so it skips the filter and tests every warehouse destination.
-            - uses: ./.github/actions/paths-filter
-              id: filter
-              if: github.event_name == 'pull_request'
-              with:
-                  token: ${{ steps.app-token.outputs.token || github.token }}
-                  filters: |
-                      snowflake:
-                        - '.github/workflows/ci-warehouse-destinations.yml'
-                        - '.github/scripts/warehouse_destinations_drop_test_databases.py'
-                        - '.github/scripts/warehouse-destinations-snowflake-credentials.sh'
-                        # The destination and the shared batch export modules it imports
-                        - 'products/batch_exports/backend/temporal/destinations/snowflake_batch_export.py'
-                        - 'products/batch_exports/backend/temporal/destinations/constants.py'
-                        - 'products/batch_exports/backend/temporal/destinations/utils.py'
-                        - 'products/batch_exports/backend/destination_tests/base.py'
-                        - 'products/batch_exports/backend/destination_tests/snowflake.py'
-                        - 'products/batch_exports/backend/temporal/pipeline/**'
-                        - 'products/batch_exports/backend/temporal/sql/**'
-                        - 'products/batch_exports/backend/temporal/batch_exports.py'
-                        - 'products/batch_exports/backend/temporal/clickhouse.py'
-                        - 'products/batch_exports/backend/temporal/errors.py'
-                        - 'products/batch_exports/backend/temporal/queue.py'
-                        - 'products/batch_exports/backend/temporal/record_batch_model.py'
-                        - 'products/batch_exports/backend/temporal/temporary_file.py'
-                        - 'products/batch_exports/backend/temporal/utils.py'
-                        - 'products/batch_exports/backend/service.py'
-                        - 'products/batch_exports/backend/models/batch_export.py'
-                        - 'posthog/models/integration.py'
-                        - 'posthog/temporal/common/**'
-                        # Its tests and their fixtures
-                        - 'products/batch_exports/backend/tests/conftest.py'
-                        - 'products/batch_exports/backend/tests/temporal/conftest.py'
-                        - 'products/batch_exports/backend/tests/temporal/utils/**'
-                        - 'products/batch_exports/backend/tests/temporal/destinations/snowflake/**'
-                        - 'products/batch_exports/backend/tests/destination_tests/conftest.py'
-                        - 'products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py'
-                        # Test gate and dependencies
-                        - 'posthog/conftest.py'
-                        - pytest.ini
-                        - pyproject.toml
-                        - uv.lock
-
-            - name: Build the warehouse destination matrix
-              id: matrix
-              env:
-                  EVENT_NAME: ${{ github.event_name }}
-                  CHANGED: ${{ steps.filter.outputs.changes || '[]' }}
-                  # `vendor` must match the `vendor` kwarg on the tests' requires_vendor_credentials marker.
-                  DESTINATIONS: >-
-                      [
-                        {
-                          "destination": "snowflake",
-                          "vendor": "snowflake",
-                          "test_paths": "products/batch_exports/backend/tests/temporal/destinations/snowflake products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py"
-                        }
-                      ]
-              run: |
-                  if [ "$EVENT_NAME" = "pull_request" ]; then
-                      selected="$CHANGED"
-                  else
-                      selected=$(jq -c 'map(.destination)' <<< "$DESTINATIONS")
-                  fi
-                  matrix=$(jq -c --argjson selected "$selected" \
-                      'map(select(.destination as $d | $selected | index($d)))' <<< "$DESTINATIONS")
-                  echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-                  echo "Destinations to test: $matrix"
-
     warehouse-destination-tests:
         name: Warehouse destination tests (${{ matrix.destination }})
-        needs: changes
         # Fork PRs get no secrets, so they skip. Drafts skip too, and so does the merge queue, whose PRs
         # open as drafts: every run costs vendor credits.
         if: >-
             !cancelled()
-            && needs.changes.outputs.matrix != '[]'
-            && needs.changes.outputs.matrix != ''
-            && (github.event_name != 'pull_request'
-                || (github.event.pull_request.head.repo.full_name == github.repository
-                    && github.event.pull_request.draft != true
-                    && !startsWith(github.head_ref, 'trunk-merge/')))
+            && ((github.event_name == 'pull_request'
+                && github.event.pull_request.head.repo.full_name == github.repository
+                && github.event.pull_request.draft != true
+                && !startsWith(github.head_ref, 'trunk-merge/'))
+                || (github.event_name != 'pull_request' && github.repository == 'PostHog/posthog'))
         runs-on: ubuntu-24.04
         timeout-minutes: 45
         permissions:
@@ -166,9 +112,12 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                include: ${{ fromJSON(needs.changes.outputs.matrix) }}
-        env:
-            DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
+                include:
+                    - destination: snowflake
+                      vendor: snowflake
+                      test_paths: >-
+                          products/batch_exports/backend/tests/temporal/destinations/snowflake
+                          products/batch_exports/backend/tests/destination_tests/test_snowflake_destination_tests.py
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
               with:
@@ -240,27 +189,12 @@ jobs:
                       echo "migrations_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-${MIG_HASH}" >> "$GITHUB_OUTPUT"
                   fi
 
-            # The Docker Hub token reaches only this step, and the logout below removes it from disk
-            # before any step runs repository code.
-            - name: Log in to Docker Hub
-              continue-on-error: true
-              if: ${{ env.DOCKERHUB_USERNAME != '' }}
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
-              with:
-                  username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
-
             - name: Start stack with Docker Compose
               env:
                   COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
                   COMPOSE_PROFILES: temporal
                   WAIT_FOR_DOCKER_LAUNCH_RETRY_DELAY: 5
               run: bin/ci-wait-for-docker launch --down
-
-            # launch pulls every image before it returns, so the stack needs no more Docker Hub access.
-            - name: Log out of Docker Hub
-              continue-on-error: true
-              run: docker logout
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
@@ -442,7 +376,7 @@ jobs:
 
     # Collates the matrix into one check, so it can be made required later. It is not required today.
     warehouse_destination_tests_pass:
-        needs: [changes, warehouse-destination-tests]
+        needs: warehouse-destination-tests
         name: Warehouse destination tests pass
         runs-on: ubuntu-24.04
         timeout-minutes: 5
@@ -450,10 +384,6 @@ jobs:
         steps:
             - name: Check matrix outcome
               run: |
-                  if [[ "${{ needs.changes.result }}" != "success" && "${{ needs.changes.result }}" != "skipped" ]]; then
-                    echo "Change detection did not succeed (result: ${{ needs.changes.result }})."
-                    exit 1
-                  fi
                   if [[ "${{ needs.warehouse-destination-tests.result }}" != "success" && "${{ needs.warehouse-destination-tests.result }}" != "skipped" ]]; then
                     echo "One or more warehouse destination test jobs failed (result: ${{ needs.warehouse-destination-tests.result }})."
                     exit 1

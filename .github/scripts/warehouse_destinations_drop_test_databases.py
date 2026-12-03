@@ -12,13 +12,24 @@ SNOWFLAKE_PRIVATE_KEY and SNOWFLAKE_PRIVATE_KEY_PASSPHRASE.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import argparse
 import datetime as dt
 from collections.abc import Iterable
 
 DATABASE_PREFIX = "test_batch_exports_"
-REQUIRED_ENV_VARS = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USERNAME", "SNOWFLAKE_WAREHOUSE", "SNOWFLAKE_PRIVATE_KEY")
+CI_DATABASE_NAME = re.compile(
+    rf"{DATABASE_PREFIX}(?P<run_id>[0-9]+)_[0-9a-f]{{8}}-(?:[0-9a-f]{{4}}-){{3}}[0-9a-f]{{12}}",
+    re.IGNORECASE | re.ASCII,
+)
+REQUIRED_ENV_VARS = (
+    "SNOWFLAKE_ACCOUNT",
+    "SNOWFLAKE_USERNAME",
+    "SNOWFLAKE_WAREHOUSE",
+    "SNOWFLAKE_ROLE",
+    "SNOWFLAKE_PRIVATE_KEY",
+)
 
 
 def databases_to_drop(
@@ -28,16 +39,13 @@ def databases_to_drop(
     older_than: dt.timedelta | None,
     now: dt.datetime,
 ) -> list[str]:
-    """Pick the test databases that belong to `run_id`, or that are older than `older_than`."""
+    """Pick CI databases that belong to `run_id` or are older than `older_than`."""
     selected = []
     for name, created_on in databases:
-        lowered = name.lower()
-        if not lowered.startswith(DATABASE_PREFIX):
+        match = CI_DATABASE_NAME.fullmatch(name)
+        if match is None:
             continue
-        # The trailing underscore keeps run 12 from matching run 123.
-        if run_id and lowered.startswith(f"{DATABASE_PREFIX}{run_id}_"):
-            selected.append(name)
-        elif older_than is not None and now - created_on > older_than:
+        if match["run_id"] == run_id or (older_than is not None and now - created_on > older_than):
             selected.append(name)
     return selected
 
@@ -63,7 +71,7 @@ def _connect():
         account=os.environ["SNOWFLAKE_ACCOUNT"],
         user=os.environ["SNOWFLAKE_USERNAME"],
         warehouse=os.environ["SNOWFLAKE_WAREHOUSE"],
-        role=os.environ.get("SNOWFLAKE_ROLE") or None,
+        role=os.environ["SNOWFLAKE_ROLE"],
         private_key=private_key,
         login_timeout=30,
     )
@@ -72,7 +80,7 @@ def _connect():
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run-id", help="drop the databases this GitHub Actions run created")
-    parser.add_argument("--older-than-hours", type=float, help="also drop any test database older than this")
+    parser.add_argument("--older-than-hours", type=float, help="also drop any CI test database older than this")
     args = parser.parse_args(argv)
     if not args.run_id and args.older_than_hours is None:
         parser.error("pass --run-id, --older-than-hours, or both")
@@ -87,7 +95,12 @@ def main(argv: list[str] | None = None) -> int:
     with _connect() as connection:
         connection.telemetry_enabled = False
         cursor = connection.cursor(DictCursor)
-        # `_` is a LIKE wildcard, so this matches loosely; databases_to_drop checks the exact prefix.
+        cursor.execute('SELECT CURRENT_ROLE() AS "role"')
+        if cursor.fetchone()["role"] != os.environ["SNOWFLAKE_ROLE"]:
+            _report("::error::Snowflake cleanup did not connect with the configured role")
+            return 1
+
+        # `_` is a LIKE wildcard, so databases_to_drop must verify the full name.
         cursor.execute(f"SHOW DATABASES LIKE '{DATABASE_PREFIX}%'")
         rows = [(row["name"], row["created_on"]) for row in cursor.fetchall()]
         names = databases_to_drop(

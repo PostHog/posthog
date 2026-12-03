@@ -2,7 +2,7 @@
 #
 # Decodes SNOWFLAKE_PRIVATE_KEY_B64 into SNOWFLAKE_PRIVATE_KEY, the PEM key the tests read.
 # GitHub masks the secret itself but not text derived from it, so every line of the key is masked first.
-# Empty variables are unset, so the test gate names them as missing instead of the connector failing later.
+# Require all credentials before a test or cleanup step can connect to Snowflake.
 
 if [ -n "${SNOWFLAKE_PRIVATE_KEY_B64:-}" ]; then
     # Whitespace from a copy and paste is not part of the value.
@@ -34,5 +34,6 @@ if [ "${#missing[@]}" -gt 0 ]; then
     # The org secrets carry a WAREHOUSE_DESTINATIONS_ prefix, and the key is stored base64-encoded.
     secrets=$(printf 'WAREHOUSE_DESTINATIONS_%s ' "${missing[@]}" | sed 's/_PRIVATE_KEY /_PRIVATE_KEY_B64 /')
     echo "::error::These org secrets are not set or not shared with this repository: ${secrets% }"
+    return 1
 fi
 unset missing name line secrets

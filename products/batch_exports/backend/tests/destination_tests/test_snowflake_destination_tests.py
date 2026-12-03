@@ -309,29 +309,28 @@ def password():
 @pytest.fixture
 def user(snowflake_cursor, password):
     """Manage a test user without any privileges."""
-    test_user = "EMPTY_TEST_USER"
-    snowflake_cursor.execute(f"DROP USER IF EXISTS {test_user}")
+    test_user = f"EMPTY_TEST_USER_{uuid.uuid4().hex.upper()}"
 
     # Snowflake now enforces 2FA on many accounts so we need to bypass this for this new user
     snowflake_cursor.execute(f"CREATE USER {test_user} PASSWORD = '{password}' MINS_TO_BYPASS_MFA = 30")
 
-    yield test_user
-
-    snowflake_cursor.execute(f"DROP USER {test_user}")
+    try:
+        yield test_user
+    finally:
+        snowflake_cursor.execute(f"DROP USER {test_user}")
 
 
 @pytest.fixture
 def role(snowflake_cursor, snowflake_config, user, ensure_database):
     """Manage a test role without any privileges."""
-    test_role = "EMPTY_TEST_ROLE"
-    snowflake_cursor.execute(f"DROP ROLE IF EXISTS {test_role}")
+    test_role = f"EMPTY_TEST_ROLE_{uuid.uuid4().hex.upper()}"
 
     snowflake_cursor.execute(f"CREATE ROLE {test_role}")
-    snowflake_cursor.execute(f"GRANT ROLE {test_role} TO USER {user}")
-
-    yield test_role
-
-    snowflake_cursor.execute(f"DROP ROLE {test_role}")
+    try:
+        snowflake_cursor.execute(f"GRANT ROLE {test_role} TO USER {user}")
+        yield test_role
+    finally:
+        snowflake_cursor.execute(f"DROP ROLE {test_role}")
 
 
 async def test_snowflake_schema_without_permissions(

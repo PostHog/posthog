@@ -37,11 +37,11 @@ def _run_gate(
         monkeypatch.delenv(CREDENTIAL_ENV, raising=False)
 
     by_vendor = {vendor: _FakeItem(vendor) for vendor in vendors}
-    items = cast(list[pytest.Item], list(by_vendor.values()))
-    deselected: list[pytest.Item] = []
+    items = list(by_vendor.values())
+    deselected: list[_FakeItem] = []
     config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
 
-    _gate_vendor_credential_tests(cast(pytest.Config, config), items)
+    _gate_vendor_credential_tests(cast(pytest.Config, config), cast(list[pytest.Item], items))
 
     outcomes: dict[str | None, str] = {}
     for vendor, item in by_vendor.items():
