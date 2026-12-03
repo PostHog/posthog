@@ -13,11 +13,14 @@ const CLIENT_PREFIX = 'client:'
 const REGION_PREFIX = 'region:'
 const CALLBACK_PREFIX = 'callback:'
 const PENDING_CALLBACK_PREFIX = 'pending_callback:'
+const COMPLETED_FLOW_PREFIX = 'completed_flow:'
 const CODE_ROUTE_PREFIX = 'code_route:'
 
 const REGION_SELECTION_TTL = 3600
 const CALLBACK_TTL = 3600
 const PENDING_CALLBACK_TTL = 3600
+// KV refuses an absolute expiration closer than this, in seconds.
+export const MIN_PENDING_CALLBACK_LIFETIME = 60
 // Regional servers expire authorization codes after 5 minutes (AUTHORIZATION_CODE_EXPIRE_SECONDS).
 const CODE_ROUTE_TTL = 600
 
@@ -67,6 +70,13 @@ export interface PendingCallback {
     state: string | null
     region?: Region
     client_id?: string
+    flow_id?: string
+    /** Epoch seconds. A switch copies it, so moving a flow to another region never extends its life. */
+    expires_at?: number
+}
+
+export function newPendingCallbackExpiry(): number {
+    return Math.floor(Date.now() / 1000) + PENDING_CALLBACK_TTL
 }
 
 // The key includes the client's callback path, so a code that a region delivers on another
@@ -81,8 +91,9 @@ export async function putPendingCallback(
     nonce: string,
     record: PendingCallback
 ): Promise<void> {
-    await kv.put(await pendingCallbackKey(callbackPath, nonce), JSON.stringify(record), {
-        expirationTtl: PENDING_CALLBACK_TTL,
+    const expiresAt = record.expires_at ?? newPendingCallbackExpiry()
+    await kv.put(await pendingCallbackKey(callbackPath, nonce), JSON.stringify({ ...record, expires_at: expiresAt }), {
+        expiration: expiresAt,
     })
 }
 
@@ -97,6 +108,14 @@ export async function getPendingCallback(
 
 export async function deletePendingCallback(kv: KVNamespace, callbackPath: string, nonce: string): Promise<void> {
     await kv.delete(await pendingCallbackKey(callbackPath, nonce))
+}
+
+export async function markFlowCompleted(kv: KVNamespace, flowId: string): Promise<void> {
+    await kv.put(`${COMPLETED_FLOW_PREFIX}${await hashKey(flowId)}`, '1', { expirationTtl: PENDING_CALLBACK_TTL })
+}
+
+export async function isFlowCompleted(kv: KVNamespace, flowId: string): Promise<boolean> {
+    return (await kv.get(`${COMPLETED_FLOW_PREFIX}${await hashKey(flowId)}`)) !== null
 }
 
 export function regionalClientIdFor(mapping: ClientMapping, region: Region): string {

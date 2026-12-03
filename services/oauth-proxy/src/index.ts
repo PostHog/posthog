@@ -14,6 +14,7 @@ import { FONT_PATHS, handleFont } from '@/handlers/fonts'
 import { handleClientManifest, handleMetadata, handleOpenIdConfiguration, handleScopes } from '@/handlers/metadata'
 import { handleIntrospect, handleJwks, handleRevoke, handleUserInfo } from '@/handlers/passthrough'
 import { handleRegister } from '@/handlers/register'
+import { SWITCH_REGION_PATH, handleSwitchRegion } from '@/handlers/switch-region'
 import { handleToken } from '@/handlers/token'
 import { CALLBACK_PATH } from '@/lib/constants'
 import type { SigningKeyEnv } from '@/lib/idtoken'
@@ -36,6 +37,20 @@ interface Route {
 function normalizePath(path: string): string {
     return path.endsWith('/') ? path.slice(0, -1) : path
 }
+
+// The proxy reads these with `.get()` (first value) for KV keying but forwards
+// the last value downstream via `.set()`; a duplicate would split those reads
+// and let an attacker route a victim's callback to a preloaded redirect URI.
+// `resource` (RFC 8707) is intentionally excluded — it is allowed to repeat.
+const SINGLE_VALUE_AUTHORIZE_PARAMS = [
+    'state',
+    'client_id',
+    'redirect_uri',
+    'response_type',
+    'scope',
+    'code_challenge',
+    'code_challenge_method',
+]
 
 const routes: Route[] = [
     {
@@ -61,22 +76,14 @@ const routes: Route[] = [
     },
     {
         paths: ['/oauth/authorize', '/authorize'],
-        // The proxy reads these with `.get()` (first value) for KV keying but forwards
-        // the last value downstream via `.set()`; a duplicate would split those reads
-        // and let an attacker route a victim's callback to a preloaded redirect URI.
-        // `resource` (RFC 8707) is intentionally excluded — it is allowed to repeat.
-        validators: [
-            noDuplicateParams(
-                'state',
-                'client_id',
-                'redirect_uri',
-                'response_type',
-                'scope',
-                'code_challenge',
-                'code_challenge_method'
-            ),
-        ],
+        validators: [noDuplicateParams(...SINGLE_VALUE_AUTHORIZE_PARAMS)],
         handler: handleAuthorize,
+    },
+    {
+        paths: [SWITCH_REGION_PATH],
+        method: 'GET',
+        validators: [noDuplicateParams(...SINGLE_VALUE_AUTHORIZE_PARAMS)],
+        handler: handleSwitchRegion,
     },
     {
         paths: [],

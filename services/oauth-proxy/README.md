@@ -20,6 +20,7 @@ The one exception is the OpenID Connect ID token: the worker verifies the region
 | `POST` | `/oauth/register`, `/register`            | RFC 7591 dynamic registration, run against both regions at once                    |
 | `GET`  | `/oauth/authorize`, `/authorize`          | Region picker page, then redirect to the regional authorize endpoint               |
 | `GET`  | `/oauth/callback/<regional_client_id>`    | Receives the regional callback and forwards it to the client's `redirect_uri`      |
+| `GET`  | `/oauth/switch-region`                    | Restarts a pending flow in the other region, for the app's sign-in page            |
 | `POST` | `/oauth/token`, `/token`                  | Token exchange, routed by region                                                   |
 | `POST` | `/oauth/revoke`                           | Routed by `client_id`, falls back to trying both regions                           |
 | `POST` | `/oauth/introspect`                       | US first, then EU (a 200 with `active: false` counts as a miss)                    |
@@ -58,6 +59,14 @@ Trailing slashes are optional; paths are normalized before matching.
 4. **Token.**
    `/oauth/token` looks up the region by `client_id`.
    It rewrites `client_id`, `client_secret`, and `redirect_uri` back to the values the regional server issued the code for, then forwards the request.
+
+A visitor can also move a flow to the other region before step 3.
+The app's sign-in page does this when the other region's login precheck finds an account for the email.
+It sends the visitor to `/oauth/switch-region/` with the regional authorize query and `_region`.
+The worker accepts only a `redirect_uri` that is one of its own client callbacks, and finds the pending record under that path and the nonce in `state`.
+It restores the client's own `client_id`, `redirect_uri` and `state` from the record, and runs step 2 again for the other region.
+The new record keeps the original's expiry, so a switch never extends a flow.
+A missing or expired record gets a page that asks the visitor to start again from their app.
 
 Only clients that registered through the proxy get callback interception.
 Clients registered directly against a region keep their own `redirect_uri` and fall through to that region's validation.
@@ -126,9 +135,11 @@ Without `OIDC_SIGNING_KEY` the worker serves the regional ID token unchanged and
 | `region:<sha256>`           | 1 hour | `us` or `eu`, stored under `client_id`                                                      |
 | `callback:<sha256>`         | 1 hour | The client's original `redirect_uri`, stored under `client_id`                              |
 | `pending_callback:<sha256>` | 1 hour | The client's original `redirect_uri` and `state`, under its callback path and a proxy nonce |
+| `completed_flow:<sha256>`   | 1 hour | Marks a flow finished, under the nonce of the authorize request that started it             |
 
 Key material is SHA-256 hashed because `state` and the nonce are opaque and can exceed Cloudflare's 512 byte key limit.
-`pending_callback:` records are deleted once `/oauth/callback` reads them, so a nonce is single-use.
+`pending_callback:` records are deleted once `/oauth/callback` reads them, and the callback marks the flow finished, so a nonce is single-use.
+A switch leaves the original record in place, so the mark also ends every nonce the flow had in the other region.
 KV is eventually consistent across Cloudflare's edge locations, so this single-use guarantee is best effort; the authorization code itself is still single-use at the regional server.
 
 ## Development

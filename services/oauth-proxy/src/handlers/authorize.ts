@@ -1,4 +1,4 @@
-import { type Region, baseUrlForRegion, clientCallbackUrl } from '@/lib/constants'
+import { HTML_PAGE_HEADERS, type Region, baseUrlForRegion, clientCallbackUrl } from '@/lib/constants'
 import {
     type ClientMapping,
     getClientMapping,
@@ -12,12 +12,9 @@ import { type ValidationError, errorResponse } from '@/lib/validation'
 import REGION_PICKER_HTML from '../static/region-picker.html'
 
 const REGION_PICKER_HEADERS: Record<string, string> = {
-    'Content-Type': 'text/html; charset=utf-8',
+    ...HTML_PAGE_HEADERS,
     // Bundled at deploy time; identical for all OAuth flows until the next deploy.
     'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800',
-    'X-Frame-Options': 'DENY',
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
 }
 
 // Prevent open redirects: for clients registered through the proxy (which have
@@ -78,7 +75,17 @@ function soleLiveRegion(cookieHeader: string | null): Region | null {
     return sole && !second ? sole : null
 }
 
-async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNamespace): Promise<Response> {
+export interface PendingFlow {
+    id: string
+    expiresAt: number
+}
+
+export async function redirectToRegionalAuthorize(
+    url: URL,
+    region: Region,
+    kv: KVNamespace,
+    flow?: PendingFlow
+): Promise<Response> {
     const clientId = url.searchParams.get('client_id')
     const state = url.searchParams.get('state')
     const originalRedirectUri = url.searchParams.get('redirect_uri')
@@ -109,6 +116,8 @@ async function redirectToRegionalAuthorize(url: URL, region: Region, kv: KVNames
                 state: state ?? null,
                 region,
                 client_id: clientId ?? undefined,
+                flow_id: flow?.id,
+                expires_at: flow?.expiresAt,
             })
         )
         if (clientId) {
