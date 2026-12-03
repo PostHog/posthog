@@ -14,7 +14,8 @@ export interface FeatureFlagData {
     description?: string | null
     active: boolean
     filters?: {
-        groups: Array<{
+        version?: number
+        groups?: Array<{
             properties?: Array<{ key: string; value: unknown; operator?: string; type?: string }> | null
             rollout_percentage?: number | null
             variant?: string | null
@@ -36,6 +37,7 @@ export function FeatureFlagView({ flag }: FeatureFlagViewProps): ReactElement {
     const groups = flag.filters?.groups ?? []
     const variants = flag.filters?.multivariate?.variants as Variant[] | undefined
     const isMultivariate = variants && variants.length > 0
+    const usesRules = flag.filters?.version === 2
 
     return (
         <TooltipProvider>
@@ -75,6 +77,12 @@ export function FeatureFlagView({ flag }: FeatureFlagViewProps): ReactElement {
                                 </div>
                             </CardContent>
                         </Card>
+                    )}
+
+                    {usesRules && (
+                        <span className="text-sm text-muted-foreground">
+                            This card doesn't show targeting for flags that use rules.
+                        </span>
                     )}
 
                     {/* Release conditions */}

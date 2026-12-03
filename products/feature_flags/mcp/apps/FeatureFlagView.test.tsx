@@ -56,4 +56,17 @@ describe('FeatureFlagView', () => {
         expect(screen.getByText('Else (everyone)')).toBeTruthy()
         expect(screen.getByText('20%')).toBeTruthy()
     })
+
+    it('says it shows no targeting for a flag that uses rules', () => {
+        render(<FeatureFlagView flag={{ ...flagWith([]), filters: { version: 2 } }} />)
+
+        expect(screen.getByText("This card doesn't show targeting for flags that use rules.")).toBeTruthy()
+        expect(screen.queryByText('Release conditions')).toBeNull()
+    })
+
+    it('shows no rules line for a flag in the classic format', () => {
+        render(<FeatureFlagView flag={flagWith([emailCondition])} />)
+
+        expect(screen.queryByText("This card doesn't show targeting for flags that use rules.")).toBeNull()
+    })
 })
