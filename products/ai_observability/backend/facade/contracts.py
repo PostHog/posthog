@@ -11,6 +11,8 @@ from posthog.enums import LabeledStrEnum
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 
+from ..logic.traces.turn_timing import SLOW_TRACE_S
+
 
 class Contract(BaseModel):
     # Without `json_schema_serialization_defaults_required`, fields with defaults generate as optional in TypeScript.
@@ -535,6 +537,9 @@ class TraceListItem(TraceOverview):
         description="The tools the trace's steps called, each once, in the order first called."
     )
     is_support_trace: bool = Field(description="Whether a support agent ran the trace while impersonating the user.")
+    is_slow: bool = Field(
+        description=f"Whether the trace took at least {SLOW_TRACE_S:g} seconds, by the same rule as the Slow filter."
+    )
     review: TraceReviewStatus | None = Field(
         description="The trace's review and review queue, or null when it has neither that the user may see."
     )
@@ -574,12 +579,21 @@ class TraceListCounts(Contract):
     total: int = Field(description="How many traces the selection holds, ignoring its quick filter.")
     errors: int = Field(description="How many of them have an error.")
     feedback: int = Field(description="How many of them have user feedback.")
+    slow: int = Field(description=f"How many of them took at least {SLOW_TRACE_S:g} seconds.")
+    needs_review: int = Field(
+        description=f"How many of them have an error or took at least {SLOW_TRACE_S:g} seconds, and have no saved "
+        "human review."
+    )
 
 
 class TraceList(Contract):
     items: list[TraceListItem] = Field(description="A page of traces, newest first.")
     counts: TraceListCounts | None = Field(description="The selection's counts, on the first page only.")
     next_cursor: str | None = Field(description="The cursor of the next page, or null on the last one.")
+    slow_after_ms: int = Field(
+        description="How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the "
+        "`slow` view and its count."
+    )
 
 
 class TracePreviewMissingReason(LabeledStrEnum):
@@ -980,6 +994,10 @@ class EvaluationResult(Contract):
         description="Each bucket against the previous period. A bucket with too few graded runs to judge is never a dip."
     )
     tracked_category: str | None = Field(description="Key of the category a categorical evaluation's trend follows.")
+    urgency_rank: int = Field(
+        description="Position in the default urgency order: errored, then worse by how much worse, then silent, "
+        "then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent."
+    )
 
 
 class PeriodComparison(Contract):
@@ -1312,6 +1330,11 @@ class TraceMetricTile(Contract):
     )
 
 
+LAST_BUCKET_PARTIAL_DESCRIPTION: Final = (
+    "Whether the last bucket ends after the date range or after now, so its counts cover only part of it."
+)
+
+
 class TraceMetrics(Contract):
     date_from: datetime = Field(description="The start of the date range.")
     date_to: datetime = Field(description="The end of the date range.")
@@ -1322,6 +1345,7 @@ class TraceMetrics(Contract):
         description="The start of each hour or day of the date range in the project's time zone, oldest first, with "
         "no gaps."
     )
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     tiles: list[TraceMetricTile] = Field(description="One tile for each metric.")
 
 

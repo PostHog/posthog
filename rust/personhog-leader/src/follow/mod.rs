@@ -3,22 +3,20 @@
 
 pub mod freshness;
 pub mod handler;
+mod reader;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use metrics::{counter, gauge, Gauge};
-use personhog_coordination::changelog::{warm_sources, WarmSource};
+use personhog_coordination::changelog::warm_sources;
 use personhog_coordination::error::{Error as CoordError, Result as CoordResult};
-use personhog_coordination::types::ChangelogConfig;
-use tokio::task::AbortHandle;
+use personhog_coordination::types::{ChangelogConfig, ClusterEndpoint};
 
 use crate::cache::{CacheLookup, CachedPerson, PartitionedCache, PersonCacheKey};
-use crate::warming::{
-    end_offset, follow_source, warm_from_sources, WarmClientPools, WarmingConfig,
-};
-use freshness::Freshness;
+use crate::warming::{changelog_kafka, warm_from_sources, WarmClientPools, WarmingConfig};
+use reader::{Reader, Route};
 
 #[derive(Debug, Clone, Copy)]
 pub struct FollowConfig {
@@ -51,11 +49,8 @@ impl Unanswered {
 struct Followed {
     /// The changelog config epoch the partition was built under.
     epoch: u64,
-    freshness: Arc<Mutex<Freshness>>,
-    /// Set by a release. The reader applies each record under it, so no record lands in
-    /// the cache after the release has cleared it.
-    released: Arc<Mutex<bool>>,
-    task: AbortHandle,
+    route: Arc<Route>,
+    reader: Arc<Reader>,
 }
 
 pub struct Follower {
@@ -64,6 +59,8 @@ pub struct Follower {
     pools: Arc<WarmClientPools>,
     cache: Arc<PartitionedCache>,
     followed: DashMap<u32, Followed>,
+    /// The consumer of each cluster a followed partition's live topic is on.
+    readers: Mutex<HashMap<Option<ClusterEndpoint>, Arc<Reader>>>,
 }
 
 impl Follower {
@@ -79,7 +76,27 @@ impl Follower {
             pools,
             cache,
             followed: DashMap::new(),
+            readers: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn reader(&self, cluster: Option<&ClusterEndpoint>) -> CoordResult<Arc<Reader>> {
+        let mut readers = lock(&self.readers);
+        if let Some(reader) = readers.get(&cluster.cloned()) {
+            if !reader.failed() {
+                return Ok(Arc::clone(reader));
+            }
+        }
+        let reader = Arc::new(Reader::start(
+            &changelog_kafka(&self.warming.kafka, cluster),
+            &format!("personhog-follow-{}", self.warming.pod_name),
+            self.cfg,
+            self.warming.recv_timeout,
+            self.warming.fetch_watermarks_timeout,
+            Arc::clone(&self.cache),
+        )?);
+        readers.insert(cluster.cloned(), Arc::clone(&reader));
+        Ok(reader)
     }
 
     /// Build the partition with the leader's warm, then keep applying the live changelog
@@ -89,7 +106,14 @@ impl Follower {
     /// may not have yet. Callers run one build of a partition at a time.
     pub async fn follow(&self, partition: u32, config: &ChangelogConfig) -> CoordResult<()> {
         self.release(partition);
-        let mut sources = warm_sources(config, partition);
+        let sources = warm_sources(config, partition);
+        let live = sources
+            .last()
+            .ok_or_else(|| CoordError::invalid_state("a warm has no live source".to_string()))?;
+        let reader = self.reader(live.cluster.as_ref())?;
+        let assigned = i32::try_from(partition).map_err(|_| {
+            CoordError::invalid_state(format!("partition {partition} exceeds i32::MAX"))
+        })?;
         let range = warm_from_sources(
             &self.warming,
             &self.pools,
@@ -100,29 +124,17 @@ impl Follower {
             false,
         )
         .await?;
-        let live = sources
-            .pop()
-            .ok_or_else(|| CoordError::invalid_state("a warm has no live source".to_string()))?;
 
-        let freshness = Arc::new(Mutex::new(Freshness::default()));
-        lock(&freshness).advance(range.end);
-        let released = Arc::new(Mutex::new(false));
-        let task = tokio::spawn(keep_current(
-            self.cfg,
-            self.warming.clone(),
-            Arc::clone(&self.pools),
-            Arc::clone(&self.cache),
+        let route = Arc::new(Route::new(
             partition,
-            live,
+            assigned,
+            Arc::clone(&live.topic),
             range.end,
-            Arc::clone(&freshness),
-            Arc::clone(&released),
         ));
         let followed = Followed {
             epoch: config.epoch,
-            freshness,
-            released,
-            task: task.abort_handle(),
+            route: Arc::clone(&route),
+            reader: Arc::clone(&reader),
         };
         self.followed.insert(partition, followed);
         // The pod records a warm only once this returns, and never releases one it did
@@ -132,11 +144,12 @@ impl Follower {
             partition,
             armed: true,
         };
+        reader.add(Arc::clone(&route))?;
 
         // A changelog end that cannot be confirmed is a stalled warm, as a quiet read is.
         let deadline = Instant::now() + self.warming.recv_timeout;
         while !self.is_current(partition) {
-            if task.is_finished() {
+            if route.stopped() {
                 return Err(CoordError::invalid_state(format!(
                     "partition {partition} stopped following before it was current"
                 )));
@@ -156,11 +169,11 @@ impl Follower {
     /// Stop following and drop the partition's cache.
     pub fn release(&self, partition: u32) {
         if let Some((_, followed)) = self.followed.remove(&partition) {
-            let mut released = gate(&followed.released);
+            let mut released = lock(&followed.route.released);
             *released = true;
-            followed.task.abort();
+            followed.reader.remove(&followed.route);
             // Under the gate, so the reader cannot report after this.
-            LagGauges::of(partition).reset();
+            followed.route.reset_lag();
         }
         self.cache.drop_partition(partition);
     }
@@ -204,20 +217,30 @@ impl Follower {
     pub fn confirmed_age(&self, partition: u32) -> Option<Duration> {
         self.followed
             .get(&partition)
-            .and_then(|followed| lock(&followed.freshness).confirmed_age(Instant::now()))
+            .and_then(|followed| lock(&followed.route.freshness).confirmed_age(Instant::now()))
+    }
+
+    /// How many Kafka consumers the followed partitions are read through.
+    pub fn consumers(&self) -> usize {
+        let held: HashSet<*const Reader> = self
+            .followed
+            .iter()
+            .map(|followed| Arc::as_ptr(&followed.reader))
+            .collect();
+        held.len()
     }
 
     /// Whether the partition is still being kept current, however far behind it is.
     pub fn is_following(&self, partition: u32) -> bool {
         self.followed
             .get(&partition)
-            .is_some_and(|followed| !followed.task.is_finished())
+            .is_some_and(|followed| !followed.route.stopped())
     }
 
     /// Whether the partition held every committed changelog record within the threshold.
     pub fn is_current(&self, partition: u32) -> bool {
         self.followed.get(&partition).is_some_and(|followed| {
-            lock(&followed.freshness).is_current(Instant::now(), self.cfg.staleness_threshold)
+            lock(&followed.route.freshness).is_current(Instant::now(), self.cfg.staleness_threshold)
         })
     }
 }
@@ -236,161 +259,6 @@ impl Drop for Abandoned<'_> {
     }
 }
 
-/// How far behind a followed partition is. A pod that released the partition reports
-/// zero, so its last reading does not stand beside the new owner's.
-struct LagGauges {
-    offsets_behind: Gauge,
-    confirmed_age_ms: Gauge,
-}
-
-impl LagGauges {
-    fn of(partition: u32) -> Self {
-        Self {
-            offsets_behind: gauge!(
-                "personhog_follower_offsets_behind",
-                "partition" => partition.to_string()
-            ),
-            confirmed_age_ms: gauge!(
-                "personhog_follower_confirmed_age_ms",
-                "partition" => partition.to_string()
-            ),
-        }
-    }
-
-    fn reset(&self) {
-        self.offsets_behind.set(0.0);
-        self.confirmed_age_ms.set(0.0);
-    }
-}
-
-fn lock(freshness: &Mutex<Freshness>) -> std::sync::MutexGuard<'_, Freshness> {
-    freshness.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn gate(released: &Mutex<bool>) -> std::sync::MutexGuard<'_, bool> {
-    released.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn apply(cache: &PartitionedCache, partition: u32, person: CachedPerson, released: &Mutex<bool>) {
-    let released = gate(released);
-    if *released {
-        return;
-    }
-    let key = PersonCacheKey {
-        team_id: person.team_id,
-        person_id: person.id,
-    };
-    cache.put_if_newer(partition, key, person);
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn keep_current(
-    cfg: FollowConfig,
-    warming: WarmingConfig,
-    pools: Arc<WarmClientPools>,
-    cache: Arc<PartitionedCache>,
-    partition: u32,
-    live: WarmSource,
-    start: i64,
-    freshness: Arc<Mutex<Freshness>>,
-    released: Arc<Mutex<bool>>,
-) {
-    let follow = follow_source(
-        &warming,
-        &pools,
-        &live,
-        start,
-        |_offset, person| apply(&cache, partition, person, &released),
-        |position| lock(&freshness).advance(position),
-    );
-    let confirm = async {
-        let lag = LagGauges::of(partition);
-        let mut tick = tokio::time::interval(cfg.end_check_interval);
-        // After a slow check the missed ones are skipped, not fired in a burst.
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            // The stall rule of a bounded read, for a reader with no fixed end.
-            if lock(&freshness).stalled(Instant::now(), warming.recv_timeout) {
-                return;
-            }
-            let asked_at = Instant::now();
-            let mut behind = None;
-            match end_offset(&warming, &pools, &live).await {
-                Ok(end) => {
-                    let mut freshness = lock(&freshness);
-                    freshness.observe_end(asked_at, end);
-                    behind = Some(freshness.behind(end));
-                }
-                Err(e) => {
-                    counter!(
-                        "personhog_follower_end_checks_failed_total",
-                        "partition" => partition.to_string()
-                    )
-                    .increment(1);
-                    tracing::warn!(partition, error = %e, "changelog end check failed");
-                }
-            }
-            let confirmed_age = lock(&freshness).confirmed_age(Instant::now());
-            let released = gate(&released);
-            if !*released {
-                if let Some(behind) = behind {
-                    lag.offsets_behind.set(behind as f64);
-                }
-                if let Some(age) = confirmed_age {
-                    lag.confirmed_age_ms.set(age.as_secs_f64() * 1000.0);
-                }
-            }
-        }
-    };
-    tokio::select! {
-        result = follow => {
-            counter!(
-                "personhog_follower_stopped_total",
-                "partition" => partition.to_string()
-            )
-            .increment(1);
-            tracing::error!(partition, error = ?result.err(), "stopped following the changelog");
-        }
-        () = confirm => {
-            counter!(
-                "personhog_follower_stopped_total",
-                "partition" => partition.to_string()
-            )
-            .increment(1);
-            tracing::error!(partition, "the changelog reader stalled short of the log's end");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use personhog_proto::personhog::types::v1::Person;
-
-    use super::*;
-
-    #[test]
-    fn a_record_applied_after_a_release_leaves_nothing_behind() {
-        let cache = PartitionedCache::new(1 << 20);
-        cache.begin_warm_partition(0);
-        cache.publish_warmed_partition(0);
-        let person = CachedPerson::try_from(Person {
-            id: 7,
-            team_id: 1,
-            uuid: "00000000-0000-0000-0000-000000000007".to_string(),
-            properties: b"{}".to_vec(),
-            version: 3,
-            ..Default::default()
-        })
-        .expect("a valid person");
-        let key = PersonCacheKey {
-            team_id: 1,
-            person_id: 7,
-        };
-
-        let released = Mutex::new(true);
-        apply(&cache, 0, person, &released);
-
-        assert!(matches!(cache.get(0, &key), CacheLookup::PersonNotFound));
-    }
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
