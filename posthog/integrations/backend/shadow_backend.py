@@ -112,7 +112,6 @@ class _CrossTeamSample:
     operation: str
     # The service op of the read, for the log of a refused read. A missing policy entry names this op.
     service_op: str
-    # The (team, kind) pairs that the flags must hold.
     pairs: frozenset[_TeamKind]
     # True when the result cannot be split by row (one row, or a value), so every pair must be enrolled.
     every_pair_required: bool
@@ -428,7 +427,6 @@ class ShadowReadBackend:
         sample = _CrossTeamSample(
             operation=operation,
             service_op=service_op,
-            # The job of a large result evaluates the flags of at most as many pairs as a full result has rows.
             pairs=_first_pairs(pairs, MAX_CROSS_TEAM_ROWS) if too_large else pairs,
             every_pair_required=every_pair_required,
             expected=() if too_large else expected,
@@ -629,7 +627,6 @@ class ShadowReadBackend:
             else:
                 outcome = _service_error_outcome(error)
                 _count_each(enrolled_kinds, outcome)
-                # A `forbidden` line names the service op and the kinds that a policy entry of this deployment lacks.
                 logger.warning(
                     "integrations_shadow_read_failed",
                     team_ids=_teams(enrolled),

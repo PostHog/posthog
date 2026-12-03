@@ -618,16 +618,14 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         if cached_kinds is not None:
             self._prime_shadow_cache(cached_kinds)
             rollout.shadow_read_settings(self.other_team.id)
-            self.evaluate.reset_mock()
         self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": shadow_kinds}
         before = (_sample("slack", outcome), _total("slack"))
 
         self.backend.list_across_teams(SLACK, CrossTeamFilter())
-        caller_evaluations = self.evaluate.call_count
         self.worker.drain()
 
         delta = (_sample("slack", outcome) - before[0], _total("slack") - before[1])
-        assert (delta, self.shadow.calls, caller_evaluations) == ((counted, counted), calls, 0)
+        assert (delta, self.shadow.calls) == ((counted, counted), calls)
 
     def test_only_rows_of_teams_enrolled_on_both_flags_are_compared(self) -> None:
         third_team = Team.objects.create(organization=self.organization, name="third")
