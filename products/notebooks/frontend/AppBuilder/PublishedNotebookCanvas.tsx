@@ -1,12 +1,13 @@
 import './NotebookAppBuilder.scss'
 
 import { useActions, useValues } from 'kea'
+import posthog from 'posthog-js'
 import { useMemo, useState } from 'react'
 
-import { IconExpand } from '@posthog/icons'
 import { LemonBanner, LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { FloatingContainerContext } from 'lib/hooks/useFloatingContainerContext'
+import { IconFullScreen } from 'lib/lemon-ui/icons'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
 import type { NotebookAppBlockApi, NotebookAppReleaseApi } from '../generated/api.schemas'
@@ -111,7 +112,8 @@ export function PublishedNotebookCanvas({
                     {document.fullscreenEnabled && (
                         <LemonButton
                             size="xsmall"
-                            icon={<IconExpand />}
+                            icon={<IconFullScreen />}
+                            data-attr="notebook-app-fullscreen"
                             aria-label="Toggle full screen"
                             tooltip="Toggle full screen"
                             onClick={async () => {
@@ -121,6 +123,10 @@ export function PublishedNotebookCanvas({
                                     } else {
                                         await stage?.requestFullscreen()
                                     }
+                                    posthog.capture('notebook app fullscreen toggled', {
+                                        short_id: viewer.shortId,
+                                        fullscreen: document.fullscreenElement === stage,
+                                    })
                                 } catch {
                                     lemonToast.error("Couldn't change full screen mode.")
                                 }

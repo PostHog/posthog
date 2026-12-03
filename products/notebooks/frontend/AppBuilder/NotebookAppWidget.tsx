@@ -63,7 +63,10 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
     }
     if (!status?.artifact_url || !versionId) {
         return (
-            <div className="p-6 text-secondary" role="status">
+            <div
+                className="NotebookAppBuilder__canvas-loading border rounded p-12 text-secondary text-center"
+                role="status"
+            >
                 {status?.active_job || status?.lifecycle_status === 'building'
                     ? 'Building your app…'
                     : status?.error_detail || 'Describe your app above to generate its first version.'}

@@ -993,9 +993,7 @@ class TestWidgetData(APIBaseTest):
         self.notebook.save(update_fields=["app_published"])
         assert plan_viewer_queries(self.team.id, self.notebook.pk, 0, {"region": "Europe"}) == []
 
-    @patch(
-        "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
-    )
+    @patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=True)
     def test_draft_widget_resolves_only_its_declared_dataframe_without_a_release(self, _flag) -> None:
         instance = self._mapping()
         run = self._region_query_run("points", NotebookNodeRun.Status.RUNNING)
@@ -1717,7 +1715,7 @@ class TestWidgetData(APIBaseTest):
         url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/"
         with (
             patch(
-                "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+                "posthog.ph_client.posthoganalytics.get_feature_flag",
                 return_value=True,
             ),
             patch("products.canvas.backend.facade.notebooks.get_canvas_generation_state", return_value=state),
@@ -1746,7 +1744,7 @@ class TestWidgetData(APIBaseTest):
         assert response.status_code == 200, response.json()
         self.notebook.refresh_from_db()
         with patch(
-            "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled",
+            "posthog.ph_client.posthoganalytics.get_feature_flag",
             return_value=True,
         ):
             release_response = self.client.get(f"{url}app_release/")

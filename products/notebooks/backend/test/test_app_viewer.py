@@ -45,9 +45,7 @@ def test_table_inputs_bind_only_published_list_columns():
 
 
 class TestNotebookAppViewer(ClickhouseTestMixin, APIBaseTest):
-    @patch(
-        "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
-    )
+    @patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=True)
     def test_draft_queries_run_unpublished_layout_without_changing_defaults(self, _flag) -> None:
         notebook = Notebook.objects.create(
             team=self.team,
@@ -77,9 +75,7 @@ class TestNotebookAppViewer(ClickhouseTestMixin, APIBaseTest):
         assert notebook.variables[0]["value"] == "All"
         assert notebook.app_draft is None and notebook.app_published is None
 
-    @patch(
-        "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
-    )
+    @patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=True)
     def test_viewer_inputs_bind_published_sources_without_writing_shared_state(self, _app_builder_enabled) -> None:
         defaults: list[dict[str, str | list[str]]] = [
             {"name": "region", "type": "string", "value": "All"},
@@ -307,9 +303,7 @@ def test_release_review_compares_calendar_dates_in_saved_range() -> None:
 
 
 class TestPublishedAppResults(APIBaseTest):
-    @patch(
-        "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
-    )
+    @patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=True)
     def test_published_run_restores_rows_after_cache_expiry(self, _flag) -> None:
         notebook = Notebook.objects.create(team=self.team, created_by=self.user)
         rows = [[number] for number in range(74)] + [["published last row"]]

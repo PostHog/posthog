@@ -28,7 +28,7 @@ Describe the design under **Ask AI to change this app** and choose **Generate or
 
 Expand **App data and controls** to choose the native SQL dataframes the app can read and the variables viewers can change. Preview uses the viewer's query permissions and separate input values. Review and publish when the app is ready. Publishing freezes the generated version as well as the notebook sources and defaults. Later design edits stay in the draft until republished; restoring a release also restores its generated version.
 
-**Switch to grid of cards** replaces the canvas in the draft and keeps the inputs. Add notebook cells as cards, or use **Edit history → Undo** to restore the previous design. Existing apps that reference a notebook Widget cell still work, and inline notebook widgets remain available.
+The **App type** selector at the top of the builder switches between **Interactive canvas** and **Notebook grid**. Interactive canvas builds a full-page app from a prompt; Notebook grid arranges notebook cells into cards and tabs. Switching replaces the draft layout after confirmation, keeping notebook content and input controls. Use **Edit history → Undo** to restore the previous design. Existing apps that reference a notebook Widget cell still work, and inline notebook widgets remain available.
 
 Each export binds a widget slot to one SQL cell ID, including when the slot has a different name from its source dataframe. The source and its dependencies must be native SQL cells. Write a final projection containing just the columns the canvas needs. The published URL requires notebook access. Published exports keep their source cell and approved run even if the draft renames, removes, or rebinds that source. Review changed draft exports before publishing again.
 
@@ -59,6 +59,10 @@ Python cells can look up any notebook variable at runtime. Changing any default 
 The app builder requires `notebook-app-builder`. When the notebook API cannot resolve the flag locally, it checks the flag service and reuses the result for that user and project for 30 seconds. An app can display the notebook's generated Widget cells alongside standard charts, calculated metrics, text, and variable inputs.
 
 Choose **Create app** beside the notebook title to build a layout from text, inputs, and notebook cells. Choose **App builder** to edit an existing app.
+
+On the notebooks index, **Build an app** creates a notebook and opens the template chooser. Choose **Blank slate** to describe a new app, or **Feature launch review** to configure the built-in template. **App settings** in the overflow menu opens the title, description, width, and app data controls for either presentation. The canvas full-screen control sits in its top-right corner.
+
+Local and self-hosted installations can enable the builder with `notebook-app-builder` in `PERSISTED_FEATURE_FLAGS`. The browser and backend honor that setting; cloud installations still evaluate the project rollout.
 
 To review a rollout, choose **Start from a template** in an empty app, or **Add from template…** under **More app actions** in a populated app. Choose **Feature launch review**, a project flag and value, and either two events or a funnel from the notebook. **Save to draft** adds the flag, an adoption funnel, and a recordings playlist. In a populated app they appear on a new tab.
 
@@ -205,7 +209,7 @@ Reusable widgets preserve the generated-code trust gate described below. Catalog
 
 ## Agent access
 
-New notebook widgets default to Claude Sonnet 5.5. The widget editor also offers Claude Haiku 5.5 and Claude Sonnet 5. Claude 4 models and Claude Opus 5 are no longer available for generation. The notebook app builder uses Claude Opus 5.5 for its notebook agent and canvas design edits. Projects with the app builder enabled can also select Opus 5.5 in the widget editor. The generation APIs enforce the same model rollout for notebook and reusable widgets. An explicitly selected supported model stays selected. The automated source review uses Claude Haiku 5.5.
+New notebook widgets default to Claude Sonnet 5.5. The widget editor also offers Claude Haiku 5.5 and Claude Sonnet 5. Claude 4 models and Claude Opus 5 are no longer available for generation; existing versions remain viewable. The notebook app builder uses Claude Opus 5.5 for its notebook agent and canvas design edits. Projects with the app builder enabled can also select Opus 5.5 in the widget editor. The generation APIs enforce the same model rollout for notebook and reusable widgets. An explicitly selected supported model stays selected. The automated source review uses Claude Haiku 5.5.
 Widget IDs are saved when their settings, title, or panel visibility change, so editing a widget keeps its generation history attached.
 
 New SQL cells receive a unique name beginning with `sql_df_`; Python cells receive one beginning with `df_`.
