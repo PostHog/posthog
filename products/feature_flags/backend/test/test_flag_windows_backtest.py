@@ -17,6 +17,7 @@ from django.test import SimpleTestCase
 from parameterized import param, parameterized
 
 from posthog.exceptions import ClickHouseQueryTimeOut
+from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.test.persons import create_person
 
@@ -43,7 +44,7 @@ from products.feature_flags.backend.flag_windows.errors import ErrorBucket, Erro
 from products.feature_flags.backend.flag_windows.exposure import ExposureBucket, exposure_by_bucket
 from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, flag_histories, settle
 from products.feature_flags.backend.flag_windows.opening import watched_edit
-from products.feature_flags.backend.flag_windows.query import WatchedCondition
+from products.feature_flags.backend.flag_windows.query import WatchedCondition, WatchedEdit
 from products.feature_flags.backend.flag_windows.window import CloseReason
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rollback_reason import RollbackReason
@@ -658,20 +659,19 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
         flush_persons_and_events()
         now = EDITED_AT + timedelta(days=3)
         data = fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=now)
-        # The days that groups hold say nothing of the persons, and a last value query that failed runs again.
+        # The days that groups hold say nothing of the persons, and a last value query that failed runs again. The
+        # empty exposure shows whether the rerun read the exposure again.
         earlier = dataclasses.replace(
             data,
-            windows={"entry-1": dataclasses.replace(data.windows["entry-1"], last_values=None)},
+            windows={"entry-1": dataclasses.replace(data.windows["entry-1"], exposure=(), last_values=None)},
             actors=(ActorHours(group_type_index=0, hours={}, baseline={}, days=data.actor(None).days),),
         )
 
-        with patch(f"{fetch_data.__module__}.exposure_by_bucket") as exposure:
-            again = fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=now, earlier=earlier)
+        again = fetch_data(self.team, [_window()], DEFAULT_PARAMETERS, now=now, earlier=earlier)
 
         assert again.windows["entry-1"].last_values is not None
-        assert again.windows["entry-1"].exposure == data.windows["entry-1"].exposure
+        assert again.windows["entry-1"].exposure == ()
         assert again.actor(None).hours[EDITED_AT + HOUR].with_errors == 1
-        exposure.assert_not_called()
 
     def test_data_read_with_another_sample_is_refused(self) -> None:
         earlier = BacktestData(team_id=self.team.pk, windows={}, actors=(), until=EDITED_AT, sample_one_in=16)
@@ -685,14 +685,21 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
         slow = dataclasses.replace(window, window=dataclasses.replace(window.window, edit=slow_edit))
         read = exposure_by_bucket
 
-        def exposure_or_timeout(team: Any, edits: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
+        def exposure_or_timeout(
+            team: Team, edits: Sequence[WatchedEdit], *args: Any, **kwargs: Any
+        ) -> dict[str, list[ExposureBucket]]:
             if any(edit.id == "slow" for edit in edits):
                 raise ClickHouseQueryTimeOut()
             return read(team, edits, *args, **kwargs)
 
         now = EDITED_AT + timedelta(days=3)
-        with patch(f"{fetch_data.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout) as exposure:
+        with patch(f"{fetch_data.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout):
             data = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now)
-            rerun = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now, earlier=data)
+        # The queries of the slow edit fit now, so the rerun would read it if it read the skipped edits again.
+        rerun = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now, earlier=data)
 
-        assert (set(rerun.windows), rerun.skipped, exposure.call_count) == ({window.edit.id}, frozenset({"slow"}), 3)
+        assert (set(data.windows), set(rerun.windows), rerun.skipped) == (
+            {window.edit.id},
+            {window.edit.id},
+            frozenset({"slow"}),
+        )

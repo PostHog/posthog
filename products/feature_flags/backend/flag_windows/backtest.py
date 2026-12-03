@@ -29,7 +29,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import TypeAdapter
 
@@ -360,6 +360,118 @@ def load_data(raw: bytes) -> BacktestData:
     return _DATA_ADAPTER.validate_json(raw)
 
 
+def _resumed(team: Team, now: datetime, earlier: BacktestData | None, sample_one_in: int) -> BacktestData:
+    if earlier is None:
+        return BacktestData(team_id=team.pk, windows={}, actors=(), until=_hour(now), sample_one_in=sample_one_in)
+    if earlier.team_id != team.pk:
+        raise ValueError(f"The data of team {earlier.team_id} can't serve team {team.pk}")
+    if earlier.sample_one_in != sample_one_in:
+        raise ValueError(
+            f"The data read one in {earlier.sample_one_in} distinct ids, and can't serve a run of one in {sample_one_in}"
+        )
+    return earlier
+
+
+class _DataReader:
+    """The data that `fetch_data` has read so far, and the queries that add to it."""
+
+    def __init__(self, team: Team, windows: Sequence[BacktestWindow], earlier: BacktestData) -> None:
+        self.team = team
+        self.until = earlier.until
+        self.sample_one_in = earlier.sample_one_in
+        self.data = dict(earlier.windows)
+        self.skipped = set(earlier.skipped)
+        self.kinds = sorted(
+            {window.edit.group_type_index for window in windows} | {actor.group_type_index for actor in earlier.actors},
+            key=_kind_order,
+        )
+        self.hours = {kind: dict(earlier.actor(kind).hours) for kind in self.kinds}
+        self.baseline = {kind: dict(earlier.actor(kind).baseline) for kind in self.kinds}
+        self.days = {kind: set(earlier.actor(kind).days) for kind in self.kinds}
+
+    def snapshot(self) -> BacktestData:
+        actors = tuple(
+            ActorHours(
+                group_type_index=kind,
+                hours=self.hours[kind],
+                baseline=self.baseline[kind],
+                days=frozenset(self.days[kind]),
+            )
+            for kind in self.kinds
+        )
+        return BacktestData(
+            team_id=self.team.pk,
+            windows=self.data,
+            actors=actors,
+            until=self.until,
+            sample_one_in=self.sample_one_in,
+            skipped=frozenset(self.skipped),
+        )
+
+    def _lacks_data(self, edit_id: str) -> bool:
+        if edit_id in self.skipped:
+            return False
+        cached = self.data.get(edit_id)
+        return cached is None or (cached.last_values is None and self.sample_one_in == 1)
+
+    def unread_by_day(self, windows: Sequence[BacktestWindow]) -> dict[datetime, list[WatchedEdit]]:
+        unread: dict[datetime, list[WatchedEdit]] = {}
+        for window in windows:
+            if self._lacks_data(window.edit.id):
+                unread.setdefault(_day(window.edit.edited_at), []).append(window.edit)
+        return unread
+
+    def _read(self, edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        exposure = exposure_by_bucket(self.team, edits, day, end, HOUR, sample_one_in=self.sample_one_in)
+        errors = errors_by_bucket(self.team, edits, day, end, HOUR)
+        last_values = {} if self.sample_one_in > 1 else last_values_by_bucket(self.team, edits, day, end, HOUR)
+        for edit in edits:
+            values = last_values.get(edit.id)
+            self.data[edit.id] = WindowData(
+                exposure=tuple(exposure[edit.id]),
+                errors=tuple(errors[edit.id]),
+                last_values=tuple(values) if values is not None else None,
+            )
+
+    def _read_chunk(self, chunk: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        try:
+            self._read(chunk, day, end)
+        except (ClickHouseQueryTimeOut, TransientQueryError):
+            if len(chunk) == 1:
+                self.skipped.add(chunk[0].id)
+                return
+            # The filters or the flag calls of one edit can make the queries of its whole chunk too slow.
+            for edit in chunk:
+                try:
+                    self._read([edit], day, end)
+                except (ClickHouseQueryTimeOut, TransientQueryError):
+                    self.skipped.add(edit.id)
+
+    def _read_last_values(self, edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        last_values = last_values_by_bucket(self.team, edits, day, end, HOUR)
+        for edit in edits:
+            values = last_values.get(edit.id)
+            self.data[edit.id] = replace(self.data[edit.id], last_values=tuple(values) if values is not None else None)
+
+    def read_edits(self, edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
+        # The query of the counts by last value can run out of time on one run and fit on the next. A rerun reads only
+        # those counts again, because the exposure and the errors of the edit are already in the data.
+        without_last_values = [edit for edit in edits if edit.id in self.data]
+        unread = [edit for edit in edits if edit.id not in self.data]
+        for chunk in itertools.batched(unread, EDITS_PER_QUERY, strict=False):
+            self._read_chunk(chunk, day, end)
+        for chunk in itertools.batched(without_last_values, EDITS_PER_QUERY, strict=False):
+            self._read_last_values(chunk, day, end)
+
+    def read_actor_day(self, day: datetime, kinds: Sequence[int | None]) -> None:
+        for kind, by_hour in errors_by_hour(self.team, kinds, day.date()).items():
+            self.hours[kind] |= {day + hour * HOUR: counts for hour, counts in enumerate(by_hour)}
+        for kind, baseline_hours in error_baseline(self.team, kinds, day.date()).items():
+            self.baseline[kind] |= {hour.start: hour for hour in baseline_hours}
+        for kind in kinds:
+            self.days[kind].add(day)
+
+
 def fetch_data(
     team: Team,
     windows: Sequence[BacktestWindow],
@@ -378,105 +490,25 @@ def fetch_data(
     scan fits in the time limit. A sampled run reads no counts by last value, because the flag calls can come from
     `flag_evaluations`, which can't sample the same distinct ids as the events. The score then reads the curve from the
     exposure counts."""
-    if earlier is not None and earlier.team_id != team.pk:
-        raise ValueError(f"The data of team {earlier.team_id} can't serve team {team.pk}")
-    if earlier is not None and earlier.sample_one_in != sample_one_in:
-        raise ValueError(
-            f"The data read one in {earlier.sample_one_in} distinct ids, and can't serve a run of one in {sample_one_in}"
-        )
-    sampled = sample_one_in > 1
-    until = earlier.until if earlier is not None else _hour(now)
+    reader = _DataReader(team, windows, _resumed(team, now, earlier, sample_one_in))
     span = max(parameters.window.max_duration, parameters.rollback_within + parameters.label_span) + HOUR
-    known = {actor.group_type_index: actor for actor in earlier.actors} if earlier is not None else {}
-    kinds = sorted({window.edit.group_type_index for window in windows} | set(known), key=_kind_order)
-    data: dict[str, WindowData] = dict(earlier.windows) if earlier is not None else {}
-    hours = {kind: dict(known[kind].hours) if kind in known else {} for kind in kinds}
-    baseline = {kind: dict(known[kind].baseline) if kind in known else {} for kind in kinds}
-    days = {kind: set(known[kind].days) if kind in known else set() for kind in kinds}
-    skipped: set[str] = set(earlier.skipped) if earlier is not None else set()
-
-    def snapshot() -> BacktestData:
-        actors = tuple(
-            ActorHours(group_type_index=kind, hours=hours[kind], baseline=baseline[kind], days=frozenset(days[kind]))
-            for kind in kinds
-        )
-        return BacktestData(
-            team_id=team.pk,
-            windows=data,
-            actors=actors,
-            until=until,
-            sample_one_in=sample_one_in,
-            skipped=frozenset(skipped),
-        )
-
-    def read_last_values(edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
-        last_values = last_values_by_bucket(team, edits, day, end, HOUR)
-        for edit in edits:
-            values = last_values.get(edit.id)
-            data[edit.id] = replace(data[edit.id], last_values=tuple(values) if values is not None else None)
-
-    def read_chunk(chunk: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
-        try:
-            read(chunk, day, end)
-        except (ClickHouseQueryTimeOut, TransientQueryError):
-            if len(chunk) == 1:
-                skipped.add(chunk[0].id)
-                return
-            # The filters or the flag calls of one edit can make the queries of its whole chunk too slow.
-            for edit in chunk:
-                try:
-                    read([edit], day, end)
-                except (ClickHouseQueryTimeOut, TransientQueryError):
-                    skipped.add(edit.id)
-
-    def read(edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
-        exposure = exposure_by_bucket(team, edits, day, end, HOUR, sample_one_in=sample_one_in)
-        errors = errors_by_bucket(team, edits, day, end, HOUR)
-        last_values = {} if sampled else last_values_by_bucket(team, edits, day, end, HOUR)
-        for edit in edits:
-            values = last_values.get(edit.id)
-            data[edit.id] = WindowData(
-                exposure=tuple(exposure[edit.id]),
-                errors=tuple(errors[edit.id]),
-                last_values=tuple(values) if values is not None else None,
-            )
-
-    unread: dict[datetime, list[WatchedEdit]] = {}
-    # The query of the counts by last value can run out of time on one run and fit on the next. A rerun reads only
-    # those counts again, because the exposure and the errors of the edit are already in the data.
-    without_last_values: dict[datetime, list[WatchedEdit]] = {}
-    for window in windows:
-        if window.edit.id in skipped:
-            continue
-        cached = data.get(window.edit.id)
-        if cached is None:
-            unread.setdefault(_day(window.edit.edited_at), []).append(window.edit)
-        elif cached.last_values is None and not sampled:
-            without_last_values.setdefault(_day(window.edit.edited_at), []).append(window.edit)
+    unread = reader.unread_by_day(windows)
     with query_limits(BACKTEST_LIMITS):
-        for day in sorted(unread.keys() | without_last_values.keys()):
-            end = min(day + DAY + span, until)
+        for day in sorted(unread):
+            end = min(day + DAY + span, reader.until)
             if end <= day:
                 continue
-            for chunk in itertools.batched(unread.get(day, []), EDITS_PER_QUERY, strict=False):
-                read_chunk(chunk, day, end)
-            for chunk in itertools.batched(without_last_values.get(day, []), EDITS_PER_QUERY, strict=False):
-                read_last_values(chunk, day, end)
+            reader.read_edits(unread[day], day, end)
             if checkpoint is not None:
-                checkpoint(snapshot())
+                checkpoint(reader.snapshot())
 
-        for day, missing in sorted(_missing_days(windows, days, span).items()):
-            if day >= until:
+        for day, missing in sorted(_missing_days(windows, reader.days, span).items()):
+            if day >= reader.until:
                 break
-            for kind, by_hour in errors_by_hour(team, missing, day.date()).items():
-                hours[kind] |= {day + hour * HOUR: counts for hour, counts in enumerate(by_hour)}
-            for kind, baseline_hours in error_baseline(team, missing, day.date()).items():
-                baseline[kind] |= {hour.start: hour for hour in baseline_hours}
-            for kind in missing:
-                days[kind].add(day)
+            reader.read_actor_day(day, missing)
             if checkpoint is not None:
-                checkpoint(snapshot())
-    return snapshot()
+                checkpoint(reader.snapshot())
+    return reader.snapshot()
 
 
 def _missing_days(
@@ -561,7 +593,12 @@ def replay_window(
     return Replay(suspicious_at=suspicious_at, close_reason=None, closed_at=None, max_score=max_score)
 
 
-def _before(buckets: Sequence[Any], tick: datetime) -> list[Any]:
+class _Bucket(Protocol):
+    @property
+    def start(self) -> datetime: ...
+
+
+def _before[B: _Bucket](buckets: Sequence[B], tick: datetime) -> list[B]:
     return [bucket for bucket in buckets if bucket.start + HOUR <= tick]
 
 
