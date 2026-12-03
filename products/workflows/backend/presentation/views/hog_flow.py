@@ -7739,7 +7739,7 @@ class HogFlowViewSet(
 
     @extend_schema(request=HogFlowInvocationSerializer, responses={200: _FallbackSerializer})
     @action(detail=True, methods=["POST"])
-    def invocations(self, request: Request, *args, **kwargs):
+    def invocations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         hog_flow: Optional[WorkflowEditState]
         try:
             hog_flow = self._edit_state()
