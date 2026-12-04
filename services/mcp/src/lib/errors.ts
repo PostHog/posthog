@@ -514,11 +514,11 @@ const PERSONAL_API_KEY_DOCS_URL = 'https://posthog.com/docs/api#how-to-authentic
 const BILLING_ROLE_DENIAL_STOP_INSTRUCTIONS = new Map<string, string>([
     [
         'billing_usage_spend_access_required',
-        'Do not call billing-usage-get, billing-spend-get, billing-overview-get, or other billing tools that need billing usage and spend access or full billing access, again in this conversation. Billing tools that any member can read still work.',
+        'Do not call billing-usage-get, billing-spend-get, billing-overview-get, or other billing tools that need billing usage and spend access or full billing access, again for this organization. Billing tools that any member can read still work.',
     ],
     [
         'billing_access_required',
-        'Do not call billing-overview-get, or other billing tools that need full billing access, again in this conversation.',
+        'Do not call billing-overview-get, or other billing tools that need full billing access, again for this organization.',
     ],
 ])
 
@@ -560,7 +560,7 @@ export function formatPermissionErrorMessage(error: PostHogPermissionError): str
             '',
             `The request to ${callTarget} was rejected with HTTP 403. Your PostHog user's role in this organization does not give this billing access. Another call, another API key or OAuth token for the same user, or more scopes do not fix this.`,
             '',
-            `${billingStopInstruction} The tool descriptions say which access each tool needs. Call these tools again only if the user says that their access changed.`,
+            `${billingStopInstruction} The tool descriptions say which access each tool needs. Call these tools again only after a switch to another organization, or if the user says that their access changed.`,
             '',
             'Tell the user that someone with billing access in this organization, such as an owner, can run this request or change their role. You can ask the user one time if they can give you the billing figures they need.',
         ].join('\n')

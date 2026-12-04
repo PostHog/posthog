@@ -131,6 +131,7 @@ describe('formatPermissionErrorMessage', () => {
 
         expect(text).toContain(stopInstruction)
         expect(text).toContain('someone with billing access in this organization')
+        expect(text).toContain('again only after a switch to another organization')
         expect(text).not.toContain('have access to this project')
     })
 
