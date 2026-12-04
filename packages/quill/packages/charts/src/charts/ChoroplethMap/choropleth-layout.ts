@@ -1,4 +1,4 @@
-import { geoCentroid, geoEqualEarth, geoPath, type GeoContext, type GeoPermissibleObjects } from 'd3-geo'
+import { geoCentroid, geoNaturalEarth1, geoPath, type GeoContext, type GeoPermissibleObjects } from 'd3-geo'
 
 import type { MapGeography } from './geography'
 
@@ -111,7 +111,7 @@ function buildGrid(areas: ProjectedArea[], plot: MapPlot, hoverable: (index: num
 
 /** Projects every area into the plot once, so drawing and hit testing share the same pixels. */
 export function computeMapLayout(geography: MapGeography, plot: MapPlot): MapLayout {
-    const projection = geoEqualEarth().fitExtent(
+    const projection = geoNaturalEarth1().fitExtent(
         [
             [plot.left, plot.top],
             [plot.left + plot.width, plot.top + plot.height],
