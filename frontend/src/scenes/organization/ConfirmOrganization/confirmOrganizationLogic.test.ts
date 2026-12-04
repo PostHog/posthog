@@ -1,8 +1,9 @@
+import { cleanup, render, screen } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog, { PostHog } from 'posthog-js'
-
-import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { createElement } from 'react'
+import { ToastContainer } from 'react-toastify'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -24,6 +25,7 @@ describe('confirmOrganizationLogic', () => {
     })
 
     afterEach(() => {
+        cleanup()
         jest.restoreAllMocks()
     })
 
@@ -162,7 +164,7 @@ describe('confirmOrganizationLogic', () => {
         })
 
         it('toasts an API error that names no field, such as an expired social login session', async () => {
-            const toastError = jest.spyOn(lemonToast, 'error').mockImplementation(() => ({ id: 'x' }) as any)
+            render(createElement(ToastContainer))
             jest.spyOn(console, 'error').mockImplementation(() => {})
             useMocks({
                 post: {
@@ -187,7 +189,7 @@ describe('confirmOrganizationLogic', () => {
                 logic.actions.submitConfirmOrganization()
             }).toFinishAllListeners()
 
-            expect(toastError).toHaveBeenCalledWith(
+            expect((await screen.findByTestId('error-toast')).textContent).toContain(
                 'Inactive social login session. Go to /login and log in before continuing.'
             )
             expect(logic.values.confirmOrganizationErrors).toEqual({})

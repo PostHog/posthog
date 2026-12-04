@@ -6,12 +6,15 @@ import '@testing-library/jest-dom'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { ToastContainer } from 'react-toastify'
 
 import { ensureJsdom } from '@posthog/quill-charts/testing'
 
+import { dayjs } from 'lib/dayjs'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { urls } from 'scenes/urls'
 
 import { billingJson } from '~/mocks/fixtures/_billing'
 import { useMocks } from '~/mocks/jest'
@@ -152,6 +155,9 @@ describe('Billing usage and spend pages', () => {
         'the %s page reads the period in one request by product and offers the whole export',
         async (kind) => {
             useMocks(mocks(kind))
+            // A shared link's filters load the page a second time on arrival, on top of the mount
+            const sharedFrom = dayjs().subtract(30, 'day').format('YYYY-MM-DD')
+            router.actions.push(urls.organizationBillingSection(kind), { date_from: sharedFrom })
             await renderPage(kind)
 
             expect(await screen.findByText('Recordings')).toBeInTheDocument()
@@ -159,7 +165,7 @@ describe('Billing usage and spend pages', () => {
             expect(reads).toHaveLength(1)
             const [params] = reads
             expect(params.get('breakdowns')).toBe('["type"]')
-            expect(params.get('start_date')).toMatch(DATE)
+            expect(params.get('start_date')).toBe(sharedFrom)
             expect(params.get('end_date')).toMatch(DATE)
             expect(params.get('team_ids')).toBeNull()
             expect(params.get('top_projects')).toBeNull()
