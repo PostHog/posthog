@@ -573,27 +573,29 @@ describe('the edge in front of the main read database', () => {
         ],
         ['passes a query whose fault ends before its wait does, though no recheck came in between', 1200],
     ])('%s', async (_name, releaseAfterMs) => {
-        const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '1500ms' } }))
-        const client = await connected()
-        const closedByProxy = new Promise((resolve) => client.once('end', resolve))
-        const sentAt = performance.now()
-        const read = client
-            .query('SELECT 1 AS one')
-            .catch((error: unknown) => error)
-            .then((answer) => ({ answer, answeredAt: performance.now() }))
-        expect(await held.observed()).toBe(true)
-        await new Promise((resolve) => setTimeout(resolve, releaseAfterMs))
-        await held.release()
+        const start = Date.now()
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(start)
+        try {
+            const held = edge.hold(ruleOf({ name: 'pg.read_pool_exhausted', params: { wait: '1500ms' } }))
+            const client = await connected()
+            const closedByProxy = new Promise((resolve) => client.once('end', resolve))
+            const read = client.query('SELECT 1 AS one').catch((error: unknown) => error)
+            expect(await held.observed()).toBe(true)
 
-        const { answer, answeredAt } = await read
+            clock.mockReturnValue(start + releaseAfterMs)
+            await held.release()
+            // The next recheck runs late, when the wait is over in both cases.
+            clock.mockReturnValue(start + 2000)
 
-        if (releaseAfterMs < 1500) {
-            expect(answer).toMatchObject({ rows: [{ one: 1 }] })
-            await client.end()
-        } else {
-            expect(answer).toMatchObject({ code: '08P01', message: 'query_wait_timeout' })
-            expect(answeredAt - sentAt).toBeGreaterThanOrEqual(1490)
-            await closedByProxy
+            if (releaseAfterMs < 1500) {
+                expect(await read).toMatchObject({ rows: [{ one: 1 }] })
+                await client.end()
+            } else {
+                expect(await read).toMatchObject({ code: '08P01', message: 'query_wait_timeout' })
+                await closedByProxy
+            }
+        } finally {
+            clock.mockRestore()
         }
     })
 
