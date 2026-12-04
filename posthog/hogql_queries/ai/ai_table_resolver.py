@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Protocol
 
 from prometheus_client import Counter, Histogram
 
@@ -33,6 +34,8 @@ AI_EVENTS_QUERY_DURATION_SECONDS = Histogram(
 )
 
 if TYPE_CHECKING:
+    from posthog.schema import HogQLQueryResponse
+
     from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
     from posthog.hogql.modifiers import HogQLQueryModifiers
     from posthog.hogql.timings import HogQLTimings
@@ -70,6 +73,12 @@ class AIEventsNotFoundError(AIEventsUnavailableError):
     """The requested AI events were not found in either ai_events or the shared events table."""
 
 
+class EventsTableRead(Protocol):
+    def __call__(
+        self, query: ast.SelectQuery | ast.SelectSetQuery, /, *, limit_top_select: bool = True
+    ) -> HogQLQueryResponse: ...
+
+
 def query_ai_events(
     query: ast.SelectQuery | ast.SelectSetQuery,
     placeholders: dict[str, ast.Expr],
@@ -79,6 +88,7 @@ def query_ai_events(
     user: User | None = None,
     fall_back_to_events: bool = False,
     fallback_placeholders: dict[str, ast.Expr] | None = None,
+    events_fallback: Callable[[EventsTableRead], HogQLQueryResponse] | None = None,
     timings: HogQLTimings | None = None,
     modifiers: HogQLQueryModifiers | None = None,
     limit_context: LimitContext | None = None,
@@ -105,6 +115,11 @@ def query_ai_events(
 
     ``fallback_placeholders`` lets callers keep predicates required by shared events out of
     the dedicated table query. They use the ai_events schema and are rewritten before execution.
+
+    ``events_fallback`` replaces the rerun when ``fall_back_to_events=True``. It receives a function
+    that runs a query written against ai_events on the shared events table, with the fallback
+    placeholders, and it returns a result shaped like the result of ``query``. A caller needs it when
+    ``query`` computes on the whole ``properties`` column, because the JSON events table rejects that.
 
     Pass the requesting ``user`` for interactive reads so member and role property rules
     apply on every read path. Userless background reads apply the project's default rules.
@@ -152,33 +167,43 @@ def query_ai_events(
             return result
 
         events_schema = use_new_events_schema(team.pk, modifiers)
-        events_query = rewrite_query_for_events_table(query)
         fallback_source_placeholders = fallback_placeholders if fallback_placeholders is not None else placeholders
-        events_placeholders = {
-            key: rewrite_expr_for_events_table(value) for key, value in fallback_source_placeholders.items()
-        }
-        events_kwargs = {
-            **kwargs,
-            "context": HogQLContext(
-                team_id=team.pk,
-                user=user,
-                use_new_events_schema=events_schema,
-                property_type_overrides=EVENTS_FALLBACK_PROPERTY_TYPE_OVERRIDES,
-                restricted_properties=set() if bypass_property_access_control else None,
-                database=Database.create_for_posthog_tables(team, modifiers=modifiers) if posthog_tables_only else None,
-            ),
-        }
+        events_database = Database.create_for_posthog_tables(team, modifiers=modifiers) if posthog_tables_only else None
+
+        def read_events_table(
+            events_query: ast.SelectQuery | ast.SelectSetQuery, *, limit_top_select: bool = True
+        ) -> HogQLQueryResponse:
+            events_placeholders = {
+                key: rewrite_expr_for_events_table(value) for key, value in fallback_source_placeholders.items()
+            }
+            events_kwargs = {
+                **kwargs,
+                "context": HogQLContext(
+                    team_id=team.pk,
+                    user=user,
+                    use_new_events_schema=events_schema,
+                    property_type_overrides=EVENTS_FALLBACK_PROPERTY_TYPE_OVERRIDES,
+                    restricted_properties=set() if bypass_property_access_control else None,
+                    database=events_database,
+                    limit_top_select=limit_top_select,
+                ),
+            }
+            return execute_hogql_query(
+                query=rewrite_query_for_events_table(events_query), placeholders=events_placeholders, **events_kwargs
+            )
 
         if fall_back_to_events:
             tag_queries(ai_query_source="shared_table_fallback")
             AI_EVENTS_QUERY_TOTAL.labels(source="shared_table_fallback").inc()
             with AI_EVENTS_QUERY_DURATION_SECONDS.labels(source="shared_table_fallback").time():
-                return execute_hogql_query(query=events_query, placeholders=events_placeholders, **events_kwargs)
+                if events_fallback is not None:
+                    return events_fallback(read_events_table)
+                return read_events_table(query)
 
         # The caller can't use heavy-column-stripped events rows, so probe events solely to
         # tell "aged past the TTL" apart from "never existed" and raise the matching error.
         with AI_EVENTS_QUERY_DURATION_SECONDS.labels(source="retention_probe").time():
-            probe = execute_hogql_query(query=events_query, placeholders=events_placeholders, **events_kwargs)
+            probe = read_events_table(query)
         if probe.results:
             tag_queries(ai_query_source="expired")
             AI_EVENTS_QUERY_TOTAL.labels(source="expired").inc()
