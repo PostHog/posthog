@@ -13,6 +13,8 @@ import re
 import html
 from collections.abc import Mapping
 from typing import Any, Literal
+
+# nosemgrep: python.lang.security.use-defused-xml.use-defused-xml (type only, all parsing goes through defusedxml)
 from xml.etree.ElementTree import Element
 
 import defusedxml.ElementTree as ElementTree
@@ -62,6 +64,19 @@ class ConvertedEmail:
     notes: tuple[str, ...]
 
 
+@frozen
+class _Resolved:
+    path: str
+    # A ` | default: ...` filter, or empty.
+    default: str = ""
+
+
+@frozen
+class _SectionTags:
+    opening: str
+    closing: str
+
+
 class _Variables:
     """Rewrites `{...}` variables to Liquid, collecting what the notes need to say."""
 
@@ -90,10 +105,9 @@ class _Variables:
         if resolved is None:
             self.unsupported.append(original)
             return _escaped(original, is_html)
-        path, fallback = resolved
-        return f"{{{{ {path}{fallback} }}}}"
+        return f"{{{{ {resolved.path}{resolved.default} }}}}"
 
-    def path(self, name: str) -> tuple[str, str] | None:
+    def path(self, name: str) -> _Resolved | None:
         """The Liquid path for a variable and its ` | default:` filter, or None when it has no PostHog equivalent."""
         prefix, _, rest = name.partition(".") if "." in name else ("", "", name)
         if name.startswith("DATA_VARIABLE:"):
@@ -101,18 +115,19 @@ class _Variables:
         if prefix == "data" and "[]." in rest:
             array, _, field = rest.partition("[].")
             item = self.loop_items.get(array)
-            return (f"{item}.{field}", "") if item and _NAME.match(field) else None
+            return _Resolved(path=f"{item}.{field}") if item and _NAME.match(field) else None
         if prefix == "system" and rest == "unsubscribe_link":
-            return "unsubscribe_url", ""
+            return _Resolved(path="unsubscribe_url")
         if not _NAME.match(rest):
             return None
         if prefix == "data":
             self.data.append(rest)
-            return f"variables.{rest}", self._default(rest, self.data_fallbacks)
+            return _Resolved(path=f"variables.{rest}", default=self._default(rest, self.data_fallbacks))
         if prefix in ("contact", ""):
             self.contact.append(rest)
-            return f"person.properties.{_PERSON_PROPERTIES.get(rest, rest)}", self._default(
-                rest, self.contact_fallbacks
+            return _Resolved(
+                path=f"person.properties.{_PERSON_PROPERTIES.get(rest, rest)}",
+                default=self._default(rest, self.contact_fallbacks),
             )
         return None
 
@@ -274,15 +289,14 @@ class _Renderer:
         match = _VARIABLE.fullmatch(condition)
         resolved = self.variables.path(match.group(1)) if match else None
         wrapper = (
-            _condition(resolved[0], element.get("ifOperation") or "not_empty", element.get("ifValue") or "")
+            _condition(resolved.path, element.get("ifOperation") or "not_empty", element.get("ifValue") or "")
             if resolved
             else None
         )
         if wrapper is None:
             self.uncertain_conditions += 1
             return body
-        opening, closing = wrapper
-        return f"{opening}{body}{closing}"
+        return f"{wrapper.opening}{body}{wrapper.closing}"
 
     def _loop(self, element: Element) -> str:
         match = _VARIABLE.fullmatch((element.get("variable") or "").strip())
@@ -311,21 +325,32 @@ class _Renderer:
         return f"<p{_align_style(element)}>{' | '.join(links)}</p>"
 
 
-def _condition(path: str, operation: str, value: str) -> tuple[str, str] | None:
+def _condition(path: str, operation: str, value: str) -> _SectionTags | None:
     """The Liquid tags around a section shown on this condition, or None when the condition can't be converted."""
     if operation in _NO_VALUE_COMPARISONS:
-        return f"{{% if {_NO_VALUE_COMPARISONS[operation].format(path)} %}}", "{% endif %}"
+        return _SectionTags(
+            opening=f"{{% if {_NO_VALUE_COMPARISONS[operation].format(path)} %}}", closing="{% endif %}"
+        )
     if operation in _NUMBER_COMPARISONS:
         if not _NUMERIC.match(value.strip()):
             return None
-        return f"{{% if {path} != nil and {path} {_NUMBER_COMPARISONS[operation]} {value.strip()} %}}", "{% endif %}"
+        return _SectionTags(
+            opening=f"{{% if {path} != nil and {path} {_NUMBER_COMPARISONS[operation]} {value.strip()} %}}",
+            closing="{% endif %}",
+        )
     literal = _liquid_string(value)
     if literal is None:
         return None
     if operation == "not_contains":
-        return f"{{% if {path} != nil %}}{{% unless {path} contains {literal} %}}", "{% endunless %}{% endif %}"
+        return _SectionTags(
+            opening=f"{{% if {path} != nil %}}{{% unless {path} contains {literal} %}}",
+            closing="{% endunless %}{% endif %}",
+        )
     if operation in _TEXT_COMPARISONS:
-        return f"{{% if {path} != nil and {path} {_TEXT_COMPARISONS[operation]} {literal} %}}", "{% endif %}"
+        return _SectionTags(
+            opening=f"{{% if {path} != nil and {path} {_TEXT_COMPARISONS[operation]} {literal} %}}",
+            closing="{% endif %}",
+        )
     return None
 
 
