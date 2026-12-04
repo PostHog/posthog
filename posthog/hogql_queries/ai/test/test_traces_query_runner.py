@@ -1440,6 +1440,7 @@ class TestTracesQueryRunner(ClickhouseTestMixin, BaseTest):
             team=self.team,
             timestamp=datetime(2024, 12, 1, 0, 0),
             event_uuid=event_id,
+            properties={"$ai_parent_id": trace_id},
         )
         _create_ai_generation_event(
             distinct_id="person1",
@@ -1447,6 +1448,7 @@ class TestTracesQueryRunner(ClickhouseTestMixin, BaseTest):
             team=self.team,
             timestamp=datetime(2024, 12, 1, 0, 0),
             event_uuid=event_id,
+            properties={"$ai_parent_id": trace_id},
         )
         _create_ai_trace_event(
             trace_id=trace_id,
@@ -1465,8 +1467,7 @@ class TestTracesQueryRunner(ClickhouseTestMixin, BaseTest):
             ),
         ).calculate()
         self.assertEqual(len(response.results), 1)
-        # Generation events without parent_id = trace_id are not root-level, so not included
-        self.assertEqual(len(response.results[0].events), 0)
+        self.assertEqual([event.id for event in response.results[0].events], [event_id])
 
     def test_trace_name_from_trace_event(self):
         """Test that trace_name comes from $ai_trace events when they exist."""
