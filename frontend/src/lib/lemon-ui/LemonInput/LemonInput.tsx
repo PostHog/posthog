@@ -10,6 +10,7 @@ import { IconEyeHidden } from 'lib/lemon-ui/icons'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonTag } from 'lib/lemon-ui/LemonTag'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
+import { isFirefox } from 'lib/utils/dom'
 
 import { RawInputAutosize } from './RawInputAutosize'
 
@@ -300,9 +301,10 @@ export const LemonInput = React.forwardRef<HTMLDivElement, LemonInputProps>(func
                         onBlur?.(event)
                     }}
                     onWheel={(event) => {
-                        // The browser steps a focused number input on wheel instead of scrolling the
-                        // page. Blurring first lets the page scroll and leaves the typed value alone.
-                        if (type === 'number' && document.activeElement === event.currentTarget) {
+                        // Chrome steps a focused number input on wheel instead of scrolling the page.
+                        // Blurring first lets the page scroll and leaves the typed value alone. Firefox
+                        // scrolls by default, so keep focus there and leave an unfinished edit alone.
+                        if (type === 'number' && !isFirefox() && document.activeElement === event.currentTarget) {
                             event.currentTarget.blur()
                         }
                     }}
