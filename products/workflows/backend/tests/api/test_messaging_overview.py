@@ -13,6 +13,7 @@ from posthog.models.user import User
 from posthog.test.fixtures import create_app_metric2
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.messaging.backend.facade.testing import create_code_email_for_test
 from products.workflows.backend.facade.testing import create_batch_job_for_test
 from products.workflows.backend.models import HogFlow, TeamWorkflowsConfig
 
@@ -77,10 +78,29 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
             organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
         )
 
+    def _deny(self, member: User, flow: HogFlow) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="hog_flow",
+            resource_id=str(flow.id),
+            access_level="none",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+
     def test_folds_batch_sends_into_their_workflow_and_counts_every_kind_of_message(self) -> None:
         broadcast = self._flow("Launch", origin_product=HogFlow.OriginProduct.BROADCASTS)
         batch_job_id = create_batch_job_for_test(team_id=self.team.pk, workflow_id=str(broadcast.id))
         code_send = self._flow("password-reset", origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAIL_KEYS)
+        code_email_id = create_code_email_for_test(team_id=self.team.pk, key="password-reset", workflow_id=code_send.id)
+        self._flow(
+            "Receipt",
+            origin_product=HogFlow.OriginProduct.TRANSACTIONAL_EMAILS,
+            steps=[{**EMAIL_STEP, "config": {"template_uuid": "0193a1b2-0000-7000-8000-00000000abcd"}}],
+        )
         mixed = self._flow("Onboarding", steps=[EMAIL_STEP, PUSH_STEP])
         automation = self._flow("Tag users", steps=[])
         self._metric(batch_job_id, "email_sent", 100)
@@ -96,15 +116,17 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert {name: (row["kind"], row["counts"]["email_sent"], row["channels"]) for name, row in rows.items()} == {
             "Launch": ("broadcast", 105, ["email"]),
             "password-reset": ("transactional", 7, ["email"]),
+            "Receipt": ("transactional", 0, ["email"]),
             "Onboarding": ("workflow", 3, ["email", "push"]),
         }
         assert rows["password-reset"]["is_code_send"] is True
-        assert rows["password-reset"]["code_email_id"] == str(code_send.id)
+        assert rows["password-reset"]["code_email_id"] == str(code_email_id)
+        assert rows["Receipt"]["template_id"] == "0193a1b2-0000-7000-8000-00000000abcd"
         assert body["totals"]["email_sent"] == 115
         assert body["totals"]["push_sent"] == 2
         assert sum(body["series"]["sent"]) == 117
         assert body["highlights"]["top_volume"]["name"] == "Launch"
-        assert len(body["filter_options"]) == 3
+        assert len(body["filter_options"]) == 4
 
     def test_a_workflow_the_member_cannot_view_counts_nowhere(self) -> None:
         visible = self._flow("Visible")
@@ -128,11 +150,18 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert selected_hidden["messages"] == []
         assert selected_hidden["totals"]["email_sent"] == 0
 
-    def test_withholds_project_sending_state_without_leaking_it_into_the_status(self) -> None:
+    @parameterized.expand([("only one workflow allowed", False), ("one workflow denied", True)])
+    def test_withholds_project_sending_state_without_leaking_it_into_the_status(
+        self, _name: str, deny_one: bool
+    ) -> None:
         visible = self._flow("Visible")
+        denied = self._flow("Denied")
         TeamWorkflowsConfig.objects.update_or_create(team=self.team, defaults={"email_sending_suspended_at": NOW})
         member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
-        self._restrict(member, visible=visible)
+        if deny_one:
+            self._deny(member, denied)
+        else:
+            self._restrict(member, visible=visible)
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
 
@@ -145,6 +174,14 @@ class TestMessagingOverview(ClickhouseTestMixin, APIBaseTest):
         assert admin_view["health"]["sending_allowance"] is not None
         assert member_view["health"]["email_sending_paused"] is None
         assert "email_sending_paused" not in member_view["health"]["status_reasons"]
+
+    def test_warns_about_failures_even_when_no_email_was_sent(self) -> None:
+        flow = self._flow("Broken")
+        self._metric(flow.id, "email_failed", 100)
+
+        health = self._get()["health"]
+
+        assert (health["status"], health["status_reasons"]) == ("warning", ["failure_rate_high"])
 
     @parameterized.expand(
         [

@@ -65,6 +65,12 @@ def list_code_emails(team_id: int, *, viewable_workflows: ViewableWorkflows) -> 
     return _code_emails(team_id, _viewable(list(_keys(team_id).order_by("-created_at")), viewable_workflows))
 
 
+def code_email_ids_by_workflow(team_id: int, workflow_ids: Collection[UUID]) -> dict[str, str]:
+    """The code email id of each given workflow that still sends as code, keyed by the workflow id."""
+    rows = _keys(team_id).filter(hog_flow_id__in=list(workflow_ids)).values_list("hog_flow_id", "id")
+    return {str(hog_flow_id): str(key_id) for hog_flow_id, key_id in rows}
+
+
 def code_emails_by_workflow(team_id: int, workflow_ids: Collection[UUID]) -> dict[str, CodeManagedEmail]:
     """The code email of each given workflow that still sends as code, keyed by the workflow id."""
     keys = list(_keys(team_id).filter(hog_flow_id__in=list(workflow_ids)))

@@ -2,10 +2,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
+from uuid import UUID
 
 from django.conf import settings
-from django.db.models import BooleanField, ExpressionWrapper, QuerySet
-from django.db.models.expressions import RawSQL
+from django.db.models import BooleanField, ExpressionWrapper, F, Func, JSONField, QuerySet, Value
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.clickhouse.client.execute import sync_execute
@@ -15,6 +15,7 @@ from posthog.models.app_metrics2.sql import APP_METRICS2_TTL_DAYS
 from posthog.permissions import filter_visible_project_objects
 from posthog.schema_enums import ProductKey
 
+from products.messaging.backend.facade.api import code_email_ids_by_workflow
 from products.workflows.backend.facade.enums import (
     HogFlowOriginProduct,
     MessageChannel,
@@ -271,15 +272,17 @@ def build_messaging_overview(
 ) -> MessagingOverview:
     tag_queries(product=ProductKey.WORKFLOWS, feature=Feature.QUERY, name="messaging_overview")
     flows = _visible_messaging_flows(team_id, viewer_user_id)
+    can_read_project_wide = can_read_project_wide and _sees_every_flow(team_id, viewer_user_id)
     filter_options = tuple(
         FilterOption(workflow_id=flow.workflow_id, name=flow.name, kind=flow.kind, channels=flow.channels)
         for flow in flows
     )
     selected = [flow for flow in flows if query.workflow_ids is None or flow.workflow_id in query.workflow_ids]
     reader = _MetricsReader(team_id=team_id, window=query.window)
-    sources = _sources_by_flow(team_id, [flow.workflow_id for flow in selected]) if selected else {}
+    sources = _sources_by_flow(team_id, [flow.workflow_id for flow in selected], query.window) if selected else {}
 
-    current, previous = reader.totals_by_flow(sources)
+    flow_totals = reader.totals_by_flow(sources)
+    current, previous = flow_totals.current, flow_totals.previous
     totals = _sum_counts(current.values())
     previous_totals = _sum_counts(previous.values()) if query.window.previous_start is not None else None
 
@@ -295,6 +298,7 @@ def build_messaging_overview(
     )
     page = listed[query.offset : query.offset + query.limit]
     sparklines = reader.sparklines({row.workflow_id: sources[row.workflow_id] for row in page})
+    code_email_ids = _code_email_ids(team_id, page)
 
     return MessagingOverview(
         date_from=query.window.start,
@@ -313,7 +317,13 @@ def build_messaging_overview(
         highlights=_highlights(rows),
         tab_counts=tab_counts,
         count=len(listed),
-        messages=tuple(_with_sparklines(row, sparklines.get(row.workflow_id)) for row in page),
+        messages=tuple(
+            replace(
+                _with_sparklines(row, sparklines.get(row.workflow_id)),
+                code_email_id=code_email_ids.get(row.workflow_id),
+            )
+            for row in page
+        ),
         filter_options=filter_options,
     )
 
@@ -333,6 +343,14 @@ class _Flow:
     updated_at: datetime
 
 
+def _sees_every_flow(team_id: int, viewer_user_id: int | None) -> bool:
+    if viewer_user_id is None:
+        return True
+    flows = HogFlow.objects.filter(team_id=team_id).exclude(status=HogFlow.State.ARCHIVED)
+    visible = filter_visible_project_objects(flows, team_id=team_id, include_all_if_admin=False, user_id=viewer_user_id)
+    return visible.count() == flows.count()
+
+
 def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_Flow]:
     queryset: QuerySet[HogFlow] = (
         HogFlow.objects.filter(team_id=team_id).exclude(status=HogFlow.State.ARCHIVED).filter(kind_q(MESSAGING_KINDS))
@@ -346,8 +364,11 @@ def _visible_messaging_flows(team_id: int, viewer_user_id: int | None) -> list[_
             f"sends_{channel.value}": ExpressionWrapper(channel_q(channel), output_field=BooleanField())
             for channel in REPORTED_CHANNELS
         },
-        template_uuid=RawSQL(
-            "jsonb_path_query_first(\"posthog_hogflow\".\"actions\", '$[*].config.template_uuid') #>> '{}'", []
+        template_uuid=Func(
+            F("actions"),
+            Value("$[*].config.template_uuid"),
+            function="jsonb_path_query_first",
+            output_field=JSONField(),
         ),
     )
     rows = queryset.values(
@@ -392,13 +413,21 @@ def _to_flow(row: Mapping[str, object]) -> _Flow:
     )
 
 
-def _sources_by_flow(team_id: int, workflow_ids: Sequence[str]) -> dict[str, tuple[str, ...]]:
+def _sources_by_flow(team_id: int, workflow_ids: Sequence[str], window: OverviewWindow) -> dict[str, tuple[str, ...]]:
     sources: dict[str, list[str]] = {workflow_id: [workflow_id] for workflow_id in workflow_ids}
     for batch_job_id, hog_flow_id in HogFlowBatchJob.objects.filter(
-        team_id=team_id, hog_flow_id__in=workflow_ids
+        team_id=team_id,
+        hog_flow_id__in=workflow_ids,
+        created_at__gte=window.end - MAX_RANGE,
     ).values_list("id", "hog_flow_id"):
         sources[str(hog_flow_id)].append(str(batch_job_id))
     return {workflow_id: tuple(ids) for workflow_id, ids in sources.items()}
+
+
+@frozen
+class _FlowTotals:
+    current: dict[str, MetricCounts]
+    previous: dict[str, MetricCounts]
 
 
 class _MetricsReader:
@@ -407,11 +436,9 @@ class _MetricsReader:
         self.window = window
         self.labels = _bucket_starts(window)
 
-    def totals_by_flow(
-        self, sources: Mapping[str, Sequence[str]]
-    ) -> tuple[dict[str, MetricCounts], dict[str, MetricCounts]]:
+    def totals_by_flow(self, sources: Mapping[str, Sequence[str]]) -> _FlowTotals:
         if not sources:
-            return {}, {}
+            return _FlowTotals(current={}, previous={})
         flow_by_source = _flow_by_source(sources)
         rows = self._execute(
             """
@@ -439,9 +466,9 @@ class _MetricsReader:
             flow_id = flow_by_source[source_id]
             _add(current.setdefault(flow_id, {}), metric_name, current_count)
             _add(previous.setdefault(flow_id, {}), metric_name, previous_count)
-        return (
-            {flow_id: MetricCounts.from_metrics(metrics) for flow_id, metrics in current.items()},
-            {flow_id: MetricCounts.from_metrics(metrics) for flow_id, metrics in previous.items()},
+        return _FlowTotals(
+            current={flow_id: MetricCounts.from_metrics(metrics) for flow_id, metrics in current.items()},
+            previous={flow_id: MetricCounts.from_metrics(metrics) for flow_id, metrics in previous.items()},
         )
 
     def series(self, sources: Mapping[str, Sequence[str]]) -> OverviewSeries:
@@ -535,9 +562,7 @@ def _message_row(
         status=flow.status,
         broadcast_state=flow.broadcast_state,
         is_code_send=flow.origin_product == HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS,
-        code_email_id=flow.workflow_id
-        if flow.origin_product == HogFlowOriginProduct.TRANSACTIONAL_EMAIL_KEYS
-        else None,
+        code_email_id=None,
         template_id=flow.template_id,
         email_sending_paused=flow.email_sending_paused,
         paused=flow.email_sending_paused or (flow.status == HogFlow.State.DRAFT and flow.disabled_from_active),
@@ -595,6 +620,7 @@ def _email_health(
     allowance = team_email_sending_allowance(team_id) if can_read_project_wide else None
     status, reasons = _health_status(
         sent=sent,
+        attempted=sent + totals.email_failed,
         hard_bounce_rate=hard_bounce_rate,
         complaint_rate=complaint_rate,
         failure_rate=failure_rate,
@@ -626,6 +652,7 @@ def _email_health(
 def _health_status(
     *,
     sent: int,
+    attempted: int,
     hard_bounce_rate: float | None,
     complaint_rate: float | None,
     failure_rate: float | None,
@@ -638,6 +665,8 @@ def _health_status(
         critical.append(MessagingAttentionReason.EMAIL_SENDING_PAUSED)
     if paused_workflows:
         warning.append(MessagingAttentionReason.WORKFLOW_EMAIL_PAUSED)
+    if failure_rate is not None and attempted >= MIN_EVIDENCE_SAMPLE and failure_rate >= FAILURE_RATE_WARNING:
+        warning.append(MessagingAttentionReason.FAILURE_RATE_HIGH)
     if sent >= MIN_EVIDENCE_SAMPLE:
         for reason, rate, limit in (
             (
@@ -655,8 +684,6 @@ def _health_status(
                 critical.append(reason)
             elif rate is not None and rate >= limit / 2:
                 warning.append(reason)
-        if failure_rate is not None and failure_rate >= FAILURE_RATE_WARNING:
-            warning.append(MessagingAttentionReason.FAILURE_RATE_HIGH)
     if critical:
         return MessagingHealthStatus.CRITICAL, (*critical, *warning)
     if warning:
@@ -687,6 +714,11 @@ def _highlights(rows: Sequence[MessageRow]) -> Highlights:
         top_conversions=best((row.counts.workflow_conversions, row) for row in rows),
         watch_out=best((worst_rate(row), row) for row in rows if row.needs_attention),
     )
+
+
+def _code_email_ids(team_id: int, page: Sequence[MessageRow]) -> dict[str, str]:
+    workflow_ids = [UUID(row.workflow_id) for row in page if row.is_code_send]
+    return code_email_ids_by_workflow(team_id, workflow_ids) if workflow_ids else {}
 
 
 def _with_sparklines(row: MessageRow, points: list[MetricCounts] | None) -> MessageRow:
