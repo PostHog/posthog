@@ -183,6 +183,7 @@ OLD_DENY_PATTERN_DEFS = {
             "^services/mcp/src/hono/instructions\\.ts$",
             "^services/mcp/src/lib/instructions-formatter\\.ts$",
             "^services/mcp/src/hono/guidance/",
+            "^products/[^/]+/mcp/guidance/",
             "^services/mcp/src/templates/sections/(cli-[^/]*|exec-[^/]*|basic-functionality|compact-instructions|skills-first|tool-search)\\.md$",
         ]
     },

@@ -2860,6 +2860,12 @@ function discoverProductTools(productsDir: string): ProductTool[] {
                     `${path.relative(REPO_ROOT, definitionsPath)} defines "${name}", but ${name}.ts is missing next to it`
                 )
             }
+            // The catalog trusts `combines` to widen a held tool grant, so only a validated query wrapper may set it.
+            if ('combines' in definition) {
+                throw new Error(
+                    `${path.relative(REPO_ROOT, definitionsPath)}: "${name}" sets \`combines\`, which only a query wrapper file such as products/product_analytics/mcp/query-wrappers.yaml supports`
+                )
+            }
             tools.push({ name, module: `products/${product.name}/mcp/tools/${name}`, definition })
         }
     }

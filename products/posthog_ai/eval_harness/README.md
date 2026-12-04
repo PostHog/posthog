@@ -256,6 +256,7 @@ EVAL_MCP_FLAG_OVERRIDES='{"my-mcp-flag": false}' hogli evals eval_typed_runner_m
 ```
 
 The harness passes the overrides to the MCP server it starts, through the server's development-only `FEATURE_FLAG_OVERRIDES` variable, so they apply to every suite in the run.
+The harness sets the exec skills flag and the self-driving activation flag itself, so an override that names either one fails the run.
 To give suites different flag values, run them separately.
 The skill delivery flag always follows `--skill-delivery`, whatever this variable sets.
 The experiment metadata records the overrides as `mcp_flag_overrides`, so both runs can share one experiment name.

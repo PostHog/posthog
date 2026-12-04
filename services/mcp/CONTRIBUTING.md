@@ -203,6 +203,7 @@ Agree it in `#team-context-and-mcp` first, as `AGENTS.md` describes.
 
 A product owns its guidance rules in `products/<name>/mcp/guidance/`.
 Its own team reviews edits there, and a new file needs no change to core.
+Stamphog still sends a guidance change from outside the team-context-and-mcp team to a human reviewer, as it does for core guidance.
 
 1. Read [the guidance guide](src/hono/guidance/AGENTS.md) before you add a rule.
 2. After you add or remove a file, run `pnpm generate-guidance-rules` from `services/mcp` and commit `src/tools/generated/guidance-rules.ts`. `tests/hono/guidance-engine.test.ts` fails until you do.
@@ -215,6 +216,7 @@ The engine, the rule schema, the shared helpers and the core rules stay in `src/
 A handwritten tool that belongs to one product lives in `products/<name>/mcp/tools/`, so a change to it needs no MCP review.
 Put the factory in `<tool-name>.ts` as a default export, and its definition in `definitions.json` next to it, in the shape of `schema/tool-definitions.json`.
 `generate-tools` registers each definition with its module and copies the definition into `schema/generated-tool-definitions.json`.
+A definition there cannot set `combines`, because only a query wrapper file can declare which tools a combined tool runs.
 [The hand-written tools guide](src/tools/README.md) has the steps.
 
 Hooks for a generated tool, input schemas in `src/schema/tool-inputs.ts`, and custom UI app entry points in `src/ui-apps/apps/` still live in this package.
