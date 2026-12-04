@@ -3,6 +3,11 @@ import { useActions, useValues } from 'kea'
 import { IconPlusSmall, IconTrash } from '@posthog/icons'
 import {
     Button,
+    Empty,
+    EmptyContent,
+    EmptyDescription,
+    EmptyHeader,
+    EmptyTitle,
     Skeleton,
     Table,
     TableBody,
@@ -49,8 +54,8 @@ export function BoardListScene(): JSX.Element {
 }
 
 function BoardList(): JSX.Element {
-    const { deleteBoard, createBoard } = useActions(boardListSceneLogic)
-    const { creatingBoard } = useValues(boardListSceneLogic)
+    const { deleteBoard, createBoard, loadBoards } = useActions(boardListSceneLogic)
+    const { creatingBoard, boardsLoadFailed } = useValues(boardListSceneLogic)
     const editDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Dashboard,
         AccessControlLevel.Editor
@@ -94,19 +99,31 @@ function BoardList(): JSX.Element {
                     </div>
                 }
             />
-            <Table fullWidth>
-                <TableHeader>
-                    <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>Folder</TableHead>
-                        <TableHead>Last saved</TableHead>
-                        <TableHead />
-                    </TableRow>
-                </TableHeader>
-                <TableBody>
+            {boardsLoadFailed ? (
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>Could not load dashboards</EmptyTitle>
+                        <EmptyDescription>Something went wrong fetching your dashboards.</EmptyDescription>
+                    </EmptyHeader>
+                    <EmptyContent>
+                        <Button size="sm" variant="outline" onClick={loadBoards}>
+                            Try again
+                        </Button>
+                    </EmptyContent>
+                </Empty>
+            ) : (
+                <Table fullWidth>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Name</TableHead>
+                            <TableHead>Folder</TableHead>
+                            <TableHead>Last saved</TableHead>
+                            <TableHead />
+                        </TableRow>
+                    </TableHeader>
                     <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
-                </TableBody>
-            </Table>
+                </Table>
+            )}
         </SceneContent>
     )
 }
@@ -118,41 +135,33 @@ function BoardRows({
     onDelete: (board: BoardSummaryApi) => void
     editDisabledReason: string | null
 }): JSX.Element {
-    const { boards, boardsLoading, boardsLoadFailed } = useValues(boardListSceneLogic)
-    const { loadBoards } = useActions(boardListSceneLogic)
+    const { boards, boardsLoading } = useValues(boardListSceneLogic)
 
     if (boardsLoading && boards.length === 0) {
         return (
-            <TableRow>
-                <TableCell colSpan={4}>
-                    <Skeleton className="h-4 w-full" />
-                </TableCell>
-            </TableRow>
-        )
-    }
-    if (boardsLoadFailed) {
-        return (
-            <TableRow>
-                <TableEmpty colSpan={4}>
-                    <div className="flex flex-col items-center gap-2">
-                        Could not load dashboards
-                        <Button size="sm" variant="outline" onClick={loadBoards}>
-                            Try again
-                        </Button>
-                    </div>
-                </TableEmpty>
-            </TableRow>
+            <TableBody>
+                <TableRow>
+                    <TableCell colSpan={4}>
+                        <Skeleton className="h-4 w-full" />
+                    </TableCell>
+                </TableRow>
+            </TableBody>
         )
     }
     if (boards.length === 0) {
         return (
-            <TableRow>
-                <TableEmpty colSpan={4}>No dashboards yet</TableEmpty>
-            </TableRow>
+            <TableEmpty colSpan={4}>
+                <Empty>
+                    <EmptyHeader>
+                        <EmptyTitle>No dashboards yet</EmptyTitle>
+                        <EmptyDescription>Create a dashboard to see it here.</EmptyDescription>
+                    </EmptyHeader>
+                </Empty>
+            </TableEmpty>
         )
     }
     return (
-        <>
+        <TableBody>
             {boards.map((board) => (
                 <TableRow key={board.uid}>
                     <TableCell>
@@ -176,7 +185,7 @@ function BoardRows({
                     </TableCell>
                 </TableRow>
             ))}
-        </>
+        </TableBody>
     )
 }
 

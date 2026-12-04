@@ -7,7 +7,8 @@ import pytest
 from django.conf import settings
 
 from posthog.clickhouse.client import sync_execute
-from posthog.session_recordings.sql.session_replay_event_sql import (
+
+from products.session_replay.backend.facade.clickhouse import (
     KAFKA_SESSION_REPLAY_EVENTS_TABLE_BASE_SQL,
     SESSION_REPLAY_EVENTS_TABLE_BASE_SQL,
     SESSION_REPLAY_EVENTS_TABLE_MV_SQL,

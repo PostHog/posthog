@@ -181,6 +181,18 @@ jobs:
                           pull_number: prNumber
                       });
 
+                      const thisRepo = `${context.repo.owner}/${context.repo.repo}`;
+                      if (pr.head.repo?.full_name !== thisRepo) {
+                          await github.rest.issues.createComment({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              issue_number: prNumber,
+                              body: `Canary deployments need the PR's head branch in \`${thisRepo}\`. Push the branch there and open the PR from it.`
+                          });
+                          core.setFailed('PR head branch is not in this repository');
+                          return;
+                      }
+
                       // Restrict canary to PRs authored by PostHog org members
                       // to prevent building code from external contributors.
                       try {
@@ -427,16 +439,26 @@ jobs:
                           return;
                       }
 
-                      // For workflow_dispatch we need to fetch the PR to get the
-                      // head SHA and author. For pull_request the payload has both.
+                      const { data: pr } = await github.rest.pulls.get({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          pull_number: prNumber
+                      });
+
+                      const thisRepo = `${context.repo.owner}/${context.repo.repo}`;
+                      if (pr.head.repo?.full_name !== thisRepo) {
+                          core.setFailed(
+                              `PR #${prNumber} cannot enable canary: its head branch is not in ${thisRepo}. ` +
+                              `Push the branch to ${thisRepo} and open the PR from there.`
+                          );
+                          return;
+                      }
+
+                      // For workflow_dispatch the head SHA and author come from the
+                      // fetched PR. For pull_request the payload has both.
                       // For issue_comment the SHA was already pinned in handle_comment.
                       let prAuthor;
                       if (context.eventName === 'workflow_dispatch') {
-                          const { data: pr } = await github.rest.pulls.get({
-                              owner: context.repo.owner,
-                              repo: context.repo.repo,
-                              pull_number: prNumber
-                          });
                           headSha = pr.head.sha;
                           prAuthor = pr.user.login;
                       } else if (context.eventName === 'pull_request') {

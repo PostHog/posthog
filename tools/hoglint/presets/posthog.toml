@@ -141,7 +141,7 @@ set   = { package = "core", tier = "core" }
 
 [[assign]]
 match    = "posthog/{infra}/**"
-only     = { infra = ["egress", "hogql_client", "ingress", "kafka_client", "personhog_client"] }
+only     = { infra = ["egress", "hogql_client", "ingress", "kafka_client", "personhog_client", "rate_budgets"] }
 set      = { package = "{infra}", zone = "infrastructure" }
 override = true
 
@@ -531,6 +531,14 @@ paths    = [
 audience = "*"
 shape    = "toolkit"
 
+# rate_budgets: the engine's policies and limiter facade; its backend stays inside so the
+# algorithm stays swappable.
+[exports.rate_budgets]
+within   = "posthog/rate_budgets"
+paths    = ["policies.py", "limiter.py"]
+audience = "*"
+shape    = "toolkit"
+
 # ingress: the consumer contracts, the view builder, the signature schemes, each provider and the
 # statement-timeout helper webhook consumers read.
 [exports.ingress]
@@ -644,10 +652,10 @@ growth_key    = ["dst.symbol", "edge.kind", "src.package", "src.testcode"]
 # module is a new leak, and the caller fixes it in its own code.
 [rules.core-package-surface]
 primitive      = "entrypoint"
-doc            = "Other packages import posthog.egress and posthog.ingress only through their public modules; tests may import any module. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged."
-why            = "The module is inside posthog.egress or posthog.ingress and is not one of the package's public modules. Its owners change it freely, and code that calls it can skip the pacing and recording that the public modules do."
+doc            = "Other packages import posthog.egress, posthog.ingress and posthog.rate_budgets only through their public modules; tests may import any module. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged."
+why            = "The module is inside posthog.egress, posthog.ingress or posthog.rate_budgets and is not one of the package's public modules. Its owners change it freely, and code that calls it can skip the pacing and recording that the public modules do."
 ways           = [
-  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, each vendor's limiter module, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database." },
+  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, each vendor's limiter module, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database. posthog.rate_budgets: policies and limiter." },
   { safety = "person", text = "If the name you need is not there, ask the package's owners to add it." },
 ]
 example        = { finding = "from posthog.egress.slack.observability import record_slack_api_response", fixed = "from posthog.egress.slack import SlackWebClient" }
