@@ -76,18 +76,19 @@ async function runSample(source: Source, signal: AbortSignal): Promise<{ key: st
     // One pass over the sample counts the rows and every key together. Counting the rows in a subquery reads the sample twice.
     const node: HogQLQuery = {
         kind: NodeKind.HogQLQuery,
-        query: `SELECT count() AS total, sumMap(keys, arrayMap(x -> 1, keys)) AS seen
-FROM (SELECT JSONExtractKeys(${column}) AS keys FROM events WHERE timestamp >= now() - INTERVAL ${window} LIMIT ${rows})`,
+        query: `SELECT k, n, total
+FROM (
+    SELECT count() AS total, sumMap(keys, arrayMap(x -> 1, keys)) AS seen
+    FROM (SELECT JSONExtractKeys(${column}) AS keys FROM events WHERE timestamp >= now() - INTERVAL ${window} LIMIT ${rows})
+)
+ARRAY JOIN tupleElement(seen, 1) AS k, tupleElement(seen, 2) AS n
+ORDER BY n DESC
+LIMIT ${SAMPLED_KEYS}`,
     }
     const response = await performQuery(node, { signal, queryTelemetry: 'metadata' })
-    const [total, [keys, counts]]: [number, [string[], number[]]] = response.results?.[0] ?? [0, [[], []]]
-    if (!total) {
-        return []
-    }
-    return keys
-        .map((key, index) => ({ key, share: counts[index] / total }))
-        .sort((a, b) => b.share - a.share)
-        .slice(0, SAMPLED_KEYS)
+    return (response.results ?? []).flatMap(([key, count, total]: [string, number, number]) =>
+        total > 0 ? [{ key, share: count / total }] : []
+    )
 }
 
 type Definition = TaxonomyItem & { hidden: boolean }

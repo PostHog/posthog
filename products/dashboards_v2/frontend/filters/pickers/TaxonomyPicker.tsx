@@ -436,11 +436,11 @@ export function TaxonomyPicker({
                     <div className="TaxonomyPicker__footer" aria-live="polite">
                         {sampling ? (
                             <>
-                                <Spinner className="TaxonomyPicker__spinner" /> Checking {shareOf} for how often each
-                                property is set…
+                                <Spinner className="TaxonomyPicker__spinner" />
+                                <span>Checking {shareOf} for how often each property is set…</span>
                             </>
                         ) : (
-                            `% is how many ${shareOf} have the property set`
+                            <span>% is how many {shareOf} have the property set</span>
                         )}
                     </div>
                 )}
