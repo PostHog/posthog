@@ -14,6 +14,7 @@ from posthog.temporal.common.registration import validate_registration
 
 from products.feature_flags.backend.facade.temporal import TEMPORAL
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
+from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow
 
@@ -68,6 +69,15 @@ class TestTickTeam(BaseTest):
         self._edit(flag, 10, 25, STARTED_AT - HOUR)
 
         tick_team(self.team.pk, STARTED_AT)
+
+        assert self._windows() == []
+
+    def test_a_cursor_older_than_the_longest_window_skips_the_edits_before_it(self) -> None:
+        flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        self._edit(flag, 10, 25, STARTED_AT + HOUR)
+
+        tick_team(self.team.pk, STARTED_AT + WEB_WINDOW_PARAMETERS.max_duration + 2 * HOUR)
 
         assert self._windows() == []
 
