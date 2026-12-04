@@ -72,7 +72,7 @@ export function StatPanel({ series, display, fallbackName }: MetricsPanelProps):
                 color={color}
                 formatValue={formatValue}
                 valueColor={valueColor}
-                goodDirection={display.statGoodDirection}
+                goodDirection={display.statGoodDirection === 'down' ? 'down' : 'up'}
                 sparklineFill={single}
                 sparklineHeight={GROUPED_SPARKLINE_HEIGHT}
                 className={cn(
