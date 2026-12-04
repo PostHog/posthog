@@ -105,16 +105,22 @@ describe('HogFlowScheduleService', () => {
                 { retry: 1, process: 1 },
             ],
             [
+                'counts a second failure of a returned schedule under the process stage',
+                { failed: ['schedule-1', 'schedule-1'], retrying: ['schedule-1'] },
+                { retry: 1, process: 1 },
+            ],
+            [
                 'counts failed runs under the process stage when Django sends no retrying list',
                 { failed: ['schedule-1'] },
                 { retry: 0, process: 1 },
             ],
         ])('%s', async (_desc, outcome, expected) => {
             await service.stop()
+            const poller = createService()
             const [retryBefore, processBefore] = [await failedCount('retry'), await failedCount('process')]
             nextAnswer = answer({ processed: [], initialized: [], ...outcome })
 
-            expect(await service.pollAndDispatch()).toBe(true)
+            expect(await poller.pollAndDispatch()).toBe(true)
             expect(await failedCount('retry')).toBe(retryBefore + expected.retry)
             expect(await failedCount('process')).toBe(processBefore + expected.process)
         })
