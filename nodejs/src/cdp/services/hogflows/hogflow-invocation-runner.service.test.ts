@@ -8,6 +8,7 @@ import { FakeSes, startFakeSes } from '~/cdp/_tests/fake-ses'
 import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
 import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
 import { createCdpCoreServices } from '~/cdp/cdp-services'
+import { EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { createHogFlowInvocation } from '~/cdp/services/hogflows/hogflow-executor.service'
 import { HogFlowInvocationRunner } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
@@ -17,7 +18,6 @@ import { EmailSendFence } from '~/cdp/services/messaging/email.service'
 import { CyclotronJobInvocationHogFlow, CyclotronPerson, HogFunctionInvocationGlobals } from '~/cdp/types'
 import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
 import { KAFKA_APP_METRICS_2, KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
-import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
@@ -57,20 +57,9 @@ describe('HogFlowInvocationRunner', () => {
     let hogFlow: HogFlow
     let runner: HogFlowInvocationRunner
     let services: ReturnType<typeof createCdpCoreServices>
-    let frequencyCapValkey: RedisV2
 
     beforeAll(async () => {
         hub = await createHub()
-        frequencyCapValkey = createRedisV2PoolFromConfig({
-            connection: hub.CDP_REDIS_HOST
-                ? {
-                      url: hub.CDP_REDIS_HOST,
-                      options: { port: hub.CDP_REDIS_PORT, password: hub.CDP_REDIS_PASSWORD },
-                  }
-                : { url: hub.REDIS_URL },
-            poolMinSize: hub.REDIS_POOL_MIN_SIZE,
-            poolMaxSize: hub.REDIS_POOL_MAX_SIZE,
-        })
     })
 
     afterAll(async () => {
@@ -177,10 +166,7 @@ describe('HogFlowInvocationRunner', () => {
                 USAGE_INGESTION_TLS: false,
                 USAGE_INGESTION_REPORT_TEAMS: String(team.id),
             },
-            {
-                ...baseDeps,
-                frequencyCapValkey,
-            },
+            baseDeps,
             'hogflow-invocation-runner-test'
         )
         runner = services.hogFlowInvocationRunner
@@ -290,22 +276,42 @@ describe('HogFlowInvocationRunner', () => {
             emailSendFence
         )
         expect(replay.finished).toBe(true)
+        expect(replay.error).toBeUndefined()
+        expect(ses.sent).toHaveLength(2)
         await services.cdpUsageReporter.shutdown()
         expect(usageIngestion.accepted).toHaveLength(1)
     })
 
-    it('preserves an accepted SES send and its usage charge when the fence throws during post-send settlement', async () => {
+    it.each([
+        {
+            name: 'throws during post-send settlement',
+            fence: (async ({ send }) => {
+                await send()
+                throw new Error('delivery state write failed')
+            }) as EmailSendFence,
+        },
+        {
+            name: 'returns not_sent after SES accepted',
+            fence: (async ({ send }) => {
+                await send()
+                return {
+                    kind: 'not_sent' as const,
+                    reason: 'throttled' as const,
+                    errorName: 'ThrottlingException' as const,
+                    message: 'settlement write failed',
+                }
+            }) as EmailSendFence,
+        },
+    ])('preserves an accepted SES send and usage when the fence $name', async ({ fence }) => {
         const invocation = buildInvocation(hogFlow)
 
-        const result = await runner.executeInvocation(invocation, async ({ send }) => {
-            await send()
-            throw new Error('delivery state write failed')
-        })
+        const result = await runner.executeInvocation(invocation, fence)
         await services.invocationResultsService.queueInvocationResultsAndFlush([result])
         await services.cdpUsageReporter.shutdown()
 
         expect(result.finished).toBe(true)
         expect(result.error).toBeUndefined()
+        expect(result.invocation.queueScheduledAt).toBeUndefined()
         expect(ses.sent).toHaveLength(1)
         expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
             expect.objectContaining({
@@ -386,25 +392,36 @@ describe('HogFlowInvocationRunner', () => {
         expect(usageIngestion.accepted).toEqual([])
     })
 
-    it('rejects an email with attachments that bypassed the email worker admission path', async () => {
-        const invocation = buildInvocation(hogFlow)
-        invocation.state.send = {
-            attachments: [
-                {
-                    key: 'attachments/test.pdf',
-                    filename: 'test.pdf',
-                    content_type: 'application/pdf',
-                    size: 128,
-                    sha256: 'a'.repeat(64),
-                },
-            ],
-        } as any
+    it.each(['fresh send', 'email-queue continuation'] as const)(
+        'rejects an email with attachments on a %s that bypassed the email worker admission path',
+        async (shape) => {
+            const attachment: EmailAttachmentMetadata = {
+                filename: 'test.pdf',
+                contentType: 'application/pdf',
+                sizeBytes: 128,
+                sha256: 'a'.repeat(64),
+            }
+            const invocation = buildInvocation(hogFlow)
+            if (shape === 'fresh send') {
+                invocation.state.send = { tracking: { captureEngagement: false }, attachments: [attachment] }
+            } else {
+                invocation.queueParameters = {
+                    type: 'email',
+                    to: { email: recipient },
+                    from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
+                    subject: 'With attachment',
+                    text: 'With attachment',
+                    html: '<p>With attachment</p>',
+                    attachments: [attachment],
+                }
+            }
 
-        await expect(runner.executeInvocation(invocation, ({ send }) => send())).rejects.toThrow(
-            'Emails with attachments must run through the email worker admission path'
-        )
-        expect(ses.sent).toHaveLength(0)
-    })
+            await expect(runner.executeInvocation(invocation, ({ send }) => send())).rejects.toThrow(
+                'Emails with attachments must run through the email worker admission path'
+            )
+            expect(ses.sent).toHaveLength(0)
+        }
+    )
 
     it('releases a frequency cap hold line when a held run leaves its step so a later send is not blocked', async () => {
         await hub.postgres.query(

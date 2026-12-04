@@ -75,14 +75,17 @@ describe('CdpUsageReporterService', () => {
         const realClient = await usageIngestion.start()
 
         try {
-            const reporter = new CdpUsageReporterService(realClient, () => true, 20)
+            jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] })
+            const reporter = new CdpUsageReporterService(realClient, () => true, 1000)
             reporter.reportBillableInvocation({
                 teamId: 1,
                 usageKey: 'workflow_emails_sent',
                 recordId: 'flow:1:1:email',
             })
 
+            jest.advanceTimersByTime(1000)
             await firstFlushStarted.promise
+            jest.useRealTimers()
 
             const shutdownPromise = reporter.shutdown().then(() => {
                 events.push('shutdown_resolved')
@@ -103,6 +106,7 @@ describe('CdpUsageReporterService', () => {
                 'flow:2:1:email',
             ])
         } finally {
+            jest.useRealTimers()
             await usageIngestion.stop()
         }
     })

@@ -1851,10 +1851,24 @@ export class EmailService {
         if (sendFence && !isTest) {
             const fenceMessageId = messageIdOf(result.invocation)
             try {
-                outcome = await sendFence({
+                const fencedOutcome = await sendFence({
                     messageId: fenceMessageId,
                     send: sendToSes,
                 })
+                if (observedOutcome?.kind === 'accepted' && fencedOutcome.kind !== 'accepted') {
+                    logger.error(
+                        '[EmailService] Send fence returned non-accepted outcome after SES accepted the email',
+                        {
+                            teamId: result.invocation.teamId,
+                            messageId: fenceMessageId,
+                            providerMessageId: observedOutcome.messageId,
+                            fenceOutcomeKind: fencedOutcome.kind,
+                        }
+                    )
+                    outcome = observedOutcome
+                } else {
+                    outcome = fencedOutcome
+                }
             } catch (error) {
                 if (observedOutcome?.kind === 'accepted') {
                     logger.error('[EmailService] Send fence failed after SES accepted the email', {
