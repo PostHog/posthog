@@ -8,7 +8,7 @@ This document defines the future architectural direction for our Django monolith
 - Using **frozen dataclasses** as the stable interface between products
 - Introducing **facades** as the only public interface for products
 - Enforcing **isolation** between products to avoid accidental cross-product coupling
-- Enabling **selective testing** via the backend CI plan (PostMono, `tools/postmono`) and Hoglint (boundary enforcement)
+- Enabling **selective testing** via PostMono, the planner that picks the backend tests of each pull request ([tools/postmono-posthog](../tools/postmono-posthog/README.md)), and Hoglint (boundary enforcement)
 
 This is a forward-looking design document, not a migration guide.
 
@@ -18,7 +18,7 @@ Different tools use different names for the same concept:
 
 - **Product** — a self-contained feature area under `products/<name>/`. This is the unit of isolation, ownership, and selective testing.
 - **Django app** — the backend implementation of a product (`products/<name>/backend/`). Registered in `INSTALLED_APPS` via `AppConfig`.
-- **Test unit** — the product folder. The backend CI plan (PostMono) finds every product folder in the tree and runs its tests as one unit.
+- **Test unit** — the product folder. PostMono finds every product folder in the tree, and CI runs its tests in one Product tests job.
 - **Hoglint package** — the boundary unit in Hoglint's PostHog preset (`tools/hoglint/presets/posthog.toml`). Maps 1:1 to a product. Most code under `posthog/`, `ee/` and `common/` is the `core` package.
 
 This document uses **"product"** when talking about boundaries and architecture, and **"Django app"** only for Django-specific mechanics (models, migrations, `apps.py`).
@@ -32,7 +32,7 @@ As the codebase grows, running all tests for every change becomes expensive, and
 - **Prevent accidental cross-product imports**
 - **Preserve developer velocity as the system grows**
 
-The backend CI plan (PostMono, `tools/postmono`) selects tests so that:
+PostMono selects tests so that:
 
 - Only tests affected by a change run
 - Contract files (frozen dataclasses, enums) determine whether downstream products need retesting
@@ -54,7 +54,7 @@ We will begin by wiring up **one product** to:
 Focus:
 
 - One product = one test unit, its folder
-- Hoglint judges its Isolated level for every product; the backend CI plan (PostMono) reads the verdict and the product's watched set from `hoglint watched`, and skips the full Django test suite for a change that leaves the watched set alone
+- Hoglint judges its Isolated level for every product; PostMono reads the verdict and the product's watched set from `hoglint watched`, and skips the full Django test suite for a change that leaves the watched set alone
 - Facade (`facade/api.py`) will define the **public interface**
 - Internal files will be private implementation details
 - Presentation layer (DRF) sits above the facade, outside the contract surface — but a product is only soundly skippable once that presentation is thin and reaches internals exclusively through the facade (see [What makes the skip sound](#what-makes-the-skip-sound)); an unsealed presentation that still holds business logic is not
@@ -715,8 +715,9 @@ Making it a foundation product is a separate policy change.
 
 # 9. Contract-Based Testing
 
-The backend CI plan (PostMono, `tools/postmono`) decides which products a change reaches.
-CI then runs each of those products as one pytest over its folder, from `products/<name>/`.
+PostMono decides which products a change reaches.
+CI then runs each of those products in its own Product tests job, as one pytest over its folder, from `products/<name>/`.
+[My PR ran unexpected tests](../tools/postmono-posthog/README.md#my-pr-ran-unexpected-tests) explains a plan and how to force a full run.
 
 ## Watched files vs. implementation files
 
@@ -777,7 +778,7 @@ This document outlines the **future direction** of our codebase:
 - Thin facades as the only public interface
 - Business logic isolated and testable
 - DRF presentation decoupled from core logic
-- The backend CI plan (PostMono) for selective test execution
+- PostMono for selective test execution
 - Hoglint for Python boundary enforcement
 
 This architecture reduces coupling, enables selective testing, and keeps the system maintainable as we grow.

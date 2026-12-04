@@ -65,7 +65,7 @@ User-facing features with their own backend (Django app) and frontend (React). E
 
 - Vertical slices: each product owns its models, logic, API, and UI
 - Isolated: products don't import each other's internals
-- The backend CI plan (PostMono, `tools/postmono`) for selective testing, Hoglint for import boundaries
+- PostMono, the planner that picks the backend tests of each pull request ([tools/postmono-posthog](/tools/postmono-posthog/README.md)), for selective testing, Hoglint for import boundaries
 
 See [products/README.md](/products/README.md) for how to create products. For new isolated products, see [products/architecture.md](/products/architecture.md) for design principles (DTOs, facades, isolation rules).
 
@@ -116,9 +116,9 @@ A distribution only CI and developer workflows use belongs in `tools/`, like `ho
 Rules that follow from being a distribution rather than a module:
 
 - It is a leaf: no imports of `posthog/`, `ee/`, `products/`, `common/`, Django, or DRF. Hoglint's `leaves-stay-leaves` rule holds every package under `packages/` to this, with no per-package config.
-- It carries a `package.json` (`@posthog/<name>`, private) that declares `pythonImportName`, the module the package ships. The backend CI plan's lib cascade (PostMono's `libs` evidence) scans `products/` for imports of that module and re-tests the importers plus their dependents in the import graph. Consumers declare nothing.
-- Its own tests are a step in `ci-python.yml`, not a product leg: the backend CI plan treats it as a cascade source only.
-- Core (`posthog/`, `ee/`, `common/`) should not import it, so that a package change re-tests its product consumers rather than the Django suite. The lib cascade scans those trees too, and runs the full suite when one of them imports it.
+- It carries a `package.json` (`@posthog/<name>`, private) that declares `pythonImportName`, the module the package ships. When the package changes, PostMono re-tests the products that import that module, plus their dependents in the import graph. `.github/scripts/lib_importers.py` finds them; its `LIB_PACKAGES` table needs a row for the package, and a test holds that table equal to the `package.json` files. Consumers declare nothing.
+- Its own tests are a step in `ci-python.yml`, not a Product tests job: PostMono only uses a change to it to find the products to re-test.
+- Core (`posthog/`, `ee/`, `common/`) should not import it, so that a package change re-tests its product consumers rather than the Django suite. `lib_importers.py` scans those trees too, and runs the full Django suite when one of them imports it.
 - Register its path in `pnpm-workspace.yaml`, in `.dockerignore` (an allowlist), and in the Dockerfile bind-mount list, because `uv sync` validates workspace membership at build time.
 - Same nest-then-promote rule as pnpm packages: promote on a second real consumer, not on intent.
 
@@ -138,7 +138,7 @@ They are not products, because no one interacts with them as a user-facing featu
 
 A holding pen for shared code that predates a better home (`hogql_parser` and other cross-cutting utilities) — **not** a destination, and the goal is to shrink it, not grow it.
 
-A catch-all "common" reliably rots into a junk drawer: unscoped, unenforced, imported by everything — a second monolith with worse boundaries than the first. The name itself is the smell; context-named homes are the cure. Unlike `products/*` (Hoglint + the backend CI plan), nothing mechanically guards what lands here — only the convention, and conventions erode unless they're made hard to violate.
+A catch-all "common" reliably rots into a junk drawer: unscoped, unenforced, imported by everything — a second monolith with worse boundaries than the first. The name itself is the smell; context-named homes are the cure. Unlike `products/*` (Hoglint + PostMono), nothing mechanically guards what lands here — only the convention, and conventions erode unless they're made hard to violate.
 
 So new code should go somewhere with a real boundary first: `products/<name>/`, `tools/`, `services/`, or `packages/` (a clean, published-style leaf — `packages/quill` is the model). Land code in `common/` only when none of those fit _and_ it can't yet be a clean leaf because it still imports app modules (`lib/*`, `scenes/*`); when that's the case, treat it as tracked debt and name the graduation target. Once something here becomes a clean leaf, promote it out to `packages/` or the owning product and delete it from `common/`. See `common/AGENTS.md` for the agent-facing rules.
 
