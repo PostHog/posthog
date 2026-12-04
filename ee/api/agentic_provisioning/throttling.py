@@ -105,12 +105,8 @@ class RegionProxyThrottle(IPThrottle):
     rate = REGION_PROXY_RATE_LIMIT
     outage_rate = REGION_PROXY_OUTAGE_RATE_LIMIT
     error_message: ClassVar[str] = "Too many cross-region requests. Try again later."
-    counts_per_address = True
 
     def get_cache_key(self, request: Request, view: APIView) -> str:
-        if not self.counts_per_address:
-            # Each process counts alone without Redis, so one count for every caller keeps the total bounded.
-            return self.cache_format % {"scope": self.scope, "ident": "process"}
         # The left-most X-Forwarded-For entry is the client's own claim unless every proxy hop is trusted, so an
         # untrusted chain counts against the transport peer instead.
         ident = get_trusted_client_ip(request) or request.META.get("REMOTE_ADDR", "")
@@ -127,7 +123,6 @@ class RegionProxyThrottle(IPThrottle):
         except (RedisError, ConnectionInterrupted):
             logger.warning("provisioning.proxy.forwarding_budget_cache_unavailable")
             self.cache = process_forwarding_budget()
-            self.counts_per_address = False
             self.num_requests, self.duration = self.parse_rate(self.outage_rate)
             return self.allow_request(cast(Request, request), cast(APIView, None))
 

@@ -342,10 +342,13 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
             forwarded = self._post_api("/api/agentic/oauth/token", data=exchange, HTTP_X_FORWARDED_FOR="198.51.100.1")
             mock_proxy.reset_mock()
             capped = self._post_api("/api/agentic/oauth/token", data=exchange, HTTP_X_FORWARDED_FOR="198.51.100.2")
+            capped_reached_the_other_region = mock_proxy.called
+            other_caller = self._post_api("/api/agentic/oauth/token", data=exchange, REMOTE_ADDR="203.0.113.7")
 
         assert forwarded.json()["access_token"] == "pha_from_the_other_region"
         assert capped.status_code == 429
-        assert not mock_proxy.called
+        assert not capped_reached_the_other_region
+        assert other_caller.json()["access_token"] == "pha_from_the_other_region"
 
     @parameterized.expand(
         [
