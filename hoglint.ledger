@@ -5774,6 +5774,7 @@ no-product-lists-in-core	ee.hogai.core.agent_modes.presets.session_replay	produc
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.session_replay	products.session_replay.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.survey	products.surveys.backend.max_tools	1
 no-product-lists-in-core	posthog.apps	products.cdp.backend.tasks.hog_functions	1
+no-product-lists-in-core	posthog.dags.locations.clickhouse	products.session_replay.dags.replay_metadata_purge	1
 no-product-lists-in-core	posthog.dags.locations.data_stack	products.data_modeling.dags.job_usage	1
 no-product-lists-in-core	posthog.dags.locations.data_stack	products.data_warehouse.dags.managed_viewset_sync	1
 no-product-lists-in-core	posthog.dags.locations.data_stack	products.managed_warehouse.dags.groups_backfill	1
