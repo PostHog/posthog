@@ -78,7 +78,6 @@ GENERIC_WORDS = frozenset(
     }
 )
 WORD = re.compile(r"[a-z0-9]+")
-UNICODE_WORD = re.compile(r"[^\W_]+")
 # Words almost every ad and search contain, so sharing one says nothing about whether a search fits the ads.
 STOP_WORDS = frozenset(
     {
@@ -435,9 +434,13 @@ def _word_stems(text: str) -> frozenset[str]:
 
 def _close_variant_key(text: str) -> frozenset[str]:
     # Short words such as "to" or "from" stay, because swapping one can change the intent of a search, and which
-    # ones are safe to drop depends on the language.
-    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(char))
-    return frozenset(_singular(word) for word in UNICODE_WORD.findall(folded))
+    # ones are safe to drop depends on the language. Only the Latin accents are dropped. Other marks, such as kana
+    # voicing or Thai and Hindi vowel signs, tell words apart, so they stay inside the word.
+    folded = "".join(char for char in unicodedata.normalize("NFKD", text.lower()) if not "\u0300" <= char <= "\u036f")
+    words = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else " " for char in folded
+    ).split()
+    return frozenset(_singular(word) for word in words)
 
 
 def _is_keyword(status: str) -> bool:

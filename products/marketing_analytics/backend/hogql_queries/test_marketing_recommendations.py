@@ -962,6 +962,8 @@ class TestMarketingRecommendations(SimpleTestCase):
                 "東京 funnel tracking",
             ),
             ("keyword_with_an_accent", "tracking funnels", None, None, "fúnnel tracking"),
+            ("keyword_with_another_kana_voicing", "パス funnel tracking", "Search", None, "バス funnel tracking"),
+            ("keyword_with_another_vowel_sign", "दिन funnel tracking", "Search", None, "दान funnel tracking"),
         ]
     )
     def test_keyword_gap_takes_variants_of_converting_searches_or_queries_that_rank_on_a_landing_page(
