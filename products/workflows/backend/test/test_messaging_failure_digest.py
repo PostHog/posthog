@@ -131,6 +131,20 @@ class TestMessagingFailureDigest(BaseTest):
         assert len(emails) == (1 if overdue_sent_at is None else 2)
         assert sum("Workflow 'Nurture' is failing" in body for body in emails) == 1
 
+    def test_an_overdue_digest_with_nothing_left_to_send_does_not_hold_up_that_days_email(self) -> None:
+        dropped = self.report("Welcome")
+        self.clock.move_to("2026-12-03T16:00:00Z")
+        self.report("Nurture")
+        dropped.delete()
+
+        self.clock.move_to("2026-12-04T14:07:00Z")
+        send_due_digests(timezone.now())
+        self.clock.move_to("2026-12-04T15:07:00Z")
+        send_due_digests(timezone.now())
+
+        [body] = self.emails_to_admin()
+        assert "Workflow 'Nurture' is failing" in body
+
     @parameterized.expand(
         [
             "muted the project",

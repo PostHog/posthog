@@ -152,7 +152,9 @@ def failure_signature(failed_by_step: dict[str, int], failed_runs: int) -> str:
     return ",".join(sorted(step for step, failed in failed_by_step.items() if failed >= MIN_STEP_SHARE * failed_runs))
 
 
-_STEP_TYPES_WHOSE_ERROR_CAN_END_A_RUN_ANYWAY = frozenset({"delay", "wait_until_time_window", "conditional_branch"})
+_STEP_TYPES_WHOSE_ERROR_CAN_END_A_RUN_ANYWAY = frozenset(
+    {"delay", "wait_until_time_window", "conditional_branch", "wait_until_condition"}
+)
 
 
 def _without_tolerated_steps(flow: HogFlow, failed_by_step: dict[str, int]) -> dict[str, int]:

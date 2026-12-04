@@ -153,17 +153,25 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         assert [bell.title for bell in bells] == ["Workflow 'Welcome' is failing"]
         assert bells[0].source_url == f"/project/{self.team.id}/workflows/{failing.id}/invocations"
 
-    def test_a_step_the_run_continues_past_does_not_send_another_notice(self) -> None:
+    @parameterized.expand(
+        [
+            ("a webhook the run continues past", "function", 1),
+            ("a wait whose cohort lookup can end the run", "wait_until_condition", 2),
+        ]
+    )
+    def test_a_step_error_changes_the_notice_only_when_it_can_end_the_run(
+        self, _name: str, step_type: str, notices: int
+    ) -> None:
         flow = self.flow(
             "Welcome",
             actions=[
                 {"id": "send_email", "type": "function_email", "on_error": "abort"},
-                {"id": "webhook", "type": "function"},
+                {"id": "second_step", "type": step_type},
                 {"id": "exit", "type": "exit"},
             ],
             edges=[
-                {"from": "send_email", "to": "webhook", "type": "continue"},
-                {"from": "webhook", "to": "exit", "type": "continue"},
+                {"from": "send_email", "to": "second_step", "type": "continue"},
+                {"from": "second_step", "to": "exit", "type": "continue"},
             ],
         )
         self.metric(flow, "failed", 12)
@@ -171,11 +179,11 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         self.metric(flow, "failed", 12, step="send_email")
         sweep_failing_workflows(timezone.now())
 
-        self.metric(flow, "failed", 8, step="webhook")
+        self.metric(flow, "failed", 8, step="second_step")
         sweep_failing_workflows(timezone.now())
 
-        assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(flow.id)).count() == 1
-        assert [n.resource_id for n in stored_notifications_for_team(self.team.id)] == [str(flow.id)]
+        assert MessagingNotice.objects.for_team(self.team.id).filter(resource_id=str(flow.id)).count() == notices
+        assert len(stored_notifications_for_team(self.team.id)) == notices
 
     def test_a_workflow_in_a_child_environment_stays_open_while_it_keeps_failing(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)

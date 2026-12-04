@@ -50,11 +50,15 @@ def send_due_digests(now: datetime) -> int:
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
-                MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
-                    sent_at=now
+                claimed = MessagingFailureDigest.objects.filter(
+                    user_id=user_id, id__in=[digest.id for digest in digests]
                 )
                 if _send_digest(user_id, digests):
+                    claimed.update(sent_at=now)
                     sent += 1
+                else:
+                    # Nothing in them is still wanted. Deleting them keeps the day's one email free for a later digest.
+                    claimed.delete()
         except Exception:
             # The claim rolls back, so the next run tries these digests again.
             capture_exception()
