@@ -162,6 +162,29 @@ class TestBillingAlertAPI(APIBaseTest):
             [],
         )
 
+    @parameterized.expand(
+        [("adding_one_more", False, status.HTTP_400_BAD_REQUEST), ("swapping_one", True, status.HTTP_200_OK)]
+    )
+    def test_an_update_keeps_an_alert_within_its_destination_cap(
+        self, _name: str, delete_one: bool, expected_status: int
+    ) -> None:
+        webhooks = [
+            {"type": "webhook", "webhook_url": f"https://example.com/billing-alert/{index}"}
+            for index in range(MAX_DESTINATIONS_PER_ALERT + 1)
+        ]
+        body = self._create(destination_changes={"create": webhooks[:-1]})
+        destinations = self.client.get(f"{self.url}{body['id']}/destinations/").json()
+        delete = [destinations[0]["id"]] if delete_one else []
+
+        response = self.client.patch(
+            f"{self.url}{body['id']}/",
+            {"destination_changes": {"create": webhooks[-1:], "delete": delete}},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        assert len(self.client.get(f"{self.url}{body['id']}/destinations/").json()) == MAX_DESTINATIONS_PER_ALERT
+
     def test_mute_sets_and_clears_the_mute(self) -> None:
         body = self._create()
         until = timezone.now() + timedelta(days=1)
