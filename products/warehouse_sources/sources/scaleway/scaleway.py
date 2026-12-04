@@ -131,6 +131,7 @@ def _iter_pages(
     logger: FilteringBoundLogger,
     start_page: int | None,
     start_token: str | None,
+    resumable_source_manager: ResumableSourceManager[ScalewayResumeConfig] | None = None,
     # nosemgrep: tuple-return-prefer-dataclass -- pre-existing, file moved
 ) -> Iterator[tuple[list[dict], bool, dict[str, Any]]]:
     """Page through one scope, yielding ``(items, has_more, next_cursor)`` per response.
@@ -152,15 +153,16 @@ def _iter_pages(
             try:
                 data = _fetch(session, url, params, logger)
             except requests.HTTPError as e:
-                status = e.response.status_code if e.response is not None else None
-                if resuming and status == 400:
+                if resuming and e.response is not None and e.response.status_code == 400:
                     # A saved page_token can go stale between runs (Audit Trail cursors expire
-                    # server-side). Restart the window from the beginning instead of failing the
-                    # whole sync — merge dedupes the re-pulled rows on the primary key.
-                    logger.warning(f"Scaleway: saved page_token for {url} was rejected, restarting from scratch")
-                    token = None
-                    resuming = False
-                    continue
+                    # server-side). Pages before this token can already be in the destination
+                    # table, and a resumed full refresh appends instead of merging on the primary
+                    # key, so retrying here in place would store them twice. Clear the saved
+                    # cursor instead: the next attempt is not a resume, and a full refresh
+                    # overwrites the whole table cleanly.
+                    logger.warning(f"Scaleway: saved page_token for {url} was rejected, clearing resume state")
+                    if resumable_source_manager is not None:
+                        resumable_source_manager.clear_state()
                 raise
             resuming = False
             items = data.get(config.data_key) or []
@@ -258,7 +260,7 @@ def get_rows(
 
         try:
             for items, has_more, next_cursor in _iter_pages(
-                session, url, scope_params, config, logger, start_page, start_token
+                session, url, scope_params, config, logger, start_page, start_token, resumable_source_manager
             ):
                 if items:
                     yield _shape_rows(config, scope, items)
