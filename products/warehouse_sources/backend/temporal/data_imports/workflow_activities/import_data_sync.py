@@ -820,7 +820,7 @@ async def _import_data_with_reporting(
                 f"Row filter on schema '{schema.name}' no longer matches the current table schema ({e}). "
                 f"Fix or remove the row filter in the schema's configuration to resume syncing."
             ) from e
-        pushed_row_filters, pipeline_row_filters = partition_row_filters(
+        partitioned_row_filters = partition_row_filters(
             validated_row_filters,
             supports_pushdown=supports_row_filter_pushdown,
             pushdown_columns=pushdown_columns,
@@ -879,7 +879,7 @@ async def _import_data_with_reporting(
                 job_id=inputs.run_id,
                 reset_pipeline=reset_pipeline,
                 enabled_columns=schema.enabled_columns,
-                row_filters=pushed_row_filters,
+                row_filters=partitioned_row_filters.pushed,
                 primary_keys=schema.primary_key_columns,
                 verified_primary_keys=schema.verified_primary_keys,
                 schema_metadata=schema.schema_metadata,
@@ -1047,7 +1047,7 @@ async def _import_data_with_reporting(
                 ride_out=ride_out,
                 progress=progress,
                 shutdown_grace_seconds=shutdown_grace_seconds,
-                pipeline_row_filters=pipeline_row_filters,
+                pipeline_row_filters=partitioned_row_filters.pipeline,
             )
         else:
             raise ValueError(f"Source type {model.pipeline.source_type} not supported")

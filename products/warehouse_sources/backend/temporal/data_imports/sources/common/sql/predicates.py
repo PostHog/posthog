@@ -524,19 +524,27 @@ def validate_and_coerce_row_filters(
     return validated
 
 
+@frozen
+class PartitionedRowFilters:
+    """Validated row filters split between source pushdown and PipelineV3 Arrow filtering."""
+
+    pushed: list[ValidatedRowFilter]
+    pipeline: list[ValidatedRowFilter]
+
+
 def partition_row_filters(
     filters: Sequence[ValidatedRowFilter],
     *,
     supports_pushdown: bool,
     pushdown_columns: Sequence[RowFilterColumn] | None,
-) -> tuple[list[ValidatedRowFilter], list[ValidatedRowFilter]]:
-    """Split validated row filters into `(pushed_to_source, run_in_pipeline)`."""
+) -> PartitionedRowFilters:
+    """Split validated row filters between source pushdown and PipelineV3 Arrow filtering."""
     if not filters:
-        return [], []
+        return PartitionedRowFilters(pushed=[], pipeline=[])
     if not supports_pushdown:
-        return [], list(filters)
+        return PartitionedRowFilters(pushed=[], pipeline=list(filters))
     if pushdown_columns is None:
-        return list(filters), []
+        return PartitionedRowFilters(pushed=list(filters), pipeline=[])
 
     allowed_by_name = {column.name: frozenset(column.operators) for column in pushdown_columns}
     pushed: list[ValidatedRowFilter] = []
@@ -547,7 +555,7 @@ def partition_row_filters(
             pushed.append(row_filter)
         else:
             pipeline.append(row_filter)
-    return pushed, pipeline
+    return PartitionedRowFilters(pushed=pushed, pipeline=pipeline)
 
 
 def render_named_conditions(

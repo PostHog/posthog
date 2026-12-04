@@ -19,6 +19,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
     _STRING_TYPES,
     _TIMESTAMP_TYPES,
     ColumnTypeCategory,
+    PartitionedRowFilters,
     RowFilterColumn,
     RowFilterValidationError,
     ValidatedRowFilter,
@@ -477,7 +478,9 @@ class TestPartitionRowFilters:
     def test_full_pushdown_sends_all_filters_to_source(self) -> None:
         f1 = ValidatedRowFilter(column="id", operator=">", value=10, category=ColumnTypeCategory.INTEGER)
         f2 = ValidatedRowFilter(column="status", operator="=", value="active", category=ColumnTypeCategory.STRING)
-        assert partition_row_filters([f1, f2], supports_pushdown=True, pushdown_columns=None) == ([f1, f2], [])
+        assert partition_row_filters([f1, f2], supports_pushdown=True, pushdown_columns=None) == PartitionedRowFilters(
+            pushed=[f1, f2], pipeline=[]
+        )
 
     def test_partial_pushdown_splits_by_column_and_operator(self) -> None:
         pushdown = (RowFilterColumn(name="created_at", data_type="timestamp", operators=(">", ">=", "<", "<=")),)
@@ -490,21 +493,24 @@ class TestPartitionRowFilters:
         non_pushdown_col = ValidatedRowFilter(
             column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING
         )
-        pushed, pipeline = partition_row_filters(
+        partitioned = partition_row_filters(
             [pushed_match, non_pushdown_op, non_pushdown_col],
             supports_pushdown=True,
             pushdown_columns=pushdown,
         )
-        assert pushed == [pushed_match]
-        assert pipeline == [non_pushdown_op, non_pushdown_col]
+        assert partitioned == PartitionedRowFilters(pushed=[pushed_match], pipeline=[non_pushdown_op, non_pushdown_col])
 
     def test_empty_pushdown_columns_sends_all_filters_to_pipeline(self) -> None:
         f1 = ValidatedRowFilter(column="title", operator="=", value="Summer", category=ColumnTypeCategory.STRING)
-        assert partition_row_filters([f1], supports_pushdown=True, pushdown_columns=()) == ([], [f1])
+        assert partition_row_filters([f1], supports_pushdown=True, pushdown_columns=()) == PartitionedRowFilters(
+            pushed=[], pipeline=[f1]
+        )
 
     def test_pipeline_fallback_source_sends_all_filters_to_pipeline(self) -> None:
         f1 = ValidatedRowFilter(column="id", operator=">", value=10, category=ColumnTypeCategory.INTEGER)
-        assert partition_row_filters([f1], supports_pushdown=False, pushdown_columns=None) == ([], [f1])
+        assert partition_row_filters([f1], supports_pushdown=False, pushdown_columns=None) == PartitionedRowFilters(
+            pushed=[], pipeline=[f1]
+        )
 
 
 class TestRenderNamedConditions:

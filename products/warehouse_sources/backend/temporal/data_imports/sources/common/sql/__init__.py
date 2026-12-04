@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.predicates import (
     ColumnTypeCategory,
+    PartitionedRowFilters,
     RowFilter,
     RowFilterColumn,
     RowFilterValidationError,
@@ -78,6 +79,7 @@ __all__ = [
     "IncrementalFieldFilter",
     "InvalidIdentifierError",
     "ParamStyle",
+    "PartitionedRowFilters",
     "RowFilter",
     "RowFilterColumn",
     "RowFilterValidationError",
