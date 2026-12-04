@@ -1,6 +1,7 @@
 import { PluginsServerConfig } from '~/types'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
+import { hasJwtKeys } from '../../utils/jwt-utils'
 import { hasEmailSigningKey } from '../messaging/helpers/tracking-code'
 
 export type TransactionalApiParityConfig = Pick<
@@ -30,7 +31,6 @@ export type TransactionalApiParityConfig = Pick<
 
 const REQUIRED_NON_EMPTY_SETTINGS = [
     'CYCLOTRON_NODE_DATABASE_URL',
-    'WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET',
     'SES_REGION',
     'SES_TRACKED_CONFIGURATION_SET',
     'SES_UNTRACKED_CONFIGURATION_SET',
@@ -45,21 +45,39 @@ const TEAM_LIST_SETTINGS = [
     'CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS',
 ] as const
 
-const POSITIVE_INT_SETTINGS = [
-    'CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS',
-    'CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS',
-    'CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS',
-    'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
-] as const
+const MAX_TIMER_MS = 2_147_483_647
+const MAX_POOL_CONNECTIONS = 1_000
+
+const BOUNDED_INT_SETTINGS: ReadonlyArray<{
+    key:
+        | 'CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS'
+        | 'CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS'
+        | 'CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS'
+        | 'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS'
+    max: number
+}> = [
+    { key: 'CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS', max: MAX_POOL_CONNECTIONS },
+    { key: 'CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS', max: MAX_TIMER_MS },
+    { key: 'CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS', max: MAX_TIMER_MS },
+    { key: 'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS', max: MAX_TIMER_MS },
+]
 
 const VALID_TEAM_CAP_MODES = new Set(['off', 'shadow', 'enforce'])
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
+const DEV_DEFAULT_JWT_SECRET = 'local-dev-workflows-transactional-email-jwt'
+const DEV_DEFAULT_SEALED_STATE_KEY = '00feed0000feed0000feed0000feed00'
+const DEV_DEFAULT_ENCRYPTION_SALT_KEY = '00beef0000beef0000beef0000beef00'
 
-function hasNonEmptyKeyList(raw: string): boolean {
+function keyRing(raw: string): string[] {
     return (raw || '')
         .split(',')
         .map((key) => key.trim())
-        .some(Boolean)
+        .filter(Boolean)
+}
+
+function hasNonEmptyKeyList(raw: string): boolean {
+    return keyRing(raw).length > 0
 }
 
 function hasValidSealedStateKeys(raw: string): boolean {
@@ -90,10 +108,17 @@ function isValidTeamList(raw: string): boolean {
     if (raw.trim() === '' || raw === '*') {
         return true
     }
-    return raw.split(',').every((part) => /^[1-9]\d*$/.test(part.trim()))
+    return raw.split(',').every((part) => POSITIVE_INT_PATTERN.test(part.trim()))
 }
 
-export function transactionalApiConfigErrors(config: TransactionalApiParityConfig): string[] {
+function isWithinBounds(value: number, max: number): boolean {
+    return Number.isSafeInteger(value) && value >= 1 && value <= max
+}
+
+export function transactionalApiConfigErrors(
+    config: TransactionalApiParityConfig,
+    env: NodeJS.ProcessEnv = process.env
+): string[] {
     const errors: string[] = []
 
     for (const key of REQUIRED_NON_EMPTY_SETTINGS) {
@@ -102,12 +127,31 @@ export function transactionalApiConfigErrors(config: TransactionalApiParityConfi
         }
     }
 
+    if (!hasJwtKeys(config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET)) {
+        errors.push('WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET must contain at least one key')
+    } else if (
+        config.CLOUD_DEPLOYMENT &&
+        keyRing(config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET).includes(DEV_DEFAULT_JWT_SECRET)
+    ) {
+        errors.push('WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET must not contain the dev default key in hosted cloud')
+    }
+
     if (!hasEmailSigningKey(config.ENCRYPTION_SALT_KEYS)) {
         errors.push('ENCRYPTION_SALT_KEYS must contain at least one signing key')
+    } else if (
+        config.CLOUD_DEPLOYMENT &&
+        keyRing(config.ENCRYPTION_SALT_KEYS).includes(DEV_DEFAULT_ENCRYPTION_SALT_KEY)
+    ) {
+        errors.push('ENCRYPTION_SALT_KEYS must not contain the dev default key in hosted cloud')
     }
 
     if (!hasValidSealedStateKeys(config.CDP_SEALED_STATE_KEYS)) {
         errors.push('CDP_SEALED_STATE_KEYS must contain at least one valid 32-byte key')
+    } else if (
+        config.CLOUD_DEPLOYMENT &&
+        keyRing(config.CDP_SEALED_STATE_KEYS).includes(DEV_DEFAULT_SEALED_STATE_KEY)
+    ) {
+        errors.push('CDP_SEALED_STATE_KEYS must not contain the dev default key in hosted cloud')
     }
 
     if (config.SES_ENDPOINT.trim() && !parseHttpUrl(config.SES_ENDPOINT.trim())) {
@@ -132,18 +176,28 @@ export function transactionalApiConfigErrors(config: TransactionalApiParityConfi
         }
     }
 
-    for (const key of POSITIVE_INT_SETTINGS) {
-        const value = config[key]
-        if (!Number.isSafeInteger(value) || value <= 0) {
-            errors.push(`${key} must be a positive integer`)
+    for (const { key, max } of BOUNDED_INT_SETTINGS) {
+        const raw = Object.prototype.hasOwnProperty.call(env, key) ? env[key] : undefined
+        if (raw !== undefined) {
+            const trimmed = raw.trim()
+            if (!POSITIVE_INT_PATTERN.test(trimmed) || !isWithinBounds(Number(trimmed), max)) {
+                errors.push(`${key} must be a positive integer between 1 and ${max}`)
+                continue
+            }
+        }
+        if (!isWithinBounds(config[key], max)) {
+            errors.push(`${key} must be a positive integer between 1 and ${max}`)
         }
     }
 
     return errors
 }
 
-export function assertTransactionalApiConfig(config: TransactionalApiParityConfig): void {
-    const errors = transactionalApiConfigErrors(config)
+export function assertTransactionalApiConfig(
+    config: TransactionalApiParityConfig,
+    env: NodeJS.ProcessEnv = process.env
+): void {
+    const errors = transactionalApiConfigErrors(config, env)
     if (errors.length > 0) {
         throw new Error(`cdp-api-transactional startup config parity check failed: ${errors.join('; ')}`)
     }

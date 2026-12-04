@@ -102,6 +102,7 @@ const STATUS_AT_BITS = 48n
 
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
+const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
 
 // The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
 // pile refusal rows into the producer queue that every status row on the pod shares. 50 full batches of 100.
@@ -246,7 +247,8 @@ export class EmailStatusService {
         private outputs: IngestionOutputs<EmailStatusOutput>,
         private config: { EMAIL_STATUS_ENABLED: boolean },
         private maxFlushWaitMs = EMAIL_STATUS_FLUSH_MAX_WAIT_MS,
-        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT
+        private maxRefusedSendsInFlight = MAX_REFUSED_SENDS_IN_FLIGHT,
+        private maxStopWaitMs = EMAIL_STATUS_STOP_MAX_WAIT_MS
     ) {}
 
     queue(update: EmailStatusUpdate): void {
@@ -402,11 +404,33 @@ export class EmailStatusService {
         )
     }
 
-    async stop(): Promise<void> {
+    async stop(maxWaitMs = this.maxStopWaitMs): Promise<void> {
+        const deadline = Number.isFinite(maxWaitMs) && maxWaitMs > 0 ? Date.now() + maxWaitMs : null
         while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
             void this.dispatchQueuedMessages()
-            if (this.pendingProduces.promises.size > 0) {
+            if (this.pendingProduces.promises.size === 0) {
+                break
+            }
+            if (deadline === null) {
                 await this.pendingProduces.waitForAllSettled()
+                continue
+            }
+            const remainingMs = deadline - Date.now()
+            if (remainingMs <= 0) {
+                logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {
+                    pending: this.pendingProduces.promises.size,
+                })
+                break
+            }
+            const settled = await Promise.race([
+                this.pendingProduces.waitForAllSettled().then(() => true),
+                delay(remainingMs, false, { ref: false }),
+            ])
+            if (!settled && this.pendingProduces.promises.size > 0) {
+                logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {
+                    pending: this.pendingProduces.promises.size,
+                })
+                break
             }
         }
     }

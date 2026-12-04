@@ -16,6 +16,7 @@ import { setupCommonRoutes, setupExpressApp } from '~/common/api/router'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { parseJSON } from '~/common/utils/json-parse'
 import { ServerLifecycle } from '~/servers/base-server'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { getFreePort } from '~/tests/helpers/service-process'
@@ -389,47 +390,6 @@ describe('CdpApi', () => {
             }
         })
 
-        it('reports /_ready as 503 while /_health stays 200 and rejects new sends when isStopping is true', async () => {
-            let stopping = false
-            const api = new CdpApi(
-                hub,
-                cdpDeps,
-                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() },
-                null,
-                { mode: 'transactional', isStopping: () => stopping }
-            )
-            const app = setupCommonRoutes(setupExpressApp(), [api.service])
-            app.use('/', api.router())
-            const server = app.listen(0, () => {})
-
-            try {
-                expect((await supertest(app).get('/_ready')).status).toBe(200)
-                expect((await supertest(app).get('/_health')).status).toBe(200)
-
-                stopping = true
-
-                const ready = await supertest(app).get('/_ready')
-                expect(ready.status).toBe(503)
-                expect(ready.body.status).toBe('error')
-
-                const health = await supertest(app).get('/_health')
-                expect(health.status).toBe(200)
-
-                for (const path of [
-                    `/api/projects/${team.id}/hog_flows/flow-1/transactional_email`,
-                    `/api/projects/${team.id}/hog_flows/flow-1/transactional_email/send`,
-                ]) {
-                    const res = await supertest(app).post(path).send({})
-                    expect(res.status).toBe(503)
-                    expect(res.headers['retry-after']).toBe('1')
-                    expect(res.body).toEqual({ error: 'delivery_unavailable' })
-                }
-            } finally {
-                server.close()
-                await api.stop()
-            }
-        })
-
         it('drains admitted sends before closing HTTP and flushes pending EmailStatusService produces during ServerLifecycle.stop()', async () => {
             const activeFlowId = await insertTransactionalWorkflow('active')
             const draftFlowId = await insertTransactionalWorkflow('draft')
@@ -438,37 +398,37 @@ describe('CdpApi', () => {
             const statusProduceStarted = Promise.withResolvers<void>()
             const releaseStatusProduce = Promise.withResolvers<void>()
 
-            const events: string[] = []
-            const hogflowQueue = createMockJobQueue()
-            hogflowQueue.stopProducer.mockImplementation(() => {
-                events.push('producer_stopped')
-                return Promise.resolve()
-            })
-
+            const ackedIntakeTopics: string[] = []
+            const ackedStatusRows: Array<{ team_id: number; status: string; reason: string; recipient: string }> = []
             const boundaryProducer = Object.create(mockProducer, {
                 produce: {
-                    value: jest.fn(async (msg: { topic: string }) => {
+                    value: jest.fn(async (msg: { topic: string; value?: Buffer }) => {
                         if (msg.topic === hub.EMAIL_STATUS_TOPIC) {
-                            events.push('email_status_started')
                             statusProduceStarted.resolve()
                             await releaseStatusProduce.promise
-                            events.push('email_status_settled')
+                            const rows = (msg.value?.toString() ?? '')
+                                .split('\n')
+                                .filter(Boolean)
+                                .map((line) => parseJSON(line))
+                            ackedStatusRows.push(...rows)
                         } else if (msg.topic === hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC) {
-                            events.push('intake_started')
                             intakeProduceStarted.resolve()
                             await releaseIntakeProduce.promise
-                            events.push('intake_settled')
+                            ackedIntakeTopics.push(msg.topic)
                         }
                     }),
                 },
             }) as KafkaProducerWrapper
 
-            const exitSpy = jest.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+            const exitCodes: number[] = []
+            const exitSpy = jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+                exitCodes.push(code ?? 0)
+            }) as never)
             const lifecycle = new ServerLifecycle({ ...hub, HTTP_SERVER_DRAIN_TIMEOUT_MS: 0 })
             const api = new CdpApi(
                 { ...hub, EMAIL_STATUS_ENABLED: true },
                 createCdpConsumerDeps(hub, boundaryProducer),
-                { hogQueue: createMockJobQueue(), hogflowQueue },
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() },
                 null,
                 { mode: 'transactional', isStopping: () => lifecycle.stopping }
             )
@@ -479,8 +439,12 @@ describe('CdpApi', () => {
             const server = lifecycle.expressApp.listen(port, () => {})
             lifecycle.httpServer = server
             const baseUrl = `http://127.0.0.1:${port}`
+            let stopPromise: Promise<void> | undefined
 
             try {
+                expect((await supertest(baseUrl).get('/_ready')).status).toBe(200)
+                expect((await supertest(baseUrl).get('/_health')).status).toBe(200)
+
                 const draftRes = await supertest(baseUrl)
                     .post(`/api/projects/${team.id}/hog_flows/${draftFlowId}/transactional_email`)
                     .set('Authorization', `Bearer ${transactionalToken(team.id, draftFlowId)}`)
@@ -502,13 +466,10 @@ describe('CdpApi', () => {
                 await intakeProduceStarted.promise
 
                 let stopResolved = false
-                const stopPromise = lifecycle
+                stopPromise = lifecycle
                     .stop(() => ({
                         kafkaProducers: [],
                         redisPools: [],
-                        additionalCleanup: () => {
-                            events.push('infra_disconnected')
-                        },
                     }))
                     .then(() => {
                         stopResolved = true
@@ -516,14 +477,19 @@ describe('CdpApi', () => {
 
                 expect((await supertest(baseUrl).get('/_ready')).status).toBe(503)
                 expect((await supertest(baseUrl).get('/_health')).status).toBe(200)
-                const rejectedDuringDrain = await supertest(baseUrl)
-                    .post(`/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`)
-                    .set('Authorization', `Bearer ${activeToken}`)
-                    .send({ to: 'second@example.com', distinct_id: 'user-2', variables: {} })
-                expect(rejectedDuringDrain.status).toBe(503)
-                expect(rejectedDuringDrain.headers['retry-after']).toBe('1')
-                expect(rejectedDuringDrain.headers['connection']).toBe('close')
-                expect(rejectedDuringDrain.body).toEqual({ error: 'delivery_unavailable' })
+                for (const path of [
+                    `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`,
+                    `/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email/send`,
+                ]) {
+                    const rejectedDuringDrain = await supertest(baseUrl)
+                        .post(path)
+                        .set('Authorization', `Bearer ${activeToken}`)
+                        .send({ to: 'second@example.com', distinct_id: 'user-2', variables: {} })
+                    expect(rejectedDuringDrain.status).toBe(503)
+                    expect(rejectedDuringDrain.headers['retry-after']).toBe('1')
+                    expect(rejectedDuringDrain.headers['connection']).toBe('close')
+                    expect(rejectedDuringDrain.body).toEqual({ error: 'delivery_unavailable' })
+                }
 
                 expect(stopResolved).toBe(false)
 
@@ -532,6 +498,7 @@ describe('CdpApi', () => {
                 expect(inFlightResponse.status).toBe(202)
                 expect(inFlightResponse.headers['connection']).toBe('close')
                 expect(inFlightResponse.body.status).toBe('queued')
+                expect(ackedIntakeTopics).toEqual([hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC])
 
                 await Promise.resolve()
                 await Promise.resolve()
@@ -540,14 +507,95 @@ describe('CdpApi', () => {
                 releaseStatusProduce.resolve()
                 await stopPromise
                 expect(stopResolved).toBe(true)
-                expect(exitSpy).toHaveBeenCalledWith(0)
-                expect(events.indexOf('intake_settled')).toBeLessThan(events.indexOf('producer_stopped'))
-                expect(events.indexOf('email_status_settled')).toBeLessThan(events.indexOf('infra_disconnected'))
+                expect(exitCodes).toEqual([0])
+                expect(ackedStatusRows).toEqual(
+                    expect.arrayContaining([
+                        expect.objectContaining({
+                            team_id: team.id,
+                            status: 'failed',
+                            reason: 'transactional_email_paused',
+                            recipient: 'paused@example.com',
+                        }),
+                    ])
+                )
             } finally {
                 releaseIntakeProduce.resolve()
                 releaseStatusProduce.resolve()
+                await stopPromise?.catch(() => undefined)
                 exitSpy.mockRestore()
                 server.close()
+            }
+        })
+
+        it('spends the drain timeout once across onDrain() and onShutdown() when an admitted send stalls', async () => {
+            const activeFlowId = await insertTransactionalWorkflow('active')
+            const intakeProduceStarted = Promise.withResolvers<void>()
+            const releaseIntakeProduce = Promise.withResolvers<void>()
+            const boundaryProducer = Object.create(mockProducer, {
+                produce: {
+                    value: jest.fn(async (msg: { topic: string }) => {
+                        if (msg.topic === hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC) {
+                            intakeProduceStarted.resolve()
+                            await releaseIntakeProduce.promise
+                        }
+                    }),
+                },
+            }) as KafkaProducerWrapper
+
+            const api = new CdpApi(
+                { ...hub, CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: 5_000 },
+                createCdpConsumerDeps(hub, boundaryProducer),
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() },
+                null,
+                { mode: 'transactional' }
+            )
+            const app = setupCommonRoutes(setupExpressApp(), [api.service])
+            app.use('/', api.router())
+            const port = await getFreePort()
+            const server = app.listen(port, () => {})
+            const baseUrl = `http://127.0.0.1:${port}`
+            let inFlightRequest: Promise<unknown> | undefined
+
+            try {
+                inFlightRequest = supertest(baseUrl)
+                    .post(`/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`)
+                    .set('Authorization', `Bearer ${transactionalToken(team.id, activeFlowId)}`)
+                    .send({ to: 'stalled@example.com', distinct_id: 'user-1', variables: {} })
+                    .then(
+                        () => undefined,
+                        () => undefined
+                    )
+
+                await intakeProduceStarted.promise
+
+                jest.useFakeTimers()
+                try {
+                    let drained = false
+                    const drainPromise = api.service.onDrain!().then(() => {
+                        drained = true
+                    })
+
+                    await jest.advanceTimersByTimeAsync(4_999)
+                    expect(drained).toBe(false)
+
+                    await jest.advanceTimersByTimeAsync(1)
+                    await drainPromise
+                    expect(drained).toBe(true)
+
+                    let stopped = false
+                    const shutdownPromise = api.service.onShutdown().then(() => {
+                        stopped = true
+                    })
+                    await jest.advanceTimersByTimeAsync(0)
+                    await shutdownPromise
+                    expect(stopped).toBe(true)
+                } finally {
+                    jest.useRealTimers()
+                }
+            } finally {
+                releaseIntakeProduce.resolve()
+                server.close()
+                await inFlightRequest
             }
         })
     })

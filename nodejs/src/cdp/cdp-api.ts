@@ -415,7 +415,7 @@ export class CdpApi {
     private invocationResultsService: InvocationResultsService
     private workflowsActivationReporter: WorkflowsActivationReporter
     private rerunJobManager: RerunJobManager | null = null
-    private cdpSourceWebhooksConsumer: CdpSourceWebhooksConsumer | null
+    private _cdpSourceWebhooksConsumer: CdpSourceWebhooksConsumer | null
     private hogQueue: JobQueue
     private hogflowQueue: IdempotentJobQueue
     private emailTrackingService: EmailTrackingService
@@ -451,6 +451,7 @@ export class CdpApi {
     private readonly isStopping?: () => boolean
     private readonly inFlightWork = new PromiseScheduler()
     private draining = false
+    private drainPromise: Promise<void> | null = null
 
     constructor(
         private config: PluginsServerConfig,
@@ -492,7 +493,7 @@ export class CdpApi {
         })
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.cdpSourceWebhooksConsumer =
+        this._cdpSourceWebhooksConsumer =
             this.mode === 'full' ? new CdpSourceWebhooksConsumer(config, deps, jobQueues) : null
         // A fingerprint hashes the request, login code included, so new ones are signed with the sealed state keys. The
         // shared keys come last, so a claim signed with them before this change still replays.
@@ -572,18 +573,32 @@ export class CdpApi {
         )
     }
 
+    private get cdpSourceWebhooksConsumer(): CdpSourceWebhooksConsumer {
+        if (!this._cdpSourceWebhooksConsumer) {
+            throw new Error('CdpSourceWebhooksConsumer is not enabled in transactional mode')
+        }
+        return this._cdpSourceWebhooksConsumer
+    }
+
     public get service(): PluginServerService {
+        if (this.mode === 'transactional') {
+            return {
+                id: 'cdp-api-transactional',
+                onDrain: () => this.drain(),
+                onShutdown: async () => await this.stop(),
+                healthcheck: () => this.isHealthy() ?? new HealthCheckResultError('CDP API is not healthy', {}),
+                readinessCheck: () => this.isReady(),
+            }
+        }
         return {
-            id: this.mode === 'transactional' ? 'cdp-api-transactional' : 'cdp-api',
-            onDrain: async () => await this.drain(),
+            id: 'cdp-api',
             onShutdown: async () => await this.stop(),
             healthcheck: () => this.isHealthy() ?? new HealthCheckResultError('CDP API is not healthy', {}),
-            readinessCheck: () => this.isReady(),
         }
     }
 
     private isDraining(): boolean {
-        return this.draining || (this.isStopping?.() ?? false)
+        return this.mode === 'transactional' && (this.draining || (this.isStopping?.() ?? false))
     }
 
     isReady(): HealthCheckResult {
@@ -593,9 +608,10 @@ export class CdpApi {
         return new HealthCheckResultOk()
     }
 
-    async drain(): Promise<void> {
+    drain(): Promise<void> {
         this.draining = true
-        await this.drainInFlightWork()
+        this.drainPromise ??= this.drainInFlightWork()
+        return this.drainPromise
     }
 
     async start(): Promise<void> {
@@ -605,7 +621,7 @@ export class CdpApi {
         }
 
         // CdpSourceWebhooksConsumer.start() calls startAsProducer on both queues
-        await this.cdpSourceWebhooksConsumer?.start()
+        await this._cdpSourceWebhooksConsumer?.start()
 
         // Rerun endpoints don't run the work — they just enqueue a wrapper
         // job onto the cyclotron-v2 'rerun' queue. A dedicated consumer
@@ -651,36 +667,25 @@ export class CdpApi {
         }
     }
 
-    private async drainInvocationResults(): Promise<void> {
-        const errors: unknown[] = []
-        try {
-            await this.invocationResultsService.flush()
-        } catch (error) {
-            errors.push(error)
-        }
-        try {
-            await this.invocationResultsService.stop()
-        } catch (error) {
-            errors.push(error)
-        }
-        if (errors.length > 0) {
-            throw errors[0]
-        }
-    }
-
     async stop(): Promise<void> {
-        await this.drain()
+        if (this.mode === 'transactional') {
+            await this.drain()
+        }
 
         const queueStops =
             this.mode === 'transactional'
                 ? [this.hogflowQueue.stopProducer()]
                 : [
-                      this.cdpSourceWebhooksConsumer?.stop() ?? Promise.resolve(),
+                      this._cdpSourceWebhooksConsumer?.stop() ?? Promise.resolve(),
                       this.batchExportHogFunctionService.stop(),
                       this.rerunJobManager?.disconnect() ?? Promise.resolve(),
                   ]
 
-        await settleAllThenThrowFirst([...queueStops, this.cdpUsageReporter.shutdown(), this.drainInvocationResults()])
+        await settleAllThenThrowFirst([
+            ...queueStops,
+            this.cdpUsageReporter.shutdown(),
+            this.invocationResultsService.stop(),
+        ])
     }
 
     isHealthy(): HealthCheckResult {
@@ -1556,11 +1561,11 @@ export class CdpApi {
         }
         const { user_id: userId, variables } = parsed.data
 
-        if (!this.cdpSourceWebhooksConsumer) {
+        if (!this._cdpSourceWebhooksConsumer) {
             return res.status(404).json({ error: 'Not found' })
         }
         try {
-            const invocationId = await this.cdpSourceWebhooksConsumer.processManualTrigger(parseInt(team_id), id, {
+            const invocationId = await this._cdpSourceWebhooksConsumer.processManualTrigger(parseInt(team_id), id, {
                 userId,
                 variables: variables ?? {},
             })
@@ -1721,9 +1726,8 @@ export class CdpApi {
                 return reply('delivery_unavailable', 503, { error: 'delivery_unavailable' })
             }
             const replyWith = ({ outcome, status, body }: SendReply) => reply(outcome, status, body)
-            return await this.inFlightWork.schedule(
-                this.handleTransactionalEmail(req, res, schema, tokenClaims, reply, replyWith)
-            )
+            const handle = this.handleTransactionalEmail(req, res, schema, tokenClaims, reply, replyWith)
+            return this.mode === 'transactional' ? await this.inFlightWork.schedule(handle) : await handle
         }
 
     private async handleTransactionalEmail(
@@ -2636,11 +2640,11 @@ export class CdpApi {
         res: express.Response,
         onSuccess: (result: Awaited<ReturnType<CdpSourceWebhooksConsumer['processWebhook']>>) => Promise<any> | any
     ): Promise<any> {
-        if (!this.cdpSourceWebhooksConsumer) {
+        if (!this._cdpSourceWebhooksConsumer) {
             return res.status(404).json({ error: 'Not found' })
         }
         try {
-            const result = await this.cdpSourceWebhooksConsumer.processWebhook(webhookId, req)
+            const result = await this._cdpSourceWebhooksConsumer.processWebhook(webhookId, req)
 
             if (typeof result.execResult === 'object' && result.execResult && 'httpResponse' in result.execResult) {
                 const httpResponse = result.execResult.httpResponse as HogFunctionWebhookResult

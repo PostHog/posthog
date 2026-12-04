@@ -5867,28 +5867,34 @@ describe('Cyclotron V2', () => {
         })
 
         it('fails pool acquisition at connectionTimeoutMs when all connections are busy', async () => {
-            const proxy = await PostgresProxy.start(new URL(DB_URL))
-            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(proxy.url), {
+            const queue = new CyclotronJobQueuePostgresV2(100, baseQueueConfig(DB_URL), {
                 poolName: 'transactional_writer',
                 maxConnections: 1,
-                statementTimeoutMs: 2000,
+                statementTimeoutMs: 5000,
                 connectionTimeoutMs: 100,
             })
-            let held: { release: () => void } | undefined
+            const locker = await assertPool.connect()
             try {
                 await queue.startAsProducer()
-                const heldWrite = proxy.hold((request) => request.includes('INSERT INTO cyclotron_jobs'))
-                const firstWrite = queue.queueInvocations([transactionalInvocation(uuidv7())])
-                held = await heldWrite
+                const lockedId = uuidv7()
+                await queue.queueInvocations([transactionalInvocation(lockedId)])
+
+                await locker.query('BEGIN')
+                await locker.query(`UPDATE cyclotron_jobs SET status = 'completed' WHERE id = $1`, [lockedId])
+                await locker.query('SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [lockedId])
+
+                const firstWrite = queue.queueInvocations([transactionalInvocation(lockedId)], {
+                    overwriteExisting: true,
+                })
 
                 await expect(queue.queueInvocations([transactionalInvocation(uuidv7())])).rejects.toThrow(/timeout/i)
 
-                held.release()
+                await locker.query('COMMIT')
                 await firstWrite
             } finally {
-                held?.release()
+                await locker.query('ROLLBACK').catch(() => undefined)
+                locker.release()
                 await queue.stopProducer()
-                await proxy.close()
             }
         })
     })

@@ -294,8 +294,7 @@ export class PluginServer implements NodeServer {
                         }),
                     },
                     { hogQueue: kafkaQueue, hogflowQueue: postgresV2Queue },
-                    batchResolverProducer,
-                    { isStopping: () => this.lifecycle.stopping }
+                    batchResolverProducer
                 )
                 this.lifecycle.expressApp.use('/', api.router())
                 await api.start()

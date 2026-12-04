@@ -2,8 +2,6 @@
 import Redis from 'ioredis'
 import path from 'path'
 import { Pool } from 'pg'
-import { register } from 'prom-client'
-import supertest from 'supertest'
 import { v7 as uuidv7 } from 'uuid'
 
 import { CyclotronV2Manager } from '../src/cdp/services/cyclotron-v2/manager'
@@ -11,6 +9,7 @@ import { SES_GLOBAL_BUCKET_KEY } from '../src/cdp/services/job-queue/job-queue-r
 import { CYCLOTRON_QUEUE_ROLES, EMAIL_QUEUES } from '../src/cdp/types'
 import { defaultConfig } from '../src/common/config/config'
 import { StallingValkeyProxy } from '../src/common/redis/_tests/stalling-valkey-proxy'
+import { parseJSON } from '../src/common/utils/json-parse'
 import { PluginServer } from '../src/server'
 import { PluginServerMode } from '../src/types'
 import { assertTestDatabaseName } from './helpers/database-guard'
@@ -201,62 +200,115 @@ describe('server', () => {
         }
     }, 180_000)
 
-    it('fails startup loudly when cdp-api-transactional is missing required parity config', async () => {
-        const server = new PluginServer({
-            LOG_LEVEL: 'warn',
-            PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
-            PERSONHOG_ENABLED: true,
-            PERSONHOG_ADDR: 'localhost:50052',
-            SES_REGION: '',
+    it('exits non-zero with diagnostics when cdp-api-transactional starts with invalid parity config', async () => {
+        const httpPort = await getFreePort()
+        const env = { ...process.env }
+        delete env.NODE_OPTIONS
+        const proc = new ServiceProcess('cdp-api-transactional-bad-config', 'pnpm', ['exec', 'tsx', 'src/index.ts'], {
+            cwd: path.resolve(__dirname, '..'),
+            env: {
+                ...env,
+                NODE_ENV: 'dev',
+                LOG_LEVEL: 'warn',
+                REDIS_POOL_MIN_SIZE: '1',
+                DATABASE_URL: defaultConfig.DATABASE_URL,
+                PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
+                PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
+                BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
+                CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
+                PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
+                HTTP_SERVER_PORT: String(httpPort),
+                PERSONHOG_ENABLED: 'true',
+                PERSONHOG_ADDR: 'localhost:50052',
+                OTEL_SDK_DISABLED: 'true',
+                SES_REGION: '',
+                CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: '25s',
+            },
         })
-        await server.start()
-        expect(process.exit).toHaveBeenCalledWith(1)
-    })
-
-    it('starts cdp-api-transactional with narrow routes, named writer pool, and /_ready check', async () => {
-        pluginsServer = new PluginServer({
-            LOG_LEVEL: 'warn',
-            PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
-            PERSONHOG_ENABLED: true,
-            PERSONHOG_ADDR: 'localhost:50052',
-            SES_ENDPOINT: '',
-            CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
-        })
-        await pluginsServer.start()
-        expect(process.exit).not.toHaveBeenCalledWith(1)
-
-        const metrics = await register.getSingleMetric('cdp_cyclotron_v2_pg_pool_clients')!.get()
-        const transactionalPool = metrics.values.find(
-            (sample) => sample.labels.pool === 'transactional_writer' && sample.labels.state === 'total'
-        )
-        expect(transactionalPool?.value).toBeGreaterThanOrEqual(1)
-
-        const app = pluginsServer.lifecycle.expressApp
-        const listening = app.listen(0, () => {})
         try {
-            const ready = await supertest(app).get('/_ready')
-            expect(ready.status).toBe(200)
-            expect(ready.body.checks['cdp-api-transactional']).toBe('ok')
-
-            expect((await supertest(app).get('/_health')).status).toBe(200)
-            expect(
-                (
-                    await supertest(app)
-                        .get('/api/hog_function_templates')
-                        .set('X-Internal-Api-Secret', defaultConfig.INTERNAL_API_SECRET)
-                ).status
-            ).toBe(404)
-            expect((await supertest(app).post('/public/webhooks/hook-1').send({})).status).toBe(404)
-            expect(
-                (await supertest(app).post('/api/projects/1/hog_flows/flow-1/transactional_email').send({})).status
-            ).toBe(401)
-            expect(
-                (await supertest(app).post('/api/projects/1/hog_flows/flow-1/transactional_email/send').send({})).status
-            ).toBe(401)
+            const exit = await proc.waitForExit(60_000)
+            expect(exit.exitCode).toBe(1)
+            expect(exit.output).toContain('SES_REGION must be set')
+            expect(exit.output).toContain('CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS')
         } finally {
-            listening.close()
+            await proc.stop()
         }
-    })
+    }, 90_000)
+
+    it('boots cdp-api-transactional with narrow routes, transactional_writer pool metric, and clean SIGTERM exit', async () => {
+        const httpPort = await getFreePort()
+        const baseUrl = `http://127.0.0.1:${httpPort}`
+        const env = { ...process.env }
+        delete env.NODE_OPTIONS
+        const proc = new ServiceProcess('cdp-api-transactional', 'pnpm', ['exec', 'tsx', 'src/index.ts'], {
+            cwd: path.resolve(__dirname, '..'),
+            env: {
+                ...env,
+                NODE_ENV: 'dev',
+                LOG_LEVEL: 'warn',
+                REDIS_POOL_MIN_SIZE: '1',
+                DATABASE_URL: defaultConfig.DATABASE_URL,
+                PERSONS_DATABASE_URL: defaultConfig.PERSONS_DATABASE_URL,
+                PERSONS_READONLY_DATABASE_URL: defaultConfig.PERSONS_READONLY_DATABASE_URL,
+                BEHAVIORAL_COHORTS_DATABASE_URL: defaultConfig.BEHAVIORAL_COHORTS_DATABASE_URL,
+                CYCLOTRON_NODE_DATABASE_URL: defaultConfig.CYCLOTRON_NODE_DATABASE_URL,
+                PLUGIN_SERVER_MODE: PluginServerMode.cdp_api_transactional,
+                HTTP_SERVER_PORT: String(httpPort),
+                HTTP_SERVER_DRAIN_TIMEOUT_MS: '2000',
+                PERSONHOG_ENABLED: 'true',
+                PERSONHOG_ADDR: 'localhost:50052',
+                OTEL_SDK_DISABLED: 'true',
+                SES_ENDPOINT: '',
+                CDP_EMAIL_CALLER_FIELDS_TEAMS: '',
+            },
+        })
+        try {
+            await proc.waitForHttpOk(`${baseUrl}/_ready`, 60_000)
+
+            const ready = await proc.request(`${baseUrl}/_ready`, { method: 'GET' })
+            expect(ready.statusCode).toBe(200)
+            expect(parseJSON(ready.body).checks['cdp-api-transactional']).toBe('ok')
+
+            const health = await proc.request(`${baseUrl}/_health`, { method: 'GET' })
+            expect(health.statusCode).toBe(200)
+
+            const metrics = await proc.request(`${baseUrl}/_metrics`, { method: 'GET' })
+            expect(metrics.statusCode).toBe(200)
+            expect(metrics.body).toMatch(
+                /cdp_cyclotron_v2_pg_pool_clients\{pool="transactional_writer",state="total"\} [1-9]/
+            )
+
+            const templates = await proc.request(`${baseUrl}/api/hog_function_templates`, {
+                method: 'GET',
+                headers: { 'X-Internal-Api-Secret': defaultConfig.INTERNAL_API_SECRET },
+            })
+            expect(templates.statusCode).toBe(404)
+
+            const webhook = await proc.request(`${baseUrl}/public/webhooks/hook-1`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+            })
+            expect(webhook.statusCode).toBe(404)
+
+            for (const route of [
+                '/api/projects/1/hog_flows/flow-1/transactional_email',
+                '/api/projects/1/hog_flows/flow-1/transactional_email/send',
+            ]) {
+                const response = await proc.request(`${baseUrl}${route}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: '{}',
+                })
+                expect(response.statusCode).toBe(401)
+            }
+
+            await proc.stop()
+            expect(proc.exitInfo()?.exitCode).toBe(0)
+        } finally {
+            await proc.stop()
+        }
+    }, 120_000)
 
     // Replay modes are handled by IngestionSessionReplayServer (see ingestion-session-replay-server.test.ts)
     it('should error on startup with replay mode', async () => {

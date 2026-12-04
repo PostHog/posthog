@@ -4,8 +4,8 @@ const validProductionConfig = (): TransactionalApiParityConfig => ({
     CLOUD_DEPLOYMENT: 'US',
     CYCLOTRON_NODE_DATABASE_URL: 'postgres://cyclotron:secret@cyclotron-db:5432/cyclotron_node',
     WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: 'jwt-secret-key',
-    ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00',
-    CDP_SEALED_STATE_KEYS: '00feed0000feed0000feed0000feed00',
+    ENCRYPTION_SALT_KEYS: 'test-encryption-salt-key-32bytes',
+    CDP_SEALED_STATE_KEYS: 'test-sealed-state-key-32bytes-01',
     SES_REGION: 'us-east-1',
     SES_ENDPOINT: '',
     SES_TRACKED_CONFIGURATION_SET: 'posthog-messaging',
@@ -58,6 +58,24 @@ describe('assertTransactionalApiConfig', () => {
             'missing WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET',
             { WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: '' },
             'WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET',
+        ],
+        [
+            'comma-only WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET',
+            { WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: ' , ' },
+            'WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET',
+        ],
+        [
+            'dev default WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET in hosted cloud',
+            {
+                CLOUD_DEPLOYMENT: 'US',
+                WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET: 'local-dev-workflows-transactional-email-jwt',
+            },
+            'WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET',
+        ],
+        [
+            'dev default CDP_SEALED_STATE_KEYS in hosted cloud',
+            { CLOUD_DEPLOYMENT: 'US', CDP_SEALED_STATE_KEYS: '00feed0000feed0000feed0000feed00' },
+            'CDP_SEALED_STATE_KEYS',
         ],
         ['missing ENCRYPTION_SALT_KEYS', { ENCRYPTION_SALT_KEYS: ' , ' }, 'ENCRYPTION_SALT_KEYS'],
         ['missing CDP_SEALED_STATE_KEYS', { CDP_SEALED_STATE_KEYS: '' }, 'CDP_SEALED_STATE_KEYS'],
@@ -144,12 +162,54 @@ describe('assertTransactionalApiConfig', () => {
             'CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS',
         ],
         [
+            'over-limit CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS',
+            { CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS: 1_001 },
+            'CDP_TRANSACTIONAL_CYCLOTRON_MAX_CONNECTIONS',
+        ],
+        [
+            'over-int32 CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
+            { CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: 2_147_483_648 },
+            'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
+        ],
+        [
             'negative CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
             { CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: -5 },
             'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
         ],
     ])('rejects %s', (_desc, overrides, expectedKey) => {
-        expect(() => assertTransactionalApiConfig({ ...validProductionConfig(), ...overrides })).toThrow(expectedKey)
+        expect(() => assertTransactionalApiConfig({ ...validProductionConfig(), ...overrides }, {})).toThrow(
+            expectedKey
+        )
+    })
+
+    it.each<[string, NodeJS.ProcessEnv, string]>([
+        [
+            'unit suffix in drain timeout env',
+            { CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: '25s' },
+            'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
+        ],
+        [
+            'underscore separator in drain timeout env',
+            { CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: '25_000' },
+            'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
+        ],
+        [
+            'non-numeric connection timeout env',
+            { CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS: 'bogus' },
+            'CDP_TRANSACTIONAL_CYCLOTRON_CONNECTION_TIMEOUT_MS',
+        ],
+        [
+            'empty statement timeout env',
+            { CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS: '' },
+            'CDP_TRANSACTIONAL_CYCLOTRON_STATEMENT_TIMEOUT_MS',
+        ],
+        [
+            'over-int32 drain timeout env',
+            { CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: '2147483648' },
+            'CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS',
+        ],
+    ])('rejects raw env %s even when parsed config holds a coerced number', (_desc, env, expectedKey) => {
+        expect(() => assertTransactionalApiConfig(validProductionConfig(), env)).toThrow(expectedKey)
     })
 
     it('reports all configuration errors together on startup failure', () => {

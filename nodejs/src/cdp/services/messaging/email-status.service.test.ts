@@ -12,6 +12,7 @@ import { CyclotronJobInvocation, CyclotronJobInvocationResult } from '../../type
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflows/hogflow-sensitivity'
 import {
     EmailStatus,
+    EmailStatusRow,
     EmailStatusService,
     EmailStatusUpdate,
     RefusedSendReason,
@@ -423,16 +424,23 @@ describe('EmailStatusService', () => {
         try {
             const firstProduce = Promise.withResolvers<void>()
             const secondProduce = Promise.withResolvers<void>()
-            const producedMessageIds: string[] = []
-            const produce = jest.fn((_output, message: { key: Buffer }) => {
-                const id = message.key.toString()
-                producedMessageIds.push(id)
-                return producedMessageIds.length === 1 ? firstProduce.promise : secondProduce.promise
+            const ackedRows: EmailStatusRow[] = []
+            let calls = 0
+            const produce = jest.fn(async (_output, message: { value: Buffer }) => {
+                const call = ++calls
+                const rows = message.value
+                    .toString()
+                    .split('\n')
+                    .map((line) => parseJSON(line) as EmailStatusRow)
+                await (call === 1 ? firstProduce.promise : secondProduce.promise)
+                ackedRows.push(...rows)
             })
             const service = new EmailStatusService(
                 { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
                 { EMAIL_STATUS_ENABLED: true },
-                1_000
+                1_000,
+                5_000,
+                10_000
             )
             const secondMessageId = new UUIDT().toString()
 
@@ -448,19 +456,56 @@ describe('EmailStatusService', () => {
                 stopped = true
             })
 
-            await Promise.resolve()
-            await Promise.resolve()
-            expect(stopped).toBe(false)
-            expect(producedMessageIds).toEqual([messageId, secondMessageId])
-
-            firstProduce.resolve()
-            await Promise.resolve()
-            await Promise.resolve()
+            await jest.advanceTimersByTimeAsync(0)
             expect(stopped).toBe(false)
 
             secondProduce.resolve()
+            await jest.advanceTimersByTimeAsync(0)
+            expect(stopped).toBe(false)
+            expect(ackedRows).toEqual([expect.objectContaining({ message_id: secondMessageId, status: 'queued' })])
+
+            firstProduce.resolve()
             await stopPromise
             expect(stopped).toBe(true)
+            expect(ackedRows).toEqual([
+                expect.objectContaining({ message_id: secondMessageId, status: 'queued' }),
+                expect.objectContaining({ message_id: messageId, status: 'sent' }),
+            ])
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
+    it('bounds stop() when an in-flight produce never acknowledges', async () => {
+        jest.useFakeTimers()
+        try {
+            const stalledProduce = Promise.withResolvers<void>()
+            const produce = jest.fn(() => stalledProduce.promise)
+            const service = new EmailStatusService(
+                { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
+                { EMAIL_STATUS_ENABLED: true },
+                1_000,
+                5_000,
+                3_000
+            )
+
+            service.queue({ teamId: 2, messageId, status: 'sent' })
+            const flushPromise = service.flush()
+            await jest.advanceTimersByTimeAsync(1_000)
+            await flushPromise
+
+            let stopped = false
+            const stopPromise = service.stop().then(() => {
+                stopped = true
+            })
+
+            await jest.advanceTimersByTimeAsync(2_999)
+            expect(stopped).toBe(false)
+
+            await jest.advanceTimersByTimeAsync(1)
+            await stopPromise
+            expect(stopped).toBe(true)
+            stalledProduce.resolve()
         } finally {
             jest.useRealTimers()
         }
