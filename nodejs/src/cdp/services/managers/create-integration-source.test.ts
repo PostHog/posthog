@@ -1,9 +1,12 @@
 import { mockInternalFetch } from '~/tests/helpers/mocks/request.mock'
 
-import { readFileSync } from 'node:fs'
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { getDefaultConfig, overrideWithEnv } from '~/common/config/config'
+import { parseJSON } from '~/common/utils/json-parse'
 import { Team } from '~/types'
 
 import { EncryptedFields } from '../../utils/encryption-utils'
@@ -128,6 +131,46 @@ describe('createIntegrationSource', () => {
         await source.settled()
 
         expect(mockEvaluateFeatureFlags.mock.calls[0][2].personProperties).toEqual(personProperties)
+    })
+
+    it('sends a signed resolve request when both flags are enabled', async () => {
+        const keyDir = mkdtempSync(join(tmpdir(), 'integration-source-'))
+        try {
+            const { privateKey } = generateKeyPairSync('ed25519')
+            const keyPath = join(keyDir, 'signing.pem')
+            writeFileSync(keyPath, privateKey.export({ type: 'pkcs8', format: 'pem' }))
+            const source = build(
+                buildConfig({ CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: keyPath })
+            ) as ShadowIntegrationSource
+            query.mockResolvedValue({ rows: [{ id: 1, team_id: 7, kind: 'slack', config: {}, sensitive_config: {} }] })
+            const on = { enabled: true, payload: { kinds: ['*'] } }
+            mockEvaluateFeatureFlags.mockResolvedValue({
+                'integrations-service-shadow-read': on,
+                'integrations-service-dual-write': on,
+            })
+            const body = JSON.stringify({ records: {}, missing: ['1'], errors: {} })
+            mockInternalFetch.mockResolvedValue({
+                status: 200,
+                headers: {},
+                text: () => Promise.resolve(body),
+                json: () => Promise.resolve(parseJSON(body)),
+                dump: () => Promise.resolve(),
+            })
+
+            expect(Object.keys(await source.load(['1']))).toEqual(['1'])
+            await source.settled()
+            const [url, options] = mockInternalFetch.mock.calls[0]
+            expect(url).toBe('https://credentials-service.example.com/v1/integrations/resolve')
+            expect(parseJSON(options!.body as string)).toEqual({ refs: ['1'] })
+            const token = (options!.headers as Record<string, string>).Authorization.split(' ')[1]
+            expect(parseJSON(Buffer.from(token.split('.')[1], 'base64url').toString())).toMatchObject({
+                owner: { type: 'team', id: 7 },
+                refs: ['1'],
+                ops: ['resolve'],
+            })
+        } finally {
+            rmSync(keyDir, { recursive: true, force: true })
+        }
     })
 
     it('keeps the postgres source when the config loader leaves both values unset', () => {

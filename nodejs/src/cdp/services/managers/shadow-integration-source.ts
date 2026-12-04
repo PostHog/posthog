@@ -31,6 +31,7 @@ const ROW_INTERVAL_MS = 10 * 60_000
 const BUCKET_CAPACITY = 3
 const BUCKET_TOKENS_PER_MINUTE = 6
 const SALT_BYTES = 32
+const MAX_PENDING_TEAMS = 10
 
 const shadowReadTotal = new Counter({
     name: 'cdp_integration_shadow_read_total',
@@ -175,13 +176,16 @@ export class ShadowRowLimiter {
         this.admittedAt = new BoundedMap(maxEntries)
     }
 
-    public admit(key: string): boolean {
-        const now = this.now()
+    public eligible(key: string): boolean {
         const last = this.admittedAt.get(key)
-        if (last !== undefined && now - last < this.intervalMs) {
+        return last === undefined || this.now() - last >= this.intervalMs
+    }
+
+    public admit(key: string): boolean {
+        if (!this.eligible(key)) {
             return false
         }
-        this.admittedAt.set(key, now)
+        this.admittedAt.set(key, this.now())
         return true
     }
 
@@ -242,7 +246,10 @@ export class ShadowIntegrationSource implements IntegrationSource {
     private readonly random: () => number
     private readonly randomBytes: (size: number) => Buffer
     private readonly strictOutcomes: boolean
-    private readonly gates: BoundedMap<number, { expiresAt: number; gate: Promise<TeamShadowGate> }>
+    private readonly gates: BoundedMap<
+        number,
+        { expiresAt: number; gate: Promise<TeamShadowGate>; result?: TeamShadowGate }
+    >
     private readonly limiter: ShadowRowLimiter
     private readonly bucket: ShadowTokenBucket
     private readonly pending = new Set<Promise<void>>()
@@ -288,9 +295,26 @@ export class ShadowIntegrationSource implements IntegrationSource {
             if (!this.client.isConfigured()) {
                 return
             }
-            // A copy, so that a caller that changes the returned records cannot change the compare.
-            const byTeam = groupRowsByTeam(records)
+            const available = MAX_PENDING_TEAMS - this.pending.size
+            if (available <= 0) {
+                return
+            }
+            const byTeam = groupRowsByTeam(records, available, (teamId, kind, reference) => {
+                if (!this.limiter.eligible(`${teamId}:${reference}`)) {
+                    return false
+                }
+                const cached = this.gates.get(teamId)
+                return (
+                    !cached ||
+                    cached.expiresAt <= this.now() ||
+                    !cached.result ||
+                    holdsKind(cached.result.shadow.kinds, kind)
+                )
+            })
             for (const [teamId, rows] of byTeam) {
+                if (this.pending.size >= MAX_PENDING_TEAMS) {
+                    break
+                }
                 const work = this.shadowTeam(teamId, rows)
                     .catch((error) => this.logFailure(teamId, error))
                     .finally(() => this.pending.delete(work))
@@ -329,7 +353,7 @@ export class ShadowIntegrationSource implements IntegrationSource {
                 if (admitted.length >= CREDENTIALS_SERVICE_MAX_REFS) {
                     break
                 }
-                if (this.limiter.admit(`${teamId}:${row.reference}`)) {
+                if (this.limiter.eligible(`${teamId}:${row.reference}`)) {
                     admitted.push(row)
                 }
             }
@@ -345,6 +369,9 @@ export class ShadowIntegrationSource implements IntegrationSource {
                 return
             }
 
+            for (const row of inFlight) {
+                this.limiter.admit(`${teamId}:${row.reference}`)
+            }
             const result = await this.client.resolve(
                 teamId,
                 inFlight.map((row) => row.reference)
@@ -398,9 +425,16 @@ export class ShadowIntegrationSource implements IntegrationSource {
         if (cached && cached.expiresAt > now) {
             return cached.gate
         }
-        const gate = this.evaluateGate(teamId)
-        this.gates.set(teamId, { expiresAt: now + FLAG_CACHE_TTL_MS, gate })
-        return gate
+        const entry: { expiresAt: number; gate: Promise<TeamShadowGate>; result?: TeamShadowGate } = {
+            expiresAt: now + FLAG_CACHE_TTL_MS,
+            gate: this.evaluateGate(teamId),
+        }
+        entry.gate = entry.gate.then((result) => {
+            entry.result = result
+            return result
+        })
+        this.gates.set(teamId, entry)
+        return entry.gate
     }
 
     /** Never rejects. A failed evaluation is off and stays cached, so a flag outage does not retry on every load. */
@@ -436,11 +470,20 @@ function errorType(error: unknown): string {
 }
 
 function groupRowsByTeam(
-    records: Record<IntegrationReference, IntegrationSourceRecord>
+    records: Record<IntegrationReference, IntegrationSourceRecord>,
+    maxTeams: number,
+    eligible: (teamId: number, kind: string, reference: string) => boolean
 ): Map<number, PostgresShadowRow[]> {
     const byTeam = new Map<number, PostgresShadowRow[]>()
     for (const record of Object.values(records)) {
         const { team_id, kind, config, sensitive_config } = record.integration
+        if (!eligible(team_id, kind, record.reference) || (!byTeam.has(team_id) && byTeam.size >= maxTeams)) {
+            continue
+        }
+        const existing = byTeam.get(team_id)
+        if (existing && existing.length >= CREDENTIALS_SERVICE_MAX_REFS) {
+            continue
+        }
         const row: PostgresShadowRow = {
             reference: record.reference,
             legacyId: legacyIdOfReference(record.reference),

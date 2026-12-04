@@ -294,6 +294,53 @@ describe('ShadowIntegrationSource', () => {
         })
     })
 
+    it('retries rows after the token bucket refills', async () => {
+        const records = recordsOf(...Array.from({ length: 4 }, (_, i) => postgresRecord(i + 1, i + 1)))
+        const h = harness(records)
+
+        await h.source.load(Object.keys(records))
+        await h.source.settled()
+        expect(h.resolve).toHaveBeenCalledTimes(3)
+
+        jest.advanceTimersByTime(10_000)
+        await h.source.load(['4'])
+        await h.source.settled()
+        expect(h.resolve).toHaveBeenCalledWith(4, ['4'])
+    })
+
+    it('does not copy rows for a team with a cached disabled flag', async () => {
+        const records = recordsOf(postgresRecord(1))
+        const h = harness(records)
+        h.flags.shadow = undefined
+        await h.source.load(['1'])
+        await h.source.settled()
+
+        const clone = jest.spyOn(global, 'structuredClone')
+        await h.source.load(['1'])
+        await h.source.settled()
+        expect(clone).not.toHaveBeenCalled()
+        clone.mockRestore()
+    })
+
+    it('bounds pending team gates and drops excess work', async () => {
+        const records = recordsOf(...Array.from({ length: 15 }, (_, i) => postgresRecord(i + 1, i + 1)))
+        const h = harness(records)
+        let release!: () => void
+        const blocked = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        h.getTeam.mockImplementation(async (teamId: number) => {
+            await blocked
+            return { id: teamId, uuid: `uuid-${teamId}`, organizationId: `org-${teamId}` }
+        })
+
+        await h.source.load(Object.keys(records))
+        await h.source.load(Object.keys(records))
+        expect(h.getTeam).toHaveBeenCalledTimes(10)
+        release()
+        await h.source.settled()
+    })
+
     describe('flag gate', () => {
         it.each<[string, ShadowFlagValue | undefined, ShadowFlagValue | undefined, number, Record<string, number>]>([
             ['both flags hold every kind', ON_ALL, ON_ALL, 0, { 'slack/match': 1 }],
