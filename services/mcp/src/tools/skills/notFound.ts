@@ -2,9 +2,9 @@ import { findRecoverableApiError, PostHogApiError } from '@/lib/errors'
 
 import { SKILL_READ_TOOLS } from './analytics'
 
-/** `type` values the store stamps on its own 404s, from `products/skills/backend/api/`.
- *  A 404 without one of them came from somewhere else, such as a route or a project
- *  the connection cannot reach. */
+/** `type` values the store stamps on the 404s the read tools get, from
+ *  `products/skills/backend/api/`. A read 404 without one of them came from somewhere
+ *  else, such as a route or a project the connection cannot reach. */
 const FILE_MISSING_TYPE = 'skill_file_not_found'
 const VERSION_MISSING_TYPE = 'skill_version_not_found'
 const NAME_MISSING_TYPE = 'skill_not_found'
