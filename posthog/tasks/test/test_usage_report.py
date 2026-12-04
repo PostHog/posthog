@@ -2780,6 +2780,32 @@ class TestAIGatewayUsage(SimpleTestCase):
         assert has_non_zero_usage(reports[ORG_WITH_ROWS]) is True
 
 
+@override_settings(AI_GATEWAY_INTERNAL_URL="http://gw", AI_GATEWAY_INTERNAL_TOKEN="tok")
+class TestAIGatewayOnlyReport(TestCase):
+    def test_gateway_usage_creates_a_report_for_the_billed_organization(self) -> None:
+        org = Organization.objects.create(name="Original owner")
+        other = Organization.objects.create(name="Other owner")
+        org_id = str(org.id)
+        rows = [
+            _gateway_row(org_id, "inbox_usage", credit_paid=7),
+            _gateway_row(str(other.id), "replay_vision", free=4),
+        ]
+        reports: dict[str, OrgReport] = {}
+
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_gateway_response(rows)):
+            add_ai_gateway_usage(reports, AI_GATEWAY_DAY, organization_ids=[org_id])
+
+        assert set(reports) == {org_id}
+        report = reports[org_id]
+        assert (report.organization_id, report.organization_name) == (org_id, org.name)
+        assert report.organization_created_at == org.created_at.isoformat()
+        assert report.date == "2026-11-04"
+        assert (report.team_count, report.teams, report.organization_user_count) == (0, {}, 0)
+        assert report.event_count_in_period == 0
+        assert report.inbox_usage_credit_paid_micros_in_period == 7
+        assert has_non_zero_usage(report)
+
+
 @time_machine.travel("2022-01-10T00:01:00Z", tick=False)
 class TestCaptureReportTrimsOversizePayload(TestCase):
     @patch("posthog.tasks.usage_report.get_ph_client")

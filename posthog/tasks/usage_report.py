@@ -3991,6 +3991,30 @@ def _add_team_report_to_org_reports(
                 )
 
 
+def _empty_org_reports(organization_ids: set[str], period_start: datetime) -> Iterator[OrgReport]:
+    if not organization_ids:
+        return
+    user_counts = dict(
+        OrganizationMembership.objects.filter(organization_id__in=organization_ids)
+        .values("organization_id")
+        .annotate(count=Count("id"))
+        .values_list("organization_id", "count")
+    )
+    for organization in (
+        Organization.objects.filter(id__in=organization_ids).only("id", "name", "created_at").iterator()
+    ):
+        yield OrgReport(
+            date=period_start.strftime("%Y-%m-%d"),
+            organization_id=str(organization.id),
+            organization_name=organization.name,
+            organization_created_at=organization.created_at.isoformat(),
+            organization_user_count=user_counts.get(organization.id, 0),
+            team_count=0,
+            teams={},
+            **{field.name: 0 for field in dataclasses.fields(UsageReportCounters)},
+        )
+
+
 def iter_reports_with_offline_evaluation_usage(
     reports: Iterable[OrgReport],
     offline_usage: dict[str, dict[int, int]],
@@ -4021,27 +4045,8 @@ def iter_reports_with_offline_evaluation_usage(
     missing = offline_usage.keys() - seen
     if organization_ids:
         missing &= set(organization_ids)
-    user_counts = dict(
-        OrganizationMembership.objects.filter(organization_id__in=missing)
-        .values("organization_id")
-        .annotate(count=Count("id"))
-        .values_list("organization_id", "count")
-    )
-    for organization in Organization.objects.filter(id__in=missing).only("id", "name", "created_at").iterator():
-        yield add_usage(
-            OrgReport(
-                date=period_start.strftime("%Y-%m-%d"),
-                organization_id=str(organization.id),
-                organization_name=organization.name,
-                organization_created_at=organization.created_at.isoformat(),
-                organization_user_count=user_counts.get(organization.id, 0),
-                team_count=0,
-                teams={},
-                **dataclasses.asdict(
-                    UsageReportCounters(**{field.name: 0 for field in dataclasses.fields(UsageReportCounters)})
-                ),
-            )
-        )
+    for report in _empty_org_reports(missing, period_start):
+        yield add_usage(report)
 
 
 def _ai_gateway_usage_by_org(rows: Iterable[BillingUsageRow]) -> dict[str, dict[str, int]]:
@@ -4090,8 +4095,15 @@ def add_ai_gateway_usage(
     The keys stay off every report when the read fails or the gateway's day is not final. The rest of each report
     does not change.
     """
+    usage_by_org = _read_ai_gateway_usage(period, organization_ids)
+    if organization_ids:
+        usage_by_org = {org_id: usage_by_org[org_id] for org_id in organization_ids if org_id in usage_by_org}
+    missing = usage_by_org.keys() - org_reports.keys()
+    for report in _empty_org_reports(missing, period.start):
+        org_reports[report.organization_id] = report
+
     without_report = 0
-    for organization_id, usage in _read_ai_gateway_usage(period, organization_ids).items():
+    for organization_id, usage in usage_by_org.items():
         report = org_reports.get(organization_id)
         if report is None:
             without_report += 1
@@ -4330,6 +4342,7 @@ def send_all_org_usage_reports(
     query_time_start = datetime.now()
 
     org_reports = _get_all_org_reports(period=period)
+    add_ai_gateway_usage(org_reports, period, organization_ids=organization_ids)
 
     if organization_ids:
         original_count = len(org_reports)
@@ -4342,8 +4355,6 @@ def send_all_org_usage_reports(
             found_org_count=filtered_count,
             missing_orgs=missing_orgs or None,
         )
-
-    add_ai_gateway_usage(org_reports, period, organization_ids=organization_ids)
 
     filtering_properties: dict[str, Any] = {"filtered": organization_ids is not None}
     if organization_ids:
