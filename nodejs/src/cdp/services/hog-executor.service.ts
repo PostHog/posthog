@@ -1,7 +1,7 @@
 import { DateTime } from 'luxon'
 import { Histogram } from 'prom-client'
 
-import { ExecResult, convertHogToJS } from '@posthog/hogvm'
+import { ExecOptions, ExecResult, convertHogToJS } from '@posthog/hogvm'
 
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
@@ -20,7 +20,7 @@ import {
     redactSensitiveValues,
     sanitizeLogMessage,
 } from '../utils'
-import { execHog } from '../utils/hog-exec'
+import { execHog, resumeHog } from '../utils/hog-exec'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../utils/hog-function-filtering'
 import { hasIntegrationRef } from '../utils/integration-input-refs'
 import { createInvocationResult } from '../utils/invocation-utils'
@@ -251,7 +251,7 @@ export class HogExecutorService {
             }
 
             sensitiveValues = [...sensitiveValues, ...this.getSensitiveValues(invocation.hogFunction, globals.inputs)]
-            const invocationInput = invocation.state.vmState ?? invocation.hogFunction.bytecode
+            const vmState = invocation.state.vmState
             const eventId = invocation?.state.globals?.event?.uuid || 'Unknown event'
 
             try {
@@ -265,7 +265,7 @@ export class HogExecutorService {
                     {} as Record<string, (args: any[]) => Promise<void>>
                 )
 
-                const execHogOutcome = await execHog(invocationInput, {
+                const execOptions: ExecOptions = {
                     globals,
                     timeout: this.config.executionTimeoutMs,
                     maxAsyncSteps: MAX_ASYNC_STEPS, // NOTE: This will likely be configurable in the future
@@ -338,7 +338,12 @@ export class HogExecutorService {
                         },
                         ...options.functions,
                     },
-                })
+                }
+                // Only an absent state starts fresh: a present but malformed one must fail, not run the program again.
+                const execHogOutcome =
+                    vmState !== undefined && vmState !== null
+                        ? await resumeHog(vmState, execOptions)
+                        : await execHog(invocation.hogFunction.bytecode, execOptions)
 
                 hogExecutionDuration.observe(execHogOutcome.durationMs)
 

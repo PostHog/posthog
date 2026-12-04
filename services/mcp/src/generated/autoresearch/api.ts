@@ -604,11 +604,36 @@ export const AutoresearchTrainingRunsCompleteCreateBody = () => zod
             .describe(
                 'Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion.'
             ),
+        verdict: zod
+            .union([
+                zod
+                    .enum(['continue', 'refresh_only', 'wait_for_outcomes', 'needs_attention'])
+                    .describe(
+                        '\* `continue` - Continue\n\* `refresh_only` - Refresh only\n\* `wait_for_outcomes` - Wait for outcomes\n\* `needs_attention` - Needs attention'
+                    ),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                "Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.\n\n\* `continue` - Continue\n\* `refresh_only` - Refresh only\n\* `wait_for_outcomes` - Wait for outcomes\n\* `needs_attention` - Needs attention"
+            ),
+        verdict_reason: zod
+            .string()
+            .nullish()
+            .describe(
+                'One or two plain sentences on why you chose the verdict, at most 300 characters. Longer text is cut, not rejected. Ignored without a verdict.'
+            ),
+        verdict_next_run_in_days: zod
+            .number()
+            .nullish()
+            .describe(
+                'Optional: in how many days the next research run is worth starting. A suggestion the backend clamps; a value below 1 is dropped and one above 365 is cut. Ignored without a verdict.'
+            ),
     })
     .describe('Input for finalizing a training run. The backend selects\/promotes the champion.')
 
 /**
- * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle.
+ * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one iteration that refits the current champion's recipe on this run's data.
  * @summary Record a training iteration
  */
 export const AutoresearchTrainingRunsIterationsCreateParams = () => zod.object({
@@ -720,6 +745,12 @@ export const AutoresearchTrainingRunsIterationsCreateBody = () => zod
             .nullish()
             .describe(
                 "UUID of the steering suggestion this iteration was spawned from, if any. Set it whenever the iteration acts on a pending suggestion — it links the iteration back to the suggestion for attribution and advances the suggestion to 'acted_on'."
+            ),
+        baseline_of_model: zod
+            .string()
+            .nullish()
+            .describe(
+                "UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration."
             ),
     })
     .describe('Input for recording one training iteration. Validated against the recipe allowlist.')

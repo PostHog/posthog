@@ -75,7 +75,6 @@ class TestManagedWarehouseTrinoMonitoringAPI(APIBaseTest):
         upstream["cell"] = {"id": "sensitive-cell"}
         cast(dict[str, object], upstream["trino"])["status_message"] = "sensitive reconcile detail"
         query = cast(dict[str, object], cast(list[object], upstream["queries"])[0])
-        query["principal"] = "sensitive-principal"
         query["resource_group"] = "root.tenants.growth.sensitive"
         mock_snapshot.return_value = Response(upstream, status=status.HTTP_200_OK)
 
@@ -97,8 +96,19 @@ class TestManagedWarehouseTrinoMonitoringAPI(APIBaseTest):
         }
         assert body["queries"][0]["query"] == "SELECT * FROM t WHERE email = ?"
         serialized = json.dumps(body)
-        for forbidden in ("sensitive", "principal", "resource_group", "status_message", "cell"):
+        for forbidden in ("sensitive", "resource_group", "status_message", "cell"):
             assert forbidden not in serialized
+
+    @patch(f"{_VIEWS}.managed_warehouse.trino_monitoring_snapshot_for")
+    def test_snapshot_passes_the_principal_through_or_falls_back_to_the_user(self, mock_snapshot: MagicMock) -> None:
+        upstream = _trino_snapshot(self.organization.id)
+        query = cast(dict[str, object], cast(list[object], upstream["queries"])[0])
+        query["principal"] = "posthog:sql-editor:team:1:user:2"
+        mock_snapshot.return_value = Response(upstream, status=status.HTTP_200_OK)
+        assert self.client.get(self._snapshot_url()).json()["queries"][0]["principal"] == query["principal"]
+
+        del query["principal"]
+        assert self.client.get(self._snapshot_url()).json()["queries"][0]["principal"] == "analyst"
 
     @patch(f"{_VIEWS}.managed_warehouse.trino_monitoring_snapshot_for")
     def test_snapshot_accepts_a_query_without_a_start_time_or_progress(self, mock_snapshot: MagicMock) -> None:

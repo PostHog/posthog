@@ -19,6 +19,7 @@ from posthog.schema import (
     EventPropertyFilter,
     ExperimentEventExposureConfig,
     ExperimentWarehouseNativeExposureConfig,
+    ExperimentWarehouseNativeRowsLeftOut,
     MultipleVariantHandling,
     PersonPropertyFilter,
     PropertyOperator,
@@ -310,6 +311,26 @@ class ExperimentOnFlag:
 
 
 @frozen
+class PreExposureVariant:
+    """One variant's primary metric in the CUPED lookback before each user's first exposure, from the stored result."""
+
+    key: str
+    number_of_samples: int
+    sum: float
+    sum_squares: float
+    # Percentage points that CUPED's adjustment adds to the variant's difference from the control, as the results page
+    # shows it. None for the control, and when the adjustment can't be computed.
+    cuped_shift: float | None = None
+
+
+@frozen
+class PreExposure:
+    lookback_days: int
+    baseline: PreExposureVariant
+    variants: tuple[PreExposureVariant, ...]
+
+
+@frozen
 class PrimaryMetric:
     """The experiment's first primary metric, which its running-time estimate sizes, with its stored result."""
 
@@ -320,10 +341,20 @@ class PrimaryMetric:
     # The current stored result, the one the results page shows after its last calculation. None when no completed
     # result is stored under the metric's current calculation key.
     result: MetricResultStats | None
+    # The conversion or retention window that each user gets after exposure, whatever "Require completed conversion or
+    # retention window" says. 0 when the metric has no window.
+    window_seconds: int = 0
     # The persons or groups that the current stored result counts, across the variants. None without a stored result.
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
     significance: SignificanceHistory | None = None
+    # None when the stored result has no CUPED covariate.
+    pre_exposure: PreExposure | None = None
+
+    @property
+    def data_until(self) -> datetime | None:
+        """The end of the data of the current stored result. None without a stored result."""
+        return self.significance.current_until if self.significance is not None else None
 
     @property
     def samples(self) -> int | None:
@@ -390,6 +421,12 @@ class ExposureTotals:
     # Whether the totals come from precomputed exposures. These lag the events that the count without the test account
     # filter scans, so a burst of new users would read as users that the filter removes. Only the exposure query sets it.
     reads_precomputed_exposures: bool = False
+    # The rows of a warehouse-native exposure query that the totals leave out, by reason. Only the exposure query of a
+    # warehouse-native experiment sets it, and None when its count of those rows failed.
+    rows_left_out: ExperimentWarehouseNativeRowsLeftOut | None = None
+    # The end of the exposures that the totals count. Precomputed exposures of the current day end at the time of their
+    # last build. Only the exposure query sets it.
+    data_until: datetime | None = None
 
     @property
     def total(self) -> int:
@@ -496,6 +533,9 @@ class ZeroMetric:
     has_filters: bool
     # Of `events`, those that the project last received before launch, by the time of the last one.
     stopped_events: Mapping[str, datetime]
+    # Of `events`, those that the project first received after the end of the calculation's data, which the zero
+    # therefore can't count.
+    events_after_data: tuple[str, ...]
 
 
 @frozen
@@ -517,6 +557,7 @@ class LatestCalculation:
     # The hours from launch to the end of the data of this calculation. None when no calculation has finished. The
     # page can show a calculation from days ago until its refresh finishes.
     hours_of_data: float | None = None
+    data_until: datetime | None = None
 
 
 @frozen
@@ -1049,7 +1090,7 @@ def _limit_end(score: float | None) -> datetime | None:
 def _other_experiments_on_flag(experiment: Experiment) -> tuple[ExperimentOnFlag, ...]:
     others = (
         live_experiments_for_flag(experiment.feature_flag_id)
-        .filter(team_id=experiment.team_id)
+        .for_team(experiment.team_id)
         .exclude(id=experiment.id)
         .values_list("start_date", "end_date", "archived", named=True)
     )

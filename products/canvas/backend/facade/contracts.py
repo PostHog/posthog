@@ -14,6 +14,8 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
+
 
 @dataclass(frozen=True)
 class CanvasSearchRecord:
@@ -134,6 +136,7 @@ class CanvasViewer:
 class CanvasUser:
     """The user fields canvas responses show for a creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

@@ -942,6 +942,45 @@ async def test_runner_records_a_failure_anywhere_after_the_gates(asuggestion_tea
 
 @pytest.mark.asyncio
 @pytest.mark.django_db
+@pytest.mark.parametrize("retry_returns_json", [True, False], ids=["corrected", "still_prose"])
+async def test_runner_asks_once_for_json_after_a_prose_close_out(asuggestion_team, retry_returns_json):
+    # Only the sandbox turns are stubbed, so the real session parser decides whether the retry recovers.
+    session = _fake_session()
+    retry_reply = (
+        ScoutSuggestionBatch(suggestions=[_custom()]).model_dump_json()
+        if retry_returns_json
+        else "I would suggest a checkout drop scout for this project."
+    )
+    session.send_followup_raw = AsyncMock(return_value=retry_reply)
+    with (
+        patch(
+            f"{_RUNNER}.MultiTurnSession.start_raw",
+            new_callable=AsyncMock,
+            return_value=(session, "The checkout funnel looks like the strongest gap here."),
+        ),
+        patch(f"{_RUNNER}.get_or_create_signals_sandbox_env", return_value="env"),
+        patch(f"{_RUNNER}.resolve_acting_user_id_for_team", return_value=42),
+        patch("products.signals.backend.scout_harness.suggestions.discover_canonical_skills", return_value=()),
+    ):
+        result = await arun_scout_suggestions(asuggestion_team.id)
+
+    session.send_followup_raw.assert_awaited_once()
+    row = await database_sync_to_async(SignalScoutSuggestionSet.all_teams.get)(team=asuggestion_team)
+    if retry_returns_json:
+        assert (result.status, result.suggestion_count) == ("completed", 1)
+        assert [record["skill_name"] for record in visible_items(row)] == ["signals-scout-checkout-drop"]
+        session.end.assert_awaited_once_with()
+    else:
+        # Prose is never stored as a batch: a failed correction is a failed generation.
+        assert result.status == "failed"
+        assert (row.status, row.consecutive_failures) == (SignalScoutSuggestionSet.Status.FAILED, 1)
+        assert visible_items(row) == []
+        session.end.assert_awaited_once()
+        assert session.end.await_args.kwargs["status"] == "failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
 async def test_runner_fails_a_batch_that_validates_down_to_nothing(asuggestion_team):
     # Every suggestion names an unknown canonical scout, so validation drops the lot. Storing that
     # as an empty success would reset the breaker and buy a whole refresh window.

@@ -124,6 +124,20 @@ function formatPinnedContextSwitchMessage(pinned: {
     )
 }
 
+/**
+ * Returned for `switch-project` and `switch-organization` when the request carries no
+ * MCP session, `conversation_id` or client conversation id. No later request could
+ * find the saved selection, so the server does not apply the switch.
+ */
+export class ContextSwitchWithoutHandleError extends Error {
+    constructor() {
+        super(
+            'Switch not applied. Retry with the returned `conversation_id` and include it on subsequent calls. If your client cannot retain it, pin the project or organization in the connection URL.'
+        )
+        this.name = 'ContextSwitchWithoutHandleError'
+    }
+}
+
 export const SESSION_RESET_REQUIRED_REASON = 'session_reset_required'
 
 /**
@@ -679,9 +693,17 @@ export function getApiLimitErrorType(error: PostHogApiError): 'rate_limited' | '
 export function isExpectedApiError(error: unknown): boolean {
     const apiError = findRecoverableApiError(error)
     if (apiError instanceof PostHogApiError) {
-        return (apiError.status >= 400 && apiError.status < 500) || getApiLimitErrorType(apiError) !== undefined
+        return (
+            (apiError.status >= 400 && apiError.status < 500) ||
+            getApiLimitErrorType(apiError) !== undefined ||
+            isClickHouseQueryTimeout(apiError)
+        )
     }
     return apiError instanceof PostHogValidationError || findPostHogPermissionError(error) !== undefined
+}
+
+function isClickHouseQueryTimeout(error: PostHogApiError): boolean {
+    return error.status === 504 && parseApiErrorIdentifiers(error.body).code === 'query_timeout'
 }
 
 function drfDetail(body: string): string | undefined {
@@ -772,9 +794,14 @@ export function handleToolError(
 
     const apiError = findRecoverableApiError(error)
     if (apiError && isExpectedApiError(apiError)) {
+        // A transient limit clears by rerunning the same request, so it skips the endpoint's narrow-the-query hint.
         const retryHint =
             apiError instanceof PostHogApiError
-                ? getToolRecoveryHint({ status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds })
+                ? getToolRecoveryHint(
+                      getApiLimitErrorType(apiError) === 'rate_limited'
+                          ? { status: apiError.status, retryAfterSeconds: apiError.retryAfterSeconds }
+                          : apiError
+                  )
                 : undefined
         const message = retryHint ? `${apiError.message}\n\n${retryHint}` : apiError.message
         return {

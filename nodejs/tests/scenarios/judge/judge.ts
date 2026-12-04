@@ -14,13 +14,13 @@ export type IntakeAnswer = (
     | { accepted: true }
     | { accepted: false; transportError: string }
     | { accepted: false; status: number; outcome?: string }
-) & { retries?: number }
+) & { retries?: number; attemptsMs?: number[] }
 
 export type FollowUpAnswer = IntakeAnswer | { notSent: string }
 
 export type JournalEntry = {
     unitId: string
-    kind: 'event' | 'capture' | 'transactional'
+    kind: 'event' | 'capture' | 'transactional' | 'webhook'
     teamId: number
     offeredAt: number
     step?: number
@@ -35,7 +35,11 @@ export type Convergence = {
     unrecorded: string[]
     tookMs: number
     unread?: string
+    feedbackInFlight?: number
 }
+
+export const feedbackInFlightReasonOf = (posts: number): string =>
+    `feedback in flight at the final read: the edge was still posting the feedback of ${posts} send${posts === 1 ? '' : 's'}`
 
 export type InvariantResult = {
     name: string
@@ -65,10 +69,13 @@ export interface Judge {
     evidence(): {
         journal: JournalEntry[]
         truth: TruthRecord[]
+        truthFrom: number
         fetchRetries: number
         unread?: string
         unsettled?: string
         horizonAt?: number
+        horizonSeq?: number
+        feedbackInFlight?: number
     }
 }
 
@@ -80,6 +87,7 @@ export type JudgeOptions = {
     finalRead?: FinalRead
     pollMs?: number
     now?: () => number
+    drainsFeedback?: boolean
 }
 
 export type FinalRead = { attempts: number; backoffMs: number }
@@ -87,6 +95,7 @@ export type FinalRead = { attempts: number; backoffMs: number }
 const FINAL_READ: FinalRead = { attempts: 3, backoffMs: 1000 }
 const FINAL_PASSES = 3
 const FINAL: TruthRead = { final: true }
+const FEEDBACK_HEAD_WAIT_MS = 5000
 
 const messageOf = (error: unknown): string =>
     typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error)
@@ -118,6 +127,7 @@ export function createJudge({
     finalRead = FINAL_READ,
     pollMs = 1000,
     now = Date.now,
+    drainsFeedback = false,
 }: JudgeOptions): Judge {
     let journal: JournalEntry[] = []
     let truth: TruthRecord[] = []
@@ -127,6 +137,7 @@ export function createJudge({
     let teams: number[] = []
     let unread: string | undefined
     let unsettled: string | undefined
+    let feedbackInFlight: number | undefined
 
     const pullTruth = async (): Promise<void> => {
         for (;;) {
@@ -145,7 +156,7 @@ export function createJudge({
         let head: number | undefined
         let runRecordsPastHead = false
         let fullPageAtHead = false
-        const isRunRecord = ofThisRun()
+        const isRunSend = sendOfThisRun()
         try {
             if (signal?.aborted) {
                 throw new Error('the run was stopped')
@@ -161,7 +172,7 @@ export function createJudge({
                 }
                 const page = await retried(() => source.after(cursor, FINAL), finalRead, signal)
                 const records = page.records.filter(({ seq }) => seq > cursor && seq <= head!)
-                runRecordsPastHead ||= page.records.some((record) => record.seq > head! && isRunRecord(record))
+                runRecordsPastHead ||= page.records.some((record) => record.seq > head! && isRunSend(record))
                 fullPageAtHead = page.records.length >= TRUTH_PAGE_LIMIT && page.records.at(-1)!.seq === head
                 if (records.length === 0) {
                     throw new Error(`the edge answered no records past ${cursor}`)
@@ -179,9 +190,9 @@ export function createJudge({
     const readToSettledHead = async (signal?: AbortSignal): Promise<void> => {
         await pullToHead(signal)
         for (let pass = 2; pass <= FINAL_PASSES; pass++) {
-            const settled = runRecords()
+            const settled = runSends()
             const { runRecordsPastHead, fullPageAtHead } = await pullToHead(signal)
-            if (runRecords() === settled && !runRecordsPastHead && !fullPageAtHead) {
+            if (runSends() === settled && !runRecordsPastHead && !fullPageAtHead) {
                 return
             }
         }
@@ -221,6 +232,13 @@ export function createJudge({
 
     const runRecords = (): number => truth.filter(ofThisRun()).length
 
+    const sendOfThisRun = (): ((record: TruthRecord) => boolean) => {
+        const ofRun = ofThisRun()
+        return (record) => record.kind !== 'ses.feedback' && ofRun(record)
+    }
+
+    const runSends = (): number => truth.filter(sendOfThisRun()).length
+
     return {
         async open(seed) {
             journal = []
@@ -230,6 +248,7 @@ export function createJudge({
             truth = []
             unread = undefined
             unsettled = undefined
+            feedbackInFlight = undefined
             teams = [...seed.teamIds]
         },
 
@@ -239,14 +258,23 @@ export function createJudge({
 
         async converge(withinMs, signal) {
             const startedAt = now()
+            const awaitFeedbackLanded = async (leftMs: number): Promise<boolean> => {
+                if (!drainsFeedback) {
+                    return true
+                }
+                await source.head({ waitMs: Math.max(0, Math.min(leftMs, FEEDBACK_HEAD_WAIT_MS)) })
+                return (source.feedbackInFlight?.() ?? 0) === 0
+            }
             for (;;) {
                 let jobs: number | undefined
                 const quiet = await read(async () => {
+                    const feedbackLanded = await awaitFeedbackLanded(withinMs - (now() - startedAt))
                     await pullTruth()
                     const settled = runRecords()
                     jobs = await probe.unfinishedJobs({ teams, queues: ['hogflow', 'email'] })
+                    const feedbackStillLanded = await awaitFeedbackLanded(withinMs - (now() - startedAt))
                     await pullTruth()
-                    return runRecords() === settled
+                    return runRecords() === settled && feedbackLanded && feedbackStillLanded
                 })
                 const unrecorded = unrecordedUnits()
                 const tookMs = now() - startedAt
@@ -272,6 +300,10 @@ export function createJudge({
         async check(invariants, gates, run, signal) {
             unsettled = undefined
             await read(() => readToSettledHead(signal))
+            feedbackInFlight = source.feedbackInFlight?.() || undefined
+            if (feedbackInFlight !== undefined) {
+                unsettled ??= feedbackInFlightReasonOf(feedbackInFlight)
+            }
             const resident = invariants.some(({ name }) => name === residentBacklogIntact.name)
                 ? await residentBacklog?.()
                 : undefined
@@ -295,10 +327,12 @@ export function createJudge({
         evidence: () => ({
             journal: [...journal],
             truth: [...truth],
+            truthFrom,
             fetchRetries,
             ...(unread !== undefined && { unread }),
             ...(unsettled !== undefined && { unsettled }),
-            ...(horizon !== undefined && 'at' in horizon && { horizonAt: horizon.at }),
+            ...(horizon !== undefined && 'at' in horizon && { horizonAt: horizon.at, horizonSeq: horizon.seq }),
+            ...(feedbackInFlight !== undefined && { feedbackInFlight }),
         }),
     }
 }

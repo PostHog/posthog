@@ -52,11 +52,11 @@ class AppfiguresSource(ResumableSource[AppfiguresSourceConfig, AppfiguresResumeC
 
 Create an API client and Personal Access Token at [appfigures.com/developers/keys](https://appfigures.com/developers/keys). When creating the client, grant the data sets you want to sync:
 - `products:read` — Products
-- `public:read` — Reviews, Ranks, Ratings report, Featured, ASO keywords and stats
+- `public:read` — Reviews, Ranks, Ratings report, Featured, ASO keywords and stats, Demographics, Complementary apps, Search Ads keywords
 - `private:read` — Sales, Revenue, Subscriptions, Ads, Ad spend, Payments, and Usage reports
-- `account:read` — Events
+- `account:read` — Events, External accounts
 
-Stores, Categories, and Countries are reference tables that need no data set granted. The ASO tables only return rows for the apps and countries you track keywords for in Appfigures. The Estimates report needs an Appfigures plan that includes download and revenue estimates, and Featured needs the Public Data API add-on.
+Stores, Categories, and Countries are reference tables that need no data set granted. The ASO tables only return rows for the apps and countries you track keywords for in Appfigures. The Estimates report needs an Appfigures plan that includes download and revenue estimates. Featured, Demographics, and Complementary apps need the Public Data API add-on and spend partner credits.
 """,
             iconPath="/static/services/appfigures.png",
             docsUrl="https://posthog.com/docs/cdp/sources/appfigures",
@@ -79,7 +79,7 @@ Stores, Categories, and Countries are reference tables that need no data set gra
                         required=False,
                         placeholder="US, GB, DE",
                         secret=False,
-                        caption="Country codes to pull tracked keyword positions for, comma-separated. Appfigures takes one country per request, so each code adds a request per app. Only the ASO keywords and ASO stats tables use it. They cover the United States when left blank.",
+                        caption="Country codes to pull tracked keyword positions for, comma-separated. The ASO keywords and ASO stats tables send one request per app and country. The Search Ads keywords table sends every code in one request per app. Only these three tables use it. They cover the United States when left blank.",
                     ),
                     SourceFieldInputConfig(
                         name="estimate_products",

@@ -207,6 +207,14 @@ export function droppedSavedNotebookVariables(
     return saved.filter((variable) => !savableNames.has(variable.name))
 }
 
+export function changedNotebookVariableNames(before: NotebookVariable[], after: NotebookVariable[]): string[] {
+    const oldValues = new Map(before.map((v) => [v.name, v.value]))
+    const newValues = new Map(after.map((v) => [v.name, v.value]))
+    return [...new Set([...oldValues.keys(), ...newValues.keys()])].filter(
+        (name) => name && !objectsEqual(oldValues.get(name), newValues.get(name))
+    )
+}
+
 /** Whether two declaration lists hold the same variables in the same order. */
 export function sameNotebookVariables(a: NotebookVariable[], b: NotebookVariable[]): boolean {
     return objectsEqual(a, b)

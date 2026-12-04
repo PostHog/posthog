@@ -45,20 +45,20 @@ STATUS_TONES = {
 
 class HealthCheckRunForm(forms.Form):
     dry_run = forms.BooleanField(required=False, help_text="Run without writing issues to the database.")
-    batch_size = forms.IntegerField(min_value=1, max_value=10000, help_text="Teams per batch.")
+    batch_size = forms.IntegerField(min_value=1, max_value=10000, help_text="Projects per batch.")
     max_concurrent = forms.IntegerField(min_value=1, max_value=20, help_text="Batches that run at the same time.")
     rollout_percentage = forms.FloatField(
-        min_value=0.01, max_value=1.0, help_text="Fraction of teams to check, from 0.01 to 1.0."
+        min_value=0.01, max_value=1.0, help_text="Fraction of projects to check, from 0.01 to 1.0."
     )
     active_since_days = forms.IntegerField(
         required=False,
         min_value=0,
-        help_text="Only teams with a member who logged in within this many days. 0 or empty checks every team.",
+        help_text="Only projects with a member who logged in within this many days. 0 or empty checks every project.",
     )
     team_ids = forms.CharField(
         required=False,
         widget=forms.Textarea(attrs={"rows": 3, "placeholder": "1, 2, 3"}),
-        help_text="Comma-separated team IDs to check. Leave empty for every team.",
+        help_text="Comma-separated project IDs to check. Leave empty for every project.",
     )
 
     def clean_active_since_days(self) -> int | None:
@@ -71,7 +71,7 @@ class HealthCheckRunForm(forms.Form):
         try:
             return [int(part.strip()) for part in raw.split(",") if part.strip()]
         except ValueError:
-            raise forms.ValidationError("Enter team IDs as comma-separated numbers.")
+            raise forms.ValidationError("Enter project IDs as comma-separated numbers.")
 
 
 @frozen
@@ -187,7 +187,7 @@ def _check_row(check: HealthCheckRegistration) -> Row:
             Cell(text=check.owner.value),
             Cell(text=check.schedule or "Manual only", mono=bool(check.schedule), muted=not check.schedule),
             Cell(text=f"{check.rollout_percentage:.2f}"),
-            Cell(text=f"{check.active_since_days} days" if check.active_since_days else "All teams"),
+            Cell(text=f"{check.active_since_days} days" if check.active_since_days else "All projects"),
             Cell(text="Yes" if check.dry_run else "No"),
         )
     )
@@ -199,7 +199,7 @@ class HealthChecksTool(ConsoleTool):
     title = "Health checks"
     owner = GROWTH
     group = "Infrastructure"
-    description = "Runs a health check across teams and follows its runs in Temporal."
+    description = "Runs a health check across projects and follows its runs in Temporal."
 
     def _check(self, request: HttpRequest) -> HealthCheckRegistration | None:
         ensure_registry_loaded()

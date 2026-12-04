@@ -1,6 +1,6 @@
 """Conversations' sources for the "For you today" list. Today finds this module by name."""
 
-from products.today.backend.facade.contracts import HighlightSource
+from products.highlights.backend.facade.contracts import HighlightSource
 
 from ..today_highlights import find_ticket_sla
 

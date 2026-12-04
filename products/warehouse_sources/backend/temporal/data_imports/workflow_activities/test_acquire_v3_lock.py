@@ -8,8 +8,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from django.db import OperationalError
 
 import psycopg
+import structlog
+from structlog.testing import capture_logs
 from temporalio.client import WorkflowExecutionStatus
 
+from posthog.helpers.url_scrubbing import scrub_log_event
 from posthog.models import Organization, Team
 
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -75,10 +78,15 @@ class TestAcquireV3PipelineLockActivity:
         mock_activity.info.return_value.workflow_id = "wf-abc-123"
         mock_acquire.return_value = lock_acquired
 
-        result = acquire_v3_pipeline_lock_activity(AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID))
+        with capture_logs() as logs:
+            result = acquire_v3_pipeline_lock_activity(
+                AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID)
+            )
 
         assert result.acquired is lock_acquired
         assert result.token == WORKFLOW_RUN_ID
+        (logged,) = [entry for entry in logs if entry["event"] == "v3_pipeline_lock_acquire_result"]
+        assert scrub_log_event(None, "info", logged)["lock_run_id"] == WORKFLOW_RUN_ID
         mock_acquire.assert_called_once_with(TEAM_ID, str(SCHEMA_ID), WORKFLOW_RUN_ID)
         if lock_acquired:
             mock_take_over.assert_not_called()
@@ -330,13 +338,13 @@ class TestCDCConsumerTickGate:
 class TestTakeOverStaleLock:
     HOLDER_TOKEN = "stale-run-999"
 
-    def _run(self) -> bool:
+    def _run(self, logger: object | None = None) -> bool:
         from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.acquire_v3_lock import (
             _take_over_lock_if_holder_finished,
         )
 
         inputs = AcquireV3LockActivityInputs(team_id=TEAM_ID, schema_id=SCHEMA_ID)
-        return _take_over_lock_if_holder_finished(inputs, WORKFLOW_RUN_ID, MagicMock())
+        return _take_over_lock_if_holder_finished(inputs, WORKFLOW_RUN_ID, logger or MagicMock())
 
     @patch(f"{MODULE}.acquire_v3_pipeline_lock", return_value=True)
     @patch(f"{MODULE}.get_v3_pipeline_lock_holder", return_value=None)
@@ -368,7 +376,11 @@ class TestTakeOverStaleLock:
     def test_fails_closed_when_describe_fails(
         self, _holder: MagicMock, _close: MagicMock, _describe: MagicMock, _meta: MagicMock
     ) -> None:
-        assert self._run() is False
+        with capture_logs() as logs:
+            assert self._run(structlog.get_logger()) is False
+
+        (logged,) = logs
+        assert scrub_log_event(None, "warning", logged)["holder_run_id"] == self.HOLDER_TOKEN
 
     @pytest.mark.parametrize(
         "holder_status, expected_takeover",

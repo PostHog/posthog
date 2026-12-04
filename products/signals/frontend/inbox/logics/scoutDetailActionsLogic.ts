@@ -16,6 +16,7 @@ import { confirmDeleteScout } from '../components/config/scouts/confirmDeleteSco
 import { openLeaveScoutNoteDialog } from '../components/config/scouts/openLeaveScoutNoteDialog'
 import { captureScoutAction } from '../inboxAnalytics'
 import type { ScoutDeleteEntryPoint, ScoutSurface } from '../inboxAnalytics'
+import { SCOUT_SPEND_LIMIT_RUN_NOW_DISABLED_REASON } from '../utils/scoutSpendLimit'
 import { scoutFleetLogic } from './scoutFleetLogic'
 import type { PublishScoutOptions } from './scoutFleetLogic'
 import { scoutNoteWriteDisabledReason, scoutNotesLogic } from './scoutNotesLogic'
@@ -67,6 +68,7 @@ export interface scoutDetailActionsLogicValues {
     runNoteDisabledReason: string | undefined
     runNoteOpen: boolean
     running: boolean
+    spendLimitRunDisabledReason: string | undefined
     updating: boolean
 }
 
@@ -129,8 +131,8 @@ export interface scoutDetailActionsLogicActions {
     setRunNoteOpen: (open: boolean) => {
         open: boolean
     }
-    skillOpened: () => {
-        value: true
+    skillOpened: (mode: 'edit' | 'view') => {
+        mode: 'edit' | 'view'
     }
 }
 
@@ -154,6 +156,10 @@ export interface scoutDetailActionsLogicMeta {
         canEditRubrics: (currentTeamId: number | null, user: UserType | null) => boolean
         runNoteDisabledReason: (user: UserType | null) => string | undefined
         noteDisabledReason: (savingNote: boolean) => string | undefined
+        spendLimitRunDisabledReason: (
+            config: SignalScoutConfig | null,
+            featureFlags: FeatureFlagsSet
+        ) => string | undefined
     }
 }
 
@@ -206,7 +212,8 @@ export const scoutDetailActionsLogic = kea<scoutDetailActionsLogicType>([
         openDialog: (dialog: ScoutDialog) => ({ dialog }),
         closeDialog: true,
         confirmDelete: true,
-        skillOpened: true,
+        // The Instructions tab's ways out to the skill store: reading the skill there, or editing it.
+        skillOpened: (mode: 'view' | 'edit') => ({ mode }),
     }),
     reducers({
         dialog: [
@@ -289,6 +296,14 @@ export const scoutDetailActionsLogic = kea<scoutDetailActionsLogicType>([
             (savingNote: boolean): string | undefined =>
                 scoutNoteWriteDisabledReason() ?? (savingNote ? 'Saving the note' : undefined),
         ],
+        // The server refuses a run at the limit, so every Run now entry point says why before the click.
+        spendLimitRunDisabledReason: [
+            (s) => [s.config, s.featureFlags],
+            (config: SignalScoutConfig | null, featureFlags: FeatureFlagsSet): string | undefined =>
+                featureFlags[FEATURE_FLAGS.SCOUTS_SPEND_LIMIT] && config?.spend_limit_reached
+                    ? SCOUT_SPEND_LIMIT_RUN_NOW_DISABLED_REASON
+                    : undefined,
+        ],
     }),
     listeners(({ actions, values, props }) => ({
         runNow: () => {
@@ -331,11 +346,12 @@ export const scoutDetailActionsLogic = kea<scoutDetailActionsLogicType>([
                 captureScoutAction({ actionType: 'open_settings', surface: 'scout_detail', skillName: props.skillName })
             }
         },
-        skillOpened: () => {
+        skillOpened: ({ mode }) => {
             captureScoutAction({
                 actionType: 'open_skill_in_posthog',
                 surface: 'scout_detail',
                 skillName: props.skillName,
+                extra: { mode },
             })
         },
     })),

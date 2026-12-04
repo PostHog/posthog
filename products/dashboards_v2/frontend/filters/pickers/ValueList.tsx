@@ -1,3 +1,5 @@
+import './ValueList.css'
+
 import { useMemo, useState } from 'react'
 
 import { Combobox, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList } from '@posthog/quill'
@@ -18,9 +20,22 @@ export type ValueListProps = {
     onChange: (selected: string[]) => void
 }
 
+function emptyText(hasLoader: boolean, loading: boolean, failed: boolean): string {
+    if (!hasLoader) {
+        return 'Type a value'
+    }
+    if (failed) {
+        return "Couldn't load values"
+    }
+    if (loading) {
+        return 'Loading…'
+    }
+    return 'No values seen recently'
+}
+
 export function ValueList({ load, selected, onChange }: ValueListProps): JSX.Element {
     const [search, setSearch] = useState('')
-    const { options } = useSearchedOptions(load, search)
+    const { options, loading, failed } = useSearchedOptions(load, search)
 
     const counts = useMemo(() => new Map(options.map((option) => [option.value, option.count])), [options])
     const total = options.reduce((sum, option) => sum + (option.count ?? 0), 0)
@@ -40,16 +55,21 @@ export function ValueList({ load, selected, onChange }: ValueListProps): JSX.Ele
             filter={null}
         >
             <ComboboxInput placeholder={load ? 'Search values' : 'Type a value'} showTrigger={false} autoFocus />
-            <ComboboxEmpty>No values seen recently</ComboboxEmpty>
-            <ComboboxList className="max-h-64">
+            <ComboboxEmpty>{emptyText(!!load, loading, failed)}</ComboboxEmpty>
+            <ComboboxList className="ValueList__list">
                 {(value: string) => {
                     const count = counts.get(value)
                     return (
                         // quill reserves the check mark's gutter only inside a popup, so an inline list adds it here.
-                        <ComboboxItem key={value} value={value} className="ps-7" data-attr="dashboard-v2-filter-value">
-                            <span className="min-w-0 flex-1 truncate">{value}</span>
+                        <ComboboxItem
+                            key={value}
+                            value={value}
+                            className="ValueList__item"
+                            data-attr="dashboard-v2-filter-value"
+                        >
+                            <span className="ValueList__value">{value}</span>
                             {count !== undefined && total > 0 && (
-                                <span className="text-xs tabular-nums text-muted-foreground">
+                                <span className="ValueList__count">
                                     {humanFriendlyNumber(count)} · {Math.round((count / total) * 100)}%
                                 </span>
                             )}

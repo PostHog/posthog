@@ -28,6 +28,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     spend_without_conversions: 'Spend without conversions',
     striking_distance: 'Striking distance',
     keyword_tracking: 'Keyword tracking',
+    conversion_mismatch: 'Conversion counts differ',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -46,6 +47,8 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     striking_distance: 'Searches where your site ranks between positions 5 and 20. The top 3 gets most of the clicks.',
     keyword_tracking:
         'Visits from your Google Ads clicks have no utm_term, so conversion goals cannot be tied to the keyword that brought them.',
+    conversion_mismatch:
+        'Google Ads counts at least 3 times the conversions your PostHog goals count, because it may count other actions, or PostHog may not tie the visits to your campaigns.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -62,9 +65,12 @@ export const BENCHMARK_SOURCE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendat
         'The cost per conversion of your non-brand Search campaigns, or of every non-brand campaign if you have no Search campaigns. Brand searches cost less, so they are left out.',
 }
 
-export type RecommendationCategory = 'waste' | 'grow' | 'organic' | 'fix' | 'minor'
+export type RecommendationCategory = 'waste' | 'grow' | 'organic' | 'fix' | 'keep' | 'minor'
 
-const RULE_CATEGORIES: Record<MarketingAnalyticsRecommendationRule, Exclude<RecommendationCategory, 'minor'>> = {
+const RULE_CATEGORIES: Record<
+    MarketingAnalyticsRecommendationRule,
+    Exclude<RecommendationCategory, 'keep' | 'minor'>
+> = {
     spend_without_conversions: 'waste',
     brand_leak: 'waste',
     review_campaign: 'waste',
@@ -76,6 +82,7 @@ const RULE_CATEGORIES: Record<MarketingAnalyticsRecommendationRule, Exclude<Reco
     striking_distance: 'organic',
     policy_limited: 'fix',
     keyword_tracking: 'fix',
+    conversion_mismatch: 'fix',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -83,7 +90,16 @@ export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, stri
     grow: 'Grow',
     organic: 'Improve organic search',
     fix: 'Fix issues',
+    keep: 'Keep doing',
     minor: 'Under 1% of spend',
+}
+
+function groupCategory(group: RecommendationGroup): RecommendationCategory {
+    // "Under 1% of spend" is about spend to cut, so a rule that only says to keep spending is not minor.
+    if (group.keepOnly) {
+        return 'keep'
+    }
+    return group.minor ? 'minor' : RULE_CATEGORIES[group.rule]
 }
 
 export interface RecommendationSection {
@@ -95,7 +111,7 @@ export function sectionRecommendations(groups: RecommendationGroup[]): Recommend
     return (Object.keys(RECOMMENDATION_CATEGORY_LABELS) as RecommendationCategory[])
         .map((category) => ({
             category,
-            groups: groups.filter((group) => (group.minor ? 'minor' : RULE_CATEGORIES[group.rule]) === category),
+            groups: groups.filter((group) => groupCategory(group) === category),
         }))
         .filter((section) => section.groups.length > 0)
 }
@@ -125,11 +141,16 @@ export interface RecommendationTotal {
 export interface RecommendationGroup {
     rule: MarketingAnalyticsRecommendationRule
     level: MarketingAnalyticsRecommendation['level']
-    // The rows the table shows: the unresolved ones, plus the resolved ones while they are on show.
     recommendations: MarketingAnalyticsRecommendation[]
-    activeCount: number
-    // Every row of the rule is minor, resolved ones included, so resolving or showing rows never moves the rule to another section.
+    // Every row of the rule is minor, resolved ones included, so resolving rows never moves the rule to another section.
     minor: boolean
+    keepOnly: boolean
+}
+
+export const RECOMMENDATIONS_PAGE_SIZE = 20
+
+export function impactColumnTitle(keepOnly: boolean): string {
+    return keepOnly ? 'Spend' : 'Impact'
 }
 
 // Accounts can use different currencies, so amounts only add up within one currency.
@@ -198,6 +219,10 @@ export function isResolved(recommendation: MarketingAnalyticsRecommendation): bo
 
 export function unresolved(recommendations: MarketingAnalyticsRecommendation[]): MarketingAnalyticsRecommendation[] {
     return recommendations.filter((recommendation) => !isResolved(recommendation))
+}
+
+export function resolved(recommendations: MarketingAnalyticsRecommendation[]): MarketingAnalyticsRecommendation[] {
+    return recommendations.filter(isResolved)
 }
 
 export interface RecommendationsLoadStatus {
@@ -273,7 +298,6 @@ export function summarizeImpact(recommendations: MarketingAnalyticsRecommendatio
 
 export function groupRecommendations(
     recommendations: MarketingAnalyticsRecommendation[],
-    showResolved: boolean,
     // Kept in the list with no rows, so resolving the last row of the open rule does not switch to another rule.
     keepRule: MarketingAnalyticsRecommendationRule | null
 ): RecommendationGroup[] {
@@ -281,23 +305,17 @@ export function groupRecommendations(
     for (const recommendation of recommendations) {
         byRule.set(recommendation.rule, [...(byRule.get(recommendation.rule) ?? []), recommendation])
     }
-    const groups = [...byRule.entries()].map(([rule, rows]) => {
-        const active = unresolved(rows)
-        return {
-            group: {
-                rule,
-                level: rows[0].level,
-                recommendations: showResolved ? rows : active,
-                activeCount: active.length,
-                minor: rows.every((row) => row.minor),
-            },
-            needsAction: rows.some((row) => row.impactDirection !== 'keep'),
-        }
-    })
+    const groups = [...byRule.entries()].map(([rule, rows]) => ({
+        rule,
+        level: rows[0].level,
+        recommendations: unresolved(rows),
+        minor: rows.every((row) => row.minor),
+        keepOnly: rows.every((row) => row.impactDirection === 'keep'),
+    }))
     // The backend already orders rules by impact. Groups that only say "keep" need no action, so they go last.
-    return [...groups.filter((g) => g.needsAction), ...groups.filter((g) => !g.needsAction)]
-        .map(({ group }) => group)
-        .filter((group) => group.recommendations.length > 0 || group.rule === keepRule)
+    return [...groups.filter((group) => !group.keepOnly), ...groups.filter((group) => group.keepOnly)].filter(
+        (group) => group.recommendations.length > 0 || group.rule === keepRule
+    )
 }
 
 function syncedTable(source: ExternalDataSource, name: string): string | undefined {
@@ -348,20 +366,76 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     },
 ]
 
-// Tables a Google Ads source could turn on to get more or better recommendations. A table that is on but has
+interface SearchConsoleDataGapTable extends Omit<RecommendationDataGap, 'sourceId' | 'sourceName'> {
+    // A table that carries the same data, so this one is not missing while that one syncs.
+    coveredBy?: string
+}
+
+const SEARCH_CONSOLE_DATA_GAP_TABLES: SearchConsoleDataGapTable[] = [
+    {
+        table: 'search_analytics_by_query',
+        coveredBy: 'search_analytics_by_query_page',
+        purpose: 'compare the searches you pay for with your organic rankings.',
+        rules: ['brand_leak', 'brand_overlap', 'content_gap', 'keyword_gap', 'striking_distance'],
+    },
+    {
+        table: 'search_analytics_by_query_page',
+        purpose: 'name the page that ranks for each organic search.',
+        rules: ['content_gap', 'keyword_gap', 'striking_distance'],
+    },
+    {
+        table: 'sites',
+        purpose: 'recognize searches for your brand from your site address.',
+        rules: ['brand_leak', 'brand_overlap'],
+    },
+]
+
+function hasAdsSource(sources: ExternalDataSource[]): boolean {
+    return sources.some((source) => source.source_type === 'GoogleAds' && !!recommendationsSource(source))
+}
+
+function dataGapTables(source: ExternalDataSource): SearchConsoleDataGapTable[] {
+    if (source.source_type === 'GoogleAds') {
+        return recommendationsSource(source) ? DATA_GAP_TABLES : []
+    }
+    return source.source_type === 'GoogleSearchConsole' ? SEARCH_CONSOLE_DATA_GAP_TABLES : []
+}
+
+function syncs(source: ExternalDataSource, table: string | undefined): boolean {
+    return !!source.schemas.find((schema) => schema.name === table)?.should_sync
+}
+
+// Tables the selected sources could turn on to get more or better recommendations. A table that is on but has
 // not synced yet, or that the source does not list, gives the person nothing to do, so it is left out.
-export function recommendationDataGaps(source: ExternalDataSource): RecommendationDataGap[] {
-    if (source.source_type !== 'GoogleAds' || !recommendationsSource(source)) {
+// Every rule starts from an ad account, so without one no table adds a recommendation.
+export function recommendationDataGaps(sources: ExternalDataSource[]): RecommendationDataGap[] {
+    if (!hasAdsSource(sources)) {
         return []
     }
-    return DATA_GAP_TABLES.filter((gap) => {
-        const schema = source.schemas.find((schema) => schema.name === gap.table)
-        return !!schema && !schema.should_sync
-    }).map((gap) => ({
-        ...gap,
-        sourceId: source.id,
-        sourceName: marketingSourceName(source),
-    }))
+    return sources.flatMap((source) =>
+        dataGapTables(source)
+            .filter(
+                (gap) =>
+                    source.schemas.some((schema) => schema.name === gap.table) &&
+                    !syncs(source, gap.table) &&
+                    !syncs(source, gap.coveredBy)
+            )
+            .map(({ table, purpose, rules }) => ({
+                table,
+                purpose,
+                rules,
+                sourceId: source.id,
+                sourceName: marketingSourceName(source),
+            }))
+    )
+}
+
+export const SEARCH_CONSOLE_MISSING_MESSAGE =
+    'Connect Google Search Console to compare the searches you pay for with your organic rankings.'
+
+// A connected source the person filtered out is their choice.
+export function searchConsoleMissing(sources: ExternalDataSource[], connectedSourceTypes: string[]): boolean {
+    return hasAdsSource(sources) && !connectedSourceTypes.includes('GoogleSearchConsole')
 }
 
 export type DataGapNavigation = 'edit_conversion_goals' | 'open_utm_audit'
@@ -372,6 +446,7 @@ const SERVER_DATA_GAP_ACTIONS: Record<
 > = {
     conversion_action_tables_not_synced: 'manage_source',
     performance_max_search_terms_count_primary_conversions: null,
+    hidden_search_spend: null,
     posthog_conversions_not_ready: null,
     posthog_conversion_goals_unusable: 'edit_conversion_goals',
     // It also covers a truncated result, which no goal edit fixes.

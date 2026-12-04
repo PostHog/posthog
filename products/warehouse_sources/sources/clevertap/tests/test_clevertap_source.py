@@ -6,6 +6,7 @@ import time_machine
 from products.warehouse_sources.sources.clevertap._config import ClevertapSourceConfig
 from products.warehouse_sources.sources.clevertap.settings import (
     AUTH_ERROR,
+    CATALOG_ERROR,
     EXPORT_ERROR,
     PERMISSION_ERROR,
     REPORT_ERROR,
@@ -107,6 +108,8 @@ def test_unsupported_notification_event_is_rejected_before_export() -> None:
             "/1/targets/list.json",
             (False, REPORT_ERROR),
         ),
+        ("catalogs", 200, {"content": [], "page": 0, "totalPages": 0}, "/v2/catalogs", (True, None)),
+        ("catalog_products", 401, {}, "/v2/catalogs", (False, CATALOG_ERROR)),
     ],
 )
 @time_machine.travel("2024-01-04T12:00:00Z", tick=False)

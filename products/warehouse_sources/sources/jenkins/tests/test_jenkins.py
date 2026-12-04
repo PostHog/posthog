@@ -1,3 +1,4 @@
+import json
 import threading
 from datetime import UTC, date, datetime
 from typing import Any
@@ -11,7 +12,9 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.jenkins import jenkins
 from products.warehouse_sources.sources.jenkins._config import JenkinsSourceConfig
 from products.warehouse_sources.sources.jenkins.jenkins import (
+    PIPELINE_RUN_CLASS,
     JenkinsResumeConfig,
+    _build_artifact_rows,
     _build_change_rows,
     _discover_jobs,
     _is_job_container,
@@ -416,6 +419,160 @@ class TestSnapshotEndpoints:
         assert result.raised is None
         assert result.paths == [path]
         assert [row[key] for row in _rows(result)] == expected
+
+
+class TestViews:
+    def test_pins_view_and_job_urls_to_the_configured_origin(self) -> None:
+        payload = {
+            "views": [
+                {
+                    "_class": "hudson.model.AllView",
+                    "name": "all",
+                    "url": "http://jenkins.internal:8080/",
+                    "jobs": [
+                        {"_class": "hudson.model.FreeStyleProject", "url": "http://jenkins.internal:8080/job/svc/"},
+                        {"_class": "x", "url": "relative/path/"},
+                        {"_class": "x"},
+                        "junk",
+                    ],
+                },
+                {"_class": "hudson.model.ListView", "name": "empty", "url": f"{HOST}/view/empty/", "jobs": []},
+                {"_class": "hudson.model.ListView", "name": "no-url"},
+                "not-a-view",
+            ]
+        }
+        result = _driver().run("views", [ScriptedResponse(json=payload)])
+        assert result.raised is None
+        assert result.paths == ["/api/json"]
+        rows = _rows(result)
+        assert [(row["name"], row["url"], json.loads(row["job_urls"])) for row in rows] == [
+            ("all", f"{HOST}/", [f"{HOST}/job/svc/"]),
+            ("empty", f"{HOST}/view/empty/", []),
+        ]
+        assert all("jobs" not in row for row in rows)
+
+
+class TestBuildArtifactRows:
+    @parameterized.expand(
+        [
+            (
+                "one_row_per_file",
+                [
+                    {"relativePath": "dist/app.tar.gz", "fileName": "app.tar.gz", "displayPath": "app.tar.gz"},
+                    {"relativePath": "reports/out.xml", "fileName": "out.xml", "displayPath": None},
+                ],
+                ["dist/app.tar.gz", "reports/out.xml"],
+            ),
+            (
+                # The key is (build_url, relativePath), so a repeated path would multi-match on every merge.
+                "duplicate_path_kept_once",
+                [{"relativePath": "a.txt"}, {"relativePath": "a.txt"}],
+                ["a.txt"],
+            ),
+            (
+                "entries_without_path_dropped",
+                [{"fileName": "x"}, {"relativePath": ""}, {"relativePath": 3}, "junk", {"relativePath": "b.bin"}],
+                ["b.bin"],
+            ),
+            ("no_artifacts", [], []),
+            ("null_artifacts", None, []),
+        ]
+    )
+    def test_artifact_rows(self, _name: str, artifacts: Any, expected: list[str]) -> None:
+        build = {
+            "job_url": "https://j/job/svc/",
+            "url": "https://j/job/svc/7/",
+            "number": 7,
+            "created_at": "2026-01-02T03:04:05+00:00",
+            "artifacts": artifacts,
+        }
+        rows = list(_build_artifact_rows(MagicMock(), ("u", "t"), MagicMock(), build))
+        assert [row["relativePath"] for row in rows] == expected
+        assert all(
+            row["build_url"] == "https://j/job/svc/7/" and row["build_number"] == 7 and "artifacts" not in row
+            for row in rows
+        )
+
+
+class TestBuildStages:
+    JOBS = {"jobs": [{"name": "svc", "url": f"{HOST}/job/svc/", "buildable": True}]}
+    BUILDS = {
+        "builds": [
+            {
+                "_class": PIPELINE_RUN_CLASS,
+                "number": 9,
+                "url": f"{HOST}/job/svc/9/",
+                "timestamp": 1767323046000,
+                "building": True,
+            },
+            # Freestyle builds have no stages, so no request is made for them.
+            {
+                "_class": "hudson.model.FreeStyleBuild",
+                "number": 8,
+                "url": f"{HOST}/job/svc/8/",
+                "timestamp": 1767323045000,
+            },
+            {
+                "_class": PIPELINE_RUN_CLASS,
+                "number": 7,
+                "url": "http://evil.example/exfil/7/",
+                "timestamp": 1767323044000,
+            },
+            # No class in the response: try the request, a 404 means no stage data.
+            {"number": 6, "url": f"{HOST}/job/svc/6/", "timestamp": 1767323043000},
+        ]
+    }
+    DESCRIBE = {
+        "_links": {"self": {"href": "/job/svc/7/wfapi/describe"}},
+        "id": "7",
+        "status": "FAILED",
+        "stages": [
+            {
+                "_links": {"self": {"href": "/x"}},
+                "id": "5",
+                "name": "Build",
+                "status": "SUCCESS",
+                "durationMillis": 5228,
+            },
+            {"id": "8", "name": "Test", "status": "FAILED", "error": {"message": "boom", "type": "Error"}},
+            {"id": "8", "name": "Test"},
+            {"name": "no id"},
+            "junk",
+        ],
+    }
+
+    @parameterized.expand(
+        [
+            ("build_without_stage_data_skipped", 404, None),
+            ("permission_error_fails_the_sync", 403, "403 Client Error"),
+        ]
+    )
+    def test_fetches_stages_of_finished_pipeline_builds(self, _name: str, last_status: int, error: str | None) -> None:
+        result = _driver().run(
+            "build_stages",
+            [
+                ScriptedResponse(json=self.JOBS),
+                ScriptedResponse(json=self.BUILDS),
+                ScriptedResponse(json=self.DESCRIBE),
+                ScriptedResponse(status=last_status),
+            ],
+        )
+        assert result.paths == [
+            "/api/json",
+            "/job/svc/api/json",
+            "/job/svc/7/wfapi/describe",
+            "/job/svc/6/wfapi/describe",
+        ]
+        if error is None:
+            assert result.raised is None
+            rows = _rows(result)
+            assert [(row["build_number"], row["id"], row["name"], row["status"]) for row in rows] == [
+                (7, "5", "Build", "SUCCESS"),
+                (7, "8", "Test", "FAILED"),
+            ]
+            assert all("_links" not in row and row["job_url"] == f"{HOST}/job/svc/" for row in rows)
+        else:
+            assert error in str(result.raised)
 
 
 class TestBuildChangeRows:

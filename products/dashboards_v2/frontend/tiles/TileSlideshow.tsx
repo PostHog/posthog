@@ -5,31 +5,29 @@ import { useEffect } from 'react'
 import { IconChevronLeft, IconChevronRight } from '@posthog/icons'
 import { Button, Dialog, DialogContent, DialogTitle } from '@posthog/quill'
 
-import { useDashboard } from '../dashboard/dashboardContext'
-import { type SavedWidget, type Tile, isSectionWidget } from '../dashboard/document/dashboardTypes'
-import { inReadingOrder } from '../grid/layout/gridTiles'
-import { WidgetCard } from './card/WidgetCard'
-
-/** A tab's content tiles in the order a person reads them, the tiles in a section where the section sits. */
-function contentTilesInOrder(tiles: Tile[]): { id: string; widget: SavedWidget }[] {
-    return inReadingOrder(tiles).flatMap(({ id, widget }) =>
-        isSectionWidget(widget) ? contentTilesInOrder(widget.tiles) : [{ id, widget }]
-    )
-}
+import { useDashboard } from '../dashboard/core/dashboardContext'
+import { contentTilesInOrder } from '../dashboard/document/tileTree'
+import { AppearanceScope } from '../panels/core/appearance'
+import { ContentTile } from './core/ContentTile'
 
 export function TileSlideshow(): JSX.Element {
-    const { activeTab, widgets, slideshowTileId, showSlideshow } = useDashboard()
+    const { activeTab, panels, slideshowTileId, showSlideshow } = useDashboard()
     const tiles = contentTilesInOrder(activeTab.tiles)
     const index = tiles.findIndex((tile) => tile.id === slideshowTileId)
-    const widget = tiles[index]?.widget ?? null
+    const panel = tiles[index]?.panel ?? null
+    const sectionThemeId = tiles[index]?.sectionThemeId
     const previous = tiles[index - 1]?.id ?? null
     const next = tiles[index + 1]?.id ?? null
 
     useEffect(() => {
-        if (!widget) {
+        if (!panel) {
             return
         }
         const onKeyDown = (event: KeyboardEvent): void => {
+            const { target } = event
+            if (target instanceof HTMLElement && (target.isContentEditable || target.matches('input, textarea'))) {
+                return
+            }
             if (event.key === 'ArrowLeft' && previous) {
                 showSlideshow(previous)
             } else if (event.key === 'ArrowRight' && next) {
@@ -41,13 +39,17 @@ export function TileSlideshow(): JSX.Element {
         // as `useKeyboardHotkeys` never sees them.
         window.addEventListener('keydown', onKeyDown, true)
         return () => window.removeEventListener('keydown', onKeyDown, true)
-    }, [widget, previous, next, showSlideshow])
+    }, [panel, previous, next, showSlideshow])
 
     return (
-        <Dialog open={!!widget} onOpenChange={(open) => !open && showSlideshow(null)}>
+        <Dialog open={!!panel} onOpenChange={(open) => !open && showSlideshow(null)}>
             <DialogContent size="wide" className="TileSlideshow" data-attr="dashboard-v2-tile-slideshow">
-                <DialogTitle className="sr-only">{widget?.title || 'Tile'}</DialogTitle>
-                {widget && <WidgetCard widget={widget} widgets={widgets} />}
+                <DialogTitle className="sr-only">{panel?.title || 'Tile'}</DialogTitle>
+                {panel && (
+                    <AppearanceScope themeId={sectionThemeId}>
+                        <ContentTile panel={panel} panels={panels} />
+                    </AppearanceScope>
+                )}
                 <Button
                     size="icon"
                     variant="outline"

@@ -33,7 +33,6 @@
         "@types/react": "*",
         "clsx": "*",
         "d3": "*",
-        "eslint": "*",
         "jest": "*",
         "papaparse": "*",
         "react": "*",

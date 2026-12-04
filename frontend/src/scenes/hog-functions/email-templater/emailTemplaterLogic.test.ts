@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { Editor as TiptapEditor } from '@tiptap/core'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
@@ -6,6 +8,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -81,7 +84,7 @@ describe('emailTemplaterLogic', () => {
     beforeEach(() => {
         useMocks({
             get: {
-                '/api/environments/:team_id/messaging_templates/': { results: [] },
+                '/api/projects/:team_id/messaging_templates/': { results: [] },
                 '/api/projects/:team_id/property_definitions/': { results: [] },
             },
         })
@@ -444,6 +447,29 @@ describe('emailTemplaterLogic', () => {
             editor.destroy()
         })
 
+        it('keeps plain text the person wrote after an agent edited the design', async () => {
+            const onChange = jest.fn()
+            const text = { id: 't', type: 'text', values: { text: '<p>Old</p>' } }
+            const design = {
+                body: {
+                    values: {},
+                    rows: [{ id: 'r', cells: [1], values: {}, columns: [{ id: 'c', values: {}, contents: [text] }] }],
+                },
+                emailDocument: { doc: { attrs: { ownPlainText: true } } },
+            }
+            const { editor } = await mountDocumentEditor(
+                { html: '<p>Old</p>', text: 'Written by hand', design },
+                onChange
+            )
+
+            const html = '<p>New</p>'
+            editor.view.dispatch(editor.state.tr.setNodeAttribute(0, 'html', html))
+            await logic.asyncActions.flushPendingDesignEdit()
+
+            expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ html, text: 'Written by hand' }))
+            editor.destroy()
+        })
+
         it('keeps text typed in the plain text tab as the email own when the editor modal saves from the canvas', async () => {
             const onChange = jest.fn()
             const { editor } = await mountDocumentEditor({ html: '<p>Old</p>', text: 'Old' }, onChange, 'modal')
@@ -614,6 +640,28 @@ describe('emailTemplaterLogic', () => {
     })
 
     describe('starting-point picker', () => {
+        it('looks for templates in the open environment, not in its parent project', async () => {
+            const environmentId = MOCK_DEFAULT_TEAM.id + 1
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/messaging_templates/': (req) => [
+                        200,
+                        { results: req.params.team_id === String(environmentId) ? [{ id: 'template-1' }] : [] },
+                    ],
+                },
+            })
+            teamLogic.actions.loadCurrentTeamSuccess({
+                ...MOCK_DEFAULT_TEAM,
+                id: environmentId,
+                project_id: MOCK_DEFAULT_TEAM.id,
+            })
+            logic = emailTemplaterLogic(makeProps())
+            logic.mount()
+
+            await expectLogic(logic).toDispatchActions(['loadTemplatesSuccess'])
+            expect(logic.values.templates).toHaveLength(1)
+        })
+
         it('closes the picker when the editor modal closes', async () => {
             logic = emailTemplaterLogic(makeProps())
             logic.mount()
@@ -1005,6 +1053,69 @@ describe('emailTemplaterLogic', () => {
                 expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ design: DESIGN_EDITED }))
             }
         )
+
+        it.each([
+            { laterRead: 'a later save', startLaterRead: () => logic.actions.flushPendingDesignEdit() },
+            { laterRead: 'the edit debounce', startLaterRead: () => jest.advanceTimersByTimeAsync(500) },
+        ])('keeps the newer canvas when an earlier read of it ends after $laterRead', async ({ startLaterRead }) => {
+            jest.useFakeTimers()
+            const heldExports: (() => void)[] = []
+            logic.actions.setEmailEditorRef({
+                editor: {
+                    ...fakeEditorRef().editor,
+                    exportHtml: (callback: (data: any) => void) => {
+                        const design = editorDesign
+                        heldExports.push(() => callback({ html: '<p>read</p>', design }))
+                    },
+                },
+            } as unknown as EditorRef)
+            const DESIGN_TYPED_LATER = { body: { id: 'typed-later', rows: [{ id: 'r3' }] } }
+            editorDesign = DESIGN_EDITED
+            editorListeners['design:updated']()
+            logic.actions.flushPendingDesignEdit()
+            // The old editor reports a typed edit late, so the later read sees the newer canvas unannounced.
+            editorDesign = DESIGN_TYPED_LATER
+            await startLaterRead()
+            const [earlierRead, laterRead] = heldExports
+            laterRead()
+            await jest.advanceTimersByTimeAsync(0)
+            earlierRead()
+            await jest.advanceTimersByTimeAsync(0)
+            jest.useRealTimers()
+
+            expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining({ design: DESIGN_TYPED_LATER }))
+        })
+
+        it('reads the canvas again when an edit lands while a later save overtakes an earlier read', async () => {
+            jest.useFakeTimers()
+            const heldExports: (() => void)[] = []
+            logic.actions.setEmailEditorRef({
+                editor: {
+                    ...fakeEditorRef().editor,
+                    exportHtml: (callback: (data: any) => void) => {
+                        const design = editorDesign
+                        heldExports.push(() => callback({ html: '<p>read</p>', design }))
+                    },
+                },
+            } as unknown as EditorRef)
+            const DESIGN_EDITED_AGAIN = { body: { id: 'edited-again', rows: [{ id: 'r4' }] } }
+            editorDesign = DESIGN_EDITED
+            editorListeners['design:updated']()
+            logic.actions.flushPendingDesignEdit()
+            logic.actions.flushPendingDesignEdit()
+            const [earlierRead, laterRead] = heldExports
+            laterRead()
+            await jest.advanceTimersByTimeAsync(0)
+            editorDesign = DESIGN_EDITED_AGAIN
+            editorListeners['design:updated']()
+            earlierRead()
+            await jest.advanceTimersByTimeAsync(0)
+            heldExports[2]?.()
+            await jest.advanceTimersByTimeAsync(0)
+            jest.useRealTimers()
+
+            expect(onChange.mock.lastCall?.[0]).toEqual(expect.objectContaining({ design: DESIGN_EDITED_AGAIN }))
+        })
 
         it('propagates an edit made immediately after a design load', async () => {
             // The load rebaselines via design:loaded...
