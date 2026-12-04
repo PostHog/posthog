@@ -42,8 +42,7 @@ export function cardActions(card: Pick<GetStartedCardData, 'shell_access' | 'git
         : ['copy_hog_prompt', ...github, 'copy_snippet']
 }
 
-// The window runs from when the server built the card, so a card that a reopened chat shows again does not check every
-// minute.
+// The window runs from when the server built the card, so a card that a reopened chat shows again does not restart it.
 export function checksFirstEvent(card: Pick<GetStartedCardData, 'has_events' | 'issued_at'>, now: number): boolean {
     return !card.has_events && now < Date.parse(card.issued_at) + FIRST_EVENT_CHECK_LIMIT_MS
 }
@@ -93,12 +92,10 @@ type WatchState =
     | { state: 'checking'; failures: number; deadline: number; nextCheckAt: number; hiddenSince: number | null }
 
 // Checks one call at a time, so a slow answer never overlaps the next check.
-// People leave the chat to do the setup, and the card calls the server only while its tab is visible. So hidden time
-// does not use up the check window, and the card checks at once when its tab is shown again.
+// People leave the tab to do the setup, and the card calls the server only while its tab is visible. So hidden time does
+// not use up the check window, and a card that used up its window checks once more each time its tab is shown again.
 // A host can load the card again each time the user comes back to the chat, and a card that waited a full minute after
 // each load might never check. So a card that loads a minute or more after the server built it checks at once.
-// After the window, the card checks only when it loads or its tab is shown again, so it can still turn green without a
-// click when the user comes back.
 export class FirstEventWatch {
     private status: WatchState = { state: 'idle' }
     private timer: ReturnType<typeof setTimeout> | undefined
@@ -134,8 +131,8 @@ export class FirstEventWatch {
         const status = this.status
         if (this.host.isHidden()) {
             clearTimeout(this.timer)
-            // The window can run out while the next check waits. The card stops now, because a stopped card checks when
-            // its tab is shown again, and a card still checking past its window would stop without a call.
+            // The window can run out before the next check runs. The card stops now, because a stopped card checks once
+            // when its tab is shown again, and the waiting check would stop it without a call.
             if (status.state === 'checking' && now >= status.deadline) {
                 this.stop('time_limit')
             } else if (status.state === 'checking' && status.hiddenSince === null) {
