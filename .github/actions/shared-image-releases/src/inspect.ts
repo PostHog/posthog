@@ -6,22 +6,7 @@ import * as path from 'path'
 import {loadPolicy} from '../../paths-filter/src/shared-image-policy'
 import {bindChannels} from './shared-image-releases'
 
-const MAX_ANNOTATION_MESSAGE_LENGTH = 4096
 const BLOCKED_CHANNELS_PREFIX = 'Shared-image channels blocked (inspect publication evidence): '
-
-function formatBlockedChannelsMessage(channels: readonly string[]): string {
-  const format = (shown: number): string => {
-    const omitted = channels.length - shown
-    const list = channels.slice(0, shown).join(', ')
-    return omitted > 0 ? `${BLOCKED_CHANNELS_PREFIX}${list} (+${omitted} more)` : `${BLOCKED_CHANNELS_PREFIX}${list}`
-  }
-  let shown = channels.length
-  let message = format(shown)
-  while (message.length > MAX_ANNOTATION_MESSAGE_LENGTH && shown > 1) {
-    message = format(--shown)
-  }
-  return message
-}
 
 interface Configuration {
   cwd: string
@@ -46,7 +31,7 @@ async function publish(config: Configuration): Promise<void> {
     evidence: path.resolve(config.cwd, 'shared-image-releases')
   })
   const blocked = results.filter(result => result.decision === 'blocked').map(result => result.channel)
-  if (blocked.length) core.setFailed(formatBlockedChannelsMessage(blocked))
+  if (blocked.length) core.setFailed(`${BLOCKED_CHANNELS_PREFIX}${blocked.join(', ')}`)
 }
 
 export async function run(): Promise<void> {

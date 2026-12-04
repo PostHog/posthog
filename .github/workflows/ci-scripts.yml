@@ -25,6 +25,9 @@ on:
             - .github/workflows/update-sandbox-agent-version.yml
             - .github/actions/wait-for-check/**
             - .github/actions/setup-uv/**
+            # ordered-image-alias-alerts.test.js reads inspect.ts to verify the
+            # blocked-channels annotation prefix matches the alert script.
+            - .github/actions/shared-image-releases/src/inspect.ts
             # trunk-impacted-targets.test.js reads proto/ and fails on a tree the
             # table does not declare, so adding one has to run these tests.
             - proto/**

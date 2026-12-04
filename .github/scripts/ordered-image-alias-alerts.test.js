@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
+const { readFileSync } = require('node:fs')
 const { join } = require('node:path')
 const { test } = require('node:test')
 
@@ -52,12 +53,14 @@ function fakeHistory(
         stalePages = 0,
         addedAfterFirstPage,
         annotations,
+        annotationSignal,
         slackResponse = { ok: true, json: async () => ({ ok: true }) },
     } = {}
 ) {
     const calls = []
     const delays = []
     const messages = []
+    const warnings = []
     const runs = entries.map(({ run }) => run).sort((a, b) => b.created_at.localeCompare(a.created_at))
     const jobs = new Map(entries.map(({ run, jobs }) => [run.id, jobs]))
     const attempts = new Map(firstAttempts.map((entry) => [entry.run.id, entry]))
@@ -66,15 +69,19 @@ function fakeHistory(
         return { data: { jobs: available.slice(start, start + perPage), total_count: available.length } }
     }
     const checks = {
-        async listAnnotations({ check_run_id, per_page, ...repo }) {
+        async listAnnotations({ check_run_id, per_page, request, ...repo }) {
             calls.push(`list annotations ${check_run_id}`)
             assert.deepEqual(repo, { owner: 'example', repo: 'images' })
             assert.equal(per_page, 50)
+            assert.ok(request?.signal instanceof AbortSignal)
             const result = annotations?.[check_run_id]
+            if (typeof result === 'function') {
+                return result(request.signal)
+            }
             if (result instanceof Error) {
                 throw result
             }
-            return { data: result ?? [] }
+            return { data: result === undefined ? [] : result }
         },
     }
     const github = {
@@ -121,6 +128,7 @@ function fakeHistory(
         calls,
         delays,
         messages,
+        warnings,
         async process(run) {
             await notify(
                 { context: { repo: { owner: 'example', repo: 'images' }, payload: { workflow_run: run } }, github },
@@ -128,6 +136,15 @@ function fakeHistory(
                     token: 'example-token',
                     async delay(ms) {
                         delays.push(ms)
+                    },
+                    timeoutSignal: annotationSignal
+                        ? (ms) => {
+                              assert.equal(ms, 10_000)
+                              return annotationSignal(ms)
+                          }
+                        : undefined,
+                    warn(message) {
+                        warnings.push(message)
                     },
                     async fetch(url, params) {
                         assert.equal(url, 'https://slack.com/api/chat.postMessage')
@@ -605,20 +622,44 @@ test('the alert trigger and lane names match the publisher workflows', () => {
 
     assert.deepEqual([...trigger].sort(), names, 'workflow_run names must match the publisher workflows')
     assert.deepEqual(Object.keys(notify.LANES).sort(), names, 'lane workflow names must match the publisher workflows')
+    const inspectSource = readFileSync(
+        join(__dirname, '..', 'actions', 'shared-image-releases', 'src', 'inspect.ts'),
+        'utf8'
+    )
+    const inspectPrefix = inspectSource.match(/const BLOCKED_CHANNELS_PREFIX = (['"])([^\n'"]+)\1/)?.[2]
+    assert.ok(inspectPrefix, 'BLOCKED_CHANNELS_PREFIX must be defined in shared-image-releases/src/inspect.ts')
     for (const { name, jobs } of publishers) {
         const alias = jobs.ordered_image_alias
         const registries = alias.strategy?.matrix?.registry
         const jobNames = registries
             ? registries.map((registry) => alias.name.replace(/\$\{\{\s*matrix\.registry\s*\}\}/g, registry))
             : [alias.name]
-        if (jobs.shared_image_channels) {
-            jobNames.push(jobs.shared_image_channels.name)
+        const channelsJobName = jobs.shared_image_channels
+            ? (jobs.shared_image_channels.name ?? 'shared_image_channels')
+            : undefined
+        if (channelsJobName) {
+            jobNames.push(channelsJobName)
         }
         assert.deepEqual(
             notify.LANES[name].map(({ job }) => job).sort(),
             jobNames.sort(),
             `lane job names must match ${name}`
         )
+        for (const lane of notify.LANES[name]) {
+            if (lane.job === channelsJobName) {
+                assert.equal(
+                    lane.blockedChannelsPrefix,
+                    inspectPrefix,
+                    `${name} channels lane prefix must match shared-image-releases/src/inspect.ts`
+                )
+            } else {
+                assert.equal(
+                    lane.blockedChannelsPrefix,
+                    undefined,
+                    `only shared_image_channels lanes may carry blockedChannelsPrefix (${name}: ${lane.job})`
+                )
+            }
+        }
     }
 })
 
@@ -683,7 +724,7 @@ test('selects the matching blocked-channel annotation among several annotations 
     assert.deepEqual(messages, [`${CHANNELS_BASE_LINE}\nBlocked channels: posthog-cloud/billing, posthog-cloud/wizard`])
 })
 
-test('caps displayed channel names to ten with a count of the rest, including an action remainder count', async () => {
+test('caps displayed channel names to ten with a count of the rest', async () => {
     const ten = Array.from({ length: 10 }, (_, i) => `posthog-cloud/c${i + 1}`)
     const twelve = Array.from({ length: 12 }, (_, i) => `posthog-cloud/c${i + 1}`)
     const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
@@ -701,13 +742,6 @@ test('caps displayed channel names to ten with a count of the rest, including an
         },
     }).process(entries[0].run)
     assert.deepEqual(direct, [`${CHANNELS_BASE_LINE}\nBlocked channels: ${ten.join(', ')} (+2 more)`])
-
-    const actionShortened = await fakeHistory(entries, {
-        annotations: {
-            [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${twelve.join(', ')} (+88 more)` }],
-        },
-    }).process(entries[0].run)
-    assert.deepEqual(actionShortened, [`${CHANNELS_BASE_LINE}\nBlocked channels: ${ten.join(', ')} (+90 more)`])
 })
 
 test('rejects the whole annotation when any token is outside the allowed channel-name pattern', async () => {
@@ -726,31 +760,97 @@ test('rejects the whole annotation when any token is outside the allowed channel
         'posthog-cloud/good-1, has space',
         '<!here>, UPPER/bad',
         '',
-        '(+5 more)',
     ]) {
-        const fallback = await fakeHistory(entries, {
+        const history = fakeHistory(entries, {
             annotations: {
                 [channelJobId(entries[0])]: [{ message: `${BLOCKED_PREFIX}${badBody}` }],
             },
-        }).process(entries[0].run)
-        assert.deepEqual(fallback, [CHANNELS_BASE_LINE])
+        })
+        assert.deepEqual(await history.process(entries[0].run), [CHANNELS_BASE_LINE])
+        assert.deepEqual(history.warnings, [])
     }
 })
 
-test('posts the unchanged message without throwing when the failure is not about a channel, annotations are empty, or the API call fails (including 403)', async () => {
+test('posts the unchanged message without throwing and logs a warning only on failed or malformed annotation reads', async () => {
     const entries = [channelRun(103), channelRun(102), channelRun(101), channelRun(100, 'success')]
+    const jobId = channelJobId(entries[0])
     const cases = [
-        [{ message: 'Channels could not be evaluated because no ordered tag was generated. Check the tag step and retry.' }],
-        [],
-        Object.assign(new Error('Resource not accessible by integration'), { status: 403 }),
-        new Error('HTTP 500'),
+        {
+            result: [{ message: 'Channels could not be evaluated because no ordered tag was generated. Check the tag step and retry.' }],
+            warnings: [],
+        },
+        { result: [], warnings: [] },
+        {
+            result: Object.assign(new Error('Resource not accessible by integration'), {
+                status: 403,
+                response: { data: 'forbidden-body', headers: { 'x-request-id': 'secret-header' } },
+            }),
+            warnings: [`Could not read annotations for job ${jobId} (HTTP 403)`],
+        },
+        {
+            result: Object.assign(new Error('Internal Server Error'), { status: 500 }),
+            warnings: [`Could not read annotations for job ${jobId} (HTTP 500)`],
+        },
+        {
+            result: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+            warnings: [`Could not read annotations for job ${jobId} (TimeoutError)`],
+        },
+        {
+            result: null,
+            warnings: [`Could not read annotations for job ${jobId} (TypeError)`],
+        },
+        {
+            result: [{}],
+            warnings: [`Could not read annotations for job ${jobId} (TypeError)`],
+        },
     ]
-    for (const annotationResult of cases) {
-        const messages = await fakeHistory(entries, {
-            annotations: { [channelJobId(entries[0])]: annotationResult },
-        }).process(entries[0].run)
-        assert.deepEqual(messages, [CHANNELS_BASE_LINE])
+    for (const { result, warnings } of cases) {
+        const history = fakeHistory(entries, {
+            annotations: { [jobId]: result },
+        })
+        assert.deepEqual(await history.process(entries[0].run), [CHANNELS_BASE_LINE])
+        assert.deepEqual(history.warnings, warnings)
     }
+})
+
+test('aborts a pending annotation read at the time limit and still posts both ready lanes with base text', async () => {
+    const entries = [
+        channelRun(103, 'failure', 'failure'),
+        channelRun(102, 'failure', 'failure'),
+        channelRun(101, 'failure', 'failure'),
+        channelRun(100, 'success', 'success'),
+    ]
+    const jobId = channelJobId(entries[0])
+    let aborted = false
+    const controller = new AbortController()
+    const history = fakeHistory(entries, {
+        annotationSignal: () => {
+            setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), 1)
+            return controller.signal
+        },
+        annotations: {
+            [jobId]: (signal) =>
+                new Promise((_, reject) => {
+                    signal.addEventListener(
+                        'abort',
+                        () => {
+                            aborted = true
+                            reject(Object.assign(new Error('request aborted'), { status: 500, cause: signal.reason }))
+                        },
+                        { once: true }
+                    )
+                }),
+        },
+    })
+
+    const messages = await history.process(entries[0].run)
+    assert.equal(aborted, true)
+    assert.equal(messages.length, 1)
+    const lines = messages[0].split('\n')
+    assert.equal(lines.length, 2)
+    assert.match(lines[0], /^PostHog \(Container Images CD\) failed in 3/)
+    assert.equal(lines[1], CHANNELS_BASE_LINE)
+    assert.deepEqual(history.warnings, [`Could not read annotations for job ${jobId} (TimeoutError)`])
 })
 
 test('makes zero annotation calls when no failure message is posted, on recovery, on other lanes, or on skipped, cancelled, and rerun triggers', async () => {
@@ -801,11 +901,4 @@ test('makes zero annotation calls when no failure message is posted, on recovery
     })
     assert.deepEqual(await hRerun.process(rerun.run), [])
     assert.deepEqual(hRerun.calls, [])
-})
-
-test('only the channels lane carries blockedChannelsPrefix in LANES', () => {
-    const withPrefix = Object.entries(notify.LANES).flatMap(([workflowName, lanes]) =>
-        lanes.filter((lane) => lane.blockedChannelsPrefix).map((lane) => [workflowName, lane.job, lane.blockedChannelsPrefix])
-    )
-    assert.deepEqual(withPrefix, [[CONTAINERS, CHANNELS, BLOCKED_PREFIX]])
 })

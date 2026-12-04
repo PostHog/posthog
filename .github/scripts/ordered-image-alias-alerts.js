@@ -10,6 +10,7 @@ const STALE_INDEX_RETRY_MS = 2000
 const SLACK_CHANNEL = 'C0B11J29GP9'
 const BLOCKED_CHANNELS_PREFIX = 'Shared-image channels blocked (inspect publication evidence): '
 const ANNOTATIONS_PER_PAGE = 50
+const ANNOTATIONS_TIMEOUT_MS = 10_000
 const MAX_NAMED_CHANNELS = 10
 const CHANNEL_NAME = /^[a-z0-9._/-]{1,320}$/
 
@@ -90,44 +91,37 @@ function laneConclusion(jobs, jobName) {
 }
 
 function parseBlockedChannels(annotations, prefix) {
-    if (!Array.isArray(annotations)) {
-        return null
-    }
-    const match = annotations.find(
-        (annotation) => typeof annotation?.message === 'string' && annotation.message.startsWith(prefix)
-    )
+    const match = annotations.find((annotation) => annotation.message.startsWith(prefix))
     if (!match) {
         return null
     }
-    let body = match.message.slice(prefix.length)
-    let extra = 0
-    const overflow = / \(\+([1-9][0-9]{0,6}) more\)$/.exec(body)
-    if (overflow) {
-        extra = Number(overflow[1])
-        body = body.slice(0, overflow.index)
-    }
-    const names = body.split(', ')
-    if (!names.every((name) => CHANNEL_NAME.test(name))) {
-        return null
-    }
-    return { names, extra }
+    const names = match.message.slice(prefix.length).split(', ')
+    return names.every((name) => CHANNEL_NAME.test(name)) ? names : null
 }
 
-function formatChannelList(names, extra = 0) {
+function formatChannelList(names) {
     const shown = names.slice(0, MAX_NAMED_CHANNELS)
-    const remaining = names.length - shown.length + extra
+    const remaining = names.length - shown.length
     return remaining > 0 ? `${shown.join(', ')} (+${remaining} more)` : shown.join(', ')
 }
 
-async function readBlockedChannels(checks, coordinates, jobId, prefix) {
+async function readBlockedChannels(checks, coordinates, jobId, prefix, timeoutSignal, warn) {
+    const signal = timeoutSignal(ANNOTATIONS_TIMEOUT_MS)
     try {
         const { data } = await checks.listAnnotations({
             ...coordinates,
             check_run_id: jobId,
             per_page: ANNOTATIONS_PER_PAGE,
+            request: { signal },
         })
         return parseBlockedChannels(data, prefix)
-    } catch {
+    } catch (error) {
+        const reason = signal.aborted
+            ? signal.reason?.name || 'TimeoutError'
+            : error?.status != null
+              ? `HTTP ${error.status}`
+              : error?.name || 'Error'
+        warn(`Could not read annotations for job ${jobId} (${reason})`)
         return null
     }
 }
@@ -185,7 +179,7 @@ async function streakMessages({ run, jobs }, olderRuns, readAnnotations) {
             messages.push(`${job} for ${lane} succeeded after at least ${INITIAL_FAILURES} consecutive failures (<${run.html_url}|successful run>).`)
         } else if (settled && (count - INITIAL_FAILURES) % REPEAT_INTERVAL === 0) {
             const blocked = blockedChannelsPrefix ? await readAnnotations(jobId, blockedChannelsPrefix) : null
-            const detail = blocked ? `\nBlocked channels: ${formatChannelList(blocked.names, blocked.extra)}` : ''
+            const detail = blocked ? `\nBlocked channels: ${formatChannelList(blocked)}` : ''
             messages.push(
                 `${lane} failed in ${count} consecutive runs (<${run.html_url}|newest failure>, <${firstFailure.html_url}|first failure>). ${consequence}${detail}`
             )
@@ -271,7 +265,13 @@ async function* loadOlderRuns(actions, coordinates, trigger, readJobs, delay) {
 
 module.exports = async (
     { context, github },
-    { fetch: send = fetch, token = process.env.SLACK_BOT_TOKEN, delay = sleep } = {}
+    {
+        fetch: send = fetch,
+        token = process.env.SLACK_BOT_TOKEN,
+        delay = sleep,
+        timeoutSignal = (ms) => AbortSignal.timeout(ms),
+        warn = console.warn,
+    } = {}
 ) => {
     const run = context.payload.workflow_run
     if (run.run_attempt !== FIRST_ATTEMPT) {
@@ -298,7 +298,7 @@ module.exports = async (
         }
     }
     const jobs = await readJobs({ ...run, jobsAttempt: FIRST_ATTEMPT })
-    const readAnnotations = (jobId, prefix) => readBlockedChannels(checks, coordinates, jobId, prefix)
+    const readAnnotations = (jobId, prefix) => readBlockedChannels(checks, coordinates, jobId, prefix, timeoutSignal, warn)
     const messages = await streakMessages({ run, jobs }, loadOlderRuns(actions, coordinates, run, readJobs, delay), readAnnotations)
     if (!messages.length) {
         return
