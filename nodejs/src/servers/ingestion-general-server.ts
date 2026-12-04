@@ -1,5 +1,5 @@
+import { createIntegrationSource } from '~/cdp/services/managers/create-integration-source'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
-import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import {
@@ -86,6 +86,8 @@ export type IngestionGeneralServerConfig = BaseServerConfig &
         | 'PLUGIN_SERVER_MODE'
         | 'CLOUD_DEPLOYMENT'
         | 'ENCRYPTION_SALT_KEYS'
+        | 'CREDENTIALS_SERVICE_URL'
+        | 'CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH'
         | 'MMDB_FILE_LOCATION'
         | 'CAPTURE_INTERNAL_URL'
         | 'LAZY_LOADER_DEFAULT_BUFFER_MS'
@@ -207,7 +209,7 @@ export class IngestionGeneralServer implements NodeServer {
         const encryptedFields = new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS)
         const integrationManager = new IntegrationManagerService(
             pubsub,
-            new PostgresIntegrationSource(postgres, encryptedFields)
+            createIntegrationSource({ postgres, encryptedFields, teamManager, config: this.config })
         )
 
         const serviceLoaders: (() => Promise<PluginServerService>)[] = []

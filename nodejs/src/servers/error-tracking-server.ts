@@ -1,5 +1,5 @@
+import { createIntegrationSource } from '~/cdp/services/managers/create-integration-source'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
-import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import {
@@ -90,6 +90,8 @@ export type ErrorTrackingServerConfig = BaseServerConfig &
         | 'PLUGIN_SERVER_MODE'
         | 'CLOUD_DEPLOYMENT'
         | 'ENCRYPTION_SALT_KEYS'
+        | 'CREDENTIALS_SERVICE_URL'
+        | 'CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH'
         | 'MMDB_FILE_LOCATION'
         | 'CAPTURE_INTERNAL_URL'
         | 'HEALTHCHECK_MAX_STALE_SECONDS'
@@ -198,7 +200,12 @@ export class ErrorTrackingServer implements NodeServer {
         const encryptedFields = new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS)
         const integrationManager = new IntegrationManagerService(
             this.pubsub,
-            new PostgresIntegrationSource(this.postgres, encryptedFields)
+            createIntegrationSource({
+                postgres: this.postgres,
+                encryptedFields,
+                teamManager: sharedServices.container.teamManager,
+                config: this.config,
+            })
         )
 
         // The same outputs instance backs the pipeline's emissions and the hog

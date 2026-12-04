@@ -1,5 +1,5 @@
+import { createIntegrationSource } from '~/cdp/services/managers/create-integration-source'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
-import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import {
     createCookielessRedisConnectionConfig,
     createFeatureFlagCalledDedupRedisConnectionConfig,
@@ -138,7 +138,7 @@ export async function startAnalyticsIngestion(
     const encryptedFields = new EncryptedFields(config.ENCRYPTION_SALT_KEYS)
     const integrationManager = new IntegrationManagerService(
         resources.pubsub,
-        new PostgresIntegrationSource(resources.postgres, encryptedFields)
+        createIntegrationSource({ postgres: resources.postgres, encryptedFields, teamManager, config })
     )
 
     // 3. Ingestion-specific services
