@@ -8,10 +8,9 @@ import {
     HogFlowInvocationContext,
 } from '../../types'
 import { createCanceledInvocationResult, createInvocationResult } from '../../utils/invocation-utils'
-import { filesOf } from '../messaging/in-flight-registry'
 import { FrequencyCapLine, RecipientPreferencesService } from '../messaging/recipient-preferences.service'
-import { HogFlowExecutorService } from './hogflow-executor.service'
-import { applyPendingWake } from './pending-wake'
+
+export type HeldFrequencyCapLines = Map<string, { teamId: number; line: FrequencyCapLine }>
 
 export function unreadableStateResult(
     invocation: CyclotronJobInvocation,
@@ -46,8 +45,6 @@ export function cancelInactiveHogFlowResult(
     })
     return createCanceledInvocationResult(invocation, 'Run canceled: the workflow is no longer active', hogFlow)
 }
-
-export type HeldFrequencyCapLines = Map<string, { teamId: number; line: FrequencyCapLine }>
 
 // Read before the run executes, which replaces the current action state in place.
 export function frequencyCapHoldLines(invocations: CyclotronJobInvocation[]): HeldFrequencyCapLines {
@@ -93,45 +90,8 @@ export function countPendingTrigger(result: CyclotronJobInvocationResult): void 
 
 export class HogFlowInvocationRunner {
     constructor(
-        private readonly hogFlowExecutor: Pick<HogFlowExecutorService, 'execute'>,
         private readonly recipientPreferencesService: Pick<RecipientPreferencesService, 'releaseFrequencyCapHold'>
     ) {}
-
-    async executeInvocation(
-        invocation: CyclotronJobInvocationHogFlow
-    ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
-        const heldLines = frequencyCapHoldLines([invocation])
-        let result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
-        if (invocation.cancelRequestedAt) {
-            result = createCanceledInvocationResult(
-                invocation,
-                'Run canceled',
-                invocation.hogFlow
-            ) as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
-        } else if (!invocation.state) {
-            logger.error('⚠️', 'Hog flow invocation has no readable state', { id: invocation.id })
-            result = createInvocationResult<CyclotronJobInvocationHogFlow>(
-                invocation,
-                {},
-                { error: 'Hog flow invocation has no readable state' }
-            )
-        } else {
-            const unreadableResult = unreadableStateResult(invocation, invocation.hogFlow)
-            const inactiveResult = unreadableResult ? null : cancelInactiveHogFlowResult(invocation, invocation.hogFlow)
-            if (unreadableResult) {
-                result = unreadableResult
-            } else if (inactiveResult) {
-                result = inactiveResult as CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>
-            } else if (filesOf(invocation) !== null) {
-                throw new Error('Emails with attachments must run through the email worker admission path')
-            } else {
-                applyPendingWake(invocation.state, invocation.pendingWake)
-                result = await this.hogFlowExecutor.execute(invocation)
-            }
-        }
-        await this.finalizeResults(heldLines, [result])
-        return result
-    }
 
     async finalizeResults(heldLines: HeldFrequencyCapLines, results: CyclotronJobInvocationResult[]): Promise<void> {
         await this.releaseLeftFrequencyCapHolds(heldLines, results)

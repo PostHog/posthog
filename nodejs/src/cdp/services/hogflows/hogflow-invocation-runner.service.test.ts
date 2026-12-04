@@ -1,536 +1,188 @@
-import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
-
 import { DateTime } from 'luxon'
 import { randomUUID } from 'node:crypto'
 
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
-import { FakeSes, startFakeSes } from '~/cdp/_tests/fake-ses'
-import { insertHogFunctionTemplate, insertIntegration } from '~/cdp/_tests/fixtures'
-import { insertHogFlow } from '~/cdp/_tests/fixtures-hogflows'
-import { createCdpCoreServices } from '~/cdp/cdp-services'
-import { EmailAttachmentMetadata } from '~/cdp/schema/cyclotron'
-import { HogFlow } from '~/cdp/schema/hogflow'
-import { createHogFlowInvocation } from '~/cdp/services/hogflows/hogflow-executor.service'
-import { HogFlowInvocationRunner } from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
-import { TRANSACTIONAL_EMAIL_EVENT } from '~/cdp/services/hogflows/hogflow-sensitivity'
-import { EMAIL_QUEUE_PRIORITY } from '~/cdp/services/messaging/email-priority'
-import { CyclotronJobInvocationHogFlow, CyclotronPerson, HogFunctionInvocationGlobals } from '~/cdp/types'
-import { convertToHogFunctionFilterGlobal } from '~/cdp/utils/hog-function-filtering'
-import { KAFKA_APP_METRICS_2, KAFKA_EMAIL_STATUS } from '~/common/config/kafka-topics'
-import { FakeUsageIngestion } from '~/common/usage-ingestion/_tests/fake-usage-ingestion'
+import { createExampleHogFlowInvocation } from '~/cdp/_tests/fixtures-hogflows'
+import {
+    HogFlowInvocationRunner,
+    cancelInactiveHogFlowResult,
+    frequencyCapHoldLines,
+    unreadableStateResult,
+} from '~/cdp/services/hogflows/hogflow-invocation-runner.service'
+import { RecipientsManagerService } from '~/cdp/services/managers/recipients-manager.service'
+import { TeamWorkflowsConfigService } from '~/cdp/services/managers/team-workflows-config.service'
+import {
+    EmailSuppressionService,
+    emailSuppressionConfigFromEnv,
+} from '~/cdp/services/messaging/email-suppression.service'
+import { RecipientPreferencesService } from '~/cdp/services/messaging/recipient-preferences.service'
+import { CyclotronJobInvocationHogFlow } from '~/cdp/types'
+import { createInvocationResult } from '~/cdp/utils/invocation-utils'
+import { RedisClient, RedisClientPipeline, RedisV2 } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { parseJSON } from '~/common/utils/json-parse'
-import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
+import { createRedisFromConfig } from '~/common/utils/db/redis'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 import { Hub, Team } from '~/types'
 
 jest.setTimeout(30_000)
 
-jest.mock('node:dns/promises', () => ({
-    Resolver: jest.fn().mockImplementation(() => ({
-        resolveMx: () => Promise.resolve([{ exchange: 'mx.example.com', priority: 10 }]),
-        resolve4: () => Promise.resolve(['192.0.2.1']),
-        resolve6: () => Promise.resolve([]),
-    })),
-}))
-
-function producedRows(topic: string): Record<string, any>[] {
-    return mockProducerObserver
-        .getProducedKafkaMessagesForTopic(topic)
-        .flatMap((message) => {
-            const raw = typeof message.value === 'string' ? message.value : JSON.stringify(message.value)
-            return raw.split('\n').filter(Boolean)
-        })
-        .map((line) => parseJSON(line))
-}
-
 describe('HogFlowInvocationRunner', () => {
     let hub: Hub
     let team: Team
-    let ses: FakeSes
-    let usageIngestion: FakeUsageIngestion
-    let recipient: string
-    let integration: { id: number }
-    let template: { template_id: string }
-    let hogFlow: HogFlow
+    let redisClient: Awaited<ReturnType<typeof createRedisFromConfig>>
+    let recipientPreferencesService: RecipientPreferencesService
     let runner: HogFlowInvocationRunner
-    let services: ReturnType<typeof createCdpCoreServices>
 
     beforeAll(async () => {
         hub = await createHub()
+        redisClient = await createRedisFromConfig({ url: hub.REDIS_URL, name: 'test-runner-frequency-cap' })
     })
 
     afterAll(async () => {
+        await redisClient?.quit()
         await closeHub(hub)
     })
 
     beforeEach(async () => {
-        recipient = `${randomUUID()}@example.com`
-        mockProducerObserver.resetKafkaProducer()
-
         team = (await createTestTeamFixture(hub.postgres)).team
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             `INSERT INTO workflows_teamworkflowsconfig
                 (team_id, capture_workflows_engagement_events, email_tracking_consent_mode,
-                 email_sending_suspension_reason, ses_tenant_sending_status, email_sending_tier)
-             VALUES ($1, false, 'off', '', '', 0)`,
+                 email_sending_suspension_reason, ses_tenant_sending_status, email_sending_tier,
+                 marketing_frequency_cap_max_messages, marketing_frequency_cap_window_days,
+                 marketing_frequency_cap_hold_hours)
+             VALUES ($1, false, 'off', '', '', 0, 1, 1, 48)`,
             [team.id],
-            'test-seed-workflows-config'
+            'test-seed-runner-workflows-config'
         )
-        ses = await startFakeSes({
-            [hub.SES_TRACKED_CONFIGURATION_SET]: { tracking: true },
-            [hub.SES_UNTRACKED_CONFIGURATION_SET]: { tracking: false },
-        })
-        usageIngestion = new FakeUsageIngestion()
-        await usageIngestion.start()
-
-        integration = await insertIntegration(hub.postgres, team.id, {
-            id: team.id,
-            kind: 'email',
-            config: {
-                email: 'sender@posthog-test.com',
-                name: 'Sender',
-                domain: 'posthog-test.com',
-                verified: true,
-                provider: 'ses',
+        const valkey: RedisV2 = {
+            useClient: (_options, callback) => callback(redisClient as RedisClient),
+            usePipeline: async (_options, callback) => {
+                const pipeline = redisClient.pipeline()
+                callback(pipeline as unknown as RedisClientPipeline)
+                return await pipeline.exec()
             },
-        })
-        template = await insertHogFunctionTemplate(hub.postgres, {
-            id: `template-runner-test-${team.id}`,
-            name: 'Transactional email runner test',
-            code: 'sendEmail(inputs.email)',
-            inputs_schema: [
-                {
-                    type: 'native_email',
-                    key: 'email',
-                    label: 'Email message',
-                    integration: 'email',
-                    required: true,
-                    secret: false,
-                    description: '',
-                    templating: 'liquid',
-                },
-            ],
-        })
-        hogFlow = await insertHogFlow(
-            hub.postgres,
-            new FixtureHogFlowBuilder()
-                .withTeamId(team.id)
-                .withStatus('active')
-                .withWorkflow({
-                    actions: {
-                        trigger: { type: 'trigger', config: { type: 'api' } },
-                        email: {
-                            type: 'function_email',
-                            config: {
-                                template_id: template.template_id,
-                                message_category_type: 'transactional',
-                                inputs: {
-                                    email: {
-                                        templating: 'liquid',
-                                        value: {
-                                            to: { email: '{{ event.properties.to }}', name: 'Recipient' },
-                                            from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
-                                            subject: 'Your login code',
-                                            text: 'Code',
-                                            html: '<p>Code</p>',
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                        exit: { type: 'exit', config: {} },
-                    },
-                    edges: [
-                        { from: 'trigger', to: 'email', type: 'continue' },
-                        { from: 'email', to: 'exit', type: 'continue' },
-                    ],
-                } as any)
-                .build()
-        )
-
-        const baseDeps = createCdpConsumerDeps(hub)
-        services = createCdpCoreServices(
+        }
+        recipientPreferencesService = new RecipientPreferencesService(
+            new RecipientsManagerService(hub.postgres),
+            new EmailSuppressionService(hub.postgres, emailSuppressionConfigFromEnv()),
             {
-                ...hub,
-                SES_REGION: 'us-east-1',
-                SES_ENDPOINT: ses.endpoint,
-                SES_ACCESS_KEY_ID: 'test-key',
-                SES_SECRET_ACCESS_KEY: 'test-secret',
-                CDP_EMAIL_SES_ONE_ATTEMPT_TEAMS: String(team.id),
-                EMAIL_STATUS_ENABLED: true,
-                HOG_INVOCATION_RESULTS_ENABLED: true,
-                USAGE_INGESTION_ADDR: usageIngestion.addr,
-                USAGE_INGESTION_TLS: false,
-                USAGE_INGESTION_REPORT_TEAMS: String(team.id),
-            },
-            baseDeps,
-            'hogflow-invocation-runner-test'
+                teamWorkflowsConfig: new TeamWorkflowsConfigService(hub.postgres, hub.pubSub),
+                valkey,
+                persons: { getCyclotronPerson: () => Promise.resolve(null) },
+            }
         )
-        runner = services.hogFlowInvocationRunner
+        runner = new HogFlowInvocationRunner(recipientPreferencesService)
     })
 
-    afterEach(async () => {
-        await services?.cdpUsageReporter.shutdown()
-        await services?.invocationResultsService.stop()
-        services?.emailService.sesTransport?.destroy()
-        await usageIngestion?.stop()
-        await ses?.close()
-    })
-
-    function buildInvocation(
-        flow: HogFlow,
-        {
-            to = recipient,
-            person,
-            queue = 'email',
-            overrides = {},
-        }: {
-            to?: string
-            person?: CyclotronPerson
-            queue?: CyclotronJobInvocationHogFlow['queue']
-            overrides?: Partial<CyclotronJobInvocationHogFlow>
-        } = {}
-    ): CyclotronJobInvocationHogFlow {
-        const queueCreatedAt = DateTime.utc().minus({ seconds: 2 })
-        const event: HogFunctionInvocationGlobals['event'] = {
-            uuid: randomUUID(),
-            event: TRANSACTIONAL_EMAIL_EVENT,
-            distinct_id: person?.id ?? 'user-123',
-            timestamp: queueCreatedAt.toISO()!,
-            url: '',
-            properties: { to },
-            elements_chain: '',
-        }
-        const triggerGlobals: HogFunctionInvocationGlobals = {
-            event,
-            person,
-            project: {
-                id: team.id,
-                name: team.name,
-                url: `${hub.SITE_URL}/project/${team.id}`,
-            },
-            variables: {},
-        }
-        const filterGlobals = convertToHogFunctionFilterGlobal({
-            event,
-            person,
-            groups: {},
-            variables: {},
-        })
-        const invocation = createHogFlowInvocation(triggerGlobals, flow, filterGlobals)
-        invocation.person = person
-        invocation.queue = queue
-        invocation.queuePriority = EMAIL_QUEUE_PRIORITY.fast
+    it('counts a pending trigger metric once across reschedules while preserving queueCreatedAt', async () => {
+        const hogFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').build()
+        const queueCreatedAt = DateTime.utc().minus({ hours: 2 })
+        const invocation = createExampleHogFlowInvocation(hogFlow)
         invocation.queueCreatedAt = queueCreatedAt
         invocation.state.triggerMetricPending = true
-        invocation.state.acceptedAt = queueCreatedAt.toISO()!
-        return { ...invocation, ...overrides }
-    }
 
-    function flowMetricCount(name: string): number {
-        return producedRows(KAFKA_APP_METRICS_2)
-            .filter((row) => row.team_id === team.id && row.app_source === 'hog_flow' && row.metric_name === name)
-            .reduce((sum, row) => sum + row.count, 0)
-    }
+        const firstResult = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {}, { finished: false })
+        await runner.finalizeResults(frequencyCapHoldLines([invocation]), [firstResult])
 
-    it('runs a claimed transactional invocation and records status, trigger metric, and usage', async () => {
-        const invocation = buildInvocation(hogFlow)
-
-        const result = await runner.executeInvocation(invocation)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(result.finished).toBe(true)
-        expect(result.error).toBeUndefined()
-        expect(ses.sent).toHaveLength(1)
-        expect(ses.sent[0].to[0]).toContain(recipient)
-        expect(flowMetricCount('triggered')).toBe(1)
-        expect(flowMetricCount('email_sent')).toBe(1)
-        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([
+        expect(firstResult.metrics).toEqual([
             expect.objectContaining({
                 team_id: team.id,
-                message_id: invocation.id,
-                status: 'sent',
-                provider_message_id: ses.sent[0].messageId,
+                app_source_id: invocation.functionId,
+                metric_name: 'triggered',
+                count: 1,
+                timestamp: queueCreatedAt,
             }),
         ])
-        expect(usageIngestion.accepted).toEqual([
-            expect.objectContaining({
-                teamId: team.id,
-                usageKey: 'workflow_emails_sent',
-                quantity: 1,
-            }),
-        ])
-    })
 
-    it('applies pendingWake before execution so a woken wait step advances and sends its email', async () => {
-        const waitFlow = await insertHogFlow(
-            hub.postgres,
-            new FixtureHogFlowBuilder()
-                .withTeamId(team.id)
-                .withStatus('active')
-                .withWorkflow({
-                    actions: {
-                        trigger: { type: 'trigger', config: { type: 'api' } },
-                        wait: {
-                            type: 'wait_until_condition',
-                            config: {
-                                condition: { filters: { events: [{ id: 'verified', type: 'events' }] } },
-                                max_wait_duration: '1h',
-                            },
-                        },
-                        email: {
-                            type: 'function_email',
-                            config: {
-                                template_id: template.template_id,
-                                message_category_type: 'transactional',
-                                inputs: {
-                                    email: {
-                                        templating: 'liquid',
-                                        value: {
-                                            to: { email: '{{ event.properties.to }}', name: 'Recipient' },
-                                            from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
-                                            subject: 'Verified',
-                                            text: 'Verified',
-                                            html: '<p>Verified</p>',
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                        exit: { type: 'exit', config: {} },
-                    },
-                    edges: [
-                        { from: 'trigger', to: 'wait', type: 'continue' },
-                        { from: 'wait', to: 'email', type: 'branch', index: 0 },
-                        { from: 'wait', to: 'exit', type: 'continue' },
-                        { from: 'email', to: 'exit', type: 'continue' },
-                    ],
-                } as any)
-                .build()
+        const retryResult = createInvocationResult<CyclotronJobInvocationHogFlow>(
+            firstResult.invocation,
+            {},
+            { finished: true }
         )
-        const invocation = buildInvocation(waitFlow)
-        invocation.state.currentAction = {
-            id: 'wait',
-            startedAtTimestamp: Date.now() - 1_000,
-        }
-        invocation.pendingWake = {
-            wait: {
-                kind: 'match',
-                at: DateTime.utc().toISO()!,
-                eventName: 'verified',
-                eventUuid: randomUUID(),
-                eventTimestamp: DateTime.utc().toISO()!,
-            },
-        }
+        await runner.finalizeResults(frequencyCapHoldLines([firstResult.invocation]), [retryResult])
 
-        const result = await runner.executeInvocation(invocation)
-
-        expect(result.finished).toBe(true)
-        expect(ses.sent).toHaveLength(1)
-        expect(ses.sent[0].subject).toBe('Verified')
+        expect(retryResult.metrics).toEqual([])
     })
 
-    it('fails cleanly when a claimed invocation has null state without calling SES or billing', async () => {
-        const invocation = buildInvocation(hogFlow, {
-            overrides: { state: null as unknown as CyclotronJobInvocationHogFlow['state'] },
-        })
-
-        const result = await runner.executeInvocation(invocation)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(result.finished).toBe(true)
-        expect(result.error).toBe('Hog flow invocation has no readable state')
-        expect(ses.sent).toHaveLength(0)
-        expect(usageIngestion.accepted).toEqual([])
-    })
-
-    it('counts triggered once across a SES-throttled retry without billing the throttled attempt', async () => {
-        ses.failWith({ status: 429, type: 'ThrottlingException', message: 'rate exceeded' })
-        const invocation = buildInvocation(hogFlow)
-
-        const throttled = await runner.executeInvocation(invocation)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([throttled])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(ses.sent).toHaveLength(0)
-        expect(throttled.finished).toBe(false)
-        expect(throttled.invocation.queueScheduledAt).toBeDefined()
-        expect(usageIngestion.accepted).toEqual([])
-        expect(producedRows(KAFKA_EMAIL_STATUS).filter((row) => row.message_id === invocation.id)).toEqual([])
-
-        ses.failWith(null)
-        const resumed = await runner.executeInvocation(throttled.invocation)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([resumed])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(resumed.finished).toBe(true)
-        expect(ses.sent).toHaveLength(1)
-        expect(flowMetricCount('triggered')).toBe(1)
-        expect(flowMetricCount('email_sent')).toBe(1)
-        expect(usageIngestion.accepted).toEqual([
-            expect.objectContaining({ teamId: team.id, usageKey: 'workflow_emails_sent', quantity: 1 }),
-        ])
-    })
-
-    it('fails an invocation with unreadable sealed state without calling SES or billing', async () => {
-        const invocation = buildInvocation(hogFlow, {
-            overrides: { stateUnreadable: true },
-        })
-
-        const result = await runner.executeInvocation(invocation)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(result.finished).toBe(true)
-        expect(result.error).toBe('The run state could not be decrypted')
-        expect(ses.sent).toHaveLength(0)
-        expect(flowMetricCount('triggered')).toBe(1)
-        expect(usageIngestion.accepted).toEqual([])
-    })
-
-    it.each([
-        {
-            name: 'cancel-requested invocation',
-            build: () => buildInvocation(hogFlow, { overrides: { cancelRequestedAt: DateTime.utc() } }),
-        },
-        {
-            name: 'archived workflow invocation',
-            build: () => buildInvocation({ ...hogFlow, status: 'archived' }),
-        },
-    ])('cancels a $name without sending or billing while still counting triggered', async ({ build }) => {
-        const invocation = build()
-
-        const result = await runner.executeInvocation(invocation)
-        await services.invocationResultsService.queueInvocationResultsAndFlush([result])
-        await services.cdpUsageReporter.shutdown()
-
-        expect(result.finished).toBe(true)
-        expect(result.canceled).toBe(true)
-        expect(ses.sent).toHaveLength(0)
-        expect(flowMetricCount('triggered')).toBe(1)
-        expect(usageIngestion.accepted).toEqual([])
-    })
-
-    it.each(['fresh send', 'email-queue continuation'] as const)(
-        'rejects an email with attachments on a %s that bypassed the email worker admission path',
-        async (shape) => {
-            const attachment: EmailAttachmentMetadata = {
-                filename: 'test.pdf',
-                contentType: 'application/pdf',
-                sizeBytes: 128,
-                sha256: 'a'.repeat(64),
-            }
-            let invocation = buildInvocation(hogFlow, { queue: shape === 'fresh send' ? 'email' : 'hogflow' })
-            invocation.state.send = { tracking: { captureEngagement: false }, attachments: [attachment] }
-            if (shape === 'email-queue continuation') {
-                const routed = await services.hogFlowExecutor.execute(invocation)
-                expect(routed.finished).toBe(false)
-                expect(routed.invocation.queue).toBe('email')
-                invocation = routed.invocation
-            }
-
-            await expect(runner.executeInvocation(invocation)).rejects.toThrow(
-                'Emails with attachments must run through the email worker admission path'
-            )
-            expect(ses.sent).toHaveLength(0)
-        }
-    )
-
-    it('releases a frequency cap hold line when a held run leaves its step so a later send is not blocked', async () => {
-        await hub.postgres.query(
-            PostgresUse.COMMON_WRITE,
-            `UPDATE workflows_teamworkflowsconfig
-             SET marketing_frequency_cap_max_messages = 1,
-                 marketing_frequency_cap_window_days = 1,
-                 marketing_frequency_cap_hold_hours = 48
-             WHERE team_id = $1`,
-            [team.id],
-            'test-enable-frequency-cap'
-        )
-        const marketingFlow = await insertHogFlow(
-            hub.postgres,
-            new FixtureHogFlowBuilder()
-                .withTeamId(team.id)
-                .withStatus('active')
-                .withWorkflow({
-                    actions: {
-                        trigger: { type: 'trigger', config: { type: 'api' } },
-                        email: {
-                            type: 'function_email',
-                            config: {
-                                template_id: template.template_id,
-                                message_category_type: 'marketing',
-                                inputs: {
-                                    email: {
-                                        templating: 'liquid',
-                                        value: {
-                                            to: { email: '{{ event.properties.to }}', name: 'Recipient' },
-                                            from: { integrationId: integration.id, email: 'sender@posthog-test.com' },
-                                            subject: 'Marketing update',
-                                            text: 'Update',
-                                            html: '<p>Update</p>',
-                                        },
-                                    },
-                                },
-                            },
-                        },
-                        exit: { type: 'exit', config: {} },
-                    },
-                    edges: [
-                        { from: 'trigger', to: 'email', type: 'continue' },
-                        { from: 'email', to: 'exit', type: 'continue' },
-                    ],
-                } as any)
-                .build()
-        )
-
-        const person: CyclotronPerson = {
-            id: randomUUID(),
-            name: 'Capped Person',
-            properties: {},
-            url: '',
-        }
-        const firstRecipient = `${randomUUID()}@example.com`
-        const secondRecipient = `${randomUUID()}@example.com`
+    it('releases a frequency cap hold when a run leaves its held step so a later send is not blocked', async () => {
+        const hogFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').build()
+        const personId = randomUUID()
         let nowMs = Date.now()
         const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs)
 
         try {
-            const firstSend = await runner.executeInvocation(
-                buildInvocation(marketingFlow, { to: firstRecipient, person, queue: 'email' })
-            )
-            expect(firstSend.finished).toBe(true)
-            expect(ses.sent).toHaveLength(1)
+            const first = await recipientPreferencesService.checkMarketingFrequencyCap({
+                teamId: team.id,
+                resolvePersonId: () => Promise.resolve(personId),
+                dispatchKey: `${randomUUID()}:email`,
+                holdOptions: { canHold: true },
+            })
+            expect(first).toEqual({ capped: false })
 
             nowMs += 1_000
-            const held = await runner.executeInvocation(
-                buildInvocation(marketingFlow, { to: firstRecipient, person, queue: 'hog' })
+            const held = await recipientPreferencesService.checkMarketingFrequencyCap({
+                teamId: team.id,
+                resolvePersonId: () => Promise.resolve(personId),
+                dispatchKey: `${randomUUID()}:email`,
+                holdOptions: { canHold: true },
+            })
+            expect(held.capped).toBe(true)
+            if (!held.capped || !held.hold) {
+                throw new Error('Expected marketing send to acquire a frequency cap hold')
+            }
+
+            const invocation = createExampleHogFlowInvocation(hogFlow)
+            invocation.state.currentAction = {
+                id: 'email',
+                startedAtTimestamp: nowMs,
+                frequencyCapHoldLine: held.hold.line,
+            }
+            const heldLines = frequencyCapHoldLines([invocation])
+            const finishedResult = createInvocationResult<CyclotronJobInvocationHogFlow>(
+                invocation,
+                {},
+                { finished: true }
             )
-            expect(held.finished).toBe(false)
-            expect(held.metrics).toContainEqual(expect.objectContaining({ metric_name: 'message_frequency_cap_held' }))
-            expect(ses.sent).toHaveLength(1)
 
-            await services.emailSuppressionService.recordComplaints(team.id, [firstRecipient])
-            services.emailSuppressionService.clear()
-
-            nowMs += 1_000
-            const skipped = await runner.executeInvocation(held.invocation)
-            expect(skipped.finished).toBe(true)
+            await runner.finalizeResults(heldLines, [finishedResult])
 
             nowMs += 25 * 60 * 60 * 1000
-            const afterWindow = await runner.executeInvocation(
-                buildInvocation(marketingFlow, { to: secondRecipient, person, queue: 'email' })
-            )
-            expect(afterWindow.finished).toBe(true)
-            expect(ses.sent).toHaveLength(2)
-            expect(ses.sent[1].to[0]).toContain(secondRecipient)
+            const afterWindow = await recipientPreferencesService.checkMarketingFrequencyCap({
+                teamId: team.id,
+                resolvePersonId: () => Promise.resolve(personId),
+                dispatchKey: `${randomUUID()}:email`,
+                holdOptions: { canHold: true },
+            })
+            expect(afterWindow).toEqual({ capped: false })
         } finally {
             nowSpy.mockRestore()
         }
+    })
+
+    it('returns a sensitive terminal failure for unreadable sealed state', () => {
+        const hogFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('active').build()
+        const invocation = createExampleHogFlowInvocation(hogFlow)
+        invocation.stateUnreadable = true
+
+        const result = unreadableStateResult(invocation, hogFlow)
+
+        expect(result).not.toBeNull()
+        expect(result?.finished).toBe(true)
+        expect(result?.error).toBe('The run state could not be decrypted')
+        expect(result?.invocation.state.sensitive).toBe(true)
+    })
+
+    it('cancels invocations whose workflow is no longer active', () => {
+        const archivedFlow = new FixtureHogFlowBuilder().withTeamId(team.id).withStatus('archived').build()
+        const invocation = createExampleHogFlowInvocation(archivedFlow)
+
+        const result = cancelInactiveHogFlowResult(invocation, archivedFlow)
+
+        expect(result).not.toBeNull()
+        expect(result?.finished).toBe(true)
+        expect(result?.canceled).toBe(true)
     })
 })

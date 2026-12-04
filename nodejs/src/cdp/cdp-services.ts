@@ -740,7 +740,7 @@ export function createCdpCoreServices(
         conversionWatchersService,
         emailStatusService
     )
-    const hogFlowInvocationRunner = new HogFlowInvocationRunner(hogFlowExecutor, recipientPreferencesService)
+    const hogFlowInvocationRunner = new HogFlowInvocationRunner(recipientPreferencesService)
 
     const emailTrackingService = new EmailTrackingService(
         hogFunctionManager,
