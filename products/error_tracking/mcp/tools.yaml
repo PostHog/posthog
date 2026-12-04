@@ -588,12 +588,12 @@ tools:
             the first exception of each new issue, and the issue gets the tag when its answer to the question is yes. It
             does not check existing issues. The decision model reads the error type and message, the stack trace, the
             error level, the page URL without query parameters, the SDK, and whether the error was handled. It does not
-            read custom properties or the person. To tag by those, use a `property` rule. Ask what caused the error.
-            The decision model is rarely confident about how an error affects a person, so those questions tag few
-            issues. Every matching rule applies its own tag. The call fails with "Issue tags are off for this project."
-            when the project does not have issue tags. A `decision_model` rule also fails when the project cannot use
-            decision model rules, or when the organization has not approved AI data processing. A project can have at
-            most 100 tag rules, and at most 10 of them can be `decision_model` rules.
+            read custom properties or the person. To tag by those, use a `property` rule. Ask what caused the error. The
+            decision model is rarely confident about how an error affects a person, so those questions tag few issues.
+            Every matching rule applies its own tag. The call fails with "Issue tags are off for this project." when the
+            project does not have issue tags. A `decision_model` rule also fails when the project cannot use decision
+            model rules, or when the organization has not approved AI data processing. A project can have at most 100
+            tag rules, and at most 10 of them can be `decision_model` rules.
         feature_flag: error-tracking-issue-tags
     error-tracking-tag-rules-delete:
         operation: error_tracking_tag_rules_destroy
