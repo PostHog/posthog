@@ -25,7 +25,7 @@ concurrency:
 env:
     CARGO_TERM_COLOR: always
     UV_HTTP_TIMEOUT: 120
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
     # Learning mode: nothing reads these outputs, so a recommendation cannot change what runs.
@@ -231,8 +231,8 @@ jobs:
         needs: [changes, affected]
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
-        runs-on: depot-ubuntu-22.04-4
-        timeout-minutes: 20
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 20 || 45 }}
         permissions:
             contents: read
 
@@ -316,8 +316,8 @@ jobs:
         needs: [changes, affected]
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
-        runs-on: depot-ubuntu-24.04-4
-        timeout-minutes: 20
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 20 || 45 }}
         permissions:
             contents: read
         env:
@@ -617,8 +617,8 @@ jobs:
         # changes, so unrelated rust PRs skip the job entirely.
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push' && contains(needs.affected.outputs.affected_crates, 'personhog-test-harness')
-        runs-on: depot-ubuntu-24.04-4
-        timeout-minutes: 35
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 35 || 60 }}
         permissions:
             contents: read
         env:
@@ -905,8 +905,8 @@ jobs:
         needs: changes
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
-        runs-on: depot-ubuntu-22.04-4
-        timeout-minutes: 15
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 15 || 45 }}
         permissions:
             contents: read
 
