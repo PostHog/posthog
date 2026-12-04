@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { PostHogApiError } from '@/lib/errors'
 import { ExplainChartInputSchema } from '@/schema/tool-inputs'
+import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
 import { explainChartHandler } from '@/tools/insights/explainChart'
 import { explainChartSaveHandler } from '@/tools/insights/explainChartSave'
 import { findStepRange, findStoryRange, lastBucketInProgress } from '@/tools/insights/storyRanges'
+import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
 import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY } from '@/tools/types'
 
 import { insightPageShowsStory } from 'products/product_analytics/mcp/apps/explainChart/storyDisplays'
@@ -338,6 +340,38 @@ describe('explain-chart', () => {
         expect(result[POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY].includes('explain-chart-save')).toBe(
             insightPageShowsStory(display)
         )
+    })
+
+    const evidenceQuery = { kind: 'TrendsQuery', series: [{ kind: 'EventsNode', event: 'signed_up' }] }
+
+    it.each([
+        ['a typed runner', GENERATED_TOOLS['query-trends']!, { tool: 'query-trends', arguments: evidenceQuery }],
+        [
+            'a combined query tool',
+            createCombinedQueryWrapper({
+                name: 'query-analytics',
+                combines: [GENERATED_TOOLS['query-trends']!, GENERATED_TOOLS['query-funnel']!],
+            }),
+            { tool: 'query-analytics', arguments: { query: evidenceQuery } },
+        ],
+    ])('redraws evidence through %s in the roster', async (_label, makeTool, expected) => {
+        const context = createContext({ kind: 'InsightVizNode', source: { kind: 'TrendsQuery', series: [] } })
+        context.tools = [makeTool()]
+
+        const result = await explainChartHandler(context, {
+            insightId: 'abc12345',
+            series: 0,
+            headline: 'One day stands out.',
+            chapters: [
+                {
+                    title: 'A spike on October 2',
+                    start: '2026-10-02',
+                    evidence: [{ text: 'Sign-ups spiked.', query: evidenceQuery }],
+                },
+            ],
+        })
+
+        expect(result.chapters[0]!.evidence[0]!.redraw).toEqual(expected)
     })
 
     it('draws each piece of evidence from the query behind it', async () => {

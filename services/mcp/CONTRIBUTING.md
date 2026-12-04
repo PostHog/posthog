@@ -224,6 +224,8 @@ A call through it skips the gates of the wrappers it combines, so the generator 
 
 The combined wrappers stay registered.
 To compare layouts, put the combined tool behind a boolean `feature_flag`, and set `hidden_when_flag_on` to that flag on each wrapper it replaces.
+Every query tool lists the kinds it runs in `_meta`, and core code that sends an agent or a UI app to a query kind, such as guidance rules and `explain-chart` redraws, picks the tool from the caller's roster with `queryToolFor` in `src/tools/query-tools.ts`.
+Hiding or renaming a wrapper therefore keeps those features working, as long as some tool in the roster runs the kind.
 
 ## Client support
 

@@ -4,6 +4,7 @@ import { MCPToolResultError, wrapError } from '@/lib/errors'
 import { withUiApp } from '@/resources/ui-apps'
 import { ExplainChartInputSchema } from '@/schema/tool-inputs'
 import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
+import { queryToolArgs, queryToolFor } from '@/tools/query-tools'
 import { applyProjectTestAccountDefault } from '@/tools/query-wrapper-factory'
 import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase } from '@/tools/types'
 
@@ -12,6 +13,7 @@ import type {
     FunnelStepsExplainChartData,
     StoryChapter,
     StoryEvidenceChartData,
+    StoryEvidenceRedraw,
     StoryFunnelsQuery,
     StorySeriesResult,
     StoryTrendsQuery,
@@ -69,8 +71,8 @@ const NOT_OVER_TIME =
 const NOT_FUNNEL_STEPS =
     'This tool explains a funnel that shows steps, and this one shows conversion over time or time to convert. Write the explanation in the chat instead.'
 
-// The explanation redraws insight evidence through the query tool for its kind. A tool's schema is narrower than the
-// query's, so evidence the tool would refuse keeps its link and no chart.
+// The saved explanation marks evidence the insight page can redraw with the query tool for its kind. A tool's schema is
+// narrower than the query's, so evidence the tool would refuse keeps its link and no chart.
 const REDRAW_TOOLS = new Map(
     (
         [
@@ -89,6 +91,18 @@ function redrawToolFor(query: Record<string, unknown> | undefined): string | nul
     const kind = query?.kind ?? 'TrendsQuery'
     const redraw = query && typeof kind === 'string' ? REDRAW_TOOLS.get(kind) : undefined
     return redraw && redraw.schema.safeParse(query).success ? redraw.tool : null
+}
+
+// The MCP app redraws through whichever tool in the caller's roster runs the kind, because a roster can rename or
+// combine the query tools.
+function redrawFor(context: Context, query: Record<string, unknown>): StoryEvidenceRedraw | null {
+    const kind = typeof query.kind === 'string' ? query.kind : 'TrendsQuery'
+    const tool = queryToolFor(context.tools ?? [], kind)
+    if (!tool) {
+        return null
+    }
+    const args = queryToolArgs(tool, kind, query)
+    return tool.schema.safeParse(args).success ? { tool: tool.name, arguments: args } : null
 }
 
 type SqlEvidence = { chart: StoryEvidenceChartData | null } | { error: string }
@@ -382,6 +396,7 @@ export async function buildExplanation(context: Context, params: Params): Promis
                     query: item.query ?? null,
                     insightShortId: item.insightShortId ?? null,
                     queryTool,
+                    redraw: queryTool && item.query ? redrawFor(context, item.query) : null,
                     chart: sql && 'chart' in sql ? sql.chart : null,
                 }
             }),

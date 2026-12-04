@@ -173,7 +173,7 @@ function shouldSuppressStructuredContent(args: {
 
 // A private response must not suppress another call sharing this JSON-RPC batch or token.
 function stateForToolCall(state: ResolvedState, intent: string | undefined): ResolvedState {
-    const scoped = { ...state, context: { ...state.context } }
+    const scoped = { ...state, context: { ...state.context, tools: state.allTools } }
     scoped.context.api = state.context.api.withAnalyticsSuppression(() => {
         scoped.suppressAnalytics = true
     })

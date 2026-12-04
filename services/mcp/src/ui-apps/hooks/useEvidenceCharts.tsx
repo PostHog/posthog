@@ -24,6 +24,7 @@ type EvidenceChart =
 
 interface Redraw {
     tool: string
+    arguments: Record<string, unknown>
     query: Record<string, unknown>
 }
 
@@ -32,7 +33,7 @@ function seriesNames(item: TrendsResultItem, index: number): string[] {
 }
 
 function redrawOf(item: StoryEvidence): Redraw | null {
-    return !item.chart && item.query && item.queryTool ? { tool: item.queryTool, query: item.query } : null
+    return !item.chart && item.query && item.redraw ? { ...item.redraw, query: item.query } : null
 }
 
 export function useEvidenceCharts(app: App | null, chartClassName: string): StoryEvidenceCharts | undefined {
@@ -41,7 +42,7 @@ export function useEvidenceCharts(app: App | null, chartClassName: string): Stor
     const requested = useRef(new Set<string>())
 
     const load = useCallback(
-        ({ tool, query }: Redraw): void => {
+        ({ tool, arguments: args, query }: Redraw): void => {
             const key = JSON.stringify(query)
             if (!app || requested.current.has(key)) {
                 return
@@ -55,7 +56,7 @@ export function useEvidenceCharts(app: App | null, chartClassName: string): Stor
                 }
                 setCharts((current) => ({ ...current, [key]: chart }))
             }
-            loadRenderUiData(app, tool, query, 'query-results').then(
+            loadRenderUiData(app, tool, args, 'query-results').then(
                 (result) => {
                     const payload = result.structuredContent as
                         | { query?: Record<string, unknown>; results?: unknown[] }
@@ -120,7 +121,7 @@ export function useEvidenceCharts(app: App | null, chartClassName: string): Stor
                 }
                 const chart = charts[JSON.stringify(redraw.query)]
                 if (chart?.status === 'ready') {
-                    if (redraw.tool !== 'query-trends') {
+                    if ((redraw.query.kind ?? 'TrendsQuery') !== 'TrendsQuery') {
                         return <QueryVisualization key={JSON.stringify(redraw.query)} data={chart.payload} />
                     }
                     const results = chart.payload.results as TrendsResult

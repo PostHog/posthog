@@ -11,6 +11,8 @@ import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
 
 import { areaFlag } from 'products/workflows/mcp/messagingPlacements'
+import { GENERATED_TOOLS } from '@/tools/generated/query-wrappers'
+import { createCombinedQueryWrapper } from '@/tools/query-wrapper-factory'
 
 import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
@@ -301,6 +303,36 @@ describe('GuidanceEngine', () => {
             undefined,
             undefined,
         ])
+    })
+
+    it.each([
+        [
+            'the typed runners',
+            [GENERATED_TOOLS['query-trends']!, GENERATED_TOOLS['query-funnel']!],
+            'Before you report these numbers, run the same calculation with `query-trends`, or with `query-funnel` for conversion between steps, and report that result.',
+        ],
+        [
+            'a combined query tool',
+            [
+                createCombinedQueryWrapper({
+                    name: 'query-analytics',
+                    combines: [GENERATED_TOOLS['query-trends']!, GENERATED_TOOLS['query-funnel']!],
+                }),
+            ],
+            'Before you report these numbers, run the same calculation with `query-analytics` as a `TrendsQuery`, or as a `FunnelsQuery` for conversion between steps, and report that result.',
+        ],
+    ])('the sql-aggregate-to-typed-runner notice names %s', async (_label, queryTools, expected) => {
+        const typedRunnerRule = GUIDANCE_RULES.find((r) => r.id === 'sql-aggregate-to-typed-runner')!
+        const state = makeToolExecutorState(
+            [{ name: 'execute-sql' }, { name: 'read-data-schema' }, ...queryTools.map((make) => make())],
+            { toolFeatureFlags: { [typedRunnerRule.flag]: true }, suppressAnalytics: false }
+        )
+        const notice = await new GuidanceEngine(makeGuidanceRedis(), [typedRunnerRule]).evaluate(state, {
+            toolName: 'execute-sql',
+            args: { query: 'SELECT count() FROM events' },
+            isError: false,
+        })
+        expect(notice?.text).toContain(expected)
     })
 
     it('shows the notice to a scout when the rule lists the scout preset', async () => {

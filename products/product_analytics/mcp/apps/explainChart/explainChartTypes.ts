@@ -10,12 +10,19 @@ export interface StoryEvidenceChartData {
     yAxisLabel: string | null
 }
 
+/** The tool call that redraws evidence in the MCP app. It depends on the caller's roster, so it is never saved. */
+export interface StoryEvidenceRedraw {
+    tool: string
+    arguments: Record<string, unknown>
+}
+
 export interface StoryEvidence {
     text: string
     url: string | null
     query?: Record<string, unknown> | null
     insightShortId?: string | null
     queryTool?: string | null
+    redraw?: StoryEvidenceRedraw | null
     chart?: StoryEvidenceChartData | null
 }
 

@@ -19,7 +19,8 @@ export type GuidanceCondition = (input: {
     call: GuidanceCall
     productState: GuidanceProductState
 }) => boolean | Promise<boolean>
-type GuidanceText = (call: GuidanceCall) => string
+/** `queryTools` maps each of the rule's `requiresQueryKind` to the roster tool that runs it. */
+type GuidanceText = (call: GuidanceCall, queryTools: Record<string, string>) => string
 type ExperimentText = (hint: { copy: MessagingCtaCopy; attemptId: string }) => string
 
 const placementKeys = PLACEMENTS.map((placement) => placement.key) as [
@@ -55,6 +56,10 @@ const guidanceRuleBase = z.object({
     suppressIfCalled: z.array(z.string().min(1)),
     /** Every tool the notice names, so it never points at one the caller's roster lacks. */
     requiresTool: z.array(z.string().min(1)).min(1),
+    /** Every query kind the notice sends the agent to. The roster must hold a tool for each, and `text` names it. */
+    requiresQueryKind: z.array(z.string().min(1)).optional(),
+    /** Once the session has called a tool that runs any of these query kinds, the rule stays silent. */
+    suppressIfQueryKindCalled: z.array(z.string().min(1)).optional(),
     /** The notice sends the agent to an AI feature, so it is withheld (and stamped) without org consent. */
     requiresAiConsent: z.boolean().optional(),
     /** Runs for every outcome, so `shown` and `flag_off` callers stay comparable. A rejected call is not counted. */

@@ -326,7 +326,10 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
         },
         _meta: {
             ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
-            ...(config.outputFormat ? { [POSTHOG_META_KEY]: { outputFormat: config.outputFormat } } : {}),
+            [POSTHOG_META_KEY]: {
+                queryKinds: [config.kind],
+                ...(config.outputFormat ? { outputFormat: config.outputFormat } : {}),
+            },
         },
     })
 }
@@ -408,7 +411,11 @@ export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): 
         },
         _meta: {
             ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
-            ...(Object.keys(outputFormatByKind).length > 0 ? { [POSTHOG_META_KEY]: { outputFormatByKind } } : {}),
+            [POSTHOG_META_KEY]: {
+                queryKinds: [...toolsByKind.keys()],
+                queryArgument: 'query',
+                ...(Object.keys(outputFormatByKind).length > 0 ? { outputFormatByKind } : {}),
+            },
         },
     })
 }
