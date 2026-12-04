@@ -174,14 +174,10 @@ const Component = ({
         pageResult,
         pageLoading,
         operationBlockReason,
-        isStale,
-        staleReason,
-        isChainRunning,
-        staleDownstreamCount,
         pendingKernelStart,
         result: runResult,
     } = useValues(dataLogic)
-    const { setPage, setPageSize, runStaleChain } = useActions(dataLogic)
+    const { setPage, setPageSize } = useActions(dataLogic)
     const isJupyterMode = !!useNotebookJupyterCommands()
     const { executionCounts } = useValues(notebookJupyterLogic({ shortId: notebookShortId }))
 
@@ -409,16 +405,7 @@ const Component = ({
                 onMouseDown={(event) => event.stopPropagation()}
                 onDragStart={(event) => event.stopPropagation()}
             >
-                <NotebookCellRunStatus
-                    isStale={isStale}
-                    staleReason={staleReason}
-                    staleDownstreamCount={staleDownstreamCount}
-                    isChainRunning={isChainRunning}
-                    isRunning={isRunning}
-                    pendingKernelStart={pendingKernelStart}
-                    operationBlockReason={operationBlockReason}
-                    onRunDownstream={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
-                />
+                <NotebookCellRunStatus nodeId={nodeId} notebookLogic={notebookLogic} dataLogic={dataLogic} />
                 {resultRestoreUnavailable ? (
                     <NotebookCellMessage className="p-2">
                         Run the cell again to see its full results.

@@ -1,29 +1,30 @@
-import { NotebookStaleReason } from '../../Notebook/notebookNodeStalenessLogic'
+import { BuiltLogic, useActions, useValues } from 'kea'
+
+import type { notebookLogicType } from '../../Notebook/notebookLogic'
+import type { notebookNodeSQLV2LogicType } from '../notebookNodeSQLV2Logic'
 import { NotebookCellMessage } from './NotebookCellMessage'
 import { NotebookRunDownstreamBanner } from './NotebookRunDownstreamBanner'
 import { NotebookStaleCellBanner } from './NotebookStaleCellBanner'
 
 export interface NotebookCellRunStatusProps {
-    isStale: boolean
-    staleReason: NotebookStaleReason | null
-    staleDownstreamCount: number
-    isChainRunning: boolean
-    isRunning: boolean
-    pendingKernelStart: boolean
-    operationBlockReason: string | null
-    onRunDownstream: () => void
+    nodeId: string
+    notebookLogic: BuiltLogic<notebookLogicType>
+    dataLogic: BuiltLogic<notebookNodeSQLV2LogicType>
 }
 
-export function NotebookCellRunStatus({
-    isStale,
-    staleReason,
-    staleDownstreamCount,
-    isChainRunning,
-    isRunning,
-    pendingKernelStart,
-    operationBlockReason,
-    onRunDownstream,
-}: NotebookCellRunStatusProps): JSX.Element {
+/** The stale and run-downstream banners, plus the sandbox start message, above a code cell's output. */
+export function NotebookCellRunStatus({ nodeId, notebookLogic, dataLogic }: NotebookCellRunStatusProps): JSX.Element {
+    const {
+        isStale,
+        staleReason,
+        staleDownstreamCount,
+        isChainRunning,
+        isRunning,
+        pendingKernelStart,
+        operationBlockReason,
+    } = useValues(dataLogic)
+    const { runStaleChain } = useActions(dataLogic)
+
     return (
         <>
             {isStale ? (
@@ -34,7 +35,7 @@ export function NotebookCellRunStatus({
                 <div className="shrink-0 pb-2" onClick={(event) => event.stopPropagation()}>
                     <NotebookRunDownstreamBanner
                         count={staleDownstreamCount}
-                        onRun={onRunDownstream}
+                        onRun={() => runStaleChain(notebookLogic.values.content ?? null, nodeId)}
                         disabledReason={isRunning ? 'This cell is running' : (operationBlockReason ?? undefined)}
                     />
                 </div>
