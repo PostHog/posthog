@@ -302,6 +302,7 @@ const RETENTION_PERIOD_DAYS: Record<SessionRecordingRetentionPeriod, number> = {
     legacy: 30,
     '30d': 30,
     '90d': 90,
+    '6m': 180,
     '1y': 365,
     '5y': 365 * 5,
 }
