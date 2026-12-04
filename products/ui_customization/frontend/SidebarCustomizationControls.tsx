@@ -6,10 +6,7 @@ import { Button, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
-
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { SidebarCustomizationProps, sidebarCustomizationLogic } from './sidebarCustomizationLogic'
 
@@ -23,7 +20,7 @@ export function SidebarCustomizationControls(props: SidebarCustomizationControls
     const logic = sidebarCustomizationLogic(props)
     const { sidebarCustomizationEnabled, sidebarLayout, sidebarCustomized, sidebarLoading } = useValues(logic)
     const { resetSidebar } = useActions(logic)
-    const { openSidePanel } = useActions(sidePanelStateLogic)
+
     const { featureFlags } = useValues(featureFlagLogic)
     // Only the PostHog AI that runs in a sandbox has the tools that save a layout.
     const canCustomize = !!featureFlags[FEATURE_FLAGS.PHAI_SANDBOX_MODE]
@@ -44,7 +41,7 @@ export function SidebarCustomizationControls(props: SidebarCustomizationControls
                                 onClick={() => {
                                     posthog.capture(props.customizeEvent, { customized: sidebarCustomized })
                                     // The side panel keeps the sidebar in view while PostHog AI changes it.
-                                    openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(props.customizePrompt))
+                                    void openAiPrompt(props.customizePrompt)
                                 }}
                                 data-attr={`${props.dataAttrPrefix}-customize`}
                             />

@@ -16,6 +16,7 @@ from posthog.models.utils import strict_fetch
 from products.cdp.backend.validation import build_html_wrap_design, html_wrap_design_needs_refresh
 from products.messaging.backend.facade.contracts import EmailTemplateSummary, MessageTemplateListFilter
 from products.messaging.backend.models import MessageCategory, MessageTemplate
+from products.messaging.backend.services.design_operations import EMAIL_DOCUMENT_DESIGN_KEY, without_email_document
 
 
 def get_email_content(team_id: int, template_id: UUID) -> dict | None:
@@ -156,6 +157,39 @@ def with_editor_design(email: dict[str, Any]) -> dict[str, Any]:
     if email.get("html") and html_wrap_design_needs_refresh(email["html"], email.get("design")):
         return {**email, "design": build_html_wrap_design(email["html"])}
     return email
+
+
+def without_stale_email_document(email: dict[str, Any], previous_email: Any) -> dict[str, Any]:
+    """Drops the new editor's document when it no longer describes the email, and the html when it wasn't rendered again.
+
+    The new editor reopens an email from its document. An agent edits only the design, so the stored document would
+    reopen the email as it was before the edit. If the agent also sent back the stored html, that html shows the old
+    email too, so it's dropped and rendered again from the edited design. A document sent without html can't be
+    checked against it, so it's dropped as well."""
+    design = email.get("design")
+    if not isinstance(design, dict):
+        return email
+    previous: dict[str, Any] = previous_email if isinstance(previous_email, dict) else {}
+    stored_design = previous.get("design")
+    previous_design: dict[str, Any] = stored_design if isinstance(stored_design, dict) else {}
+    stored_document = previous_design.get(EMAIL_DOCUMENT_DESIGN_KEY)
+    document = design.get(EMAIL_DOCUMENT_DESIGN_KEY)
+    edited_without_document = (
+        stored_document is not None
+        and document in (None, stored_document)
+        and _without_document(previous_design) != _without_document(design)
+    )
+    if not edited_without_document and (document is None or email.get("html")):
+        return email
+    email = {**email, "design": without_email_document(design)}
+    renderable = bool(_without_document(design).get("body"))
+    if edited_without_document and renderable and email.get("html") == previous.get("html"):
+        email.pop("html", None)
+    return email
+
+
+def _without_document(design: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in design.items() if key != EMAIL_DOCUMENT_DESIGN_KEY}
 
 
 def create_template(team_id: int, created_by_id: int | None, fields: dict[str, Any]) -> MessageTemplate:

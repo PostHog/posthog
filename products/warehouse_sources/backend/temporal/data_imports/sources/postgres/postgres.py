@@ -448,6 +448,13 @@ _CONNECTION_DROPPED_ERROR_SUBSTRINGS = (
     # `get_non_retryable_errors`. A fresh connect after backoff succeeds once Neon finishes assigning
     # a primary. Match the stable phrase and exclude the volatile branch id.
     "no primary available for branch",
+    # PlanetScale Postgres (psdb.cloud) refuses a connect with "FATAL:  no running members
+    # available for branch <branch-id>" when the branch currently has no Postgres member
+    # running to serve it — the same failover/scaling-window shape as Neon's "no primary
+    # available for branch" above, worded by a different provider. A fresh connect after
+    # backoff succeeds once the provider brings a member back up. Match the stable phrase
+    # and exclude the volatile branch id.
+    "no running members available for branch",
 )
 
 # Supavisor (Supabase's connection pooler) doesn't surface a dropped upstream connection with a
@@ -1547,6 +1554,20 @@ def _is_pooler_login_cooldown_error(error: BaseException) -> bool:
     return "server login has been failing" in message and "server_login_retry" in message
 
 
+def _is_failed_transaction_error(error: BaseException) -> bool:
+    """True when `error` says the current transaction is already aborted and needs a rollback.
+
+    Real Postgres raises `InFailedSqlTransaction` (SQLSTATE 25P02) for this. A Postgres-wire-
+    compatible engine can surface the same downstream-aborted-transaction symptom through a
+    generic error class instead — observed as `InternalError` with "TransactionContext Error:
+    Current transaction is aborted (please ROLLBACK)" — so match on message too, mirroring
+    `_is_pooler_login_cooldown_error`.
+    """
+    if isinstance(error, psycopg.errors.InFailedSqlTransaction):
+        return True
+    return "transaction is aborted" in str(error).lower()
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1652,7 +1673,7 @@ def _rls_active_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_function_error(e, "row_security_active")
             and not _is_unsupported_statement_timeout_error(e)
             and not _is_statement_timeout_error(e)
@@ -1718,7 +1739,7 @@ def _xmin_capable_tables_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_failed_transaction_error(e)
             and not _is_unsupported_statement_timeout_error(e)
         ):
             structlog.get_logger().warning("Failed to detect xmin-capable tables for Postgres schemas", exc_info=e)
@@ -3020,6 +3041,13 @@ def _has_duplicate_primary_keys(
         # negative and double the error-tracking noise. Propagate so it surfaces once, through
         # the same non-retryable classification (where the message names an access denial) as the
         # extraction failure; a transient custom raise stays retryable either way.
+        raise
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        # SQLSTATE 42P01 / 42703: the table or the assumed `id` column is gone. This is common with a
+        # postgres_fdw foreign table whose remote table or view changed, because the foreign table
+        # definition still lists the old columns. The read that follows selects the same table and
+        # columns, so it fails on the same error, which `get_non_retryable_errors` classifies through
+        # its "does not exist" key. Swallowing it here would only add error-tracking noise.
         raise
     except psycopg.OperationalError:
         # A connection-level failure here (e.g. a foreign-data-wrapper server refusing a new

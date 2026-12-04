@@ -15,6 +15,7 @@ from products.warehouse_sources.sources.aws_config.settings import (
     ERROR_MESSAGES,
     INCREMENTAL_FIELDS,
     INCREMENTAL_LOOKBACK_SECONDS,
+    SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     AWS_AUTH_NON_RETRYABLE_ERRORS,
@@ -89,6 +90,7 @@ class AwsConfigSource(ResumableSource[AwsConfigSourceConfig, AwsConfigResumeConf
             merge_only=INCREMENTAL_LOOKBACK_SECONDS.keys(),
             descriptions=ENDPOINT_DESCRIPTIONS,
             default_incremental_lookback_seconds=INCREMENTAL_LOOKBACK_SECONDS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
         )
 
     def validate_credentials(
@@ -129,24 +131,32 @@ class AwsConfigSource(ResumableSource[AwsConfigSourceConfig, AwsConfigResumeConf
             name=ExternalDataSourceType.AWSCONFIG,
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="AWS Config",
-            caption="""Sync resource configurations and their history, rules, compliance status and evaluation results, conformance packs, remediation executions, proactive evaluations, and aggregated resources from one AWS region.
+            caption="""Sync resource configurations and their history, rules and their evaluation status, rule and resource compliance, evaluation results, conformance packs, remediation configurations, executions and exceptions, proactive evaluations, organization config rules, resource counts, and aggregated resources and compliance from one AWS region.
 
 Grant these IAM permissions for the tables you want to sync:
 - `config:SelectResourceConfig`
 - `config:DescribeConfigRules`
 - `config:DescribeComplianceByConfigRule`
+- `config:DescribeComplianceByResource`
+- `config:DescribeConfigRuleEvaluationStatus`
 - `config:GetComplianceDetailsByConfigRule`
 - `config:DescribeConformancePacks`
 - `config:ListConformancePackComplianceScores`
 - `config:DescribeConfigurationAggregators` and `config:SelectAggregateResourceConfig`
+- `config:DescribeConfigurationAggregators` and `config:DescribeAggregateComplianceByConfigRules`
 - `config:SelectResourceConfig` and `config:GetResourceConfigHistory`
 - `config:DescribeConformancePacks` and `config:GetConformancePackComplianceDetails`
 - `config:DescribeConfigRules` and `config:DescribeRemediationExecutionStatus`
+- `config:DescribeConfigRules` and `config:DescribeRemediationConfigurations`
 - `config:ListResourceEvaluations`
+- `config:DescribeConfigRules` and `config:DescribeRemediationExceptions`
+- `config:DescribeOrganizationConfigRules`
+- `config:GetDiscoveredResourceCounts`
 
 Enable an AWS Config recorder for resource inventory. The resources table contains current configurations and excludes deleted resources.
-The aggregated resources table reads every configuration aggregator in the selected region.
+The aggregated resources and aggregate rule compliance tables read every configuration aggregator in the selected region.
 The resource configuration history table reads the history of each current resource. A full refresh or a first incremental sync reads the last 90 days.
+The organization config rules table works only from the management account or a delegated administrator account of the AWS organization.
 Connect with an IAM role, or with access keys. Add a session token if you use temporary credentials, and replace them when they expire.""",
             iconPath="/static/services/aws_config.png",
             docsUrl="https://docs.aws.amazon.com/config/latest/APIReference/Welcome.html",

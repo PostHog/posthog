@@ -10,6 +10,7 @@ on:
         # Offset from the other hourly CI crons so the runs do not all fire at once.
         - cron: '3 * * * *'
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
     # The hourly run gets its own group so it queues behind other hourly runs, not
@@ -24,7 +25,7 @@ concurrency:
 env:
     CARGO_TERM_COLOR: always
     UV_HTTP_TIMEOUT: 120
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
     # Learning mode: nothing reads these outputs, so a recommendation cannot change what runs.
@@ -37,14 +38,16 @@ jobs:
             github.repository == 'PostHog/posthog' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
-            !startsWith(github.head_ref, 'trunk-merge/')
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true ||
+            !contains(github.event.pull_request.labels.*.name, 'no-ci'))
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions: {}
         steps:
             - name: Ask Trunk which jobs this diff needs
               continue-on-error: true
-              uses: trunk-io/dynamic-ci@5bfe63e878e3ec8bf14c0fa3b7e250685e668d75 # v0.1.6
+              uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf # v0.1.12
               with:
                   token: ${{ secrets.TRUNK_API_TOKEN }}
 
@@ -53,7 +56,13 @@ jobs:
     changes:
         runs-on: ubuntu-24.04
         timeout-minutes: 5
-        if: github.repository == 'PostHog/posthog'
+        if: >-
+            github.repository == 'PostHog/posthog' && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || !contains(github.event.pull_request.labels.*.name, 'no-ci')
+            )
         name: Determine need to run Rust checks
         permissions:
             contents: read
@@ -66,12 +75,12 @@ jobs:
         steps:
             # For pull requests it's not necessary to checkout the code, but we
             # also want this to run on master so we need to checkout
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -119,6 +128,8 @@ jobs:
                         # The rust mirror of the AI event limits has a parity test against the shared json.
                         - 'products/ai_observability/shared/crosslang/**'
                         - 'products/error_tracking/backend/tests/fixtures/issue_change_data.json'
+                        # common-log-redaction tests against the shared log scrubbing cases.
+                        - 'common/log-scrubbing/**'
                         # cohort-seeder mirrors the flag_evaluations TTL and has a parity test against the shared json.
                         - 'posthog/models/flag_evaluations/crosslang/**'
                         # Hypercache contract: Python serializer changes may break Rust deserialization
@@ -160,7 +171,7 @@ jobs:
             matrix: ${{ steps.shards.outputs.matrix }}
             affected_crates: ${{ steps.affected.outputs.crates }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 1
                   filter: blob:none
@@ -220,8 +231,8 @@ jobs:
         needs: [changes, affected]
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
-        runs-on: depot-ubuntu-22.04-4
-        timeout-minutes: 20
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 20 || 45 }}
         permissions:
             contents: read
 
@@ -233,7 +244,7 @@ jobs:
             # Checkout project code
             # Use sparse checkout to only select files in rust directory
             # Turning off cone mode ensures that files in the project root are not included during checkout
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       rust/
@@ -271,7 +282,7 @@ jobs:
               uses: ./.github/actions/setup-sccache
 
             - name: Cache Rust dependencies
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-ci'
                   workspaces: rust
@@ -305,8 +316,8 @@ jobs:
         needs: [changes, affected]
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
-        runs-on: depot-ubuntu-24.04-4
-        timeout-minutes: 20
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 20 || 45 }}
         permissions:
             contents: read
         env:
@@ -318,7 +329,7 @@ jobs:
                 working-directory: rust
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
             - name: Clean up data directories with container permissions
@@ -333,7 +344,7 @@ jobs:
             - name: Log in to Docker Hub
               continue-on-error: true
               if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -359,6 +370,7 @@ jobs:
               uses: ./.github/actions/setup-rust
               with:
                   toolchain: 1.91.1
+                  cargo-binstall: 'true'
 
             - name: Install protoc
               uses: ./.github/actions/setup-protoc
@@ -373,7 +385,7 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -428,9 +440,6 @@ jobs:
             - name: Download MaxMind Database
               run: |
                   cd ../ && ./bin/download-mmdb
-
-            - name: Install cargo-binstall
-              uses: cargo-bins/cargo-binstall@5cbf019d8cb9b9d5b086218c41458ea35d817691 # main
 
             - name: Install cargo-nextest
               # --force: Swatinem/rust-cache restores ~/.cargo/.crates2.json but not the
@@ -608,8 +617,8 @@ jobs:
         # changes, so unrelated rust PRs skip the job entirely.
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push' && contains(needs.affected.outputs.affected_crates, 'personhog-test-harness')
-        runs-on: depot-ubuntu-24.04-4
-        timeout-minutes: 35
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 35 || 60 }}
         permissions:
             contents: read
         env:
@@ -621,14 +630,14 @@ jobs:
                 working-directory: rust
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
 
             - name: Log in to Docker Hub
               continue-on-error: true
               if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -853,6 +862,19 @@ jobs:
                     --migrate-after 10s --migrate-to-partitions 8 \
                     --migrate-to-kafka-hosts 127.0.0.1:29092
 
+            # Changelog followers: with the writer paused Postgres holds
+            # none of the run's writes, so a followed read can show an
+            # acked write only if a follower answers it. The run checks
+            # every acked write through followed reads before the writer
+            # resumes. A replica reads people from posthog_person, so the
+            # stack targets it.
+            - name: Run the e2e gate reading through followers with the writer paused
+              run: |
+                  ./target/debug/personhog-test-harness gate \
+                    --followers 2 --pg-target-table posthog_person \
+                    --leaders 2 --partitions 4 --persons 100 --concurrency 10 --duration 15s \
+                    --writer-pause-after 1s --verify-followers-before-writer-resume
+
             - name: Dump service logs on failure
               if: failure()
               run: |
@@ -883,8 +905,8 @@ jobs:
         needs: changes
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
         if: needs.changes.outputs.rust == 'true' && github.event_name != 'push'
-        runs-on: depot-ubuntu-22.04-4
-        timeout-minutes: 15
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04-4' || 'ubuntu-22.04' }}
+        timeout-minutes: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 15 || 45 }}
         permissions:
             contents: read
 
@@ -896,13 +918,14 @@ jobs:
             # Checkout project code
             # Use sparse checkout to only select files in rust directory
             # Turning off cone mode ensures that files in the project root are not included during checkout
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # clippy --all-targets compiles tests that embed shared fixtures outside the Rust tree.
                   sparse-checkout: |
                       rust/
                       proto/
                       products/error_tracking/backend/tests/fixtures/issue_change_data.json
+                      common/log-scrubbing/
                       .github/actions/setup-protoc/
                       .github/actions/setup-rust/
                       .github/actions/setup-sccache/
@@ -931,6 +954,7 @@ jobs:
               with:
                   toolchain: 1.91.1
                   components: clippy,rustfmt
+                  cargo-binstall: 'true'
 
             - name: Set sccache WebDAV key prefix (Cargo.lock hash)
               run: echo "SCCACHE_WEBDAV_KEY_PREFIX=cargo-${{ hashFiles('rust/Cargo.lock') }}" >> "$GITHUB_ENV"
@@ -939,7 +963,7 @@ jobs:
               uses: ./.github/actions/setup-sccache
 
             - name: Cache Rust dependencies
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-ci'
                   workspaces: rust
@@ -953,19 +977,6 @@ jobs:
                   # Use system OpenSSL instead of vendored to avoid assembly build issue (2026-01-13)
                   OPENSSL_NO_VENDOR: '1'
               run: cargo clippy --all-targets --all-features -- -D warnings
-
-            - name: Install cargo-binstall
-              env:
-                  BINSTALL_ARCHIVE: ${{ runner.temp }}/cargo-binstall-1.26.2.tgz
-              run: |
-                  set -euo pipefail
-                  curl -fsSL --retry 3 --retry-all-errors --connect-timeout 10 --max-time 60 \
-                      -o "$BINSTALL_ARCHIVE" \
-                      https://github.com/cargo-bins/cargo-binstall/releases/download/v1.26.2/cargo-binstall-x86_64-unknown-linux-musl.tgz
-                  echo "9e0e064f189a9abb9f8df5fb93c3c810ef5cc19e7212d998c7a64c9e4d3527d5  $BINSTALL_ARCHIVE" | sha256sum --check
-                  mkdir -p "$CARGO_HOME/bin"
-                  tar -xzf "$BINSTALL_ARCHIVE" -C "$CARGO_HOME/bin" cargo-binstall
-                  "$CARGO_HOME/bin/cargo-binstall" -V
 
             - name: Install cargo-shear
               # --force is required: Swatinem/rust-cache restores ~/.cargo/.crates2.json
@@ -991,7 +1002,7 @@ jobs:
     rust_tests:
         needs: [changes, affected, build, test, linting]
         name: Rust Tests Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         permissions: {}

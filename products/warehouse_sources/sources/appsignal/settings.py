@@ -465,6 +465,24 @@ APPSIGNAL_ENDPOINTS: dict[str, AppsignalEndpointConfig] = {
             },
         ],
     ),
+    # Pod metadata (labels, owner references, pod_uuid) with no resource metrics, keyed the same
+    # way as `kubernetes_pods` so the two tables join on bucket, namespace and pod name.
+    "kubernetes_pod_overviews": AppsignalEndpointConfig(
+        name="kubernetes_pod_overviews",
+        api="custom",
+        walker="kubernetes_pod_overviews",
+        primary_keys=["timestamp", "pod_namespace", "pod_name"],
+        cursor_field="timestamp",
+        partition_key="timestamp",
+        incremental_fields=[
+            {
+                "label": "timestamp",
+                "type": IncrementalFieldType.DateTime,
+                "field": "timestamp",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+    ),
 }
 
 ENDPOINTS = tuple(APPSIGNAL_ENDPOINTS.keys())

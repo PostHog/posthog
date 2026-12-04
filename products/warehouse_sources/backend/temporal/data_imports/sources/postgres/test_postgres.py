@@ -472,6 +472,9 @@ class TestPostgresSourceNonRetryableErrors:
             # The one "(EAUTHQUERY)" outcome that clears on its own, so a key on the bare code must
             # not disable it along with the missing-user and secret-format outcomes.
             'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  (EAUTHQUERY) auth_query secret check timed out',
+            # Scaleway's serverless proxy has refused an existing database this way for a day, then
+            # served it again, so the refusal must not disable the sync.
+            'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  No database with this UUID: 00000000-0000-4000-8000-000000000000',
         ],
     )
     def test_transient_connection_errors_are_retryable(self, source, error_msg):
@@ -822,6 +825,11 @@ class TestPostgresSourceNonRetryableErrors:
             (
                 "canceling statement due to lock timeout",
                 "lock timeout",
+            ),
+            (
+                'OperationalError: connection failed: connection to server at "db.example.com" (10.0.0.1), port 5432 failed: '
+                "FATAL:  No database with this UUID: 00000000-0000-4000-8000-000000000000",
+                "couldn't find the database",
             ),
         ],
     )
@@ -1258,6 +1266,32 @@ class TestPostgresSourceNonRetryableErrors:
         friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
         assert friendly, "PAM authentication failure should surface an actionable message"
         assert "credentials" in friendly[0]
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            # libpq concatenates both attempts when sslmode=prefer falls back after the SSL attempt
+            # is rejected on channel binding. Host/port are volatile.
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: FATAL:  SCRAM channel binding check failed\nconnection to server at "35.1.2.3", port 5432 failed: FATAL:  SSL/TLS required',
+            'OperationalError: connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  SCRAM channel binding check failed',
+        ],
+    )
+    def test_scram_channel_binding_check_failed_is_non_retryable(self, source, error_msg):
+        # A channel-binding mismatch is a property of the network path (a pooler/proxy
+        # re-terminating TLS), not a transient blip, so confirm the dedicated key recognises it.
+        non_retryable = source.get_non_retryable_errors()
+        assert "SCRAM channel binding check failed" in non_retryable
+        assert any(pattern in error_msg for pattern in non_retryable.keys())
+
+    def test_scram_channel_binding_check_failed_returns_friendly_message(self, source):
+        non_retryable = source.get_non_retryable_errors()
+        error_msg = (
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: '
+            "FATAL:  SCRAM channel binding check failed"
+        )
+        friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
+        assert friendly, "Channel-binding failure should surface an actionable message"
+        assert "channel-binding" in friendly[0]
 
     def test_circuit_breaker_with_a_rejected_password_still_stops_the_sync(self, source):
         # The block itself stays retryable, but a rejected password reported on another address
@@ -2950,6 +2984,14 @@ class TestIsConnectionDroppedError:
             psycopg.OperationalError(
                 'connection failed: connection to server at "203.0.113.5", port 5432 failed: '
                 "FATAL:  no primary available for branch ep-cool-branch-12345678"
+            ),
+            # PlanetScale Postgres refuses a connect because the branch currently has no
+            # running member to serve it — the same failover/scaling-window shape as Neon's
+            # "no primary available for branch" above. Transient; the reconnect must catch it
+            # rather than letting it escape and fail the whole sync.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "203.0.113.5", port 6432 failed: '
+                "FATAL:  no running members available for branch abc123def456"
             ),
         ],
     )
@@ -5787,6 +5829,13 @@ class TestValidateCredentialsErrorMapping:
                 '(for example "postgres.<project-ref>"). Update the username to the pooler username '
                 "shown in your Supabase dashboard and try again.",
             ),
+            # Supavisor rejects a user or database name it can't parse, for example a pasted connection string.
+            (
+                'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  '
+                '(EINVALIDUSERINFO) Authentication error, reason: "Invalid format for user or db_name"',
+                "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+                "<role>.<project-ref>, and the database name, such as postgres.",
+            ),
             # Invalid SSL-negotiation response — the host/port isn't a Postgres server speaking SSL.
             (
                 'connection failed: connection to server at "66.33.22.254", port 41667 failed: '
@@ -5960,6 +6009,27 @@ class TestValidateCredentialsErrorMapping:
                 "certificate (including the BEGIN/END lines), or remove it and turn off certificate "
                 "verification instead.",
             ),
+            # A client key that OpenSSL can't decode. Host and temp path are invented, not real values.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
+                "PostHog can't read the client key you configured. Paste the complete key in PEM format "
+                "(PKCS#8 or PKCS#1), or clear the client certificate.",
+            ),
+            # A valid key for a different certificate fails at the same libpq step with another reason.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": key values mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
+            # A key of another algorithm than the certificate fails libpq's separate key check instead.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: certificate does '
+                'not match private key file "/tmp/source-tls-xxxxxxxx/client.key": key type mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
             # Unmapped errors fall back to the generic message.
             (
                 "some brand new failure",
@@ -6117,6 +6187,28 @@ class TestValidateCredentialsErrorMapping:
         # The raw host may embed credentials, so it must never be reflected back.
         assert host not in (error or "")
         assert "hostname" in (error or "")
+
+    @pytest.mark.parametrize("host", [None, "", "   "])
+    def test_missing_host_rejected_before_connecting(self, source, host):
+        payload = {
+            "host": host,
+            "port": 5432,
+            "database": "postgres",
+            "user": "postgres",
+            "password": "postgres",
+            "schema": "public",
+        }
+        # `validate_config` rejects a null host, but a stored config or another caller can skip it.
+        config = source.parse_config(payload)
+        with (
+            mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
+            mock.patch.object(source, "is_database_host_valid", side_effect=AssertionError("should not resolve")),
+            mock.patch.object(source, "get_schemas", side_effect=AssertionError("should not connect")),
+        ):
+            valid, error = source.validate_credentials(config, team_id=1)
+
+        assert valid is False
+        assert error == "Enter your database's hostname in the host field (for example, db.example.com)."
 
     @pytest.mark.parametrize(
         "host",
@@ -7783,6 +7875,15 @@ class TestXminBackfillAgainstPostgres:
             assert dj_cursor.fetchone()[0] == 10
 
 
+_ABORTED_TRANSACTION_ERRORS = [
+    psycopg.errors.InFailedSqlTransaction(
+        "current transaction is aborted, commands ignored until end of transaction block"
+    ),
+    # A DuckDB-backed Postgres-wire engine reports the same state as a generic InternalError.
+    psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)"),
+]
+
+
 class TestXminCapableTablesFromConn:
     def test_pg12_is_never_xmin_capable(self):
         # The PG13 guard short-circuits before any catalog query runs.
@@ -7790,6 +7891,20 @@ class TestXminCapableTablesFromConn:
         connection.info.server_version = 120000
         assert _xmin_capable_tables_from_conn(connection, "public", None) == set()
         connection.cursor.assert_not_called()
+
+    @pytest.mark.parametrize("exc", _ABORTED_TRANSACTION_ERRORS)
+    def test_aborted_transaction_is_not_logged(self, exc):
+        connection = MagicMock()
+        connection.closed = False
+        connection.broken = False
+        connection.info.server_version = 150000
+        connection.cursor.return_value.__enter__.return_value.execute.side_effect = exc
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.structlog.get_logger"
+        ) as get_logger_mock:
+            result = _xmin_capable_tables_from_conn(connection, "public", ["t"])
+        assert result == set()
+        get_logger_mock.return_value.warning.assert_not_called()
 
 
 class TestBuildPartitionQuery:
@@ -9269,6 +9384,19 @@ class TestHasDuplicatePrimaryKeys:
                 psycopg.errors.RaiseException("Access denied: No user ID provided"),
                 psycopg.errors.RaiseException,
             ),
+            # A postgres_fdw foreign table whose remote table was dropped (SQLSTATE 42P01), or whose
+            # remote view lost the `id` column the foreign table still lists (SQLSTATE 42703). The
+            # read that follows fails on the same error, which is non-retryable.
+            (
+                "undefined_table",
+                psycopg.errors.UndefinedTable('relation "public.orders" does not exist'),
+                psycopg.errors.UndefinedTable,
+            ),
+            (
+                "undefined_column",
+                psycopg.errors.UndefinedColumn('column "id" does not exist'),
+                psycopg.errors.UndefinedColumn,
+            ),
         ]
     )
     def test_reraises_without_capturing(self, _name, side_effect, expected_exception):
@@ -9287,7 +9415,7 @@ class TestHasDuplicatePrimaryKeys:
     def test_captures_and_returns_false_on_non_connection_error(self):
         logger = structlog.get_logger()
         cursor = MagicMock()
-        cursor.execute.side_effect = psycopg.errors.UndefinedColumn('column "id" does not exist')
+        cursor.execute.side_effect = psycopg.errors.InvalidTextRepresentation("invalid input syntax for type uuid")
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
         ) as mock_capture:
@@ -10721,6 +10849,21 @@ class TestRlsActiveFromConnErrorHandling:
             psycopg.errors.InFailedSqlTransaction(
                 "current transaction is aborted, commands ignored until end of transaction block"
             )
+        )
+        with patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
+        ) as capture_mock:
+            result = _rls_active_from_conn(cast(Any, conn), "public", ["t"])
+        assert result == {}
+        capture_mock.assert_not_called()
+
+    def test_wire_compatible_failed_transaction_error_is_not_captured(self):
+        # Same downstream-aborted-transaction symptom as test_failed_sql_transaction_is_not_captured,
+        # but surfaced by a Postgres-wire-compatible engine through a generic error class instead of
+        # InFailedSqlTransaction (observed as InternalError with this message). Must degrade quietly
+        # too, not just the native-Postgres exception type.
+        conn = self._conn_raising(
+            psycopg.errors.InternalError("TransactionContext Error: Current transaction is aborted (please ROLLBACK)")
         )
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"

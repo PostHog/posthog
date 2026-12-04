@@ -1,17 +1,19 @@
 import './DashboardTileGrid.css'
 
-import { memo, useCallback, useContext, useRef } from 'react'
+import { memo, useCallback, useContext, useMemo, useRef } from 'react'
 
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { type OnSectionRows, TileGrid } from '../../grid/TileGrid'
 import { CapturingTileContext, TileMountContext, useTileMounted } from '../../grid/tileMounting'
 import type { PanelType } from '../../panels/core/panelDefinition'
+import { PanelHostContext } from '../../panels/core/panelHostContext'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
 import { ContentTile } from '../../tiles/core/ContentTile'
 import { ContentTilePlaceholder } from '../../tiles/core/ContentTilePlaceholder'
-import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/tileMenuActions'
+import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/useTileMenuActions'
 import { type SectionGridProps, SectionTile } from '../../tiles/SectionTile'
+import { useTileEditControl } from '../../tiles/useTileEditControl'
 import { type Tile, type TilePlace, isSectionPanel } from '../document/dashboardTypes'
 import { findTile } from '../document/tileTree'
 import { useDashboard } from './dashboardContext'
@@ -20,16 +22,19 @@ type DashboardContentTileProps = {
     id: string
     panel: SavedPanel
     editable: boolean
-    movable: boolean
 }
 
-type WindowedContentTileProps = Omit<DashboardContentTileProps, 'movable'> & { panels: PanelType[] }
+type WindowedContentTileProps = DashboardContentTileProps & { panels: PanelType[] }
 
 // Kept apart from `WindowedContentTile`, so a tile reads the dashboard state only once its card mounts.
-function DashboardContentTile({ id, panel, editable, movable }: DashboardContentTileProps): JSX.Element {
-    const { panels, disabledReasonFor, onEdit } = useDashboard()
+function DashboardContentTile({ id, panel, editable }: DashboardContentTileProps): JSX.Element {
+    const { panels, disabledReasonFor, onEdit, tileRefreshes } = useDashboard()
+    const host = useContext(PanelHostContext)
+    const tileRefresh = Object.hasOwn(tileRefreshes, id) ? tileRefreshes[id] : 0
+    const tileHost = useMemo(() => ({ ...host, refresh: Math.max(host.refresh, tileRefresh) }), [host, tileRefresh])
     const actions = useContentTileActions(id, panel)
     const placementActions = useContentTilePlacementActions(id, panel)
+    const editControl = useTileEditControl(id, panel)
     const canSetConfig = !disabledReasonFor('setPanelConfig')
     // `onEdit` changes with every dashboard edit; a stable `setConfig` keeps `PanelView`'s memo, so moving tiles
     // doesn't re-render every panel.
@@ -37,14 +42,17 @@ function DashboardContentTile({ id, panel, editable, movable }: DashboardContent
     onEditRef.current = onEdit
     const setConfig = useCallback((config: unknown) => onEditRef.current({ edit: 'setPanelConfig', id, config }), [id])
     return (
-        <ContentTile
-            panel={panel}
-            panels={panels}
-            actions={actions}
-            placementActions={movable ? placementActions : undefined}
-            editable={editable}
-            setConfig={canSetConfig ? setConfig : undefined}
-        />
+        <PanelHostContext.Provider value={tileHost}>
+            <ContentTile
+                panel={panel}
+                panels={panels}
+                actions={actions}
+                placementActions={placementActions}
+                editable={editable}
+                editControl={editControl}
+                setConfig={canSetConfig ? setConfig : undefined}
+            />
+        </PanelHostContext.Provider>
     )
 }
 
@@ -59,13 +67,12 @@ function WindowedContentTile({ id, panel, editable, panels }: WindowedContentTil
     const wasInView = useRef(false)
     wasInView.current ||= inView
     const mounted = inView || (wasInView.current && !!panelType?.keepMounted(panel))
-    const movable = panelType?.movable(panel) ?? true
-    const canArrange = editable && movable
+    const canArrange = editable && (panelType?.movable(panel) ?? true)
     return (
         <>
             <span ref={sentinel} aria-hidden className="DashboardTileGrid__sentinel" />
             {mounted ? (
-                <DashboardContentTile id={id} panel={panel} editable={canArrange} movable={movable} />
+                <DashboardContentTile id={id} panel={panel} editable={canArrange} />
             ) : (
                 <ContentTilePlaceholder panel={panel} definition={panelType} editable={canArrange} />
             )}
@@ -118,7 +125,7 @@ export function DashboardTileGrid({
     editable,
     onLiveRows,
 }: Omit<SectionGridProps, 'onLiveRows'> & Partial<Pick<SectionGridProps, 'onLiveRows'>>): JSX.Element {
-    const { dashboard, onEdit, sizeOf, can, panels } = useDashboard()
+    const { dashboard, onEdit, sizeOf, isAbleTo, panels } = useDashboard()
     const renderTile = useCallback(
         (tile: Tile, columnPx: number, onSectionRows: OnSectionRows) => (
             <TileFrame
@@ -158,7 +165,7 @@ export function DashboardTileGrid({
             renderTile={renderTile}
             findCarried={findCarried}
             onPlaceTiles={onPlaceTiles}
-            onMoveTile={can('moveTile') ? onMoveTile : undefined}
+            onMoveTile={isAbleTo('moveTile') ? onMoveTile : undefined}
             onLiveRows={onLiveRows}
         />
     )

@@ -80,12 +80,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
     WebhookSyncResult,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.file_parsing import FILE_MODIFIED_AT_COLUMN
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.config import CsvOptions
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.discovery import (
+    TableDefinition,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.errors import (
     ACCESS_DENIED_ERROR,
-)
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.self_managed import (
-    parse_self_managed_url,
-    table_definition_for,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.tests.fake_source import (
     PrefixScopedS3Client,
@@ -2314,8 +2314,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule") as temporal_update,
-            mock.patch(f"{service}.pause_schedule"),
-            mock.patch(f"{service}.unpause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule") as temporal_trigger,
         ):
             response = self.client.patch(
@@ -2392,7 +2391,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule"),
-            mock.patch(f"{service}.pause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule"),
             mock.patch(f"{reconcile}.async_connect", new=mock.AsyncMock(return_value=data_modeling_temporal)),
             mock.patch(f"{reconcile}.a_create_schedule", new=mock.AsyncMock()) as create_tier_schedule,
@@ -2433,7 +2432,7 @@ class TestExternalDataSchema(APIBaseTest):
             mock.patch(f"{service}.sync_connect"),
             mock.patch(f"{service}.schedule_exists", return_value=True),
             mock.patch(f"{service}.update_schedule") as temporal_update,
-            mock.patch(f"{service}.unpause_schedule"),
+            mock.patch(f"{service}.set_schedule_paused"),
             mock.patch(f"{service}.trigger_schedule", side_effect=error),
         ):
             response = self.client.patch(
@@ -7477,12 +7476,15 @@ class TestExternalDataSchemaLogs(ClickhouseTestMixin, APIBaseTest):
         assert [entry["message"] for entry in second_page["results"]] == ["entry 1"]
 
 
-MIGRATED_ORDERS_METADATA = table_definition_for(
-    "orders",
-    parse_self_managed_url("https://example-bucket.s3.us-east-1.amazonaws.com/tables/orders/*.csv"),
-    "CSVWithNames",
-    {},
-    None,
+MIGRATED_ORDERS_METADATA = TableDefinition(
+    name="orders",
+    kind="files",
+    path="tables/orders",
+    scope="glob",
+    file_format="csv",
+    csv=CsvOptions(null_marker=True, delimiter=","),
+    pattern="tables/orders/*.csv",
+    source_format="csv",
 ).schema_metadata()
 
 

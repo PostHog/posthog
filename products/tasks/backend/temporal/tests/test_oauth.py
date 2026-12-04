@@ -29,6 +29,7 @@ from products.tasks.backend.temporal.oauth import (
 )
 
 SUPPORT_REPLY_PROFILE = get_task_profile("conversations.support_reply")
+AUTORESEARCH_TRAINING_SCOPES = get_task_profile("autoresearch.training").mcp_scopes
 
 
 @pytest.mark.parametrize(
@@ -602,17 +603,29 @@ def test_workflow_run_scopes_never_exceed_request_or_snapshot(
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("requested", [None, "signals_assessment"])
-def test_assessment_runtime_token_cannot_regain_general_writes(
-    test_task: Task, requested: PosthogMcpScopes | None
+@pytest.mark.parametrize(
+    ("origin_product", "dispatched", "requested", "run_bound_write"),
+    [
+        (Task.OriginProduct.SIGNAL_REPORT, "signals_assessment", None, True),
+        (Task.OriginProduct.SIGNAL_REPORT, "signals_assessment", "signals_assessment", False),
+        (Task.OriginProduct.AUTORESEARCH, AUTORESEARCH_TRAINING_SCOPES, None, True),
+        (Task.OriginProduct.AUTORESEARCH, AUTORESEARCH_TRAINING_SCOPES, AUTORESEARCH_TRAINING_SCOPES, True),
+    ],
+)
+def test_runtime_token_cannot_regain_general_writes(
+    test_task: Task,
+    origin_product: str,
+    dispatched: PosthogMcpScopes,
+    requested: PosthogMcpScopes | None,
+    run_bound_write: bool,
 ) -> None:
-    test_task.origin_product = Task.OriginProduct.SIGNAL_REPORT
+    test_task.origin_product = origin_product
     test_task.internal = True
     test_task.save(update_fields=["origin_product", "internal"])
     run = TaskRun.objects.create(
         task=test_task,
         team=test_task.team,
-        state={"pending_dispatch": {"posthog_mcp_scopes": "signals_assessment"}},
+        state={"pending_dispatch": {"posthog_mcp_scopes": dispatched}},
     )
 
     raw = create_oauth_access_token_for_run(test_task, run.state, scopes=requested, run_id=run.id)
@@ -620,7 +633,7 @@ def test_assessment_runtime_token_cannot_regain_general_writes(
     token = OAuthAccessToken.objects.get(token=raw)
     scopes = set(token.scope.split())
     assert not scopes & RESEARCH_WITHHELD_SCOPES
-    assert ("internal_run:write" in scopes) is (requested is None)
+    assert ("internal_run:write" in scopes) is run_bound_write
     assert "task:read" in scopes
     assert "query:read" in scopes
     assert token.sandbox_task_id == test_task.id

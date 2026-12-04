@@ -99,7 +99,7 @@ const writeFake = (file: string, body: string): void => {
     writeFileSync(file, `#!${process.execPath}\n${body}`, { mode: 0o755 })
 }
 
-const sendThrough = async (edgeUrl: string): Promise<string> => {
+const sendThrough = async (edgeUrl: string, configurationSetName?: string): Promise<string> => {
     const ses = new SESv2Client({
         endpoint: edgeUrl,
         region: 'us-east-1',
@@ -112,6 +112,7 @@ const sendThrough = async (edgeUrl: string): Promise<string> => {
                 FromEmailAddress: 'flows@www.example.com',
                 Destination: { ToAddresses: ['run-1-1@www.example.com'] },
                 Content: { Simple: { Subject: { Data: 'Hello' }, Body: { Text: { Data: 'Hello there' } } } },
+                ConfigurationSetName: configurationSetName,
             })
         )
         return 'sent'
@@ -290,7 +291,7 @@ describe('scenario environment', () => {
             ],
             [
                 "the workflows stack's ingestion process is not a stranger",
-                [proc(313, 313, 'node tsx watch src/index.ts', modeEnv('ingestion-v2-combined'))],
+                [proc(313, 313, 'node tsx watch src/index.ts', modeEnv('ingestion-v2'))],
                 { groups: [], pids: [], strangers: [] },
             ],
             [
@@ -427,8 +428,10 @@ describe('scenario environment', () => {
                 undefined,
                 {},
                 {
-                    urls: { [cyclotron]: 'postgres://posthog:posthog@127.0.0.1:7001/cyclotron_node' },
-                    fallback: cyclotron,
+                    cyclotron: {
+                        urls: { [cyclotron]: 'postgres://posthog:posthog@127.0.0.1:7001/cyclotron_node' },
+                        fallback: cyclotron,
+                    },
                 }
             )
 
@@ -589,7 +592,7 @@ describe('scenario environment', () => {
             return {
                 direct,
                 through: (proxies: Record<string, string>) =>
-                    roleSpecs(...args, { urls: proxies, fallback: POOLERS[0] }),
+                    roleSpecs(...args, { cyclotron: { urls: proxies, fallback: POOLERS[0] } }),
             }
         }
 
@@ -607,6 +610,31 @@ describe('scenario environment', () => {
                 )
             }
         )
+
+        it("sends only the events consumer's reads through the edge's read proxy, while the runner reads the database behind it", () => {
+            const reader = 'postgres://a@127.0.0.1:7001/reader-proxy'
+            const upstream = 'postgres://a@127.0.0.1:5433/posthog'
+            const specs = roleSpecs(
+                base,
+                EDGE,
+                secretsOf({}),
+                STATE_DIR,
+                {},
+                undefined,
+                {},
+                {
+                    reader: { proxy: reader, upstream },
+                }
+            )
+            const consumer = specs.find(({ role }) => role === 'cdp-processed-events')!
+
+            expect(specs.filter(({ env }) => env.DATABASE_READONLY_URL === reader).map(({ role }) => role)).toEqual([
+                'cdp-processed-events',
+            ])
+            const servers = postgresServersOf(consumer, POSTHOG)
+            expect(servers).toContain(upstream)
+            expect(servers).not.toContain(reader)
+        })
 
         it('refuses to route a role to a database the edge has no proxy for', () => {
             const { through } = routed({}, { CYCLOTRON_NODE_DATABASE_URL: SECOND })
@@ -1473,6 +1501,68 @@ describe('scenario environment', () => {
             15_000
         )
 
+        describe('with a liveness probe', () => {
+            const LIVENESS = { period: '50ms', timeout: '50ms', failures: 3, initialDelay: '0s' }
+            const healthRole = (answer: string): string =>
+                `const log = process.env.SCENARIO_HEALTH_LOG; require('http').createServer((request, response) => { require('fs').appendFileSync(log, request.url + '\\n'); ${answer} }).listen(Number(process.env.HTTP_SERVER_PORT))`
+            const probed = (logFile: string): number =>
+                existsSync(logFile)
+                    ? readFileSync(logFile, 'utf8')
+                          .split('\n')
+                          .filter((url) => url === '/_health').length
+                    : 0
+
+            const started = async (answer: string) => {
+                const logDir = mkdtempSync(path.join(tempRoot, 'logs-'))
+                const healthLog = path.join(logDir, 'health.log')
+                const watched = createSupervisor({
+                    command: process.execPath,
+                    args: ['-e', healthRole(answer)],
+                    cwd: os.tmpdir(),
+                    logDir,
+                    graceMs: 1000,
+                    restartBackoffMs: 60_000,
+                })
+                const [spec] = roleSpecs(process.env, EDGE, secretsOf({}), STATE_DIR)
+                await watched.start([{ ...spec, env: { ...spec.env, SCENARIO_HEALTH_LOG: healthLog } }], LIVENESS)
+                return { watched, spec, probes: () => probed(healthLog) }
+            }
+
+            it.each([
+                ['answers 503', 'response.statusCode = 503; response.end()'],
+                ['never answers, as a stalled loop does', 'undefined'],
+            ])(
+                'kills a role that %s, and records the kill as its liveness probe',
+                async (_, answer) => {
+                    const { watched, spec } = await started(answer)
+                    try {
+                        await waitForExpect(
+                            () =>
+                                expect(watched.exits()).toEqual([
+                                    expect.objectContaining({ role: spec.role, byValve: false, byLiveness: true }),
+                                ]),
+                            5000,
+                            20
+                        )
+                    } finally {
+                        await watched.stop()
+                    }
+                },
+                15_000
+            )
+
+            it('leaves a role that answers alive running', async () => {
+                const { watched, probes } = await started('response.end()')
+                try {
+                    await waitForExpect(() => expect(probes()).toBeGreaterThanOrEqual(2 * LIVENESS.failures), 5000, 20)
+
+                    expect(watched.exits()).toEqual([])
+                } finally {
+                    await watched.stop()
+                }
+            }, 15_000)
+        })
+
         it('refuses to kill a role that something else killed before its exit was reported', async () => {
             const killedElsewhere = createSupervisor({
                 command: process.execPath,
@@ -1623,7 +1713,7 @@ describe('scenario environment', () => {
                     ? JSON.parse(fs.readFileSync(process.env.HOGLI_MPROCS_PATH, 'utf8'))._posthog
                     : { intents: ['product_analytics'], exclude_units: [] }
                 const excluded = [...saved.exclude_units, ...flags.without]
-                const units = ['backend', 'frontend', 'nodejs', 'ingestion', 'ngrok', ...saved.intents, ...flags.with].filter(
+                const units = ['backend', 'frontend', 'nodejs', 'ingestion-analytics-processor', 'ingestion-analytics-main-consumer', 'ngrok', ...saved.intents, ...flags.with].filter(
                     (unit) => !excluded.includes(unit)
                 )
                 const compose = 'docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml'
@@ -1643,7 +1733,7 @@ describe('scenario environment', () => {
                 if (!fs.existsSync(flags.custom)) {
                     fail('No mprocs config at ' + flags.custom)
                 }
-                const started = /^  (nodejs|frontend|ingestion|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
+                const started = /^  (nodejs|frontend|ingestion-[a-z-]+|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
                 if (started) {
                     fail('The config at ' + flags.custom + ' starts ' + started[1])
                 }
@@ -2605,6 +2695,21 @@ describe('scenario environment', () => {
                 'cdp_intake_workflow_webhook',
                 'scenario_intake_dlq',
             ])
+        })
+
+        it('accepts sends on the configuration sets the profile names, once the card starts', async () => {
+            environment = environmentOf()
+            await environment.up(NEVER_ABORTED)
+
+            await environment.reset({
+                SES_TRACKED_CONFIGURATION_SET: 'profile-tracking',
+                SES_UNTRACKED_CONFIGURATION_SET: 'profile-untracked',
+            })
+
+            expect([
+                await sendThrough(environment.edgeUrl(), 'profile-tracking'),
+                await sendThrough(environment.edgeUrl(), 'profile-untracked'),
+            ]).toEqual(['sent', 'sent'])
         })
 
         it("starts the next card without the last card's unfinished jobs, spent SES tokens or events backlog, keeping the resident backlog", async () => {

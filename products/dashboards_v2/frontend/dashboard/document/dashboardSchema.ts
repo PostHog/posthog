@@ -2,8 +2,9 @@ import { z } from 'zod'
 
 import { AccessControlLevel } from '~/types'
 
-import { timeRangeSchema } from '../../filters/time/timeRangeSchema'
+import { ACCENT_COLOR_KEYS, HEX_COLOR } from '../../panels/core/accentColors'
 import {
+    colorThemeIdSchema,
     contentPanelPartsSchema,
     contentPanelSchema,
     sharedPanelSchema,
@@ -17,6 +18,13 @@ import {
  * still opens. Parsing strips those fields, so load the document as given once it is valid, and the fields survive the
  * next save. `validateDashboard` reports them as warnings, so a misspelled field in a hand-written dashboard still shows.
  */
+
+/**
+ * The most rows a content tile, or the height a person gives a section, can have, so one tile in a hostile document
+ * cannot stretch the page without end. A section's own height is not capped, because it is worked out from its tiles.
+ * `validateDashboard` reports a taller one. The schemas accept it, so a board saved with one still loads.
+ */
+export const MAX_TILE_ROWS = 50
 
 export const tilePlaceSchema = z.object({
     x: z.int().nonnegative(),
@@ -39,6 +47,8 @@ export const panelRefSchema = z.object({
 export const sectionPanelSchema = z.object({
     type: z.literal('section'),
     title: z.string(),
+    /** Shown where `appearance.description` says, which is an icon next to the title when missing. */
+    description: z.string().optional(),
     collapsed: z.boolean().optional(),
     appearance: tileAppearanceSchema.optional(),
     /** The height a person resized the section to, in rows. It still grows past this when its tiles need more. */
@@ -56,9 +66,12 @@ export const tileSchema = z.object({
     },
 })
 
+const tabColorSchema = z.union([z.enum(ACCENT_COLOR_KEYS), z.string().regex(HEX_COLOR)]).optional()
+
 export const gridTabSchema = z.object({
     id: z.string().min(1),
     title: z.string(),
+    color: tabColorSchema,
     tiles: z.array(tileSchema),
 })
 
@@ -66,11 +79,15 @@ export const gridTabSchema = z.object({
 export const linkTabSchema = z.object({
     id: z.string().min(1),
     title: z.string(),
-    /** A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. */
+    color: tabColorSchema,
+    /**
+     * A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. The
+     * browser drops tabs and newlines before it reads a URL, so `/\t/host` would leave the site.
+     */
     href: z
         .string()
         .refine(
-            (href) => /^\/(?![/\\])/.test(href) || /^https?:\/\//i.test(href),
+            (href) => /^(\/(?![/\\])|https?:\/\/)/i.test(href.replace(/[\t\n\r]/g, '')),
             'A link tab goes to a PostHog path or an http(s) URL'
         ),
 })
@@ -79,13 +96,21 @@ export const dashboardTabSchema = z.union([gridTabSchema, linkTabSchema])
 
 /**
  * A filter a person added to the dashboard. `type` names a kind of filter the host supplies, and `config` is that
- * kind's own settings, such as which property it filters on. The value picked is not saved: each viewer picks their own.
+ * kind's own settings, such as which property it filters on. Each viewer picks their own value, unless the filter is
+ * locked: then everyone who can't edit the dashboard gets `value`.
  */
 export const dashboardFilterSchema = z.object({
     id: z.string().min(1),
     type: z.string().min(1),
     label: z.string().optional(),
     config: z.unknown(),
+    locked: z.boolean().optional(),
+    /**
+     * Where the filter's control shows: `bar` gives it its own pill in the row of filters under the title, `menu` folds
+     * it into a dropdown. Left out, variables go on the bar and other filters in the menu.
+     */
+    placement: z.enum(['bar', 'menu']).optional(),
+    value: z.unknown().optional(),
 })
 
 export const ONE_GRID_TAB = 'A dashboard needs at least one tab with tiles'
@@ -106,11 +131,14 @@ export const dashboardSchema = z.object({
     folder: z.string().optional(),
     /** The viewer's access to this dashboard, as v1 dashboards carry it. Missing means the project-wide level. */
     user_access_level: z.enum(AccessControlLevel).optional(),
-    /** The time range of every panel that does not set its own. Missing means each panel keeps its own. */
-    time: timeRangeSchema.optional(),
-    /** Whether viewers see a filter bar. Missing means no, so a dashboard shows filters only once an editor allows them. */
-    allowFilters: z.boolean().optional(),
+    /**
+     * Whether viewers see the filter bar to pick a time range and filter values. Hiding it locks the view without
+     * deleting the filters: the saved default time range still applies, and the other filters wait unapplied.
+     */
+    showFilterBar: z.boolean().optional(),
     filters: z.array(dashboardFilterSchema).optional(),
+    /** The saved color theme every chart draws with, unless its tile or section picks its own. */
+    colorTheme: colorThemeIdSchema.optional(),
     tabs: z.array(dashboardTabSchema).refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 

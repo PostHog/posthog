@@ -124,6 +124,12 @@ describe('load', () => {
         ],
         ['a blank reason the card runs unpaired', { ...card, unpaired: ' ' }, undefined, 'unpaired: '],
         [
+            'a liveness probe with no timeout',
+            { ...card, liveness: { period: '10s', timeout: '0s', failures: 3 } },
+            undefined,
+            'liveness.timeout: at least 1s, as the kubelet requires',
+        ],
+        [
             'an unknown traffic kind',
             { ...card, drive: { ...card.drive, traffic: [{ name: 'event_sms' }] } },
             undefined,
@@ -291,6 +297,18 @@ describe('load', () => {
             { ...profile, replicas: { 'cdp-api': 2 } },
             `valves.0.target: ${valve} stops cdp-api replica 0 only, and the runner keeps sending every other request to it; run one cdp-api replica on this card`,
         ]),
+        ...(
+            [
+                ['role.kill', {}],
+                ['role.terminate', { dose: { grace: '20s' }, when: undefined, at: '5s' }],
+                ['role.freeze', {}],
+            ] as [string, object][]
+        ).map(([valve, shape]): [string, object, object, string] => [
+            `${valve} on cdp-ses-webhooks while the profile runs more than one cdp-ses-webhooks`,
+            { ...card, valves: [{ ...emailWorkerKill, valve, target: 'cdp-ses-webhooks', ...shape }] },
+            { ...profile, replicas: { 'cdp-ses-webhooks': 2 } },
+            `valves.0.target: ${valve} stops cdp-ses-webhooks replica 0 only, and another replica can keep consuming SES notifications; run one cdp-ses-webhooks replica on this card`,
+        ]),
         ...[
             ['role.kill', 'cdp-api'],
             ['role.freeze', 'cdp-cyclotron-worker-email'],
@@ -325,6 +343,57 @@ describe('load', () => {
             },
             undefined,
             'valves.0.dose.share: ',
+        ],
+        [
+            'a read bar on a card that stops on break',
+            {
+                ...card,
+                drive: {
+                    ...card.drive,
+                    ramp: [
+                        { scale: 1, for: '15s' },
+                        { scale: 2, for: '15s' },
+                    ],
+                    stopOnBreak: true,
+                },
+                bars: [{ name: 'pg_read_bytes_per_minute_under', params: { bytes: 1000 } }],
+            },
+            undefined,
+            'bars: pg_read_bytes_per_minute_under is judged after the run, so a stopOnBreak card cannot stop on it',
+        ],
+        [
+            'seeded workflows smaller than a bare workflow',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1, actionsBytes: 999 } } },
+            undefined,
+            'setup.hogflows.actionsBytes: Too small: expected number to be >=1000',
+        ],
+        [
+            'seeded workflows larger than a string can build',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1, actionsBytes: 1_000_000_001 } } },
+            undefined,
+            'setup.hogflows.actionsBytes: Too big: expected number to be <=1000000',
+        ],
+        [
+            'more seeded workflows than a team loads',
+            { ...card, setup: { ...card.setup, hogflows: { count: 1001, actionsBytes: 1000 } } },
+            undefined,
+            'setup.hogflows.count: Too big: expected number to be <=1000',
+        ],
+        [
+            'a pool exhaustion that waits longer than a timer can',
+            {
+                ...card,
+                valves: [
+                    {
+                        ...emailWorkerKill,
+                        valve: 'pg.read_pool_exhausted',
+                        target: 'reader',
+                        dose: { wait: '2147483648ms' },
+                    },
+                ],
+            },
+            undefined,
+            'valves.0.dose.wait: at most 2147483647ms, the longest a timer waits',
         ],
         [
             'a terminate armed on running_on_queue',
@@ -489,6 +558,16 @@ describe('load', () => {
             'invariants: transactional_email counts a unit its intake refused as offered, so the card needs refused_at_intake',
         ],
         [
+            'attachment traffic with parked delays, which filesWorkflowShape refuses',
+            {
+                ...card,
+                drive: { ...card.drive, traffic: [{ name: 'transactional_email_attachment' }] },
+                invariants: [{ name: 'at_least_once' }, { name: 'refused_at_intake' }],
+            },
+            { ...profile, traffic: { transactional_email_attachment: { ratePerSecond: 1, parks: 1 } } },
+            'profile.traffic.transactional_email_attachment.parks: ',
+        ],
+        [
             'a profile without the traffic a card drives',
             card,
             { ...profile, traffic: {} },
@@ -509,6 +588,16 @@ describe('load', () => {
                 synthetic: ['transactional_email_parks'],
             },
             'profile.synthetic: transactional_email_parks requires positive transactional email parks',
+        ],
+        [
+            'feedback shares on a profile with more than one cdp-api replica',
+            card,
+            {
+                ...profile,
+                replicas: { 'cdp-api': 2 },
+                feedback: { delivery: 1, hardBounce: 0, softBounce: 0, complaint: 0, open: 0, click: 0 },
+            },
+            'profile.feedback: the edge posts feedback to the first cdp-api replica only, so feedback shares need one cdp-api replica',
         ],
         [
             'a profile the repository does not ship',
@@ -741,12 +830,24 @@ describe('load', () => {
         ],
         ['a host block', devCard, { ...devProfile, host: { cpuCeiling: 0.5 } }, 'profile: dev does not run host'],
         [
+            'feedback shares, which only the local edge posts',
+            devCard,
+            { ...devProfile, feedback: { delivery: 1, hardBounce: 0, softBounce: 0, complaint: 0, open: 0, click: 0 } },
+            'profile: dev does not run feedback',
+        ],
+        [
             'parked flows, which the workflow on dev does not have',
             devCard,
             { ...devProfile, traffic: { capture_webhook: { ratePerSecond: 1, parks: 2 } } },
             'profile: dev does not run parks',
         ],
         ['a second project', { ...devCard, setup: { teams: 2 } }, devProfile, 'setup.teams: '],
+        [
+            'a liveness probe, which only the local edge runs',
+            { ...devCard, liveness: { period: '10s', timeout: '5s', failures: 3 } },
+            devProfile,
+            'liveness: dev does not run the roles it would probe',
+        ],
         [
             'the same traffic twice, whose first offers would start together',
             {
@@ -931,15 +1032,15 @@ describe('load', () => {
             overTheLimit,
             { ...profile, settings: { CDP_RATE_LIMITER_REFILL_RATE: '"1000"' } },
         ],
-        [
-            'a transactional load, which no workflow rate limit slows',
+        ...['transactional_email', 'workflow_webhook'].map((name): [string, object, object] => [
+            `a ${name} load, which no workflow rate limit slows`,
             {
                 ...overTheLimit,
-                drive: { ...overTheLimit.drive, traffic: [{ name: 'transactional_email' }] },
+                drive: { ...overTheLimit.drive, traffic: [{ name }] },
                 invariants: [{ name: 'at_least_once' }, { name: 'refused_at_intake' }],
             },
-            { ...profile, traffic: { transactional_email: { ratePerSecond: 2 } } },
-        ],
+            { ...profile, traffic: { [name]: { ratePerSecond: 2 } } },
+        ]),
         [
             'an email load under half of a refill the profile raises',
             emailRamp,
@@ -1133,23 +1234,30 @@ describe('load', () => {
         })
     })
 
-    it.each(['ses-ambiguous-send', 'email-worker-killed-after-accept', 'cyclotron-enqueue-replay', 'chaos-under-load'])(
-        'loads the chaos card %s on a profile with load and host admission',
-        (id) => {
-            const admitted = {
-                ...profile,
-                traffic: Object.fromEntries(
-                    ['event_email', 'event_webhook', 'transactional_email'].map((name) => [name, { ratePerSecond: 2 }])
-                ),
-                settings: sesSettings,
-                load: emailLoad,
-                host: { cpuCeiling: 0.5 },
-            }
-            const profilePath = write('profile.yaml', admitted)
-
-            expect(load(path.join(__dirname, `${id}.yaml`), { profilePath }).card.id).toBe(id)
+    it.each([
+        'ses-ambiguous-send',
+        'email-worker-killed-after-accept',
+        'cyclotron-enqueue-replay',
+        'chaos-under-load',
+        'transactional-burst-contention',
+        'transactional-cyclotron-failover',
+        'transactional-worker-sigkill',
+    ])('loads the chaos card %s on a profile with load and host admission', (id) => {
+        const admitted = {
+            ...profile,
+            traffic: Object.fromEntries(
+                ['event_email', 'event_webhook', 'transactional_email', 'transactional_email_attachment'].map(
+                    (name) => [name, { ratePerSecond: 2 }]
+                )
+            ),
+            settings: sesSettings,
+            load: emailLoad,
+            host: { cpuCeiling: 0.5 },
         }
-    )
+        const profilePath = write('profile.yaml', admitted)
+
+        expect(load(path.join(__dirname, `${id}.yaml`), { profilePath }).card.id).toBe(id)
+    })
 
     it('admits cyclotron-failover-at-scale on a profile shaped like the US scale profile', () => {
         const scaleShaped = {

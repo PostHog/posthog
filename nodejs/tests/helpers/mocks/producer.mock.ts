@@ -36,6 +36,7 @@ jest.mock('~/common/kafka/producer', () => {
 
     class MockKafkaProducer {
         static create = jest.fn(() => Promise.resolve(kafkaProducer))
+        static createWithConfig = jest.fn(() => Promise.resolve(kafkaProducer))
     }
 
     return {

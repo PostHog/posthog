@@ -1,3 +1,5 @@
+from importlib import reload
+
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -5,6 +7,8 @@ from django.test import SimpleTestCase
 
 import httpx
 from parameterized import parameterized
+
+from posthog.settings import web as web_settings
 
 from products.mcp_store.backend.oauth import (
     OAuthMetadataValidationError,
@@ -16,6 +20,34 @@ from products.mcp_store.backend.oauth import (
 )
 
 pytestmark = pytest.mark.usefixtures("pin_oauth_urls")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, True),
+        ("", True),
+        (" true ", True),
+        ("treu", True),
+        ("   ", True),
+        ("false", False),
+        (" OFF ", False),
+        ("0", False),
+    ],
+)
+def test_issuer_enforcement_requires_an_explicit_opt_out(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, expected: bool
+) -> None:
+    setting = "MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER"
+    try:
+        with monkeypatch.context() as env:
+            if value is None:
+                env.delenv(setting, raising=False)
+            else:
+                env.setenv(setting, value)
+            assert reload(web_settings).MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER is expected
+    finally:
+        reload(web_settings)
 
 
 class TestResolveIssuer(SimpleTestCase):
