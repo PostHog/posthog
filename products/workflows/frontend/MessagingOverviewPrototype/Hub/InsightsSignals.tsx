@@ -27,6 +27,9 @@ function Signal({
     return (
         <div
             onClick={onClick}
+            role={onClick ? 'button' : undefined}
+            tabIndex={onClick ? 0 : undefined}
+            onKeyDown={onClick ? (event) => event.key === 'Enter' && onClick() : undefined}
             className={`relative flex min-w-0 flex-col gap-1 overflow-hidden rounded-xl border p-4 ${onClick ? 'cursor-pointer hover:shadow-md' : ''}`}
             style={{ background: `linear-gradient(135deg, ${tone}1f, transparent 70%)`, borderColor: `${tone}55` }}
         >
