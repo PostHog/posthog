@@ -2,7 +2,10 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { deriveWorktreePath } from "./worktree-path";
+import {
+  deriveWorktreePath,
+  getManagedWorktreeContainer,
+} from "./worktree-path";
 
 const REPO = "/repos/posthog";
 const REPO_NAME = "posthog";
@@ -55,5 +58,51 @@ describe("deriveWorktreePath", () => {
     expect(deriveWorktreePath(tmpDir, "/a/b/other-repo", "feat")).toBe(
       path.join(tmpDir, "feat", "other-repo"),
     );
+  });
+});
+
+describe("getManagedWorktreeContainer", () => {
+  const BASE = "/worktrees";
+
+  it.each([
+    {
+      label: "the <base>/<name> folder for the managed layout",
+      worktreePath: `${BASE}/${NAME}/${REPO_NAME}`,
+      expected: `${BASE}/${NAME}`,
+    },
+    {
+      label: "null for an adopted sibling worktree",
+      worktreePath: "/repos/posthog.feature",
+      expected: null,
+    },
+    {
+      label: "null for an adopted worktree named like the repo",
+      worktreePath: `/repos/${NAME}/${REPO_NAME}`,
+      expected: null,
+    },
+    {
+      label: "null for the legacy <base>/<repo>/<name> layout",
+      worktreePath: `${BASE}/${REPO_NAME}/${NAME}`,
+      expected: null,
+    },
+    {
+      label: "null for a path nested deeper under the base",
+      worktreePath: `${BASE}/a/${NAME}/${REPO_NAME}`,
+      expected: null,
+    },
+  ])("returns $label", ({ worktreePath, expected }) => {
+    expect(getManagedWorktreeContainer(BASE, REPO, worktreePath)).toBe(
+      expected,
+    );
+  });
+
+  it("returns null when the main repo is inside the container", () => {
+    expect(
+      getManagedWorktreeContainer(
+        "/code",
+        "/code/team/posthog",
+        "/code/team/posthog",
+      ),
+    ).toBeNull();
   });
 });
