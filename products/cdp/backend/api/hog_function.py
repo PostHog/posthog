@@ -699,10 +699,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
-    def _validate_secrets_follow_address(self, attrs: dict, instance: HogFunction) -> None:
+    def _validate_secrets_follow_address(self, attrs: dict, instance: Optional[HogFunction]) -> None:
         """A secret input left out of a request is restored from storage, so changing where an alert destination
         sends, such as a webhook URL, would carry its stored credentials to the new address. Each stored secret
         must then be entered again or cleared. The alert API builds these destinations and never edits them."""
+        if not isinstance(instance, HogFunction) or _managed_alert_markers(instance.filters) is None:
+            return
         inputs = attrs.get("inputs") or {}
         url_keys = fetch_url_input_keys(attrs.get("hog", instance.hog))
         # A templated URL input can read any other input, so any change could move the address.
@@ -740,7 +742,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 }
             )
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
         hog_type = self.context["function_type"]
@@ -801,8 +803,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     }
                 )
 
-        if isinstance(instance, HogFunction) and _managed_alert_markers(current_filters) is not None:
-            self._validate_secrets_follow_address(attrs, instance)
+        self._validate_secrets_follow_address(attrs, instance)
 
         reserved = sorted(
             {
