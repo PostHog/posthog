@@ -192,6 +192,21 @@ class TestTransactionalPushLog(ClickhouseTestMixin, APIBaseTest):
             }
         ]
 
+    def test_the_numbers_leave_out_a_send_that_just_finished_until_its_outcome_arrives(self, _flag):
+        self._run(0, "frank", "succeeded")
+
+        stats = self.client.get(f"/api/projects/{self.team.id}/transactional_push_log/stats/")
+
+        assert stats.json()["results"] == [
+            {
+                "template_id": str(self.template.id),
+                "template_name": "Order shipped",
+                "sent": 0,
+                "not_sent": 0,
+                "failed": 0,
+            }
+        ]
+
     def test_a_send_retried_past_the_end_of_the_range_shows_its_outcome(self, _flag):
         run_id = self._run(30, "ada", "failed", retried_after=timedelta(minutes=25))
 

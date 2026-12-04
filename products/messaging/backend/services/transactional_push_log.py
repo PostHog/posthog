@@ -396,10 +396,11 @@ def transactional_push_stats(
         SELECT
             run_workflow_id,
             countIf(send_status = 'sent'),
-            countIf(send_status = 'not_sent'),
+            -- A run that just finished may still be waiting for the proof it was sent, so it isn't counted as not sent yet.
+            countIf(send_status = 'not_sent' AND run_finished_at <= toDateTime64(%(settled_before)s, 6)),
             countIf(send_status = 'failed')
         FROM (
-            SELECT run_workflow_id, {_SEND_STATUS.format(search="")} AS send_status
+            SELECT run_workflow_id, run_finished_at, {_SEND_STATUS.format(search="")} AS send_status
             FROM ({_RUNS.format(search="")})
             WHERE run_is_deleted = 0
         )
@@ -411,6 +412,7 @@ def transactional_push_stats(
             "end": _ch_time(period.end),
             "retry_margin": int(_RETRY_MARGIN.total_seconds()),
             "accepted_line": _ACCEPTED_LINE,
+            "settled_before": _ch_time(datetime.now(UTC) - _OUTCOME_LAG),
         },
     )
     stats = [
