@@ -1,5 +1,4 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
-import { loaders } from 'kea-loaders'
 
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 
@@ -19,9 +18,11 @@ export type PushChannelsSetupWarning =
 export interface pushChannelsSetupLogicValues {
     integrations: IntegrationType[] | null // integrationsLogic
     channels: number[]
+    checkingAppIds: string[]
     deviceCounts: Record<string, number>
     deviceCountsFailed: boolean
     deviceCountsLoading: boolean
+    failedAppIds: string[]
     selectedAppIds: string[]
     selectedIntegrations: IntegrationType[]
     warning: PushChannelsSetupWarning | null
@@ -36,24 +37,17 @@ export interface pushChannelsSetupLogicActions {
         integrations: IntegrationType[]
         payload?: any
     } // integrationsLogic
-    loadDeviceCounts: (appIds: string[]) => string[]
-    loadDeviceCountsFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
+    countNewApps: () => {
+        value: true
     }
-    loadDeviceCountsSuccess: (
-        deviceCounts: {
-            [x: string]: number
-        },
-        payload?: string[]
-    ) => {
-        deviceCounts: {
-            [x: string]: number
-        }
-        payload?: string[]
+    loadDeviceCounts: (appIds: string[]) => {
+        appIds: string[]
+    }
+    loadDeviceCountsFailure: (appIds: string[]) => {
+        appIds: string[]
+    }
+    loadDeviceCountsSuccess: (counts: Record<string, number>) => {
+        counts: Record<string, number>
     }
     recheckDevices: () => {
         value: true
@@ -68,6 +62,8 @@ export interface pushChannelsSetupLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         selectedIntegrations: (integrations: IntegrationType[] | null, channels: number[]) => IntegrationType[]
         selectedAppIds: (selectedIntegrations: IntegrationType[]) => string[]
+        deviceCountsLoading: (checkingAppIds: string[]) => boolean
+        deviceCountsFailed: (selectedAppIds: string[], failedAppIds: string[]) => boolean
         warning: (
             integrations: IntegrationType[] | null,
             channels: number[],
@@ -85,6 +81,11 @@ export type pushChannelsSetupLogicType = MakeLogicType<
     pushChannelsSetupLogicMeta
 >
 
+// Each count is a scan over every person, so a picker change waits for the user to settle and never repeats an app.
+const SELECTION_SETTLE_MS = 300
+
+const without = (appIds: string[], removed: string[]): string[] => appIds.filter((appId) => !removed.includes(appId))
+
 export const pushChannelsSetupLogic = kea<pushChannelsSetupLogicType>([
     path(['products', 'workflows', 'frontend', 'Transactional', 'push', 'pushChannelsSetupLogic']),
     connect(() => ({
@@ -94,31 +95,34 @@ export const pushChannelsSetupLogic = kea<pushChannelsSetupLogicType>([
     actions({
         setChannels: (channels: number[]) => ({ channels }),
         recheckDevices: true,
+        countNewApps: true,
+        loadDeviceCounts: (appIds: string[]) => ({ appIds }),
+        loadDeviceCountsSuccess: (counts: Record<string, number>) => ({ counts }),
+        loadDeviceCountsFailure: (appIds: string[]) => ({ appIds }),
     }),
     reducers({
         channels: [[] as number[], { setChannels: (_, { channels }) => channels }],
-        deviceCountsFailed: [
-            false,
-            {
-                loadDeviceCounts: () => false,
-                loadDeviceCountsSuccess: () => false,
-                loadDeviceCountsFailure: () => true,
-            },
-        ],
-    }),
-    loaders(({ values }) => ({
         // People with a registered device, by app. An app missing from it has not been counted yet.
         deviceCounts: [
             {} as Record<string, number>,
+            { loadDeviceCountsSuccess: (state, { counts }) => ({ ...state, ...counts }) },
+        ],
+        checkingAppIds: [
+            [] as string[],
             {
-                loadDeviceCounts: async (appIds: string[], breakpoint) => {
-                    const counts = await countPeopleWithPushDevices(appIds, 'transactional_push_channel_devices')
-                    breakpoint()
-                    return { ...values.deviceCounts, ...counts }
-                },
+                loadDeviceCounts: (state, { appIds }) => [...without(state, appIds), ...appIds],
+                loadDeviceCountsSuccess: (state, { counts }) => without(state, Object.keys(counts)),
+                loadDeviceCountsFailure: (state, { appIds }) => without(state, appIds),
             },
         ],
-    })),
+        failedAppIds: [
+            [] as string[],
+            {
+                loadDeviceCounts: (state, { appIds }) => without(state, appIds),
+                loadDeviceCountsFailure: (state, { appIds }) => [...without(state, appIds), ...appIds],
+            },
+        ],
+    }),
     selectors({
         selectedIntegrations: [
             (s) => [s.integrations, s.channels],
@@ -133,6 +137,12 @@ export const pushChannelsSetupLogic = kea<pushChannelsSetupLogicType>([
             (s) => [s.selectedIntegrations],
             (selected: IntegrationType[]): string[] =>
                 [...new Set(selected.map(pushAppId))].filter((appId): appId is string => appId !== null),
+        ],
+        deviceCountsLoading: [(s) => [s.checkingAppIds], (checking: string[]): boolean => checking.length > 0],
+        deviceCountsFailed: [
+            (s) => [s.selectedAppIds, s.failedAppIds],
+            (selectedAppIds: string[], failedAppIds: string[]): boolean =>
+                selectedAppIds.some((appId) => failedAppIds.includes(appId)),
         ],
         warning: [
             (s) => [s.integrations, s.channels, s.selectedIntegrations, s.deviceCounts, s.deviceCountsFailed],
@@ -168,21 +178,33 @@ export const pushChannelsSetupLogic = kea<pushChannelsSetupLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => {
-        const countNewApps = (): void => {
-            const uncounted = values.selectedAppIds.filter((appId) => !(appId in values.deviceCounts))
+    listeners(({ actions, values }) => ({
+        setChannels: () => actions.countNewApps(),
+        loadIntegrationsSuccess: () => actions.countNewApps(),
+        countNewApps: async (_, breakpoint) => {
+            await breakpoint(SELECTION_SETTLE_MS)
+            const uncounted = values.selectedAppIds.filter(
+                (appId) => !(appId in values.deviceCounts) && !values.checkingAppIds.includes(appId)
+            )
             if (uncounted.length > 0) {
                 actions.loadDeviceCounts(uncounted)
             }
-        }
-        return {
-            setChannels: countNewApps,
-            loadIntegrationsSuccess: countNewApps,
-            recheckDevices: () => {
-                if (values.selectedAppIds.length > 0) {
-                    actions.loadDeviceCounts(values.selectedAppIds)
-                }
-            },
-        }
-    }),
+        },
+        recheckDevices: () => {
+            const idle = without(values.selectedAppIds, values.checkingAppIds)
+            if (idle.length > 0) {
+                actions.loadDeviceCounts(idle)
+            }
+        },
+        // No breakpoint here, so a later load for other apps never drops this one's result.
+        loadDeviceCounts: async ({ appIds }) => {
+            try {
+                actions.loadDeviceCountsSuccess(
+                    await countPeopleWithPushDevices(appIds, 'transactional_push_channel_devices')
+                )
+            } catch {
+                actions.loadDeviceCountsFailure(appIds)
+            }
+        },
+    })),
 ])
