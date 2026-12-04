@@ -27,7 +27,7 @@ import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
 import { DescriptionIcon } from './DescriptionIcon'
-import { EditTileButton, type TileEditControl } from './EditTileButton'
+import type { TileEditControl } from './EditTileButton'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
 import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
@@ -133,6 +133,7 @@ export function ContentTile({
     // Placement goes first so the slideshow stays above the image download in the shared view group.
     const menu = useMemo(() => [...placementActions, ...actions], [actions, placementActions])
     const hasMenu = hasMenuActions(menu)
+    const hasActions = hasMenu || !!editControl
 
     return (
         <ActionContextMenu actions={menu}>
@@ -184,22 +185,23 @@ export function ContentTile({
                                     {description}
                                 </CardDescription>
                             )}
-                            {(HeaderExtra || hasMenu || editControl) && (
-                                <TileActions menu={hasMenu}>
+                            {(HeaderExtra || hasActions) && (
+                                <TileActions menu={hasMenu} editControl={editControl}>
                                     {HeaderExtra && (
                                         <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
                                             <HeaderExtra panel={panel} />
                                         </ErrorBoundary>
                                     )}
-                                    {editControl && <EditTileButton control={editControl} />}
                                 </TileActions>
                             )}
                         </CardHeader>
                     )}
-                    {!showHeader && (hasMenu || editControl) && (
-                        <TileActions menu={hasMenu} className="dash-ContentTile__float-toolbar">
-                            {editControl && <EditTileButton control={editControl} />}
-                        </TileActions>
+                    {!showHeader && hasActions && (
+                        <TileActions
+                            menu={hasMenu}
+                            editControl={editControl}
+                            className="dash-ContentTile__float-toolbar"
+                        />
                     )}
                     <CardContent className="dash-ContentTile__body">
                         <TileBackgroundContext.Provider value={setBackgroundFromPanel}>

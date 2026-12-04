@@ -5,7 +5,6 @@ import type { SavedPanel } from '../panels/core/panelSchema'
 import { findPanel } from '../panels/core/panelSpec'
 import type { TileEditControl } from './core/EditTileButton'
 
-/** What a tile's Edit button needs, or undefined when the tile's panel type has no editor. */
 export function useTileEditControl(id: string, panel: SavedPanel): TileEditControl | undefined {
     const { panels, disabledReasonFor, showEditor } = useDashboard()
     if (!findPanel(panels, panel.type)?.Editor) {

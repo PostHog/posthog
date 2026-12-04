@@ -5,7 +5,6 @@ import { Button } from '@posthog/quill'
 
 export type TileEditControl = {
     open: () => void
-    /** Why the person cannot edit the tile, or null when they can. */
     disabledReason: string | null
 }
 

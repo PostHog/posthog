@@ -13,7 +13,6 @@ export function shownFramesOf(panel: ContentPanel<ChartConfig>): DataFrame[] | u
     return byChart ? [...byChart.values()].at(-1) : undefined
 }
 
-/** Records the frames a mounted chart drew. Call the returned function when the chart stops showing them. */
 export function showFrames(panel: ContentPanel<ChartConfig>, chart: object, frames: DataFrame[]): () => void {
     const byChart = shownFrames.get(panel) ?? new Map<object, DataFrame[]>()
     shownFrames.set(panel, byChart)

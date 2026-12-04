@@ -51,11 +51,7 @@ function thinned(frames: DataFrame[]): DataFrame[] {
 
 const previews = new WeakMap<DataFrame[], DataFrame[]>()
 
-/**
- * The frames a small picture of a chart draws: the first `MAX_CATEGORIES` series, at no more than
- * `MAX_PREVIEW_POINTS` times. Every series keeps the same evenly spaced times, with the first and the last, so series
- * that shared a time still meet on it. Frames within both limits come back as they are, and so does one without times.
- */
+/** The frames a small picture of a chart draws: fewer series, at evenly spaced times that every series keeps. */
 export function previewFrames(frames: DataFrame[]): DataFrame[] {
     let preview = previews.get(frames)
     if (!preview) {
