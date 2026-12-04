@@ -1003,24 +1003,27 @@ def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
     return get_saved_query_sql(team_id, saved_query_id)
 
 
+def _name_key(name: str) -> str:
+    """Use a case-insensitive leaf key for conservative matching across namespaces."""
+    return name.rsplit(".", 1)[-1].lower()
+
+
 def _reads_tables_the_walk_cannot_name(
     definitions: Sequence[str], read_names: Collection[str], gated_tables: frozenset[str], team_id: int
 ) -> bool:
     """True when a definition may read a table that appears nowhere in its text, which the name walk misses.
 
-    A HogQLX tag in a table position expands to a query only at resolution. A warehouse join adds a lazy field
-    to the table it starts from, so a definition reading that field reads the joined table or view by no name.
+    Table-position query tags and stored-filter calls expand only at resolution. Warehouse joins add lazy fields,
+    so a definition can read a chain of joined tables or views without naming them.
     """
     from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
+    from posthog.hogql.metadata import ExpandingCallFinder  # noqa: PLC0415
     from posthog.hogql.parser import parse_select  # noqa: PLC0415
-    from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
 
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
     from products.data_tools.backend.facade.models import DataWarehouseJoin  # noqa: PLC0415
 
-    class _TagTableFinder(TraversingVisitor):
-        found = False
-
+    class _TagTableFinder(ExpandingCallFinder):
         def visit_join_expr(self, node: ast.JoinExpr) -> None:
             if isinstance(node.table, ast.HogQLXTag):
                 self.found = True
@@ -1035,23 +1038,33 @@ def _reads_tables_the_walk_cannot_name(
         if finder.found:
             return True
 
-    sources = set(read_names) | gated_tables
-    joined = set(
-        DataWarehouseJoin.objects.filter(team_id=team_id, source_table_name__in=sources)
+    joins: dict[str, set[str]] = defaultdict(set)
+    for source, target in (
+        DataWarehouseJoin.objects.filter(team_id=team_id)
         .exclude(deleted=True)
-        .values_list("joining_table_name", flat=True)
-    )
+        .values_list("source_table_name", "joining_table_name")
+    ):
+        joins[_name_key(source)].add(_name_key(target))
+    gated = {_name_key(name) for name in gated_tables}
+    frontier = {_name_key(name) for name in set(read_names) | gated_tables}
+    reached: set[str] = set()
+    joined: set[str] = set()
+    while frontier:
+        name = frontier.pop()
+        reached.add(name)
+        targets = joins.get(name, set())
+        if targets & gated:
+            return True
+        joined |= targets
+        frontier |= targets - reached
     if not joined:
         return False
-    if joined & (gated_tables | {name.removeprefix("posthog.") for name in gated_tables}):
-        return True
     # A joined view can read a gated table itself, so it fails closed instead of being walked too.
-    return (
-        DataWarehouseSavedQuery.objects.filter(
-            team_id=team_id, name__in=joined | {name.removeprefix("models.") for name in joined}
-        )
+    return any(
+        _name_key(name) in joined
+        for name in DataWarehouseSavedQuery.objects.filter(team_id=team_id)
         .exclude(deleted=True)
-        .exists()
+        .values_list("name", flat=True)
     )
 
 
