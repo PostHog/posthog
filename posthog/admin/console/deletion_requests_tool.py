@@ -262,6 +262,12 @@ class BulkApproveForm(ApprovalReasonForm):
                     f"{ExecutionMode(mode).label} does not apply to: "
                     + ", ".join(f"{request_type_label(obj)} {obj.pk}" for obj in unsupported),
                 )
+        if without_count := [obj for obj in selected if obj.count is None]:
+            self.add_error(
+                "requests",
+                "These requests have no count of matching events. Open each one and fetch its stats first: "
+                + ", ".join(str(obj.pk) for obj in without_count),
+            )
         cleaned["selected"] = selected
         return cleaned
 
@@ -278,7 +284,6 @@ def _criteria_summary(obj: DataDeletionRequest) -> str:
 def preview_bulk_approval(request: HttpRequest, form: forms.Form) -> Page:
     selected: list[DataDeletionRequest] = form.cleaned_data["selected"]
     mode = ExecutionMode(form.cleaned_data["execution_mode"])
-    without_stats = sum(1 for obj in selected if obj.stats_calculated_at is None)
     blocks: list[Notice | Table] = [
         Notice(text=f"Approves {pluralize(len(selected), 'request')}. {mode.label}: {EXECUTION_MODE_EFFECTS[mode]}"),
         Table(
@@ -301,14 +306,6 @@ def preview_bulk_approval(request: HttpRequest, form: forms.Form) -> Page:
             ),
         ),
     ]
-    if without_stats:
-        blocks.append(
-            Notice(
-                text=f"{pluralize(without_stats, 'request')} {'has' if without_stats == 1 else 'have'} no stats. "
-                "Open a request to fetch them before you approve.",
-                tone=Tone.WARNING,
-            )
-        )
     return Page(blocks=tuple(blocks))
 
 

@@ -1688,6 +1688,11 @@ export const scoutFleetLogic = kea<scoutFleetLogicType>([
                 // The endpoint refuses deliberately in several ordinary cases — already running,
                 // over the daily budget — so the backend's own message is the useful one.
                 lemonToast.error(error?.detail || error?.message || 'Could not start a run')
+                // A scout that reached its spend limit since the page loaded is refused with a 429, so
+                // reload the configs for the page to show the limit and disable Run now.
+                if (error?.status === 429) {
+                    actions.loadScoutConfigs()
+                }
             } finally {
                 actions.runScoutNowFinished(configId)
             }

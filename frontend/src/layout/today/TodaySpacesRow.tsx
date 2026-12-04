@@ -30,6 +30,7 @@ interface TodaySpacesRowProps {
     selected?: boolean
     /** Runs before the link navigates, so a modifier click can take the click over. */
     onClickCapture?: (event: React.MouseEvent<HTMLElement>) => void
+    onOpen?: (newTab: boolean) => void
     /** A second line under the label, like Desktop's list item appearance. Empty keeps the row on one line. */
     details?: TodayListItemDetail[]
     optionValue: string
@@ -49,6 +50,7 @@ export function TodaySpacesRow({
     ticker = false,
     selected = false,
     onClickCapture,
+    onOpen,
     details = [],
     optionValue,
     onHoverIntent,
@@ -133,7 +135,17 @@ export function TodaySpacesRow({
                 active={active}
                 title={label}
                 data-attr={dataAttr}
-                onClickCapture={onClickCapture}
+                onClickCapture={(event: React.MouseEvent<HTMLElement>) => {
+                    onClickCapture?.(event)
+                    if (!event.defaultPrevented && event.button === 0) {
+                        onOpen?.(event.metaKey || event.ctrlKey || event.shiftKey)
+                    }
+                }}
+                onAuxClick={(event: React.MouseEvent<HTMLElement>) => {
+                    if (event.button === 1) {
+                        onOpen?.(true)
+                    }
+                }}
                 onFocus={
                     ticker
                         ? (e: React.FocusEvent<HTMLElement>) =>

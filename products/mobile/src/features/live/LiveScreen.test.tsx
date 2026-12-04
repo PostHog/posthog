@@ -3,10 +3,11 @@ import type { ReactElement, ReactNode } from 'react'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 
 import { useTabHeaderStore } from '@/features/tabs/tabHeaderStore'
+import { track } from '@/lib/analytics'
 import { EMPTY_LIVE_SNAPSHOT } from '@/model/live'
 import { DEFAULT_LIVE_TRAFFIC_FILTERS } from '@/model/liveTrafficFilters'
-
-import type { LiveFeed } from './hooks'
+import type { LiveFeed, useLiveComparison } from './hooks'
+import { LiveActivitySwitch } from './LiveComparison'
 import { LiveScreen } from './LiveScreen'
 import { useLivePreference } from './livePreference'
 import { clearLiveWorldShare, useLiveWorldShare } from './liveWorldStore'
@@ -39,10 +40,12 @@ jest.mock('@/demo/demoMode', () => ({
 jest.mock('@/features/views/pointSheet/ChartSheetsProvider', () => ({
     ChartSheetsProvider: ({ children }: { children: ReactNode }): ReactNode => children,
 }))
-jest.mock('./hooks', () => ({ useLiveFeed: () => mockFeed }))
+jest.mock('@/lib/analytics', () => ({ ...jest.requireActual('@/lib/analytics'), track: jest.fn() }))
+jest.mock('./hooks', () => ({ useLiveFeed: () => mockFeed, useLiveComparison: () => mockComparison }))
 jest.mock('./map/WorldMapCanvas', () => ({ WorldMapCanvas: () => null }))
 jest.mock('./LiveMeanwhile', () => ({ LiveMeanwhile: () => null }))
 
+let mockComparison: ReturnType<typeof useLiveComparison>
 let mockFeed: LiveFeed
 
 const insets = {
@@ -82,6 +85,48 @@ function screen(chrome: 'tab' | 'stack' = 'tab'): ReactElement {
 }
 
 describe('LiveScreen', () => {
+    test('keeps the last comparison visible through a failed refresh and tracks outcome changes once', () => {
+        mockComparison = {
+            data: [5, 3].map((uniqueVisitors) => ({ uniqueVisitors, pageviews: 0, minutes: [] })),
+            updatedAt: 1000,
+            reading: false,
+            paused: false,
+            failures: 0,
+        }
+        const comparison = (): ReactElement => (
+            <LiveActivitySwitch activity={null} paused={false} filterTestAccounts={false} />
+        )
+        const view = render(comparison())
+        fireEvent.press(view.getByLabelText('Compare audiences'))
+        const note = 'Couldn’t refresh audience activity. Showing the last update.'
+        expect(view.queryByText(note)).toBeNull()
+        for (const failures of [1, 2]) {
+            mockComparison = { ...mockComparison, failures }
+            view.rerender(comparison())
+            expect(view.getByText(note)).toBeTruthy()
+            expect(view.getByText('Web · 5')).toBeTruthy()
+            expect(view.getByText('Mobile · 3')).toBeTruthy()
+        }
+        mockComparison = { ...mockComparison, failures: 0 }
+        view.rerender(comparison())
+        expect(view.queryByText(note)).toBeNull()
+        fireEvent.press(view.getByLabelText('Overview'))
+        expect(
+            jest
+                .mocked(track)
+                .mock.calls.filter(
+                    ([event]) =>
+                        event === 'mobile_live_comparison_result' || event === 'mobile_live_activity_mode_changed'
+                )
+        ).toEqual([
+            ['mobile_live_activity_mode_changed', { mode: 'compare' }],
+            ['mobile_live_comparison_result', { outcome: 'loaded' }],
+            ['mobile_live_comparison_result', { outcome: 'refresh_failed' }],
+            ['mobile_live_comparison_result', { outcome: 'loaded' }],
+            ['mobile_live_activity_mode_changed', { mode: 'overview' }],
+        ])
+    })
+
     test('edits platform and traffic filters together, cancels edits and clears from an empty result', () => {
         mockFeed = { ...feed(), state: 'quiet' }
         const view = render(screen())

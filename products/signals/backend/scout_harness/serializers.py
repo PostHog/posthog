@@ -4639,6 +4639,13 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "earlier spend leaves the window, or when the limit is raised or removed."
         )
     )
+    spend_limit_resumes_at = serializers.SerializerMethodField(
+        help_text=(
+            "The earliest time this scout's spend in its window drops below its limit if it spends nothing "
+            "more, so runs can start again. An estimate, because a run in progress can still add cost. Null "
+            "when the scout is under its limit, has none, or spend limits are not available on this project."
+        )
+    )
     lifecycle_locked = serializers.BooleanField(read_only=True, help_text=_LIFECYCLE_LOCKED_HELP)
     allowed_mcp_tools = _allowed_mcp_tools_field(read_only=True)
     tool_preset = serializers.CharField(
@@ -4699,7 +4706,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             batch = [obj]
             if isinstance(self.parent, serializers.ListSerializer) and self.parent.instance is not None:
                 batch += [row for row in self.parent.instance if row.pk != obj.pk and row.pk not in cache]
-            states = spend_limit_states(batch)
+            states = spend_limit_states(batch, include_resumes_at=True)
             cache.update({row.pk: states.get(row.pk) for row in batch})
         return cache.get(obj.pk)
 
@@ -4712,6 +4719,11 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     def get_spend_limit_reached(self, obj: SignalScoutConfig) -> bool:
         state = self._spend_limit_state(obj)
         return state.reached if state else False
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_spend_limit_resumes_at(self, obj: SignalScoutConfig) -> datetime | None:
+        state = self._spend_limit_state(obj)
+        return state.resumes_at if state else None
 
     def _effective_precheck(self, obj: SignalScoutConfig) -> EffectivePrecheck:
         # Two fields read it, and the skill default reads the flag payload, so resolve it once per row.
@@ -4793,6 +4805,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "spend_limit_window",
             "spend_in_window_usd",
             "spend_limit_reached",
+            "spend_limit_resumes_at",
             "lifecycle_locked",
             "allowed_mcp_tools",
             "tool_preset",

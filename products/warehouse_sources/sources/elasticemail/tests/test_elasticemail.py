@@ -266,19 +266,29 @@ class TestValidateCredentials:
 class TestElasticemailSource:
     @parameterized.expand(
         [
-            ("contacts", ["Email"], "DateAdded"),
-            ("lists", ["ListName"], "DateAdded"),
-            ("segments", ["Name"], None),
-            ("campaigns", ["Name"], None),
-            ("templates", ["Name"], "DateAdded"),
-            ("events", ["TransactionID", "MsgID", "EventType", "EventDate"], "EventDate"),
-            ("suppressions", ["Email"], None),
+            ("contacts", "/v4/contacts", ["Email"], "DateAdded"),
+            ("lists", "/v4/lists", ["ListName"], "DateAdded"),
+            ("segments", "/v4/segments", ["Name"], None),
+            ("campaigns", "/v4/campaigns", ["Name"], None),
+            ("templates", "/v4/templates", ["Name"], "DateAdded"),
+            ("events", "/v4/events", ["TransactionID", "MsgID", "EventType", "EventDate"], "EventDate"),
+            ("suppressions", "/v4/suppressions", ["Email"], None),
+            ("channel_statistics", "/v4/statistics/channels", ["ChannelName"], None),
+            ("subaccounts", "/v4/subaccounts", ["Email"], None),
+            ("suppression_bounces", "/v4/suppressions/bounces", ["Email"], None),
+            ("suppression_complaints", "/v4/suppressions/complaints", ["Email"], None),
+            ("suppression_unsubscribes", "/v4/suppressions/unsubscribes", ["Email"], None),
         ]
     )
-    def test_source_response_shape(self, endpoint: str, primary_keys: list[str], partition_key: str | None) -> None:
+    def test_source_response_shape(
+        self, endpoint: str, path: str, primary_keys: list[str], partition_key: str | None
+    ) -> None:
         result = _driver().run(endpoint, [ScriptedResponse(json=[])])
 
         assert result.raised is None
+        assert result.paths == [path]
+        assert result.params("limit") == [str(elasticemail.PAGE_SIZE)]
+        assert result.params("offset") == ["0"]
         response = result.response
         assert response is not None
         assert response.name == endpoint

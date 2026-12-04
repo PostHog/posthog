@@ -57,7 +57,6 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
             uuidFromDistinctId(teamId, distinctId),
             { distinctId },
             options.extraDistinctIds?.map((extra) => ({ distinctId: extra })),
-            undefined,
             batchId
         )
         if (!result.success) {
@@ -219,7 +218,6 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
                 false,
                 uuidFromDistinctId(teamId, distinctId),
                 { distinctId },
-                undefined,
                 undefined,
                 batchId
             )
