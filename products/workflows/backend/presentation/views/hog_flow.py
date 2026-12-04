@@ -2531,6 +2531,12 @@ class HogFlowActionSerializer(serializers.Serializer):
                 # Nothing runs a goal's bytecode, and keeping a client's would let a later reader trust it.
                 for entry in data["config"]["goal"].get("events") or []:
                     if isinstance(entry.get("filters"), dict):
+                        # The goal editor reads these events, and a non-list or a null entry crashes it.
+                        events = entry["filters"].get("events")
+                        if events is not None and not (
+                            isinstance(events, list) and all(isinstance(event, dict) for event in events)
+                        ):
+                            raise serializers.ValidationError({"config": {"goal": "Each goal needs a list of events."}})
                         entry["filters"].pop("bytecode", None)
                         entry["filters"].pop("bytecode_contract", None)
             # The web builder saves a goal mid-edit, and publish checks what the goal matches.
@@ -3103,8 +3109,6 @@ class HogFlowConversionEventFiltersField(serializers.JSONField):
         # An empty value targets nothing, and the conversion compile drops its entry.
         if data and not isinstance(data, dict):
             raise serializers.ValidationError("Expected an object of filters.")
-        if isinstance(data, dict) and not isinstance(data.get("events") or [], list):
-            raise serializers.ValidationError("Expected a list of events.")
         return super().to_internal_value(data)
 
 

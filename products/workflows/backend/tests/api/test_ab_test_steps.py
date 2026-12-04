@@ -83,9 +83,19 @@ class TestABTestSteps(APIBaseTest):
                 "Expected a dictionary",
             ),
             (
-                "goal_events_not_a_list",
+                "goal_events_a_number",
                 _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": 1}}]})),
-                "Expected a list",
+                "needs a list of events",
+            ),
+            (
+                "goal_events_false",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": False}}]})),
+                "needs a list of events",
+            ),
+            (
+                "goal_events_a_null_entry",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": [None]}}]})),
+                "needs a list of events",
             ),
             (
                 "legacy_goal_with_top_level_events_not_a_list",
