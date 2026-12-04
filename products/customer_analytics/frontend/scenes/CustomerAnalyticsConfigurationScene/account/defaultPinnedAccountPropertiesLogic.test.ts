@@ -33,6 +33,7 @@ interface TeamUpdateBody {
 const customProperty = {
     id: 'custom-1',
     name: 'Annual recurring revenue',
+    key: null,
     description: null,
     display_type: 'currency',
     target_type: 'account',

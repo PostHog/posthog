@@ -44,6 +44,7 @@ const cloudRun: WizardRunApi = {
     started_at: null,
     finished_at: null,
     deadline_at: null,
+    app_selection: null,
     error_code: null,
     error_message: null,
 }
@@ -103,7 +104,7 @@ const meta: Meta = {
                 '/_preflight': { ...preflightJson, cloud: true, realm: 'cloud' },
                 '/stats': {},
                 '/events': {},
-                '/api/billing/': { ...billingJson },
+                '/api/organizations/:organization_id/billing/': { ...billingJson },
             },
             patch: {
                 '/api/environments/:team_id/add_product_intent/': {},

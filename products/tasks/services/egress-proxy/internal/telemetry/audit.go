@@ -24,6 +24,7 @@ type Event struct {
 	ActorEpoch        uint64    `json:"actor_epoch,omitempty"`
 	Operation         string    `json:"operation"`
 	Outcome           string    `json:"outcome"`
+	FailureReason     string    `json:"failure_reason,omitempty"`
 	Status            int       `json:"status"`
 	DurationMS        float64   `json:"duration_ms"`
 	CredentialVersion string    `json:"credential_version,omitempty"`

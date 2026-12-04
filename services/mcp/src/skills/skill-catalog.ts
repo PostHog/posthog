@@ -32,10 +32,19 @@ export interface SkillFile {
     kind: SkillFileKind
 }
 
-export interface SkillDefinition {
-    name: string
+export interface SkillDefinition extends SkillHeader {
     description: string
     files: readonly SkillFile[]
+}
+
+// What a SKILL.md header says about who the skill is for. Absent when the header does not say.
+export interface SkillHeader {
+    name: string
+    audience?: string
+    featureFlag?: string
+    consumers?: readonly string[]
+    // Other names that resolve to this skill, such as its name before a rename. Never listed or searched.
+    aliases?: readonly string[]
 }
 
 export interface SkillManifestEntry {
@@ -108,6 +117,7 @@ const LINE_RANGE = '<start>:<end>'
 
 export class SkillCatalog {
     private readonly skillsByName: Map<string, SkillDefinition>
+    private readonly namesByAlias: Map<string, string>
 
     constructor(skills: readonly SkillDefinition[]) {
         this.skillsByName = new Map()
@@ -117,11 +127,20 @@ export class SkillCatalog {
             }
             this.skillsByName.set(skill.name, skill)
         }
+
+        // Joined archives can collide: a skill's own name wins, then the first skill to claim an alias.
+        this.namesByAlias = new Map()
+        for (const skill of skills) {
+            for (const alias of skill.aliases ?? []) {
+                if (!this.skillsByName.has(alias) && !this.namesByAlias.has(alias)) {
+                    this.namesByAlias.set(alias, skill.name)
+                }
+            }
+        }
     }
 
-    static fromZip(bytes: Uint8Array, overlayBytes?: Uint8Array): SkillCatalog {
-        const catalog = SkillCatalog.fromFiles(unzipUntrusted(bytes, 'Skill archive'))
-        return overlayBytes ? catalog.withOverlay(SkillCatalog.fromZip(overlayBytes)) : catalog
+    static fromZip(bytes: Uint8Array): SkillCatalog {
+        return SkillCatalog.fromFiles(unzipUntrusted(bytes, 'Skill archive'))
     }
 
     static fromFiles(files: Unzipped): SkillCatalog {
@@ -143,10 +162,14 @@ export class SkillCatalog {
         return new SkillCatalog([...skillsByName.values()])
     }
 
+    filter(keep: (name: string) => boolean): SkillCatalog {
+        return new SkillCatalog([...this.skillsByName.values()].filter((skill) => keep(skill.name)))
+    }
+
     mapText(rewrite: (text: string) => string): SkillCatalog {
         return new SkillCatalog(
             [...this.skillsByName.values()].map((skill) => ({
-                name: skill.name,
+                ...skill,
                 description: rewrite(skill.description),
                 files: skill.files.map((file) => makeSkillFile(file.path, rewrite(file.content))),
             }))
@@ -161,16 +184,40 @@ export class SkillCatalog {
         return [...this.skillsByName.keys()].sort((left, right) => left.localeCompare(right))
     }
 
+    listHeaders(): SkillHeader[] {
+        return [...this.skillsByName.values()].map(({ name, audience, featureFlag, consumers, aliases }) => ({
+            name,
+            audience,
+            featureFlag,
+            consumers,
+            aliases,
+        }))
+    }
+
+    resolve(name: string): string | undefined {
+        return this.skillsByName.has(name) ? name : this.namesByAlias.get(name)
+    }
+
+    resolvableNames(): string[] {
+        return [...this.skillsByName.keys(), ...this.namesByAlias.keys()]
+    }
+
     has(name: string): boolean {
+        return this.resolve(name) !== undefined
+    }
+
+    /** Joining catalogs compares own names, since an alias yields to a name. */
+    hasOwnName(name: string): boolean {
         return this.skillsByName.has(name)
     }
 
     describe(name: string): string | undefined {
-        return this.skillsByName.get(name)?.description
+        return this.get(name)?.description
     }
 
     get(name: string): SkillDefinition | undefined {
-        return this.skillsByName.get(name)
+        const resolved = this.resolve(name)
+        return resolved === undefined ? undefined : this.skillsByName.get(resolved)
     }
 
     searchResults(query: string, namespace = ''): LearnSearchResult[] {
@@ -229,7 +276,7 @@ export class SkillCatalog {
     }
 
     private requireSkill(name: string, commands: LearnCommands): SkillDefinition {
-        const skill = this.skillsByName.get(name)
+        const skill = this.get(name)
 
         if (!skill) {
             throw new LearnLookupError(
@@ -257,22 +304,57 @@ export class SkillCatalog {
 }
 
 const FRONTMATTER_PATTERN = /^---\n([\s\S]*?)\n---(?:\n|$)/
+export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-export function parseFrontmatter(content: string, source: string): { name: string; description: string } {
+// The Agent Skills spec makes metadata values strings, so a list in one is comma-separated.
+function commaList(value: unknown): string[] {
+    return typeof value === 'string'
+        ? value
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean)
+        : []
+}
+
+export function parseFrontmatterFields(content: string, source: string): Record<string, unknown> {
     const match = content.match(FRONTMATTER_PATTERN)
     if (!match?.[1]) {
         throw new Error(`Missing YAML frontmatter in "${source}"`)
     }
     const parsed: unknown = parseYaml(match[1])
-    if (!isRecord(parsed) || typeof parsed.name !== 'string' || typeof parsed.description !== 'string') {
+    if (!isRecord(parsed)) {
+        throw new Error(`Invalid name or description in "${source}" frontmatter`)
+    }
+    return parsed
+}
+
+export function parseFrontmatter(content: string, source: string): SkillHeader & { description: string } {
+    const parsed = parseFrontmatterFields(content, source)
+    if (typeof parsed.name !== 'string' || typeof parsed.description !== 'string') {
         throw new Error(`Invalid name or description in "${source}" frontmatter`)
     }
     const name = parsed.name.trim()
     const description = parsed.description.trim()
-    if (!name || !description || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+    if (!name || !description || !SKILL_NAME.test(name)) {
         throw new Error(`Invalid skill metadata in "${source}"`)
     }
-    return { name, description }
+    const metadata = isRecord(parsed.metadata) ? parsed.metadata : {}
+    const flag = metadata.feature_flag
+    const hasFlag = typeof flag === 'string' && flag !== ''
+    const consumers = commaList(metadata.consumers)
+    const aliases = commaList(metadata.aliases).filter((alias) => SKILL_NAME.test(alias) && alias !== name)
+    // A flag or consumer limit that is present but unreadable must not read as "no limit", which would
+    // serve a gated skill to everyone. Dropping the audience leaves the skill unserved instead.
+    const limitIsUnreadable =
+        ('feature_flag' in metadata && !hasFlag) || ('consumers' in metadata && consumers.length === 0)
+    return {
+        name,
+        description,
+        ...(typeof metadata.audience === 'string' && !limitIsUnreadable ? { audience: metadata.audience } : {}),
+        ...(hasFlag ? { featureFlag: flag } : {}),
+        ...(consumers.length > 0 ? { consumers } : {}),
+        ...(aliases.length > 0 ? { aliases } : {}),
+    }
 }
 
 function validateArchivePath(path: string): string[] {
@@ -547,11 +629,7 @@ function parseSkillFiles(archive: Unzipped): SkillDefinition[] {
         if (metadata.name === 'skills') {
             throw new Error('Skill name "skills" is reserved by the learn command')
         }
-        return {
-            name: metadata.name,
-            description: metadata.description,
-            files: files.sort((left, right) => compareSkillPaths(left.path, right.path)),
-        }
+        return { ...metadata, files: files.sort((left, right) => compareSkillPaths(left.path, right.path)) }
     })
 
     if (skills.length === 0) {

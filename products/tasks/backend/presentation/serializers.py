@@ -48,6 +48,7 @@ from products.tasks.backend.facade.contracts import (
     ChannelDTO,
     ChannelFeedMessageDTO,
     ChannelInstructionsDTO,
+    ComputeBillingMeter,
     DesktopAccessReason,
     SandboxCustomImageDTO,
     SandboxEnvironmentDTO,
@@ -3501,6 +3502,19 @@ class TaskUsageResponseSerializer(serializers.Serializer):
     total_cost_usd = serializers.FloatField(help_text="Estimated total cost attributed to this task in US dollars.")
 
 
+class TaskRunComputeUsageResponseSerializer(serializers.Serializer):
+    compute_cost_usd = serializers.FloatField(
+        help_text="Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. "
+        "Zero when billing_meter is null."
+    )
+    billing_meter = serializers.ChoiceField(
+        choices=ComputeBillingMeter.choices,
+        allow_null=True,
+        help_text="Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is "
+        "PostHog AI credits. Null when no meter bills compute for the task's origin.",
+    )
+
+
 class InternalTaskUsageRequestSerializer(serializers.Serializer):
     team_id = serializers.IntegerField(help_text="Team identifier used to scope attributed model generations.")
     task_id = serializers.UUIDField(help_text="Task identifier used to attribute model generations.")
@@ -3702,7 +3716,7 @@ class ModelChoiceSerializer(DataclassSerializer):
 class ModelCatalogueResponseSerializer(serializers.Serializer):
     models = ModelChoiceSerializer(
         many=True,
-        help_text="Every model a PostHog Code run may use, read from the PostHog model catalog.",
+        help_text="Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable.",
     )
 
 
@@ -3764,8 +3778,23 @@ class TaskRunLogsView(models.TextChoices):
     THREAD = "thread", "thread"
 
 
+class TaskRunLogsScope(models.TextChoices):
+    CHAIN = "chain", "chain"
+    RUN = "run", "run"
+
+
 class TaskRunLogsQuerySerializer(serializers.Serializer):
     """Query parameters for reading part of a task run log"""
+
+    scope = serializers.ChoiceField(
+        choices=TaskRunLogsScope.choices,
+        default=TaskRunLogsScope.CHAIN,
+        required=False,
+        help_text=(
+            "'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its "
+            "own log. 'run' returns only this run's own log. It applies to the full log and to every slice."
+        ),
+    )
 
     view = serializers.ChoiceField(
         choices=TaskRunLogsView.choices,
@@ -5356,9 +5385,12 @@ class SlackThreadContextRepoResearchSerializer(serializers.Serializer):
     task_view_url = serializers.CharField(
         help_text="Absolute URL to the research task detail page (carries `?ph_debug=true`).",
     )
-    log_url = serializers.CharField(
+    log_entries_url = serializers.CharField(
         allow_null=True,
-        help_text="Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).",
+        help_text=(
+            "Absolute URL to the run log API for the research run, which returns its JSONL log transcript. "
+            "Null when the research run row is gone."
+        ),
     )
 
 
@@ -5407,9 +5439,11 @@ class SlackThreadContextRunSerializer(serializers.Serializer):
         help_text="Full Temporal Web UI URL for the mention dispatch workflow; null when unavailable.",
     )
     task_view_url = serializers.CharField(help_text="Absolute URL to the task detail page focused on this run.")
-    log_url = serializers.CharField(
-        allow_null=True,
-        help_text="Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).",
+    log_entries_url = serializers.CharField(
+        help_text=(
+            "Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, "
+            "preceded by the logs of any runs it resumed from."
+        ),
     )
     repo_research = SlackThreadContextRepoResearchSerializer(
         allow_null=True,

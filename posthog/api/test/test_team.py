@@ -3967,12 +3967,6 @@ class TestGetOrMintLiveEventsToken(APIBaseTest):
 
 
 class TestSecretApiTokenVisibility(APIBaseTest):
-    def setUp(self) -> None:
-        super().setUp()
-        self.team.secret_api_token = "phs_JVRb8fNi0XyIKGgUCyi29ZJUOXEr6NF2dKBy5Ws8XVeF11C"
-        self.team.secret_api_token_backup = "phs_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-        self.team.save()
-
     def _oauth_token(self, scope: str) -> str:
         application = OAuthApplication.objects.create(
             name="Test OAuth App",
@@ -4489,6 +4483,8 @@ class TestTeamSerializerValidationNoDB(SimpleTestCase):
             for serializer in (TeamSerializer, ProjectBackwardCompatSerializer)
             for name, stored, submitted in (
                 ("ai_reply_modes_must_be_an_object", None, {"ai_reply_modes": ["not", "a", "dict"]}),
+                ("ai_rerun_mode_must_be_a_known_value", None, {"ai_rerun_mode": "every_reply"}),
+                ("ai_rerun_mode_must_be_a_string", None, {"ai_rerun_mode": ["until_team_reply"]}),
                 (
                     "changed_ai_reply_modes_must_be_an_object",
                     {"ai_reply_modes": ["old"]},

@@ -4219,6 +4219,27 @@ export interface TaskRunCommandResponseApi {
 }
 
 /**
+ * * `posthog_code` - PostHog Desktop credits
+ * * `ai_credits` - PostHog AI credits
+ */
+export type ComputeBillingMeterEnumApi = (typeof ComputeBillingMeterEnumApi)[keyof typeof ComputeBillingMeterEnumApi]
+
+export const ComputeBillingMeterEnumApi = {
+    PosthogCode: 'posthog_code',
+    AiCredits: 'ai_credits',
+} as const
+
+export interface TaskRunComputeUsageResponseApi {
+    /** Estimated sandbox compute cost of this run that billing_meter bills, in US dollars. Zero when billing_meter is null. */
+    compute_cost_usd: number
+    /** Credits meter that bills this run's compute: posthog_code is PostHog Desktop credits, ai_credits is PostHog AI credits. Null when no meter bills compute for the task's origin.
+     *
+     * * `posthog_code` - PostHog Desktop credits
+     * * `ai_credits` - PostHog AI credits */
+    billing_meter: ComputeBillingMeterEnumApi | null
+}
+
+/**
  * Response containing a JWT token for direct sandbox connection
  */
 export interface ConnectionTokenResponseApi {
@@ -4862,7 +4883,7 @@ export interface ModelChoiceApi {
 }
 
 export interface ModelCatalogueResponseApi {
-    /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
+    /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
     models: ModelChoiceApi[]
 }
 
@@ -4888,6 +4909,17 @@ export interface TaskPullRequestTitlesApi {
     /** Pull request titles keyed by normalized GitHub URL. A pull request is missing when GitHub could not return its title. */
     titles: TaskPullRequestTitlesApiTitles
 }
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 /**
  * * `engineering` - Engineering
@@ -4933,6 +4965,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -5306,10 +5343,10 @@ export interface SlackThreadContextRepoResearchApi {
     /** Absolute URL to the research task detail page (carries `?ph_debug=true`). */
     task_view_url: string
     /**
-     * Presigned S3 URL for the research run's JSONL log transcript (valid ~1 hour).
+     * Absolute URL to the run log API for the research run, which returns its JSONL log transcript. Null when the research run row is gone.
      * @nullable
      */
-    log_url: string | null
+    log_entries_url: string | null
 }
 
 /**
@@ -5361,11 +5398,8 @@ export interface SlackThreadContextRunApi {
     mention_workflow_url: string | null
     /** Absolute URL to the task detail page focused on this run. */
     task_view_url: string
-    /**
-     * Presigned S3 URL for the run's full JSONL log transcript (valid ~1 hour).
-     * @nullable
-     */
-    log_url: string | null
+    /** Absolute URL to the run log API for this run. It returns the run's JSONL log transcript, preceded by the logs of any runs it resumed from. */
+    log_entries_url: string
     /** The discovery-agent sandbox that picked this run's repo, when the mention was ambiguous. */
     repo_research: SlackThreadContextRepoResearchApi | null
     /** Absolute URL to the TaskRun row in Django admin (includes a log download action). */

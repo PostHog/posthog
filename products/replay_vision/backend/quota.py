@@ -24,6 +24,7 @@ from posthog.models.organization import Organization
 from posthog.settings.utils import get_from_env
 
 from products.replay_vision.backend.billing import ESTIMATE_MONTH_DAYS, observation_credits_for_model
+from products.replay_vision.backend.facade.contracts import UnreportedSpend
 from products.replay_vision.backend.models.replay_observation import IN_FLIGHT_STATUSES, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
@@ -480,7 +481,9 @@ def _sum_enabled_scanner_estimated_credits(
     if exclude_scanner_id is not None:
         scanners = scanners.exclude(pk=exclude_scanner_id)
     # Credit weighting happens in Python: the per-model price table lives in code, and orgs have few scanners.
-    rows = list(scanners.values_list("id", "model", "estimated_monthly_observations", "credit_limit", "free_only"))
+    rows = list(
+        scanners.values_list("id", "model", "sweep_state__estimated_monthly_observations", "credit_limit", "free_only")
+    )
     capped_ids = [scanner_id for scanner_id, _, _, credit_limit, _ in rows if credit_limit is not None]
     has_free_only = any(free_only for *_, free_only in rows)
     period = current_period_bounds(organization_id) if capped_ids or has_free_only else None
@@ -668,15 +671,6 @@ def spend_projection(
         scanners_period_credits=_monthly_rate_to_period_credits(rates.total, period_end, datetime.now(UTC)),
         free_only_monthly_credits_left=free_left,
     )
-
-
-@frozen
-class UnreportedSpend:
-    """An org's spend that a usage report has not counted yet, through to the period end."""
-
-    # Credits, not a rate, so billing needs no clock.
-    scanner_credits: int
-    backfill_credits: int
 
 
 def unreported_spend_by_org(report_cutoff: datetime) -> dict[UUID, UnreportedSpend]:

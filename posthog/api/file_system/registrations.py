@@ -148,7 +148,9 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
     # Deferred: session_recording_playlist_api pulls session_recording_api -> the session_summary
     # temporal workflow (-> google-genai). This module is imported from AppConfig.ready(), so a
     # module-level import would drag all of that onto every process's startup path.
-    from posthog.session_recordings.session_recording_playlist_api import log_playlist_activity  # noqa: PLC0415
+    from products.session_replay.backend.api.session_recording_playlist_api import (
+        log_playlist_activity,  # noqa: PLC0415
+    )
 
     organization = context.organization
     if not organization:
@@ -185,7 +187,9 @@ def _playlist_post_restore(context: RestoreContext, playlist: Any) -> None:
 
 
 def _playlist_post_delete(context: DeletionContext, playlist: Any) -> None:
-    from posthog.session_recordings.session_recording_playlist_api import log_playlist_activity  # noqa: PLC0415
+    from products.session_replay.backend.api.session_recording_playlist_api import (
+        log_playlist_activity,  # noqa: PLC0415
+    )
 
     organization = context.organization
     if not organization:
@@ -243,6 +247,27 @@ def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
         name=_first_non_blank(getattr(cohort, "name", None)) or "Untitled cohort",
         object_type="cohort",
     )
+
+
+def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
+    from posthog.api.cohort import (
+        validate_cohort_restorable,  # noqa: PLC0415 — keeps the cohort API off the import path
+    )
+    from posthog.permissions import request_subject  # noqa: PLC0415
+    from posthog.utils import safe_int  # noqa: PLC0415
+
+    request = context.request
+    if request is None:
+        validate_cohort_restorable(cohort, None, restored_with_it=frozenset())
+        return
+    # The undo request restores its cohorts one at a time in ref order, so a cohort that an earlier one includes can still be deleted here.
+    refs = (
+        safe_int(item.get("ref"))
+        for item in request.data.get("items", [])
+        if str(item.get("type", "")).strip() == "cohort"
+    )
+    restored_with_it = frozenset(ref for ref in refs if ref is not None)
+    validate_cohort_restorable(cohort, request_subject(request), restored_with_it=restored_with_it)
 
 
 def _action_post_delete(context: DeletionContext, action: Any) -> None:
@@ -371,7 +396,7 @@ def register_core_file_system_types() -> None:
 
     register_file_system_type(
         "session_recording_playlist",
-        "posthog",
+        "replay",
         "SessionRecordingPlaylist",
         lookup_field="short_id",
         undo_message="Send PATCH /api/projects/@current/session_recordings/playlists/{id} with deleted=false.",
@@ -386,6 +411,7 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/cohorts/{id} with deleted=false.",
     )
     register_post_delete_hook("cohort", _cohort_post_delete)
+    register_pre_restore_hook("cohort", _cohort_pre_restore)
     register_post_restore_hook("cohort", _cohort_post_restore)
 
     for hog_type in HOG_FUNCTION_TYPES:

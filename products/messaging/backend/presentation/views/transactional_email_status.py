@@ -26,9 +26,9 @@ from products.messaging.backend.facade.transactional_email import (
     is_idempotency_key,
     keyed_message_id,
 )
+from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_EMAIL_STATUS_SCOPE,
-    require_email_status_read,
     transactional_email_authorized_by,
 )
 
@@ -56,10 +56,13 @@ class EmailStatusSerializer(serializers.Serializer):
     reason = serializers.CharField(
         allow_null=True,
         help_text="Why a failed email was not sent, or the bounce type of a bounced email. A failed send has "
-        "`provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, "
-        "`missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before "
-        "the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can "
-        "be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.",
+        "`provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A "
+        "skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, "
+        "`sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have "
+        "`transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped "
+        "before the send has "
+        "`canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A "
+        "bounce has `hard`, `soft` or `unknown`. Null otherwise.",
     )
 
 
@@ -107,7 +110,9 @@ class TransactionalEmailReadTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThr
     rate = "20000/hour"
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    schema_docs_order = MessagingDocsOrder.EMAILS
     scope_object = "hog_flow"
     required_scopes = [TRANSACTIONAL_EMAIL_STATUS_SCOPE]
     permission_classes = [IsAuthenticated]
@@ -150,7 +155,6 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # server that sent the email, so only its project secret API key can read it.
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
-        require_email_status_read(self.team)
         email_status = self._email_status(pk)
         self._report_status_read(request, email_status)
         if email_status is None:
@@ -180,14 +184,13 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             "means an earlier send with the same key, not the one whose response was lost. It answers like the read "
             "by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 "
             "doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it "
-            "goes out, send it again with the same key within 24 hours."
+            "goes out, send it again with the same key within 7 days."
         ),
     )
     @action(detail=False, methods=["GET"], url_path="status")
     def lookup(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
-        require_email_status_read(self.team)
         lookup = EmailStatusLookupSerializer(data=request.query_params)
         lookup.is_valid(raise_exception=True)
         message_id = lookup.validated_data.get("message_id") or keyed_message_id(

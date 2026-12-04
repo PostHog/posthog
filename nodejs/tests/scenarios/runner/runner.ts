@@ -11,6 +11,7 @@ import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 
+import { AlertCoverage, Alerts, AlertsRead, startAlerts } from '../alerts/alerts'
 import { residentBacklogOf } from '../backlog/backlog'
 import { LOAD_PRODUCER_SETTING_PREFIX, LoadedCard, Named, Step, Target, stepsOf } from '../cards'
 import { runManifestOf } from '../cloud/lease'
@@ -19,24 +20,25 @@ import { Environment, RunConfig, defaultStateDir } from '../environment/environm
 import { nameOf } from '../environment/identity'
 import {
     ConsumerGroup,
-    INTAKE_GROUPS,
     RoleSpec,
     SES_WEBHOOKS_GROUP,
     consumerGroupsOf,
+    drainedGroupsOf,
     fetchRetriesOf,
     roleSpecs,
     secretsOf,
 } from '../environment/roles'
-import { cyclotronUrlOf, postgresUrlOf } from '../environment/stack'
+import { cyclotronUrlOf, postgresUrlOf, writerUrlOf } from '../environment/stack'
 import type { RoleExit } from '../environment/supervisor'
 import { TOPOLOGY_FILE, Wiring, absentGroupsOf, hostsOf, missingTargets, nodesOf } from '../environment/topology'
 import { DriveSummary, DrivenStep, SeedState, StepWindow, drive, seed } from '../generator/generator'
-import { watchSesFeedback } from '../generator/ses-feedback'
+import { planFeedback, watchSesFeedback } from '../generator/ses-feedback'
 import { OfferContext, kafkaEmit } from '../generator/traffic'
 import { BarResult, WriterCpu, judgeBars, stepReadingsOf } from '../judge/bars'
 import { COUNTER_READ, CounterRead, CounterReading, counterDrift, readCounters } from '../judge/drift'
 import { Convergence, InvariantResult, JournalEntry, JudgeOptions, createJudge } from '../judge/judge'
 import {
+    ActivitySample,
     DriveWindow,
     Measurement,
     Probed,
@@ -47,6 +49,7 @@ import {
     janitorResetsOf,
     measure,
     phasesOf,
+    readActivity,
     startSampler,
 } from '../judge/measurements'
 import { Ramp, rampOf, stepRatesOf, watchRamp } from '../judge/ramp'
@@ -54,13 +57,14 @@ import { edgeTruth } from '../judge/truth'
 import { CounterProbe, clickhouseOf, createCounterProbe } from '../probe/counter-probe'
 import { CyclotronProbe, Queue, createCyclotronProbe } from '../probe/cyclotron-probe'
 import { Sampling, sampleEvery } from '../probe/every'
+import { VacuumRead, createVacuumProbe } from '../probe/vacuum-probe'
 import { WriterProbe, WriterSample, createWriterProbe } from '../probe/writer-probe'
 import { WEBHOOK_HOST } from '../provider-edge'
 import { Provenance, provenanceOf } from '../scorecard/provenance'
 import { ScorecardProperties, scorecardOf } from '../scorecard/scorecard'
 import { publish } from '../scorecard/write'
 import { reportToStore } from '../store/client'
-import { ValveTimelineEntry, createValves } from '../valves/valves'
+import { ValveTimelineEntry, createValves, cyclotronThroughEdge } from '../valves/valves'
 import { DependencyLoss, watchDependencies } from './dependency-watch'
 import { writeJson } from './evidence-file'
 import { type RunStop, openLiveLog } from './live'
@@ -78,9 +82,11 @@ import {
 } from './status'
 
 const CLOUD_RUN_HOST_LABEL = 'run-host'
+const ALERTS_FILE = 'alerts.jsonl'
 const EDGE_HOSTS = ['ses', WEBHOOK_HOST]
 
 export type TargetRun = Pick<JudgeOptions, 'truth' | 'fetchRetries' | 'residentBacklog'> & {
+    drainsFeedback: boolean
     probe: Pick<CyclotronProbe, 'unfinishedJobs' | 'runningJobs'>
     counters?: CounterProbe
     groups: ConsumerGroup[]
@@ -129,6 +135,7 @@ export type RunResult = {
     ramp?: Ramp
     stopped?: RunStop
     timeline: ValveTimelineEntry[]
+    alerts?: AlertCoverage
     restarts?: RoleExit[]
     startedAt: string
     endedAt: string
@@ -162,6 +169,7 @@ const TOPOLOGY_WITHIN_MS = 30_000
 const TOPOLOGY_EVERY_MS = 1000
 const WRITER_PROBE_EVERY_MS = 1000
 const QUEUE_PROBE_EVERY_MS = 5000
+const VACUUM_PROBE_EVERY_MS = 10_000
 const PROBED_QUEUES: Queue[] = ['hogflow', 'email']
 
 type Outcome = Pick<
@@ -178,6 +186,7 @@ type Outcome = Pick<
     | 'bars'
     | 'ramp'
     | 'stopped'
+    | 'alerts'
 >
 
 export type Probes = { commits(): readonly WriterSample[]; queue(): readonly QueueSample[]; stop(): Promise<Probed> }
@@ -197,15 +206,33 @@ async function startProbes(
             (error: unknown) => ({ at, error: messageOf(error) })
         )
     })
+    const vacuumProbe = createVacuumProbe(cyclotronUrl)
+    const vacuumSettings = await vacuumProbe.settings().catch((error: unknown) => ({ error: messageOf(error) }))
+    const readVacuum = (): Promise<VacuumRead> => vacuumProbe.read()
+    const vacuum: Sampling<VacuumRead> = sampleEvery(VACUUM_PROBE_EVERY_MS, readVacuum)
+    const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
+        readActivity(() => probe.activity())
+    )
     let stopping: Promise<Probed> | undefined
     return {
         commits: () => writer.taken(),
         queue: () => queue.taken(),
         stop: () =>
             (stopping ??= (async () => {
-                const [writerSamples, queueSamples] = await Promise.all([writer.stop(), queue.stop()])
+                const [writerSamples, queueSamples, activitySamples, vacuumSamples] = await Promise.all([
+                    writer.stop(),
+                    queue.stop(),
+                    activity.stop(),
+                    vacuum.stop().then(async (taken) => [...taken, await readVacuum()]),
+                ])
                 await writerProbe.end()
-                return { writer: writerSamples, queue: queueSamples }
+                return {
+                    writer: writerSamples,
+                    queue: queueSamples,
+                    activity: activitySamples,
+                    vacuum: vacuumSamples,
+                    vacuumSettings,
+                }
             })()),
     }
 }
@@ -412,14 +439,20 @@ function localTarget(
             const groups = consumerGroupsOf(specs)
             const eventsTopic = groups[0].topics[0]
             const cyclotronUrl = cyclotronUrlOf(specs[0])
-            const intakeGroups = groups.filter(({ group }) => INTAKE_GROUPS.includes(group))
-            const probe = createCyclotronProbe(cyclotronUrl, async () => {
-                const lags = await Promise.all(intakeGroups.map(({ group }) => environment.groupLag(group)))
-                return lags.reduce((total, lag) => total + lag, 0)
-            })
+            const drainsFeedback = profile.feedback !== undefined
+            const drainedGroups = drainedGroupsOf(groups, drainsFeedback)
+            const probe = createCyclotronProbe(
+                cyclotronUrl,
+                async () => {
+                    const lags = await Promise.all(drainedGroups.map(({ group }) => environment.groupLag(group)))
+                    return lags.reduce((total, lag) => total + lag, 0)
+                },
+                writerUrlOf(env, profile.settings)
+            )
             let producer: KafkaProducerWrapper | undefined
             return {
                 truth: edgeTruth(edgeUrl),
+                drainsFeedback,
                 probe,
                 counters: createCounterProbe(clickhouseOf(env)),
                 residentBacklog: () => residentBacklogOf(profile, stateDir, cyclotronUrl),
@@ -435,6 +468,7 @@ function localTarget(
                         throw new Error('the load producer is not connected')
                     }
                     const cdpApi = { nextUrl: roundRobin(cdpApiUrlsOf(environment)), jwt }
+                    await planFeedback(edgeUrl, profile.feedback)
                     const sesFeedback = await watchSesFeedback({
                         edgeUrl,
                         lag: () => environment.groupLag(SES_WEBHOOKS_GROUP),
@@ -456,6 +490,7 @@ export type RunnerOptions = {
     topologyEveryMs?: number
     target?: RunTarget
     counterRead?: CounterRead
+    alertScrapeIntervalMs?: number
 }
 
 export function createRunner(
@@ -467,6 +502,7 @@ export function createRunner(
         topologyEveryMs = TOPOLOGY_EVERY_MS,
         target,
         counterRead = COUNTER_READ,
+        alertScrapeIntervalMs,
     }: RunnerOptions = {}
 ): Runner {
     const stateDir = defaultStateDir(env)
@@ -545,7 +581,13 @@ export function createRunner(
     }
 
     const stage = {
-        async judge(loaded: LoadedCard, signal: AbortSignal, role?: PairRole): Promise<Judged> {
+        // A pair's control resets with its faulted run's routing, so the two runs differ in the fault alone.
+        async judge(
+            loaded: LoadedCard,
+            signal: AbortSignal,
+            role?: PairRole,
+            throughEdge = cyclotronThroughEdge(loaded.card.valves)
+        ): Promise<Judged> {
             if (restartRequired !== undefined) {
                 throw restartRequired
             }
@@ -579,6 +621,8 @@ export function createRunner(
             let sampled: Sampled = { samples: [], missed: [], host: [] }
             let probes: Probes | undefined
             let probed: Probed = { writer: [], queue: [] }
+            let alerting: Alerts | undefined
+            let alerted: AlertsRead | undefined
             const judging = new AbortController()
             let pendingJudgments = (): Promise<void> => Promise.resolve()
             let driven: DriveWindow | undefined
@@ -602,12 +646,16 @@ export function createRunner(
             try {
                 await opened.connect()
                 enter('reset')
-                await environment.reset(profile.settings, profile.replicas).catch((error: unknown) => {
-                    restartRequired = new Error(
-                        `The reset before run ${runId} failed and stopped the environment: ${messageOf(error)}. Restart the runner, then run the card again.`
-                    )
-                    throw error
-                })
+                await environment
+                    .reset(profile.settings, profile.replicas, {
+                        cyclotronThroughEdge: throughEdge,
+                    })
+                    .catch((error: unknown) => {
+                        restartRequired = new Error(
+                            `The reset before run ${runId} failed and stopped the environment: ${messageOf(error)}. Restart the runner, then run the card again.`
+                        )
+                        throw error
+                    })
                 runConfig = await environment.runConfig()
                 enter('seed')
                 const seeded = await opened.seed(signal).catch((error: unknown) => {
@@ -635,9 +683,28 @@ export function createRunner(
                     () => environment.dependencyHealth().then(({ down }) => down),
                     HEALTH_INTERVAL_MS
                 )
-                sampler = await startSampler(
-                    environment.roles().map(({ name, replica, metricsUrl }) => ({ role: name, replica, metricsUrl }))
-                )
+                const targets = environment
+                    .roles()
+                    .map(({ name, replica, metricsUrl }) => ({ role: name, replica, metricsUrl }))
+                sampler = await startSampler(targets)
+                alerting =
+                    loaded.alerts &&
+                    (await startAlerts({
+                        alerts: loaded.alerts,
+                        targets,
+                        scrapeIntervalMs: alertScrapeIntervalMs,
+                        onTransition: ({ at, latest, rule, instance, tier, state, value }) =>
+                            live.write({
+                                type: 'alert',
+                                at,
+                                ...(latest !== undefined && { latest }),
+                                rule,
+                                instance,
+                                ...(tier !== undefined && { tier }),
+                                state,
+                                value,
+                            }),
+                    }))
                 probes = await opened.probes(seeded.teamIds)
                 const offers = await opened.offers()
                 const driveStartedAt = Date.now()
@@ -660,6 +727,8 @@ export function createRunner(
                     seed: card.seed,
                     startedAt: driveStartedAt,
                     endsAt: driveStartedAt + durationMs(card.drive.for),
+                    terminationGraceMs:
+                        profile.terminationGrace === undefined ? undefined : durationMs(profile.terminationGrace),
                 })
                 const windowOpen = new AbortController()
                 void sleep(Math.max(0, driveStartedAt + durationMs(card.drive.for) - Date.now()), undefined, {
@@ -720,19 +789,21 @@ export function createRunner(
                 await pendingJudgments()
                 const stop = watch?.stopped()
                 enter('judge')
+                const judgedAt = Date.now()
                 probed = await probes.stop()
                 sampled = await sampler.stop()
                 await live.stop()
                 dependencies = await health.stop()
+                alerted = await alerting?.finish(driveWindow, valves.timeline(), judgedAt)
                 const janitorResets = janitorResetsOf({ ...sampled, sampledFrom: sampler.sampledFrom })
-                const checked = await judge.check(
-                    card.invariants,
-                    card.gates,
-                    { janitorResets, unobserved: unobservedValvesOf(valves.timeline(), driveWindow) },
-                    signal
-                )
-                const { unread } = judge.evidence()
-                const convergence: Convergence = unread === undefined ? converged : { ...converged, unread }
+                const unobserved = unobservedValvesOf(valves.timeline(), driveWindow)
+                const checked = await judge.check(card.invariants, card.gates, { janitorResets, unobserved }, signal)
+                const { unread, feedbackInFlight } = judge.evidence()
+                const convergence: Convergence = {
+                    ...converged,
+                    ...(unread !== undefined && { unread }),
+                    ...(feedbackInFlight !== undefined && { feedbackInFlight }),
+                }
                 const invariants = judgedInvariantsOf(checked, convergence)
                 counters = card.measure.some(({ name }) => name === counterDrift.name)
                     ? await (opened.counters
@@ -754,6 +825,8 @@ export function createRunner(
                     drive: driveWindow,
                     steps,
                     timeline: valves.timeline(),
+                    unobserved,
+                    ...(units.interrupted && { interrupted: true as const }),
                 }
                 const measurements = measure(card.measure, evidence)
                 const admissions = admissionsOf(
@@ -817,6 +890,7 @@ export function createRunner(
                     admissions,
                     bars,
                     ...(ramp && { ramp }),
+                    ...(alerted && { alerts: alerted.coverage }),
                 }
                 if (signal.aborted) {
                     outcome = { ...outcome, status: 'invalid', statusReason: 'the run was interrupted' }
@@ -838,6 +912,7 @@ export function createRunner(
                 judging.abort()
                 await pendingJudgments()
                 await valves.releaseAll()
+                await alerting?.close()
                 dependencies = (await health?.stop()) ?? dependencies
                 probed = (await probes?.stop()) ?? probed
                 sampled = (await sampler?.stop()) ?? sampled
@@ -888,6 +963,12 @@ export function createRunner(
                 }
                 if (counters !== undefined) {
                     writeJson(evidenceDir, 'counters.json', counters)
+                }
+                if (alerted !== undefined) {
+                    writeFileSync(
+                        path.join(evidenceDir, ALERTS_FILE),
+                        alerted.lines.map((line) => `${JSON.stringify(line)}\n`).join('')
+                    )
                 }
                 if (recorded) {
                     writeJson(evidenceDir, TOPOLOGY_FILE, { ...recorded, hosts: hostsOf(truth) })
@@ -953,7 +1034,12 @@ export function createRunner(
         },
 
         async runPair(loaded, signal) {
-            const control = await stage.judge(controlOf(loaded), signal, 'control')
+            const control = await stage.judge(
+                controlOf(loaded),
+                signal,
+                'control',
+                cyclotronThroughEdge(loaded.card.valves)
+            )
             const faulted = signal.aborted
                 ? { missing: 'the run was interrupted before the faulted run' }
                 : await stage.judge(loaded, signal).catch((error: unknown) => ({ missing: messageOf(error) }))

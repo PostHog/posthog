@@ -181,6 +181,8 @@ export interface maxThreadLogicValues {
     activeStreamingThreads: number // maxLogic
     activeThreadKey: string // maxLogic
     autoRun: boolean // maxLogic
+    inAppPromptMode: { mode: AgentMode | null } | null // maxLogic
+    linkPromptMode: string | null // maxLogic
     parentConversationId: string | null // maxLogic
     pendingBindTaskId: string | null // maxLogic
     question: string // maxLogic
@@ -781,6 +783,8 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             [
                 'question',
                 'autoRun',
+                'inAppPromptMode',
+                'linkPromptMode',
                 'threadLogicKey as activeThreadKey',
                 'activeStreamingThreads',
                 'conversationId as parentConversationId',
@@ -3015,6 +3019,8 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             }
         }
 
+        applyHandoffAgentMode(logic)
+
         // Check for URL-based mode from side panel options (e.g., #panel=max:mode=research:question)
         // This must be done in maxThreadLogic's afterMount to ensure the correct instance sets the mode
         if (
@@ -3141,6 +3147,15 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
         },
     })),
 ])
+
+function applyHandoffAgentMode({ actions, values, props }: maxThreadLogicType): void {
+    if (values.inAppPromptMode !== null) {
+        actions.setAgentMode(values.inAppPromptMode.mode)
+    }
+    if (props.panelId !== SIDE_PANEL_PANEL_ID && values.linkPromptMode) {
+        actions.setAgentMode(agentModeFromParam(values.linkPromptMode, values.featureFlags))
+    }
+}
 
 /**
  * Enhances AssistantMessages with tool call completion status by matching

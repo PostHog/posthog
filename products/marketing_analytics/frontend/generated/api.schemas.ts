@@ -2046,6 +2046,8 @@ export interface QueryLogTagsApi {
 export interface WebAnalyticsQueryModifiersApi {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean | null
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean | null
 }
 
 export interface MarketingAnalyticsTableQueryApi {
@@ -2779,6 +2781,7 @@ export interface UtmAuditResponseApi {
  * * `spend_without_conversions` - Spend Without Conversions
  * * `striking_distance` - Striking Distance
  * * `keyword_tracking` - Keyword Tracking
+ * * `conversion_mismatch` - Conversion Mismatch
  */
 export type RecommendationRuleEnumApi = (typeof RecommendationRuleEnumApi)[keyof typeof RecommendationRuleEnumApi]
 
@@ -2794,6 +2797,7 @@ export const RecommendationRuleEnumApi = {
     SpendWithoutConversions: 'spend_without_conversions',
     StrikingDistance: 'striking_distance',
     KeywordTracking: 'keyword_tracking',
+    ConversionMismatch: 'conversion_mismatch',
 } as const
 
 /**
@@ -2819,7 +2823,8 @@ export interface RecommendationIdentityApi {
      * * `keyword_gap` - Keyword Gap
      * * `spend_without_conversions` - Spend Without Conversions
      * * `striking_distance` - Striking Distance
-     * * `keyword_tracking` - Keyword Tracking */
+     * * `keyword_tracking` - Keyword Tracking
+     * * `conversion_mismatch` - Conversion Mismatch */
     rule: RecommendationRuleEnumApi
     /** The ad platform the ids belong to.
      *

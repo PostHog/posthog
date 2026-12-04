@@ -5,6 +5,7 @@ All ORM access, chunking, quota enforcement, and search queries.
 """
 
 import re
+import time
 import uuid
 import asyncio
 import datetime
@@ -17,7 +18,6 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from django.conf import settings
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.search import SearchQuery, SearchRank, SearchVector
 from django.db import (
@@ -53,11 +53,11 @@ from posthog.llm.gateway_client import build_anthropic_client, team_distinct_id
 from posthog.models.scoping import team_scope, with_team_scope
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
-from posthog.ph_client import feature_enabled_or_false
 from posthog.security.url_validation import is_url_allowed
 from posthog.sync import database_sync_to_async
+from posthog.uuidt import uuid7
 
-from . import billing, crawl, discover, file_parse, html_parse, llm_telemetry, url_fetch
+from . import billing, crawl, discover, file_parse, html_parse, llm_telemetry, notion, source_credentials, url_fetch
 from .constants import (
     BK_DRILLDOWN_DEFAULT_RADIUS,
     BK_DRILLDOWN_MAX_RADIUS,
@@ -93,6 +93,11 @@ from .constants import (
     MAX_SOURCES_PER_TEAM,
     MAX_TEXT_SIZE_BYTES,
     MAX_URLS_PER_SOURCE,
+    NOTION_MAX_LISTED_PAGES,
+    NOTION_MAX_PAGE_RESPONSE_BYTES,
+    NOTION_MAX_PAGES,
+    NOTION_SOURCE_URL,
+    NOTION_SYNC_TIME_BUDGET,
     PENDING_EMBEDDING_SCAN_CAP,
     RECONCILE_EMBEDDING_GRACE,
     RECONCILE_EMBEDDING_SCAN_CAP,
@@ -162,6 +167,10 @@ class InvalidUrlError(Exception):
 
 class UrlFetchFailedError(Exception):
     """Fetch or parse failed. Message is user-safe (never includes server detail)."""
+
+
+class InvalidNotionTokenError(Exception):
+    """Notion refused the token. The message is safe to show to the user."""
 
 
 class SourceBusyError(Exception):
@@ -1226,6 +1235,14 @@ def update_url_source(
     _ensure_user_managed_source(source)
     if source.source_type != SourceType.URL:
         raise InvalidUrlError("Can only update URL sources with this endpoint.")
+    if source.crawl_mode == CrawlMode.NOTION:
+        # The URL and the mode identify the source as Notion, and only the page cap applies to its sync.
+        if (url is not None and url != source.source_url) or (
+            crawl_mode is not None and crawl_mode != source.crawl_mode
+        ):
+            raise InvalidUrlError("A Notion source cannot change its URL or mode.")
+        if crawl_config is not None:
+            crawl_config = {key: value for key, value in crawl_config.items() if key == "max_pages"}
 
     needs_recrawl = False
     update_fields: list[str] = ["updated_at"]
@@ -1293,6 +1310,7 @@ def delete_source(source_id: UUID, team_id: int) -> bool:
     except KnowledgeSource.DoesNotExist:
         return False
     _ensure_editable_text_source(source)
+    source_credentials.delete_source_credentials(team_id=team_id, reference=source.credentials_integration_id)
     source.delete()
     return True
 
@@ -1701,6 +1719,8 @@ def ingest_source(*, source_id: UUID, team_id: int, claim_id: UUID | None = None
     if source.source_type != SourceType.URL or not source.source_url:
         return source
     try:
+        if source.crawl_mode == CrawlMode.NOTION:
+            return _sync_notion_source(source=source, team_id=team_id)
         if source.crawl_mode and source.crawl_mode != CrawlMode.SINGLE:
             return _ingest_crawl_source(source=source, team_id=team_id)
         return _ingest_url_source(source=source, team_id=team_id)
@@ -1745,6 +1765,8 @@ def claim_refresh_source(*, source_id: UUID, team_id: int, claim_id: UUID | None
 
 def _refresh_claimed_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSource | None:
     try:
+        if source.crawl_mode == CrawlMode.NOTION:
+            return _sync_notion_source(source=source, team_id=team_id)
         if source.crawl_mode and source.crawl_mode != CrawlMode.SINGLE:
             return _refresh_crawl_source(source=source, team_id=team_id)
         return _refresh_single_source(source=source, team_id=team_id)
@@ -1811,11 +1833,14 @@ def release_failed_source(*, source_id: UUID, team_id: int, claim_id: UUID | Non
         if discard_documents:
             _delete_crawl_documents(source=source, team_id=team_id)
         has_live_documents = source.documents.filter(tombstoned_at__isnull=True).exists()
-        source.status = SourceStatus.READY if has_live_documents else SourceStatus.ERROR
+        # A Notion source that left search when Notion refused its token returns only after a sync that Notion serves.
+        is_refused_notion_source = source.crawl_mode == CrawlMode.NOTION and bool(source.error_message)
+        is_searchable = has_live_documents and not is_refused_notion_source
+        source.status = SourceStatus.READY if is_searchable else SourceStatus.ERROR
         source.last_refresh_at = timezone.now()
         source.last_refresh_status = RefreshStatus.ERROR
         source.last_refresh_error = _FAILED_PROCESSING_MESSAGE
-        if source.status == SourceStatus.ERROR:
+        if source.status == SourceStatus.ERROR and not is_refused_notion_source:
             source.error_message = _FAILED_PROCESSING_MESSAGE
         source.save(
             update_fields=[
@@ -1948,9 +1973,12 @@ def _insert_document_and_chunks(
     etag: str,
     content_hash: str,
     existing_doc: KnowledgeDocument | None,
+    stable_id: str | None = None,
 ) -> int:
     """
     Upsert a single document (and its chunks) under a crawl source.
+
+    `stable_id` defaults to `url`. Pass it when the URL of a document can change.
 
     `existing_doc` is the doc for this URL on the source, if any. When
     present, we preserve its `id` so agent citations stay stable across
@@ -1965,7 +1993,7 @@ def _insert_document_and_chunks(
         document = KnowledgeDocument.objects.create(
             team_id=team_id,
             source=source,
-            stable_id=url,
+            stable_id=stable_id or url,
             title=title or source.name,
             content=text,
             metadata={"source_type": SourceType.URL, "url": url},
@@ -2403,6 +2431,353 @@ def _refresh_crawl_source(*, source: KnowledgeSource, team_id: int) -> Knowledge
     return get_for_team(source.id, team_id) or fresh
 
 
+# --- Notion sources ----------------------------------------------------------
+
+NOTION_TOKEN_MISSING_MESSAGE = "This source has no Notion token. Delete it, then add it again."
+NOTION_NO_PAGES_MESSAGE = (
+    "PostHog found no Notion pages with content. In Notion, add the integration to the pages you want, "
+    "then refresh this source."
+)
+# A page fetched this soon after its edit time is fetched again on the next sync, in case
+# Notion reports a later edit with the same timestamp.
+_NOTION_EDIT_SETTLE_TIME = datetime.timedelta(minutes=2)
+
+
+@with_team_scope(canonical=True)
+def claim_notion_source(
+    *,
+    team_id: int,
+    created_by_id: int | None,
+    name: str,
+    token: str,
+    max_pages: int | None = None,
+    refresh_interval: str | None = None,
+    always_include: bool = False,
+) -> KnowledgeSource:
+    """
+    Create the PROCESSING claim row for a Notion source and store its token.
+
+    The token check runs here so that a bad token is a synchronous 400.
+    A background worker (`ingest_source`) then reads the pages.
+    """
+    # A project that cannot take a source now is refused before the request calls Notion.
+    with transaction.atomic():
+        _check_source_quota_locked(team_id, reject_if_processing=True)
+    try:
+        workspace_name = notion.NotionClient(token).check_token()
+    except notion.NotionError as exc:
+        raise InvalidNotionTokenError(str(exc)) from exc
+
+    with transaction.atomic():
+        _check_source_quota_locked(team_id, reject_if_processing=True)
+        source_id = uuid7()
+        source = KnowledgeSource.objects.create(
+            id=source_id,
+            team_id=team_id,
+            created_by_id=created_by_id,
+            name=name,
+            source_type=SourceType.URL,
+            status=SourceStatus.PROCESSING,
+            source_url=NOTION_SOURCE_URL,
+            crawl_mode=CrawlMode.NOTION,
+            crawl_config={"max_pages": min(max_pages or DEFAULT_MAX_PAGES, NOTION_MAX_PAGES)},
+            credentials_integration_id=source_credentials.store_notion_token(
+                team_id=team_id,
+                source_id=source_id,
+                token=token,
+                display_name=workspace_name or name,
+                created_by_id=created_by_id,
+            ),
+            refresh_interval=refresh_interval or RefreshInterval.MANUAL,
+            always_include=always_include,
+            processing_claim_id=uuid.uuid4(),
+        )
+    return source
+
+
+def _notion_etag(page: notion.NotionPage, fetched_at: datetime.datetime) -> str:
+    try:
+        edited_at = datetime.datetime.fromisoformat(page.last_edited_time)
+    except ValueError:
+        return ""
+    if edited_at.tzinfo is None or fetched_at - edited_at < _NOTION_EDIT_SETTLE_TIME:
+        return ""
+    return page.last_edited_time
+
+
+def _is_notion_page_current(document: KnowledgeDocument | None, page: notion.NotionPage) -> bool:
+    return (
+        document is not None
+        and document.tombstoned_at is None
+        and bool(document.etag)
+        and document.etag == page.last_edited_time
+    )
+
+
+def _finish_notion_sync(
+    *,
+    source: KnowledgeSource,
+    team_id: int,
+    refresh_status: str,
+    error: str,
+    is_access_refused: bool = False,
+    is_listing_read: bool = False,
+) -> KnowledgeSource | None:
+    """
+    Release the claim.
+
+    The source stays READY while it has a live document, so a sync that Notion could not serve keeps the old pages.
+    When Notion refuses the token, the customer withdrew the access, so the source leaves READY and search skips it.
+    It returns to READY only after Notion serves a listing again, not after a sync that failed for another reason.
+    """
+    with transaction.atomic():
+        fresh = _lock_claimed_source(source, team_id)
+        has_live_document = KnowledgeDocument.objects.filter(
+            team_id=team_id, source_id=source.id, tombstoned_at__isnull=True
+        ).exists()
+        # `error_message` is empty on a READY source, so a value here means the source was out of search before this run.
+        was_out_of_search = bool(fresh.error_message)
+        if has_live_document and not is_access_refused and (is_listing_read or not was_out_of_search):
+            fresh.status = SourceStatus.READY
+            fresh.error_message = ""
+        else:
+            error = error or NOTION_NO_PAGES_MESSAGE
+            refresh_status = RefreshStatus.ERROR
+            fresh.status = SourceStatus.ERROR
+            # A failure that is not a refusal keeps the reason the source left search.
+            if is_access_refused or not was_out_of_search or is_listing_read:
+                fresh.error_message = error
+        fresh.last_refresh_at = timezone.now()
+        fresh.last_refresh_status = refresh_status
+        fresh.last_refresh_error = error
+        fresh.save(
+            update_fields=[
+                "status",
+                "error_message",
+                "last_refresh_at",
+                "last_refresh_status",
+                "last_refresh_error",
+                "updated_at",
+            ]
+        )
+    return get_for_team(source.id, team_id) or fresh
+
+
+@frozen
+class _FetchedNotionPage:
+    page: notion.NotionPage
+    text: str
+    etag: str
+
+
+@frozen
+class _NotionFetchResult:
+    fetched: list[_FetchedNotionPage]
+    # Pages that Notion served with no text. Their stored documents hold content that no longer exists.
+    cleared_page_ids: list[str]
+    # Empty unless the sync must stop after these pages.
+    error: str = ""
+    is_access_refused: bool = False
+
+
+def _touch_notion_claim(source: KnowledgeSource, team_id: int) -> None:
+    # The stale-claim sweep ends a claim whose row is not written for several minutes,
+    # and the requests for one batch of pages can take longer than that.
+    KnowledgeSource.objects.filter(
+        id=source.id,
+        team_id=team_id,
+        status=SourceStatus.PROCESSING,
+        processing_claim_id=source.processing_claim_id,
+    ).update(updated_at=timezone.now())
+
+
+def _tombstone_notion_documents(*, source: KnowledgeSource, team_id: int, document_ids: list[UUID]) -> None:
+    with transaction.atomic():
+        _lock_claimed_source(source, team_id)
+        now = timezone.now()
+        KnowledgeChunk.objects.filter(team_id=team_id, document_id__in=document_ids).delete()
+        KnowledgeDocument.objects.filter(team_id=team_id, id__in=document_ids).update(tombstoned_at=now, updated_at=now)
+
+
+def _fetch_notion_pages(
+    client: notion.NotionClient, pages: tuple[notion.NotionPage, ...], *, source: KnowledgeSource, team_id: int
+) -> _NotionFetchResult:
+    fetched: list[_FetchedNotionPage] = []
+    cleared_page_ids: list[str] = []
+    for page in pages:
+        _touch_notion_claim(source, team_id)
+        fetched_at = timezone.now()
+        try:
+            body = client.page_markdown(page.id)
+        except notion.NotionNotFoundError:
+            # The page left the integration after the listing. The next sync tombstones it.
+            continue
+        except notion.NotionPageTooLargeError:
+            logger.info("business_knowledge.notion.page_too_large", source_id=str(source.id), page_id=page.id)
+            continue
+        except notion.NotionError as exc:
+            # The token, the time budget or Notion itself failed, so every later page would fail the same way.
+            return _NotionFetchResult(
+                fetched=fetched,
+                cleared_page_ids=cleared_page_ids,
+                error=str(exc),
+                is_access_refused=isinstance(exc, notion.NotionAuthError),
+            )
+        content = "\n\n".join(part for part in (page.properties_text, body) if part).strip()
+        # The title goes to the agent with the chunks, so the safety classifier must read it too.
+        text = "\n\n".join(part for part in (page.title, content) if part)
+        if not content:
+            cleared_page_ids.append(page.id)
+        elif len(text.encode("utf-8")) > MAX_TEXT_SIZE_BYTES:
+            logger.info("business_knowledge.notion.page_too_large", source_id=str(source.id), page_id=page.id)
+        else:
+            fetched.append(_FetchedNotionPage(page=page, text=text, etag=_notion_etag(page, fetched_at)))
+    return _NotionFetchResult(fetched=fetched, cleared_page_ids=cleared_page_ids)
+
+
+def _write_notion_pages(
+    *,
+    source: KnowledgeSource,
+    team_id: int,
+    fetched: list[_FetchedNotionPage],
+    existing_by_page_id: dict[str, KnowledgeDocument],
+) -> bool:
+    """Upsert the fetched pages in one transaction. Return whether any document changed."""
+    if not fetched:
+        return False
+    # Checked before the insert, so a batch that cannot fit never chunks its text inside the transaction.
+    estimated_chunks = sum(max(1, len(item.text) // CHUNK_TARGET_CHARS) for item in fetched)
+    if _count_chunks(team_id) + estimated_chunks > MAX_CHUNKS_PER_TEAM:
+        raise QuotaExceededError(f"Notion sync would exceed the {MAX_CHUNKS_PER_TEAM} chunk cap.")
+    any_changes = False
+    with transaction.atomic():
+        fresh = _lock_claimed_source(source, team_id)
+        for item in fetched:
+            content_hash = sha256_of(item.text)
+            document = existing_by_page_id.get(item.page.id)
+            if document is not None and document.tombstoned_at is None and document.content_hash == content_hash:
+                # A rename changes the title and the URL of a page and leaves its text as it was.
+                metadata = {"etag": item.etag, "title": item.page.title or document.title, "url": item.page.url}
+                changed = [field for field, value in metadata.items() if getattr(document, field) != value]
+                if changed:
+                    for field in changed:
+                        setattr(document, field, metadata[field])
+                    document.save(update_fields=[*changed, "updated_at"])
+                    any_changes = any_changes or changed != ["etag"]
+                continue
+            _insert_document_and_chunks(
+                source=fresh,
+                team_id=team_id,
+                title=item.page.title,
+                text=item.text,
+                url=item.page.url,
+                etag=item.etag,
+                content_hash=content_hash,
+                existing_doc=document,
+                stable_id=item.page.id,
+            )
+            any_changes = True
+        if _count_chunks(team_id) > MAX_CHUNKS_PER_TEAM:
+            raise QuotaExceededError(f"Notion sync exceeded the {MAX_CHUNKS_PER_TEAM} chunk cap.")
+    return any_changes
+
+
+def _sync_notion_source(*, source: KnowledgeSource, team_id: int) -> KnowledgeSource | None:
+    """
+    Read every Notion page shared with the source's integration and upsert one document for each.
+
+    The first ingest and every refresh run this same path, so a retried or interrupted run continues:
+    - New page: insert the document and its chunks.
+    - Page with a new edit time and new content: rebuild its chunks. The document id stays.
+    - Page with the stored edit time: no request to Notion and no write.
+    - Stored page that Notion no longer lists, or now serves with no text: tombstone it and delete its chunks.
+    """
+    # A late or duplicate run must not write to a source that another run already finished.
+    if source.status != SourceStatus.PROCESSING:
+        return source
+
+    token = source_credentials.read_notion_token(team_id=team_id, reference=source.credentials_integration_id)
+    if token is None:
+        return _finish_notion_sync(
+            source=source, team_id=team_id, refresh_status=RefreshStatus.ERROR, error=NOTION_TOKEN_MISSING_MESSAGE
+        )
+
+    client = notion.NotionClient(
+        token,
+        deadline=time.monotonic() + NOTION_SYNC_TIME_BUDGET.total_seconds(),
+        max_page_bytes=NOTION_MAX_PAGE_RESPONSE_BYTES,
+    )
+    max_pages = min(_resolve_crawl_config(source.crawl_config).max_pages, NOTION_MAX_PAGES)
+    pages: list[notion.NotionPage] = []
+    listed_page_ids: set[str] = set()
+    try:
+        for page in client.iter_pages(limit=NOTION_MAX_LISTED_PAGES + 1):
+            listed_page_ids.add(page.id)
+            if len(pages) < max_pages:
+                pages.append(page)
+    except notion.NotionError as exc:
+        return _finish_notion_sync(
+            source=source,
+            team_id=team_id,
+            refresh_status=RefreshStatus.ERROR,
+            error=str(exc),
+            is_access_refused=isinstance(exc, notion.NotionAuthError),
+        )
+
+    # `content` stays deferred: loading it would hold the text of every page for the whole sync.
+    existing_by_page_id: dict[str, KnowledgeDocument] = {
+        d.stable_id: d for d in KnowledgeDocument.objects.filter(team_id=team_id, source_id=source.id).defer("content")
+    }
+    # A complete listing is the allowlist, also when it is empty: a page that is not on it is no longer shared.
+    # The page cap limits what one sync reads. A shared page past the cap keeps its stored document.
+    is_listing_complete = len(listed_page_ids) <= NOTION_MAX_LISTED_PAGES
+    vanished_ids = [
+        d.id
+        for page_id, d in existing_by_page_id.items()
+        if is_listing_complete and page_id not in listed_page_ids and d.tombstoned_at is None
+    ]
+    any_changes = bool(vanished_ids)
+    if vanished_ids:
+        _tombstone_notion_documents(source=source, team_id=team_id, document_ids=vanished_ids)
+
+    error = ""
+    is_access_refused = False
+    changed_pages = [page for page in pages if not _is_notion_page_current(existing_by_page_id.get(page.id), page)]
+    for batch in batched(changed_pages, CRAWL_WRITE_BATCH_SIZE, strict=False):
+        result = _fetch_notion_pages(client, batch, source=source, team_id=team_id)
+        error, is_access_refused = result.error, result.is_access_refused
+        cleared_ids = [
+            existing_by_page_id[page_id].id
+            for page_id in result.cleared_page_ids
+            if page_id in existing_by_page_id and existing_by_page_id[page_id].tombstoned_at is None
+        ]
+        if cleared_ids:
+            _tombstone_notion_documents(source=source, team_id=team_id, document_ids=cleared_ids)
+            any_changes = True
+        try:
+            if _write_notion_pages(
+                source=source, team_id=team_id, fetched=result.fetched, existing_by_page_id=existing_by_page_id
+            ):
+                any_changes = True
+        except QuotaExceededError as exc:
+            error = str(exc)
+        if error:
+            break
+
+    if error:
+        refresh_status: str = RefreshStatus.ERROR
+    else:
+        refresh_status = RefreshStatus.SUCCESS if any_changes else RefreshStatus.NOT_MODIFIED
+    return _finish_notion_sync(
+        source=source,
+        team_id=team_id,
+        refresh_status=refresh_status,
+        error=error,
+        is_access_refused=is_access_refused,
+        is_listing_read=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # AI agent read-path
 # ---------------------------------------------------------------------------
@@ -2510,50 +2885,18 @@ def get_always_on_context(team_id: int) -> "list[KnowledgeSearchResult]":
     return results
 
 
-def has_feature_flag(team: Team) -> bool:
-    """The `product-business-knowledge` flag check, org-keyed. Canonical home for the
-    check — `ee/hogai/utils/feature_flags.py` delegates here."""
-    if settings.DEBUG:
-        return True
-    return feature_enabled_or_false(
-        "product-business-knowledge",
-        str(team.organization_id),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-        send_feature_flag_events=False,
-    )
-
-
-DOCS_SHADOW_FLAG = "business-knowledge-docs-shadow"
-
-
-def has_docs_shadow_feature_flag(team: Team) -> bool:
-    """Org-keyed, same as `has_feature_flag`. Off in DEBUG so local docs search does not shadow."""
-    if settings.DEBUG:
-        return False
-    # Local evaluation only. A remote lookup would run on every docs search.
-    return feature_enabled_or_false(
-        DOCS_SHADOW_FLAG,
-        str(team.organization_id),
-        groups={"organization": str(team.organization_id)},
-        group_properties={"organization": {"id": str(team.organization_id)}},
-        only_evaluate_locally=True,
-        send_feature_flag_events=False,
-    )
-
-
 def is_available_for_team(team: Team) -> bool:
-    """Feature flag + ready sources — the full "should agents use BK?" predicate.
+    """Ready sources — the full "should agents use BK?" predicate.
 
     Accepts a child-environment team: knowledge rows are project-scoped under the canonical
     parent, and `has_ready_sources` is `canonical=True` (it does not resolve the parent itself),
-    so a child id is resolved here. The flag is org-keyed, and a child shares its parent's org.
+    so a child id is resolved here.
     """
-    return has_feature_flag(team) and has_ready_sources(team.parent_team_id or team.id)
+    return has_ready_sources(team.parent_team_id or team.id)
 
 
 def is_maintained_for_team(team: Team) -> bool:
-    """Feature flag + a maintained knowledge base — the "is this worth prompt space?" predicate.
+    """A maintained knowledge base — the "is this worth prompt space?" predicate.
 
     Stricter than `is_available_for_team`, and for a different question. A tool decides whether
     it can serve a search (availability); a prompt section decides whether every run on this
@@ -2564,7 +2907,7 @@ def is_maintained_for_team(team: Team) -> bool:
     before reading the (canonical-scoped) source rows — the scout runner passes the run's team,
     which may be a child env.
     """
-    return has_feature_flag(team) and has_maintained_sources(team.parent_team_id or team.id)
+    return has_maintained_sources(team.parent_team_id or team.id)
 
 
 # ---------------------------------------------------------------------------
@@ -2812,7 +3155,7 @@ def search_knowledge(
     Run one knowledge search, metered as one query when ``trace`` is given.
 
     Every product surface passes its ``RetrievalTrace``, so every retrieval is metered, whatever it
-    returns, except PostHog's internal docs-shadow comparison (see ``billing.UNMETERED_SURFACES``).
+    returns.
     Only offline evals and tests search without a trace. A search that raises meters nothing.
     The query is metered to ``usage_team_id`` (the canonical team) when given, else to ``team_id``.
     """
@@ -3312,10 +3655,21 @@ def list_due_refresh_sources(
             .filter(source_type=SourceType.URL, refresh_interval=interval)
             .exclude(status=SourceStatus.PROCESSING)
             .filter(Q(last_refresh_at__isnull=True) | Q(last_refresh_at__lte=cutoff))
-            .values_list("team_id", "id", "source_url")[:remaining]
+            .values_list("team_id", "id", "source_url", "crawl_mode")[:remaining]
         )
-        due.extend((team_id, source_id, urlsplit(url or "").hostname or "") for team_id, source_id, url in rows)
+        due.extend(
+            (team_id, source_id, _refresh_host_key(source_id, url, crawl_mode))
+            for team_id, source_id, url, crawl_mode in rows
+        )
     return due
+
+
+def _refresh_host_key(source_id: UUID, url: str | None, crawl_mode: str) -> str:
+    # Notion limits requests for each integration token, not for the host, so Notion sources
+    # do not wait for each other.
+    if crawl_mode == CrawlMode.NOTION:
+        return f"notion:{source_id}"
+    return urlsplit(url or "").hostname or ""
 
 
 def _content_num_bytes() -> Func:

@@ -1,6 +1,6 @@
 # PostHog MCP
 
-The official MCP server for PostHog. PostHog makes your product self-driving — it reads your data and ships changes with you, never without you — and this server gives MCP clients (Claude, Cursor, VS Code, Zed, and more) that full surface: analytics and SQL, dashboards, experiments, feature flags, surveys, session replay, error tracking, and more.
+The official MCP server for PostHog. PostHog makes your product self-driving — it reads your data and ships changes with you, never without you — and this server gives MCP clients (Claude, Grok Build, VS Code, Zed, and more) that full surface: analytics and SQL, dashboards, experiments, feature flags, surveys, session replay, error tracking, and more.
 
 Documentation: https://posthog.com/docs/model-context-protocol
 
@@ -323,7 +323,7 @@ Tools mode and `consumer=posthog-code` without the header keep the full descript
 A tool can also give `info` a short description for a long input field through `infoFieldDescriptions`, and `schema <tool> <field>` still returns the full one.
 `info generate-app-url` uses this for its `url` field, so the catalog of app path templates loads only through `schema generate-app-url url`. Tools mode keeps the catalog inline.
 
-Every tool result is bounded before it returns, in both tools mode and `exec`. Codex gets its own 10,000-token limit, counted as 4 UTF-8 bytes per token as Codex counts it. Every other client gets a 100,000-token ceiling, which `truncate: false` lifts. The text and `structuredContent` are bounded separately, and `_meta` is left whole.
+A tool result is bounded before it returns, in both tools mode and `exec`, only for a client with a documented tool result limit. Codex gets its own 10,000-token limit, counted as 4 UTF-8 bytes per token as Codex counts it. Other clients get the whole result and handle size themselves (Claude Code saves a large result to a file). The text and `structuredContent` are bounded separately, and `_meta` is left whole.
 A shortened result stays valid in its format: JSON and TOON are re-serialized with whole array items and the short fields kept, and other text is cut at a line boundary inside any informational tags. It starts with a `[Response shortened …]` notice, stored under `_responseBudget` in JSON, that lists what was cut and how to ask for less. `output_tokens` records the shortened size, and `mcp_tool_responses_shortened_total` counts shortened results by tool.
 
 The skill bundle is shared through Redis: each pod loads it once at startup, parses it into memory, and serves every `learn` command from that parsed catalog.
@@ -336,6 +336,14 @@ Set `POSTHOG_MCP_SKILLS_URL` to use another archive during local development.
 The context-mill omnibus skills are overlaid on that bundle from the shared copy the resource refresh publishes; set `POSTHOG_MCP_OMNIBUS_SKILLS=off` to serve the bundle alone.
 A pinned bundle (`POSTHOG_MCP_SKILLS_SHA256`) serves no overlay, and a product skill keeps its name when an overlay skill collides with it.
 Custom archive URLs use separate Redis cache namespaces so a local bundle cannot read or overwrite the published bundle's cache entry.
+The bundle holds every skill in the release, including the skills written for PostHog's own jobs.
+With the `mcp-served-skills-list` flag on, `learn` serves only the product skills named in `src/generated/served-skills.json` and the context-mill skills whose own header says `metadata.audience: customer`.
+The file is generated from the `metadata.audience` in each product skill's header: run `hogli lint:skills -- --fix` to rewrite it. A context-mill skill sets `audience` in its `config.yaml` in `PostHog/context-mill`, and that build writes it into the header.
+A skill that neither one names does not appear in search and does not load by name.
+Only a skill with `audience: customer` is in the file. A scout run reads its skill through `skill-get`, so `learn` serves no `scout` skill.
+The `hog` CLI applies the same rule to both sets, with no flag. It cannot evaluate feature flags, so it leaves out a skill behind one, as it leaves out a tool behind one.
+An entry with a `feature_flag` is served only to a caller who has that flag on, the same rule as a tool's `feature_flag`.
+An entry with `consumers` is served only to those PostHog-run agents, matched on the `x-posthog-mcp-consumer` header.
 Project skills are read directly from the request-authenticated project and are not cached by the MCP server.
 Only latest, active, uncategorized skills are exposed through `learn`; category-specific skills such as scouts stay on their own surfaces.
 Project full-text search is bounded to 10 skills, two short snippets per skill, and a five-second database timeout.
@@ -518,11 +526,11 @@ Startup waits up to 45 seconds for Redis to become ready, including connection r
 
 ### Session cache
 
-Each MCP transport session keeps its own active organization and project, including connections without a `project_id` or `organization_id` pin. An unpinned session starts from the user's active organization and project, within the credential's allowed scope. Later website changes and switches in other MCP sessions do not change that selection. `switch-project` and `switch-organization` update only the calling session; switching to another organization clears the previous project.
+Each MCP transport session keeps its own active organization and project, including connections without a `project_id` or `organization_id` pin. An unpinned session starts from the credential's default selection, described below. Later website changes and switches in other MCP sessions do not change that selection. `switch-project` and `switch-organization` update only the calling session; switching to another organization clears the previous project.
 
 `switch-project` requires a positive integer `projectId`. It also accepts `project_id` and `new_project_id` as aliases. If several are supplied, `projectId` takes precedence, followed by `project_id`.
 
-Clients without an MCP session ID use the SDK's `conversation_id` instead. Echo the handle returned by the first tool call on subsequent calls. A switch without a carried session or conversation handle returns an error and a new handle; retry with that handle to apply the switch. Conversation state is bound to the credential and stored separately from transport sessions. Calls without either identity start from the connection's pin or default selection. If your client cannot retain conversation handles, pin the project or organization in the connection URL.
+Clients without an MCP session ID use the SDK's `conversation_id` instead. Echo the handle returned by the first tool call on subsequent calls. A switch without a carried session or conversation handle returns an error and a new handle; retry with that handle to apply the switch. Conversation state is bound to the credential and stored separately from transport sessions. Calls without either identity start from the connection's pin or default selection. The default selection, which new unpinned sessions also start from, comes from the user's active project the first time the credential is used, and is then kept. For an OAuth token it is kept per user, OAuth application and granted project scope, so it survives token refreshes. Later website changes do not change it. It is read again only when its project is deleted or the credential loses access to it, or after 30 days without use. Credentials without the `project:read` scope, and organizations without a project, keep following the user's active project. If your client cannot retain conversation handles, pin the project or organization in the connection URL.
 
 Legacy JSON-RPC batches restore each call's conversation handle independently. The wrapper's `sessionId` query parameter is an analytics hint and does not replace a conversation handle; wrapper-only calls still receive a new handle from the SDK.
 

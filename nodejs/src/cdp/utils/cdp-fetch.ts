@@ -274,7 +274,35 @@ export const isFetchResponseRetriable = (response: FetchResponse | null, error: 
     return canRetry
 }
 
-export const getNextRetryTime = (backoffBaseMs: number, backoffMaxMs: number, tries: number): DateTime => {
-    const backoffMs = Math.min(backoffBaseMs * tries + Math.floor(Math.random() * backoffBaseMs), backoffMaxMs)
-    return DateTime.utc().plus({ milliseconds: backoffMs })
+const MAX_RETRY_AFTER_MS = 5 * 60 * 1000
+
+const DELTA_SECONDS = /^(\d+(\.\d*)?|\.\d+)$/
+const LEAP_SECOND = /(\d{2}:\d{2}):60(?= )/
+
+function retryAfterDelayMs(header: string): number {
+    if (DELTA_SECONDS.test(header)) {
+        return Number(header) * 1000
+    }
+    const leapSecondMs = LEAP_SECOND.test(header) ? 1000 : 0
+    const date = DateTime.fromHTTP(header.replace(LEAP_SECOND, '$1:59'))
+    return date.isValid ? date.toMillis() + leapSecondMs - Date.now() : NaN
+}
+
+export function parseRetryAfterMs(response: FetchResponse | null | undefined): number | undefined {
+    const header = response?.headers?.['retry-after']?.trim()
+    const delayMs = header ? retryAfterDelayMs(header) : NaN
+    return delayMs > 0 ? Math.min(delayMs, MAX_RETRY_AFTER_MS) : undefined
+}
+
+export const getNextRetryTime = (
+    backoffBaseMs: number,
+    backoffMaxMs: number,
+    tries: number,
+    retryAfterMs?: number
+): DateTime => {
+    const jitterMs = Math.floor(Math.random() * backoffBaseMs)
+    const backoffMs = Math.min(backoffBaseMs * tries + jitterMs, backoffMaxMs)
+    const retryAfterWithJitterMs =
+        retryAfterMs === undefined ? 0 : Math.min(retryAfterMs + jitterMs, MAX_RETRY_AFTER_MS)
+    return DateTime.utc().plus({ milliseconds: Math.max(backoffMs, retryAfterWithJitterMs) })
 }

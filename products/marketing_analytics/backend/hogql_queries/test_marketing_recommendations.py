@@ -26,6 +26,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     apply_resolutions,
     brands_from_site_urls,
     dedupe_account_agnostic_rules,
+    hidden_search_spend,
     recommend,
 )
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import validate_identity
@@ -906,7 +907,9 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("every_word_converts_cheaply", "funnel analysis", "Search"),
+            ("variant_of_a_search_that_converts_cheaply", "funnel tracking tool", "Search"),
+            ("adds_a_word_that_converts_only_in_another_search", "funnel tracking session", None),
+            ("goes_to_the_campaign_of_the_search_it_varies", "llm tracking tool", "Replay"),
             ("one_word_never_converted", "funnel spy", None),
             ("only_generic_words", "free online tool", None),
             ("single_word_that_converts", "funnel", None),
@@ -944,9 +947,24 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("ranks_on_a_page_no_ad_links_to", "funnel spy", None, "https://example.com/blog"),
             ("landing_page_query_without_a_converting_word", "crm spy", None, "https://example.com/replay"),
             ("already_a_keyword", "funnel analysis", None, None, "funnel analysis"),
+            ("plural_of_a_keyword", "funnel tracking tools", None, None, "funnel tracking tool"),
+            ("keyword_in_another_word_order", "tracking funnel", None, None, "funnel tracking"),
+            ("keyword_with_fewer_words", "funnel tracking tool", "Search", None, "funnel"),
+            ("keyword_with_another_generic_word", "funnel tracking tool", "Search", None, "funnel tracking software"),
+            ("keyword_without_a_short_word", "tracking for funnels", "Search", None, "funnel tracking"),
+            ("keyword_with_another_short_word", "tracking from funnels", "Search", None, "tracking to funnels"),
+            ("keyword_without_a_word_that_changes_intent", "how funnel tracking", "Search", None, "funnel tracking"),
+            (
+                "keyword_with_another_word_in_another_script",
+                "大阪 funnel tracking",
+                "Search",
+                None,
+                "東京 funnel tracking",
+            ),
+            ("keyword_with_an_accent", "tracking funnels", None, None, "fúnnel tracking"),
         ]
     )
-    def test_keyword_gap_takes_queries_whose_words_convert_or_that_rank_on_a_landing_page(
+    def test_keyword_gap_takes_variants_of_converting_searches_or_queries_that_rank_on_a_landing_page(
         self,
         _name: str,
         query: str,
@@ -972,6 +990,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             _term("analysis software", "c1", cost=100, conversions=10),
             _term("spy", "c1", cost=1000, conversions=1),
             _term("session replay", "c2", cost=100, conversions=10),
+            _term("llm tracking", "c2", cost=10, conversions=1),
         )
         organic = tuple(OrganicQueryStats(query=f"filler {i}", clicks=1, impressions=1, position=50) for i in range(30))
         organic += (OrganicQueryStats(query=query, clicks=1, impressions=5000, position=25),)
@@ -1005,6 +1024,22 @@ class TestMarketingRecommendations(SimpleTestCase):
             assert query not in gaps
         else:
             assert gaps[query] == (expected_campaign, "", "")
+
+    def test_keyword_gap_cites_the_closest_variant_from_its_campaign(self) -> None:
+        campaigns = (_campaign(id="c2", name="Replay"), _campaign())
+        terms = (
+            _term("tracking for llms", "c2", cost=50, conversions=5),
+            _term("llm tracking", "c2", cost=10, conversions=1),
+            _term("an llm tracking tool", "c1", cost=5, conversions=0.5),
+        )
+        organic = (OrganicQueryStats(query="llm tracking tool", clicks=1, impressions=5000, position=25),)
+
+        gap = next(rec for rec in recommend(_inputs(campaigns, terms, organic)) if rec.rule == "keyword_gap")
+
+        assert (gap.campaign, gap.reason.split("not bought. ")[1]) == (
+            "Replay",
+            'It is a variant of the search "llm tracking", which converts at or below its CPA benchmark.',
+        )
 
     @parameterized.expand(
         [
@@ -1168,8 +1203,9 @@ class TestMarketingRecommendations(SimpleTestCase):
                     ),
                 },
             ),
+            ("lone_campaign_has_no_benchmark", "task tracker", {}),
             (
-                "rank_without_a_brand_leak",
+                "rank_below_another_performance_max_campaign",
                 "task tracker",
                 {
                     "scale_campaign": (
@@ -1178,11 +1214,64 @@ class TestMarketingRecommendations(SimpleTestCase):
                         ["Campaigns", "Asset groups"],
                     ),
                 },
+                10,
+                None,
+                3000,
+            ),
+            (
+                "rank_beside_a_performance_max_campaign_without_conversions",
+                "task tracker",
+                {
+                    "scale_campaign": (
+                        "Raise the target CPA or improve its asset groups",
+                        ["PMax"],
+                        ["Campaigns", "Asset groups"],
+                    ),
+                },
+                10,
+                None,
+                1000,
+                0,
+            ),
+            (
+                "rank_below_the_account_cpa",
+                "task tracker",
+                {
+                    "scale_campaign": (
+                        "Raise the target CPA or improve its asset groups",
+                        ["PMax"],
+                        ["Campaigns", "Asset groups"],
+                    ),
+                },
+                10,
+                2000,
+            ),
+            ("rank_above_the_account_cpa", "task tracker", {}, 10, 300),
+            ("rank_with_too_few_conversions", "task tracker", {}, 4),
+            (
+                "rank_at_the_minimum_conversions",
+                "task tracker",
+                {
+                    "scale_campaign": (
+                        "Raise the target CPA or improve its asset groups",
+                        ["PMax"],
+                        ["Campaigns", "Asset groups"],
+                    ),
+                },
+                5,
+                5000,
             ),
         ]
     )
     def test_performance_max_gets_brand_exclusion_or_rank_advice(
-        self, _name: str, top_term: str, expected: dict[str, tuple[str, list[str], list[str]]]
+        self,
+        _name: str,
+        top_term: str,
+        expected: dict[str, tuple[str, list[str], list[str]]],
+        conversions: float = 10,
+        search_cost: float | None = None,
+        peer_cost: float | None = None,
+        peer_conversions: float = 20,
     ) -> None:
         pmax = _campaign(
             id="pmax",
@@ -1190,13 +1279,32 @@ class TestMarketingRecommendations(SimpleTestCase):
             channel_type="PERFORMANCE_MAX",
             status_reasons=("HAS_ASSET_GROUPS_LIMITED_BY_POLICY",),
             lost_to_rank=0.6,
+            conversions=conversions,
+        )
+        search = () if search_cost is None else (_campaign(cost=search_cost),)
+        peer = (
+            ()
+            if peer_cost is None
+            else (
+                _campaign(
+                    id="pmax2",
+                    name="PMax 2",
+                    channel_type="PERFORMANCE_MAX",
+                    cost=peer_cost,
+                    conversions=peer_conversions,
+                ),
+            )
         )
         terms = (
-            _term(top_term, "pmax", cost=300, conversions=2),
-            _term("project planning software", "pmax", cost=700, conversions=8),
+            _term(top_term, "pmax", cost=300, conversions=conversions / 5),
+            _term("project planning software", "pmax", cost=700, conversions=conversions * 4 / 5),
         )
 
-        recs = [rec for rec in recommend(_inputs((pmax,), terms)) if rec.level == "campaign"]
+        recs = [
+            rec
+            for rec in recommend(_inputs((pmax, *search, *peer), terms))
+            if rec.level == "campaign" and rec.identity.campaign_id == "pmax"
+        ]
 
         assert {
             rec.rule.value: (
@@ -1213,7 +1321,7 @@ class TestMarketingRecommendations(SimpleTestCase):
                 ["Campaigns", "Asset groups", "Policy manager"],
             ),
         }
-        assert all(rec.cpa is None for rec in recs)
+        assert [rec.rule.value for rec in recs if rec.cpa] == [rule for rule in expected if rule == "scale_campaign"]
 
     @parameterized.expand(
         [
@@ -1503,8 +1611,10 @@ class TestMarketingRecommendations(SimpleTestCase):
     def test_keyword_tracking_needs_search_ads_sessions_without_utm_term(
         self, _name: str, tracking: dict[str, object], campaign: dict[str, object], expected: bool
     ) -> None:
-        values: dict = {"account_name": "Acme Ads", "sessions": 400, "sessions_with_keyword": 4, **tracking}
-        inputs = replace(_inputs((_campaign(**campaign),)), keyword_tracking=KeywordTracking(**values))
+        values: dict = {"sessions": 400, "sessions_with_keyword": 4, **tracking}
+        inputs = replace(
+            _inputs((_campaign(**campaign),)), account_name="Acme Ads", keyword_tracking=KeywordTracking(**values)
+        )
 
         rows = [rec for rec in recommend(inputs) if rec.rule == "keyword_tracking"]
 
@@ -1514,3 +1624,88 @@ class TestMarketingRecommendations(SimpleTestCase):
         if expected:
             assert [step.copyValue for step in rows[0].steps or [] if step.copyValue] == ["utm_term={keyword}"]
             assert [step.linkText for step in rows[0].steps or []] == ["Account settings", None, "Campaigns"]
+
+    @parameterized.expand(
+        [
+            (
+                "google_counts_six_times",
+                {"google_conversions": 60.0},
+                False,
+                ("60 conversions in Generic, where your PostHog goals count 10", "Goals"),
+            ),
+            (
+                "posthog_counts_none",
+                {"google_conversions": 30.0, "conversions": 0.0},
+                False,
+                ("30 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+            ),
+            ("under_three_times", {"google_conversions": 25.0}, False, None),
+            ("too_few_google_conversions", {"google_conversions": 18.0, "conversions": 0.0}, False, None),
+            ("google_count_unknown", {}, False, None),
+            ("not_search", {"google_conversions": 60.0, "channel_type": "PERFORMANCE_MAX"}, False, None),
+            (
+                "fractional_posthog_count",
+                {"google_conversions": 60.0, "conversions": 0.4},
+                False,
+                ("60 conversions in Generic, and your PostHog goals count none from them", "Account settings"),
+            ),
+            ("under_five_percent_of_spend", {"google_conversions": 60.0, "cost": 40.0}, False, None),
+            (
+                "posthog_conversions_unmatched",
+                {"google_conversions": 60.0},
+                True,
+                None,
+            ),
+        ]
+    )
+    def test_conversion_mismatch_needs_google_ads_to_count_far_more_than_posthog(
+        self, _name: str, campaign: dict[str, object], unmatched: bool, expected: tuple[str, str] | None
+    ) -> None:
+        campaigns = (
+            _campaign(id="c1", name="Generic", **campaign),
+            _campaign(id="c2", name="Docs", cost=960.0, google_conversions=10.0),
+        )
+
+        rows = [
+            rec
+            for rec in recommend(
+                replace(_inputs(campaigns), account_name="Acme Ads", posthog_conversions_unmatched=unmatched)
+            )
+            if rec.rule == "conversion_mismatch"
+        ]
+
+        assert [(rec.level, rec.subject, rec.reason.split(". ")[0], (rec.steps or [])[0].linkText) for rec in rows] == (
+            [("account", "Acme Ads", f"Google Ads counts {expected[0]}", expected[1])] if expected else []
+        )
+
+
+class TestHiddenSearchSpend(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "names_campaigns_by_hidden_spend",
+                [("Brand", "SEARCH", 2000, 1500), ("Generic", "SEARCH", 1000, 400), ("Docs", "SEARCH", 1000, 900)],
+                "Some spend has no search term in Google Ads, usually because Google hides search terms with few "
+                "searches for privacy, so savings from search terms can be higher than shown. "
+                "Spend without a search term: Generic $600 (60% of the campaign), Brand $500 (25% of the campaign).",
+            ),
+            (
+                "lists_three_campaigns_at_most",
+                [(f"Campaign {i}", "SEARCH", 1000 + i, 0) for i in range(1, 5)],
+                "Some spend has no search term in Google Ads, usually because Google hides search terms with few "
+                "searches for privacy, so savings from search terms can be higher than shown. "
+                "Spend without a search term: Campaign 4 $1,004 (100% of the campaign), "
+                "Campaign 3 $1,003 (100% of the campaign), Campaign 2 $1,002 (100% of the campaign) "
+                "and 1 more campaign.",
+            ),
+            ("performance_max_has_no_search_term_cost", [("PMax", "PERFORMANCE_MAX", 1000, 0)], None),
+            ("too_small_for_the_account", [("Generic", "SEARCH", 100000, 100000), ("Tiny", "SEARCH", 500, 0)], None),
+        ]
+    )
+    def test_reports_campaigns_with_a_large_hidden_share(
+        self, _name: str, rows: list[tuple[str, str, float, float]], expected: str | None
+    ) -> None:
+        campaigns = [_campaign(id=name, name=name, channel_type=channel, cost=cost) for name, channel, cost, _ in rows]
+        term_cost = {name: cost for name, _, _, cost in rows}
+
+        assert hidden_search_spend(campaigns, term_cost, "USD") == expected

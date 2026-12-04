@@ -45,7 +45,7 @@ _BETA_LABEL = "Beta"
 # The first line of the thread. It names whose judgment picked these changes, and it claims nothing
 # about completeness. The line it replaced said "Full list in the thread", which readers reasonably
 # read as the full list: the thread carries what cleared the bar, never every merge of the day.
-_THREAD_LEAD = "Changes Stamphog thinks your team should know about:"
+_THREAD_LEAD = "Changes your team should know about:"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -77,8 +77,8 @@ def _scope_line(shown: int, considered: int) -> str:
     learns to skip, and putting chrome first spends the only line the digest gets to earn attention.
     """
     if considered > shown:
-        return f"{shown} of {considered} Stamphog-approved merges."
-    return f"{shown} Stamphog-approved {'merge' if shown == 1 else 'merges'}."
+        return f"{shown} of {considered} auto-approved merges."
+    return f"{shown} auto-approved {'merge' if shown == 1 else 'merges'}."
 
 
 def _lead_change_line(summary: DigestSummary) -> str:
