@@ -124,7 +124,7 @@ def _bound_topic(team: Team, user: User, task_id: UUID, topic_id: UUID) -> Topic
 
 def bound_topic(team: Team, user: User, task_id: UUID, topic_id: UUID) -> Topic:
     task = task_control_runtime_and_origin(task_id, team.pk, user.pk)
-    if task is None or task.origin_product not in {"hogs", "meep"}:
+    if task is None or task.origin_product != SOURCE:
         raise PermissionDenied("A Hogs task is required to change this topic.")
     User.objects.select_for_update().only("pk").get(pk=user.pk)
     topic = get_object_or_404(
@@ -164,7 +164,7 @@ def create_topic_scout(
         (
             row
             for row in signals.scouts_for_source(canonical_team.id, SOURCE, str(topic.pk))
-            if row.skill_name in {skill_name, f"meep-scout-{identity.hex}"}
+            if row.skill_name == skill_name
         ),
         None,
     )

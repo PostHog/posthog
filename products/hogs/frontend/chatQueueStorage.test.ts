@@ -21,8 +21,7 @@ it('recovers an interrupted send under its original user and project with the sa
             command: { kind: 'Chat', message_id: 'message', task_id: 'task', text: 'Send this once' },
         },
     }
-    const legacyKey = key.replace('hogs.queued-chat', 'meep.queued-chat')
-    sessionStorage.setItem(legacyKey, JSON.stringify({ hog: chat }))
+    saveChatQueue(key, { hog: chat })
     expect(chatQueueKey(8)).toBeNull()
     jest.mocked(getCurrentUserIdOrNone).mockReturnValue('user-two')
     expect(restoreChatQueue(chatQueueKey(7))).toEqual({})
@@ -30,7 +29,6 @@ it('recovers an interrupted send under its original user and project with the sa
     expect(chatQueueKey(7)).toBeNull()
     jest.mocked(getCurrentUserIdOrNone).mockReturnValue('user-one')
     expect(restoreChatQueue(chatQueueKey(7))).toEqual({ hog: { ...chat, status: 'queued' } })
-    expect(sessionStorage.getItem(legacyKey)).toBeNull()
     saveChatQueue(key, {})
     expect(restoreChatQueue(key)).toEqual({})
 })

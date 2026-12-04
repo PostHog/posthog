@@ -98,7 +98,6 @@ class ServerSearchSerializer(DataclassSerializer):
 
 @extend_schema(exclude=True)
 class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
-    protocol_name = "hogs"
     scope_object = "hogs"
     scope_object_read_actions = ["file_contents", "topic_models"]
     scope_object_write_actions = ["upload_file", "choose_model"]
@@ -228,7 +227,7 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         return HttpResponse(
             bytes(file.contents),
             content_type="application/octet-stream",
-            headers={f"x-{self.protocol_name}-revision": str(file.revision)},
+            headers={"x-hogs-revision": str(file.revision)},
         )
 
     @file_contents.mapping.put
@@ -236,25 +235,21 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not path or len(path.encode()) > 1024 or any(part in ("", ".", "..") for part in path.split("/")):
             raise serializers.ValidationError("Invalid file path.")
         key = serializers.UUIDField().run_validation(request.headers.get("Idempotency-Key", uuid4()))
-        base = request.headers.get(f"x-{self.protocol_name}-base-revision")
+        base = request.headers.get("x-hogs-base-revision")
         base = serializers.IntegerField(min_value=0).run_validation(base) if base is not None else None
         file = api.upload(self.team_id, request.user.pk, topic_id, path, request.data["contents"], key, base)
         response = HttpResponse(
             bytes(file.contents),
             content_type="application/octet-stream",
-            headers={f"x-{self.protocol_name}-revision": str(file.revision)},
+            headers={"x-hogs-revision": str(file.revision)},
         )
         if file.competing_with is not None:
-            response[f"x-{self.protocol_name}-conflict-head"] = str(file.competing_with)
+            response["x-hogs-conflict-head"] = str(file.competing_with)
         return response
 
     @action(detail=False, methods=["get"], url_path=r"topics/(?P<topic_id>[0-9a-fA-F-]{36})/models")
     def topic_models(self, request: Request, topic_id: UUID, **kwargs: Any) -> Response:
-        return Response(
-            api.chat_models(
-                self.team_id, request.user.pk, topic_id, False, None, None, protocol_name=self.protocol_name
-            )
-        )
+        return Response(api.chat_models(self.team_id, request.user.pk, topic_id, False, None, None))
 
     @topic_models.mapping.put
     def choose_model(self, request: Request, topic_id: UUID, **kwargs: Any) -> Response:
@@ -271,7 +266,6 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 model,
                 billing,
                 effort,
-                protocol_name=self.protocol_name,
             )
         )
 
@@ -369,8 +363,3 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return HttpResponse(status=413)
         data, content_type = found
         return HttpResponse(data, content_type=content_type)
-
-
-class LegacyReplicaViewSet(ReplicaViewSet):
-    protocol_name = "meep"
-    hide_api_docs = True

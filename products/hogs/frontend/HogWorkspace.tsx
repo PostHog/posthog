@@ -28,7 +28,6 @@ import { HogSettings } from './HogSettings'
 import { hogsLogic } from './hogsLogic'
 import { HogSources } from './HogSources'
 import { HogBoard, HogInbox, HogNeeds, HogRoutines } from './HogWork'
-import { hogsStorageKey } from './storageKey'
 
 const panels = {
     chat: HogConversation,
@@ -53,7 +52,7 @@ export function HogWorkspace({
 }): JSX.Element {
     const { hogs, archivedHogs, error } = useValues(hogsLogic({ project }))
     const { refresh } = useActions(hogsLogic({ project }))
-    const [overview, setOverview] = useLocalStorage(hogsStorageKey('localStorage', 'hogs.overview'), true)
+    const [overview, setOverview] = useLocalStorage('hogs.overview', true)
     const [overlay, setOverlay] = useState(false)
     const [settings, setSettings] = useState(false)
     const desk = useRef<HTMLDivElement>(null)

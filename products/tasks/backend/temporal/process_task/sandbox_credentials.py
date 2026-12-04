@@ -19,7 +19,6 @@ from posthog.redis import get_client
 
 from products.tasks.backend.constants import DEFAULT_SANDBOX_WORKING_DIR, GITLAB_HOST, SANDBOX_REPOSITORIES_ROOT
 from products.tasks.backend.exceptions import CredentialUnavailableError, SandboxExecutionError
-from products.tasks.backend.facade.profiles import canonical_profile_key
 from products.tasks.backend.logic.services.agent_egress_git_worker import refresh_agent_egress_git_grant
 from products.tasks.backend.logic.services.agentsh import ENV_FILE, GITHUB_ENV_FILE, OAUTH_ENV_FILE
 from products.tasks.backend.logic.services.run_actor import loop_owner_eligible_for_credentials
@@ -858,7 +857,7 @@ class GitHubSandboxCredential:
         if ctx.github_read_access:
             token = (
                 personal_readonly_token(task, ctx.repositories)
-                if canonical_profile_key(task.profile) == "hogs_repository"
+                if task.profile == "hogs_repository"
                 else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
             )
             if token and _loop_owner_credentials_revoked(task, ctx.state):

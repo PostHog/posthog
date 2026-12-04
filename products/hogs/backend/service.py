@@ -179,8 +179,6 @@ def chat_models(
     selected: str | None,
     billing: str | None,
     effort: str | None = None,
-    *,
-    protocol_name: str = "hogs",
 ) -> dict[str, JsonValue]:
     topic = get_object_or_404(_topics(team_id, owner_id), pk=topic_id, deleted=False)
     plan_pin = (
@@ -216,7 +214,7 @@ def chat_models(
                 "cost_multiplier": c.cost_multiplier,
                 "context_window": c.context_window,
                 "allowed": c.allowed,
-                f"{protocol_name}_tools": True,
+                "hogs_tools": True,
             }
             for c in choices
         ],

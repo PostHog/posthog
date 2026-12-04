@@ -473,7 +473,3 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             action=data["action"],
         )
         return Response(HogsContextSerializer(result).data)
-
-
-class LegacyTopicViewSet(TopicViewSet):
-    hide_api_docs = True

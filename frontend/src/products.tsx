@@ -620,9 +620,6 @@ export const productRedirects: Record<
         combineUrl(urls.featureFlags(), searchParams, hashParams).url,
     '/feature_flags/*': ({ _ }, searchParams, hashParams): string =>
         combineUrl(`/feature-flags/${_}`, searchParams, hashParams).url,
-    '/meep': (_params, searchParams, hashParams) => combineUrl(urls.hogs(), searchParams, hashParams).url,
-    '/meep/hogs/:id': (params, searchParams, hashParams) =>
-        combineUrl(urls.hogsHog(params.id), searchParams, hashParams).url,
     '/logs/sampling/new': (_params, searchParams, hashParams) =>
         combineUrl('/logs/drop-rules/new', searchParams, hashParams).url,
     '/logs/sampling/:id': (params, searchParams, hashParams) =>

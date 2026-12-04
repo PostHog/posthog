@@ -196,9 +196,6 @@ API_SCOPE_ACTIONS: tuple[APIScopeActions, ...] = get_args(APIScopeActions)
 # name. Remove the mapping once builds that request the old names have aged out and the old names
 # are gone from storage.
 RENAMED_OAUTH_SCOPE_OBJECTS: dict[str, str] = {
-    "meep": "hogs",
-    "meep_scout": "hogs_scout",
-    "meep_task": "hogs_task",
     "review_hog": "code_review",
     "stamphog": "code_review_approval",
 }

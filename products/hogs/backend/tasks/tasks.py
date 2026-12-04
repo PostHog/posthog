@@ -45,14 +45,3 @@ def reconcile_topic_tasks(team_id: int, topic_id: str) -> None:
         reconcile_wait(wait_id)
     for job_id in children.filter(finished=True, notified=False).values_list("pk", flat=True):
         reconcile_notification(job_id)
-
-
-# Queued messages retain the task name from the deployment that published them.
-@shared_task(name="products.meep.backend.tasks.reconcile_topic_tasks", ignore_result=True)
-def _reconcile_legacy_topic(team_id: int, topic_id: str) -> None:
-    reconcile_topic_tasks(team_id, topic_id)
-
-
-@shared_task(name="products.meep.backend.tasks.schedule_delegated_task_recovery", ignore_result=True)
-def _schedule_legacy_recovery() -> None:
-    schedule_delegated_task_recovery()

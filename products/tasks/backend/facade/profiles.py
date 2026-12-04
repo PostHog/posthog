@@ -389,27 +389,19 @@ def register_profile_repositories(profile_key: str, resolver: ProfileRepositorie
 
 def profile_repositories(profile_key: str | None, task_id: UUID) -> list[str] | None:
     """The repositories a task's GitHub token may cover, or None when its profile does not limit them."""
-    resolver = _profile_repositories.get(canonical_profile_key(profile_key) or "")
+    resolver = _profile_repositories.get(profile_key or "")
     return None if resolver is None else resolver(task_id)
-
-
-# Earlier sandbox runs and Temporal histories can retain these stored profile keys.
-_RENAMED_PROFILES = {"meep": "hogs", "meep_repository": "hogs_repository"}
-
-
-def canonical_profile_key(key: str | None) -> str | None:
-    return _RENAMED_PROFILES.get(key, key) if key else key
 
 
 def get_task_profile(key: str) -> TaskProfile:
     try:
-        return _profiles[_RENAMED_PROFILES.get(key, key)]
+        return _profiles[key]
     except KeyError:
         raise TaskProfileError(f"Unknown task profile {key!r}") from None
 
 
 def find_task_profile(key: str | None) -> TaskProfile | None:
-    return _profiles.get(_RENAMED_PROFILES.get(key, key)) if key else None
+    return _profiles.get(key) if key else None
 
 
 def public_profile_for_origin(origin_product: str) -> TaskProfile | None:

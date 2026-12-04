@@ -7,7 +7,6 @@ from rest_framework.request import Request
 
 from posthog.models import Team, User
 
-from products.signals.backend.enums import stored_scout_source_products
 from products.signals.backend.models import SignalScoutConfig
 
 if TYPE_CHECKING:
@@ -38,7 +37,7 @@ def set_source_scout_enabled(
     config = (
         SignalScoutConfig.objects.for_team(team.id)
         .select_for_update()
-        .filter(id=config_id, source_product__in=stored_scout_source_products(source_product), source_id=source_id)
+        .filter(id=config_id, source_product=source_product, source_id=source_id)
         .first()
     )
     if config is None:

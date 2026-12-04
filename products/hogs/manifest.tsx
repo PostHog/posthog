@@ -1,7 +1,3 @@
-import { combineUrl } from 'kea-router'
-
-import { urls } from 'scenes/urls'
-
 import { ProductManifest } from '../../frontend/src/types'
 
 export const manifest: ProductManifest = {
@@ -12,11 +8,6 @@ export const manifest: ProductManifest = {
     routes: {
         '/hogs': ['Hogs', 'hogs'],
         '/hogs/:id': ['Hogs', 'hogsHog'],
-    },
-    redirects: {
-        '/meep': (_params, searchParams, hashParams) => combineUrl(urls.hogs(), searchParams, hashParams).url,
-        '/meep/hogs/:id': (params, searchParams, hashParams) =>
-            combineUrl(urls.hogsHog(params.id), searchParams, hashParams).url,
     },
     urls: {
         hogs: (): string => '/hogs',

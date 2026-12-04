@@ -296,12 +296,6 @@ class SignalSourceProduct(StrEnum):
     SENTRY_FEEDBACK = "sentry_feedback"
 
 
-def stored_scout_source_products(source_product: str) -> tuple[str, ...]:
-    if source_product == SignalSourceProduct.HOGS:
-        return (source_product, "meep")
-    return (source_product,)
-
-
 class SignalSourceType(StrEnum):
     SESSION_ANALYSIS_CLUSTER = "session_analysis_cluster"
     SESSION_PROBLEM = "session_problem"

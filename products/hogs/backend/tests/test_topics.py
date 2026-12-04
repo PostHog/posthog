@@ -216,12 +216,11 @@ class TestTopics(APIBaseTest):
             ("POST", f"{view_id}/sources/"),
             ("PUT", f"{view_id}/files/sample.txt/"),
         ]
-        for product in ("hogs", "meep"):
-            for method, suffix in endpoints:
-                url = f"/api/projects/{self.team.pk}/{product}/v1/views/{suffix}"
-                with self.subTest(method=method, url=url):
-                    response = self.client.generic(method, url)
-                    assert response.status_code == 404, response.content
+        for method, suffix in endpoints:
+            url = f"/api/projects/{self.team.pk}/hogs/v1/views/{suffix}"
+            with self.subTest(method=method, url=url):
+                response = self.client.generic(method, url)
+                assert response.status_code == 404, response.content
 
     def test_chat_creates_one_posthog_task_and_applies_its_reply(self) -> None:
         url = f"/api/projects/{self.team.pk}/hogs/v1/"
@@ -291,20 +290,20 @@ class TestTopics(APIBaseTest):
             team=self.team, owner=self.user, title="Files", mission="Review"
         )
         url = f"/api/projects/{self.team.pk}/hogs/v1/topics/{topic.pk}/files/notes/readme.txt/"
-        for product, base, data in [("meep", 0, b"draft"), ("hogs", 1, b"accepted"), ("meep", 1, b"offline")]:
+        for base, data in [(0, b"draft"), (1, b"accepted"), (1, b"offline")]:
             key = str(uuid4())
             for _ in range(2):
                 response = self.client.put(
-                    url.replace("/hogs/", f"/{product}/"),
+                    url,
                     data,
                     content_type="application/octet-stream",
                     HTTP_IDEMPOTENCY_KEY=key,
-                    **{f"HTTP_X_{product.upper()}_BASE_REVISION": str(base)},
+                    HTTP_X_HOGS_BASE_REVISION=str(base),
                 )
                 assert response.status_code == 200, response.content
                 assert response.content == data
-                assert response[f"x-{product}-revision"]
-        assert response["x-meep-conflict-head"] == "2"
+                assert response["x-hogs-revision"]
+        assert response["x-hogs-conflict-head"] == "2"
         assert self.client.get(url).content == b"accepted"
         assert self.client.get(url, {"revision": 3}).content == b"offline"
         topic.refresh_from_db()

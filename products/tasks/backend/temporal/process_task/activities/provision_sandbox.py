@@ -42,7 +42,7 @@ from products.tasks.backend.exceptions import (
     TaskInvalidStateError,
     TaskNotFoundError,
 )
-from products.tasks.backend.facade.profiles import canonical_profile_key, profile_repositories
+from products.tasks.backend.facade.profiles import profile_repositories
 from products.tasks.backend.logic.services.agentsh import (
     _get_debug_only_domains,
     _get_debug_only_ports,
@@ -502,7 +502,7 @@ def _resolve_sandbox_github_token(
     if ctx.github_read_access:
         github_token = (
             personal_readonly_token(task, ctx.repositories)
-            if canonical_profile_key(task.profile) == "hogs_repository"
+            if task.profile == "hogs_repository"
             else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
         ) or ""
         TaskRun.update_state_atomic(ctx.run_id, updates={"github_read_access_available": bool(github_token)})
@@ -1482,10 +1482,7 @@ def _reresolve_sandbox_github_token(ctx: TaskProcessingContext, repository: str)
 
 
 def _installation_behind_sandbox_token(ctx: TaskProcessingContext) -> GitHubIntegration | None:
-    if (
-        canonical_profile_key(ctx.profile_key) == "hogs_repository"
-        or profile_repositories(ctx.profile_key, UUID(ctx.task_id)) is not None
-    ):
+    if ctx.profile_key == "hogs_repository" or profile_repositories(ctx.profile_key, UUID(ctx.task_id)) is not None:
         return None
     if ctx.github_read_access:
         return resolve_readonly_github_integration(ctx.team_id, include_unavailable=True)
@@ -1679,7 +1676,7 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
             # not. Best-effort, since an empty token just leaves the sandbox without GitHub access.
             github_token = (
                 personal_readonly_token(task, ctx.repositories)
-                if canonical_profile_key(task.profile) == "hogs_repository"
+                if task.profile == "hogs_repository"
                 else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
             ) or ""
         elif ctx.has_github_credentials:

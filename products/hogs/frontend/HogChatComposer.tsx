@@ -35,7 +35,6 @@ import { HogMentionable, HogMentionMenu } from './HogMentionMenu'
 import { HogModelPicker } from './HogModelPicker'
 import { hogsLogic } from './hogsLogic'
 import { type CommandEnvelope, submitCommand } from './replica'
-import { hogsStorageKey } from './storageKey'
 
 export function HogComposerFrame({
     value,
@@ -102,7 +101,7 @@ export function HogComposerFrame({
 }
 
 function draftStorageKey(project: number, scope: string): string {
-    return hogsStorageKey('sessionStorage', `hogs.chatDraft.${project}.${scope}`)
+    return `hogs.chatDraft.${project}.${scope}`
 }
 
 function readDraft(project: number, scope: string): string {

@@ -47,12 +47,7 @@ def spawn_child(
     job = topic.board_runs.filter(request_id=request_id).first()
     if job:
         item = next((item for item in topic.state.get("tasks", []) if item["id"] == str(job.item_id)), None)
-        if (
-            job.item_id not in {item_id, uuid5(request_id, "meep-child")}
-            or not item
-            or item.get("title") != title
-            or item.get("instructions") != instructions
-        ):
+        if job.item_id != item_id or not item or item.get("title") != title or item.get("instructions") != instructions:
             raise ValidationError("This request ID already names a different task.")
         return {"item_id": str(job.item_id), "task_id": str(job.task_id), "run_id": str(job.run_id)}
     turn = topic.turns.filter(finished_at__isnull=True).last()

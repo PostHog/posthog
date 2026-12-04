@@ -202,14 +202,14 @@ def run_saved(sender: Any, instance: Any, created: bool, **kwargs: Any) -> None:
     if created or not instance.is_terminal:
         return
     state = instance.state if isinstance(instance.state, dict) else {}
-    if state.get("hogs_board_item") or state.get("meep_board_item"):
+    if state.get("hogs_board_item"):
         from products.hogs.backend.board import finish_board  # noqa: PLC0415
 
         transaction.on_commit(lambda: finish_board(instance.id, instance.team_id), robust=True)
         return
     # Check the durable run binding in finish_turn. The sandbox can edit run state.
-    if state.get("hogs_topic_id") or state.get("meep_topic_id") or state.get("resume_from_run_id"):
-        if state.get("resume_from_run_id") and instance.origin_product in (HOGS.origin_product, "meep"):
+    if state.get("hogs_topic_id") or state.get("resume_from_run_id"):
+        if state.get("resume_from_run_id") and instance.origin_product == HOGS.origin_product:
             from products.hogs.backend.board import finish_board  # noqa: PLC0415
 
             transaction.on_commit(lambda: finish_board(instance.id, instance.team_id), robust=True)

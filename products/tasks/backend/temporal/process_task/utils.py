@@ -64,7 +64,7 @@ from products.tasks.backend.facade.profiles import (
     MAX_MCP_EXCLUDE_TOOLS,
     GithubAccess,
     TaskProfile,
-    canonical_profile_key,
+    find_task_profile,
     profile_repositories,
 )
 from products.tasks.backend.feature_flags import is_mcp_exec_skills_enabled
@@ -1324,6 +1324,8 @@ def linked_repository_token(task: Task, cloned: Sequence[str]) -> str | None:
     """
     linked = profile_repositories(task.profile, task.id)
     if linked is None:
+        if task.profile and find_task_profile(task.profile) is None:
+            return ""
         return None
     if task.github_access_limit == GithubAccess.NONE:
         return ""
@@ -1669,7 +1671,7 @@ def _resolve_sandbox_github_token(
         and (linked := linked_repository_token(task, _sandbox_repositories(state, task.repository))) is not None
     ):
         return linked
-    if task is not None and canonical_profile_key(task.profile) == "hogs_repository":
+    if task is not None and task.profile == "hogs_repository":
         return personal_readonly_token(task, _sandbox_repositories(state, task.repository))
     installation_team_id = _installation_team_id(team_id, task) if github_integration_id is not None else 0
     slack_interaction = is_slack_interaction_state(state)

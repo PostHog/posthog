@@ -53,7 +53,7 @@ from products.tasks.backend.exceptions import (
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.api import ensure_task_run_session
-from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy, canonical_profile_key
+from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy
 from products.tasks.backend.feature_flags import own_subscription_cloud_enabled
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.agent_egress_enrollment import (
@@ -271,10 +271,7 @@ class TaskProcessingContext:
         Independent of ``repositories``: a run that pins repos still clones them, with a token
         that carries ``contents: read`` and nothing else.
         """
-        return (
-            canonical_profile_key(self.profile_key) == "hogs_repository"
-            or (self.state or {}).get("github_read_access") is True
-        )
+        return self.profile_key == "hogs_repository" or (self.state or {}).get("github_read_access") is True
 
     @property
     def github_token_scope(self) -> Literal["read", "push"] | None:
@@ -1038,7 +1035,7 @@ def _agent_egress_git_enabled(
         return False
     return bool(
         enrollment is not None
-        and canonical_profile_key(context.profile_key) != "hogs_repository"
+        and context.profile_key != "hogs_repository"
         and enrollment.route_git_reads
         and context.github_read_access
         and {repository.lower() for repository in checkouts} <= {repository.lower() for repository in repositories}
@@ -1108,6 +1105,17 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             {"task_id": str(task.id), "run_id": run_id},
             cause=RuntimeError(f"TaskRun {run_id} ownership version is stale"),
         )
+    profile = task.stored_profile
+    if (
+        task.profile
+        and profile is None
+        and task.origin_product
+        and (task.origin_product == Task.OriginProduct.HOGS or task.origin_product not in Task.OriginProduct.values)
+    ):
+        raise TaskInvalidStateError(
+            f"Task {task.id} uses an unregistered profile",
+            {"task_id": str(task.id), "run_id": run_id},
+        )
     if task.runtime == Task.Runtime.PI:
         ensure_task_run_session(task_run.id)
 
@@ -1135,7 +1143,6 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
     distinct_id = (
         get_actor_distinct_id(actor_user) if actor_user else task.created_by.distinct_id or "process_task_workflow"
     )
-    profile = task.stored_profile
     sandbox_environment_id = state.get("sandbox_environment_id")
     sandbox_environment_name: str | None = None
     allowed_domains: list[str] | None = None

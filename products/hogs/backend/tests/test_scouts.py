@@ -1,6 +1,6 @@
 import json
 from datetime import timedelta
-from uuid import uuid4, uuid5
+from uuid import uuid4
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -324,24 +324,6 @@ class TestTopicScouts(APIBaseTest):
         assert self.agent.get(self.url).json()["context"]["scouts"] == []
         assert signals.dismiss_report_from_slack(self.team.pk, str(report_id), user_id=self.user.pk) == "changed"
         assert self.client.get(self.url).json()["context"]["scouts"][0]["reports"] == []
-
-    def test_existing_scout_survives_the_product_rename(self):
-        identity = uuid5(self.topic.pk, json.dumps([self.create_body[k] for k in ("name", "instructions", "cron")]))
-        scout_id = create_source_scout(
-            team_id=self.team.pk,
-            owner_id=self.user.pk,
-            source_product="meep",
-            source_id=str(self.topic.pk),
-            skill_name=f"meep-scout-{identity.hex}",
-        )
-        result = self.agent.post(self.url + "scouts/", self.create_body, format="json")
-        assert result.status_code == 200, result.content
-        assert result.json()["id"] == str(scout_id)
-        paused = self.agent.post(
-            self.url + "scout_status/", {"scout_id": str(scout_id), "enabled": False}, format="json"
-        )
-        assert paused.status_code == 200, paused.content
-        assert not paused.json()["enabled"]
 
     def test_scout_status_only_controls_scouts_owned_by_the_bound_topic(self):
         other = Topic.objects.for_team(self.team.pk).create(

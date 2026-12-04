@@ -2,7 +2,6 @@ import { buildUserScopedPersistenceConfig } from 'lib/logic/persistence'
 import { getCurrentTeamIdOrNone, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 
 import type { CommandEnvelope } from './replica'
-import { hogsStorageKey } from './storageKey'
 
 export interface QueuedChat {
     envelope: CommandEnvelope
@@ -14,7 +13,7 @@ export function chatQueueKey(project: number): string | null {
     if (!getCurrentUserIdOrNone() || getCurrentTeamIdOrNone() !== project) {
         return null
     }
-    return hogsStorageKey('sessionStorage', buildUserScopedPersistenceConfig('hogs.queued-chat.v1').prefix)
+    return buildUserScopedPersistenceConfig('hogs.queued-chat.v1').prefix
 }
 
 export function restoreChatQueue(key: string | null): Record<string, QueuedChat> {

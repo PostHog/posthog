@@ -7721,7 +7721,7 @@ def task_has_legacy_hogs_output(team_id: int, owner_id: int, task_id: UUID) -> b
             team_id=team_id,
             created_by_id=owner_id,
             pk=task_id,
-            profile__in=("hogs", "hogs_repository", "meep", "meep_repository"),
+            profile__in=("hogs", "hogs_repository"),
         )
         .exclude(json_schema__properties__has_key="suggested_repository")
         .exists()

@@ -132,8 +132,11 @@ def test_linked_repository_token_covers_only_linked_repositories_of_one_installa
             task.github_access_limit = access
             register_profile_repositories("linked-test", lambda task_id: [])
             assert linked_repository_token(task, []) == ""
-            task.profile = "unlinked-test"
+            task.profile = None
             assert linked_repository_token(task, []) is None
+            task.profile = "unregistered-test"
+            assert linked_repository_token(task, ["example/api"]) == ""
+            assert mint.call_count == 1
     finally:
         _profile_repositories.pop("linked-test", None)
 

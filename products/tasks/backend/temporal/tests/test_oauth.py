@@ -731,14 +731,11 @@ def test_run_token_defaults_to_the_dispatched_scopes(
         ("business_knowledge", False),
         ("hogs", True),
         ("hogs_repository", True),
-        ("meep", True),
-        ("meep_repository", True),
     ],
 )
-@pytest.mark.parametrize("scope_prefix", ["meep", "hogs"])
 @patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")
 def test_only_hogs_profile_receives_reserved_scout_scopes(
-    mock_create: MagicMock, profile_key: str | None, allowed: bool, scope_prefix: str
+    mock_create: MagicMock, profile_key: str | None, allowed: bool
 ) -> None:
     task = MagicMock(
         id="task-id",
@@ -747,6 +744,6 @@ def test_only_hogs_profile_receives_reserved_scout_scopes(
         stored_profile=get_task_profile(profile_key) if profile_key else None,
     )
     grants = ["hogs_scout:read", "hogs_scout:write", "hogs_task:write"]
-    create_oauth_access_token(task, scopes=[scope.replace("hogs", scope_prefix) for scope in grants])
+    create_oauth_access_token(task, scopes=grants)
     withheld = mock_create.call_args.kwargs.get("withhold_scopes", [])
     assert set(grants).intersection(withheld) == (set() if allowed else set(grants))

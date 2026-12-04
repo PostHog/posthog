@@ -55,7 +55,6 @@ import {
     unchanged,
     ungroup,
 } from './sidebarArrangement'
-import { hogsStorageKey } from './storageKey'
 import { useHogHeaderActions } from './useHogHeaderActions'
 
 interface SidebarDrag {
@@ -307,14 +306,8 @@ function useSidebarDrag(
 function SidebarContents({ project, user }: { project: number; user: string }): JSX.Element {
     const { hogs, archivedHogs } = useValues(hogsLogic({ project }))
     const { location } = useValues(router)
-    const [folders, setFolders] = useLocalStorage<SidebarSection[]>(
-        hogsStorageKey('localStorage', `hogs.folders.${user}.${project}`),
-        []
-    )
-    const [looseOrder, setLooseOrder] = useLocalStorage<string[]>(
-        hogsStorageKey('localStorage', `hogs.loose.${user}.${project}`),
-        []
-    )
+    const [folders, setFolders] = useLocalStorage<SidebarSection[]>(`hogs.folders.${user}.${project}`, [])
+    const [looseOrder, setLooseOrder] = useLocalStorage<string[]>(`hogs.loose.${user}.${project}`, [])
     const [query, setQuery] = useState('')
     const [editing, setEditing] = useState<string>()
     const [pendingMove, setPendingMove] = useState<string>()
