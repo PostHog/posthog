@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Self
 from uuid import UUID
 
 from posthog.dataclasses import frozen
@@ -45,6 +45,13 @@ class EmailTemplateContent:
     email: dict[str, Any]
 
 
+@frozen
+class RefusalExplanation:
+    why: str
+    fix: str
+    docs_url: str | None = None
+
+
 class TransactionalEmailError(Exception):
     """A send the caller has to fix before retrying. `code` is stable for API clients."""
 
@@ -52,6 +59,11 @@ class TransactionalEmailError(Exception):
     attr: str | None = None
     # The total size of the files the CDP service verified before it refused, or None when it didn't verify them all.
     attachment_bytes: int | None = None
+    explanation: RefusalExplanation | None = None
+
+    def explained(self, explanation: RefusalExplanation) -> Self:
+        self.explanation = explanation
+        return self
 
 
 class TemplateNotSendable(TransactionalEmailError):
@@ -170,7 +182,7 @@ class AttachmentsRefused(TransactionalEmailError):
 
     def __init__(self, code: str, message: str, *, why: str, fix: str) -> None:
         super().__init__(message)
-        self.code, self.why, self.fix = code, why, fix
+        self.code, self.explanation = code, RefusalExplanation(why=why, fix=fix)
 
 
 @frozen

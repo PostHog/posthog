@@ -118,4 +118,29 @@ describe('pushChannelsSetupLogic', () => {
         await expectLogic(logic).toDispatchActions(['loadDeviceCountsSuccess'])
         expect(logic.values.warning).toEqual({ kind: 'no_devices', appNames: ['com.example.app'] })
     })
+
+    it('does not count an app again while its first count is still running', async () => {
+        let resolveFirst: (response: HogQLQueryResponse) => void = () => {}
+        const query = jest
+            .spyOn(api, 'queryHogQL')
+            .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+            .mockResolvedValue({ results: [[2]] } as HogQLQueryResponse)
+        await mountWith([APNS, FIREBASE])
+
+        await expectLogic(logic, () => logic.actions.setChannels([1])).toDispatchActions(['loadDeviceCounts'])
+        await expectLogic(logic, () => {
+            integrationsLogic.actions.loadIntegrationsSuccess([APNS, FIREBASE])
+            logic.actions.setChannels([1, 2])
+        }).toDispatchActions(['loadDeviceCounts', 'loadDeviceCountsSuccess'])
+
+        const [first, second] = query.mock.calls.map(([hogQL]) => String(hogQL))
+        expect(query).toHaveBeenCalledTimes(2)
+        expect(first).toContain('com.example.app')
+        expect(second).toContain('example-project')
+        expect(second).not.toContain('com.example.app')
+
+        resolveFirst({ results: [[0]] } as HogQLQueryResponse)
+        await expectLogic(logic).toDispatchActions(['loadDeviceCountsSuccess'])
+        expect(logic.values.deviceCounts).toEqual({ 'com.example.app': 0, 'example-project': 2 })
+    })
 })
