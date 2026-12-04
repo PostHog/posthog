@@ -1041,14 +1041,17 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
 
     @parameterized.expand(
         [
-            ("same_version", 0, "match"),
-            ("service_behind", -1, "service_behind"),
-            ("service_ahead", 1, "service_ahead"),
-            ("no_source_version", None, "match"),
+            ("same_version", "get", 0, "match"),
+            ("service_behind", "get", -1, "service_behind"),
+            ("service_ahead", "get", 1, "service_ahead"),
+            ("no_source_version", "get", None, "match"),
+            ("list_across_teams_service_behind", "list_across_teams", -1, "service_behind"),
+            ("list_across_teams_service_ahead", "list_across_teams", 1, "service_ahead"),
+            ("get_by_external_id_service_behind", "get_by_external_id", -1, "service_behind"),
         ]
     )
     def test_the_source_version_decides_the_version_outcome(
-        self, _name: str, version_offset: int | None, outcome: str
+        self, _name: str, read: str, version_offset: int | None, outcome: str
     ) -> None:
         row = self._row(
             "T1", config={"refreshed_at": 1}, sensitive_config={"access_token": "a", "refresh_token": "hidden"}
@@ -1058,7 +1061,12 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
             self.stub.source_versions[row.id] = row.row_version + version_offset
         before = _sample("slack", outcome)
 
-        self._backend().get(SLACK, team_id=self.team.id, id=row.id)
+        backend = self._backend()
+        {
+            "get": lambda: backend.get(SLACK, team_id=self.team.id, id=row.id),
+            "list_across_teams": lambda: backend.list_across_teams(SLACK, CrossTeamFilter()),
+            "get_by_external_id": lambda: backend.get_by_external_id(SLACK, external_id="T1", id=row.id),
+        }[read]()
         self.worker.drain()
 
         assert _sample("slack", outcome) - before == 1
