@@ -3875,7 +3875,7 @@ class TestTicketAttachmentsAPI(APIBaseTest):
         assert body["id"] == str(media.id)
         assert body["url"] == media.get_absolute_url()
 
-    def test_upload_rejects_widget_ticket(self, _mock_save):
+    def test_upload_accepts_widget_ticket(self, _mock_save):
         widget_ticket = Ticket.objects.create_with_number(
             team=self.team,
             channel_source=Channel.WIDGET,
@@ -3889,9 +3889,9 @@ class TestTicketAttachmentsAPI(APIBaseTest):
             url=f"/api/projects/{self.team.id}/conversations/tickets/{widget_ticket.id}/attachments/",
         )
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json()["code"] == "channel_not_supported"
-        assert not UploadedMedia.objects.filter(team=self.team).exists()
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        media = UploadedMedia.objects.get(team=self.team, file_name="report.pdf")
+        assert response.json()["url"] == media.get_absolute_url()
 
     def test_upload_rejects_disguised_image(self, _mock_save):
         response = self._upload(SimpleUploadedFile("shot.png", b"<script>alert(1)</script>", "image/png"))

@@ -756,7 +756,7 @@ export const getConversationsTicketsAttachmentsCreateUrl = (projectId: string, i
  * Upload a file to put in a reply to this ticket.
  *
  * Images are validated and shown inline. Other files are stored as they are and
- * served as a download. Widget tickets do not accept file attachments yet.
+ * served as a download.
  */
 export const conversationsTicketsAttachmentsCreate = async (
     projectId: string,

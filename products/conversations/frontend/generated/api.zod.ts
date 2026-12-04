@@ -431,7 +431,7 @@ export const ConversationsTicketsAiHumanOutcomeCreateBody = /* @__PURE__ */ zod
  * Upload a file to put in a reply to this ticket.
  *
  * Images are validated and shown inline. Other files are stored as they are and
- * served as a download. Widget tickets do not accept file attachments yet.
+ * served as a download.
  */
 export const ConversationsTicketsAttachmentsCreateBody = /* @__PURE__ */ zod.object({
     file: zod.instanceof(File).describe('File to attach. Must be under 20 MiB.'),

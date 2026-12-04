@@ -2288,12 +2288,11 @@ class TicketViewSet(
         """Upload a file to put in a reply to this ticket.
 
         Images are validated and shown inline. Other files are stored as they are and
-        served as a download. Widget tickets do not accept file attachments yet.
+        served as a download.
         """
-        ticket = self.get_object()
+        # Runs the ticket lookup for its access check. The upload itself does not depend on the ticket.
+        self.get_object()
 
-        if ticket.channel_source == Channel.WIDGET:
-            raise ValidationError(code="channel_not_supported", detail="Widget tickets do not accept file attachments.")
         if not settings.OBJECT_STORAGE_ENABLED:
             raise ValidationError(
                 code="object_storage_required", detail="Object storage must be available to attach files."
