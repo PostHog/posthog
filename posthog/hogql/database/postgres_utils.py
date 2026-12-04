@@ -72,16 +72,20 @@ def add_postgres_foreign_key_lazy_joins(
             return
         hogql_table = cast(Table, hogql_table.load())
 
+    # A target whose definition fails to load costs only its own relationship, so each one is isolated.
     for foreign_key in foreign_keys:
-        _add_foreign_key_lazy_join(
-            hogql_table=hogql_table,
-            warehouse_table=warehouse_table,
-            database=database,
-            column=foreign_key.column,
-            target_table=foreign_key.target_table,
-            target_column=foreign_key.target_column,
-            overridable_expression_field_ids=overridable_expression_field_ids,
-        )
+        try:
+            _add_foreign_key_lazy_join(
+                hogql_table=hogql_table,
+                warehouse_table=warehouse_table,
+                database=database,
+                column=foreign_key.column,
+                target_table=foreign_key.target_table,
+                target_column=foreign_key.target_column,
+                overridable_expression_field_ids=overridable_expression_field_ids,
+            )
+        except Exception as error:
+            capture_exception(error)
 
     if foreign_keys:
         return
@@ -97,26 +101,29 @@ def add_postgres_foreign_key_lazy_joins(
         if _existing_field_blocks_join(hogql_table.fields.get(field_name), overridable_expression_field_ids):
             continue
 
-        inferred_foreign_key = _find_inferred_foreign_key(
-            column=column_name,
-            base_name=field_name,
-            namespace=namespace,
-            hogql_table=hogql_table,
-            warehouse_table=warehouse_table,
-            database=database,
-        )
-        if inferred_foreign_key is None:
-            continue
+        try:
+            inferred_foreign_key = _find_inferred_foreign_key(
+                column=column_name,
+                base_name=field_name,
+                namespace=namespace,
+                hogql_table=hogql_table,
+                warehouse_table=warehouse_table,
+                database=database,
+            )
+            if inferred_foreign_key is None:
+                continue
 
-        _add_foreign_key_lazy_join(
-            hogql_table=hogql_table,
-            warehouse_table=warehouse_table,
-            database=database,
-            column=inferred_foreign_key.column,
-            target_table=inferred_foreign_key.target_table,
-            target_column=inferred_foreign_key.target_column,
-            overridable_expression_field_ids=overridable_expression_field_ids,
-        )
+            _add_foreign_key_lazy_join(
+                hogql_table=hogql_table,
+                warehouse_table=warehouse_table,
+                database=database,
+                column=inferred_foreign_key.column,
+                target_table=inferred_foreign_key.target_table,
+                target_column=inferred_foreign_key.target_column,
+                overridable_expression_field_ids=overridable_expression_field_ids,
+            )
+        except Exception as error:
+            capture_exception(error)
 
 
 def _get_foreign_keys_from_schemas(schemas: Sequence[ExternalDataSchema]) -> list[WarehouseForeignKey]:

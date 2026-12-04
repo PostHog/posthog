@@ -1589,10 +1589,12 @@ class Database(BaseModel):
         The full graph is built in a single pass (not just the accessed table) so reverse joins and
         field precedence match the eager path exactly. Resolving a foreign-key target re-enters
         get_table, so `_foreign_keys_building_thread` guards that recursion rather than the built
-        flag — the work stays pending until the pass finishes, so a mid-pass failure doesn't leave a
-        half-wired graph behind. Callers that swallow resolution errors retry on their next access
-        instead. A database can be shared by concurrent query threads, so a thread that isn't the
-        builder blocks on the lock and observes the finished graph rather than a half-wired one.
+        flag. A source table whose definition fails to load, or a relationship whose target fails to
+        resolve, is skipped and reported, as the warehouse join pass does, and every other table keeps
+        its joins. The pass then marks itself built, so a broken definition is reported once per
+        database build instead of failing every later read of an unrelated warehouse table. A
+        database can be shared by concurrent query threads, so a thread that isn't the builder
+        blocks on the lock and observes the finished graph rather than a half-wired one.
         Saved expressions were applied at build time (before this runs), so foreign keys are allowed
         to replace a colliding saved-expression field — preserving the eager "saved expressions never
         shadow a join field" invariant. Only fields saved expressions created are overridable; the
@@ -1609,13 +1611,16 @@ class Database(BaseModel):
             try:
                 with tracer.start_as_current_span("warehouse_foreign_keys"):
                     for deferred_table, warehouse_table_model in self._deferred_foreign_key_tables:
-                        add_postgres_foreign_key_lazy_joins(
-                            hogql_table=deferred_table,
-                            warehouse_table=warehouse_table_model,
-                            database=self,
-                            schemas=_get_active_external_data_schemas(warehouse_table_model),
-                            overridable_expression_field_ids=self._deferred_overridable_expression_field_ids,
-                        )
+                        try:
+                            add_postgres_foreign_key_lazy_joins(
+                                hogql_table=deferred_table,
+                                warehouse_table=warehouse_table_model,
+                                database=self,
+                                schemas=_get_active_external_data_schemas(warehouse_table_model),
+                                overridable_expression_field_ids=self._deferred_overridable_expression_field_ids,
+                            )
+                        except Exception as e:
+                            capture_exception(e)
             finally:
                 self._foreign_keys_building_thread = None
             self._foreign_keys_built = True
