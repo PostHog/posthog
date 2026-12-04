@@ -89,6 +89,7 @@ export const OFFERED_MODEL_FAMILIES: readonly string[] = [
   "claude-sonnet",
   "deepseek-ai/deepseek-v4.1-flash-1017",
   "deepseek-ai/deepseek-v4.1-flash-1017-fast",
+  "ergo",
   "glm",
   "glm-flash",
   "gpt",
@@ -116,7 +117,9 @@ export const NEVER_OFFERED_MODELS: readonly string[] = [
 
 /** The feature flag a person needs before a picker offers a family. Empty
     while no family is behind a rollout. */
-export const MODEL_FAMILY_ACCESS_FLAGS: Readonly<Record<string, string>> = {};
+export const MODEL_FAMILY_ACCESS_FLAGS: Readonly<Record<string, string>> = {
+  ergo: "tasks-ergo",
+};
 
 /** The model a run uses when it pins none. */
 export const DEFAULT_MODEL_BY_RUNTIME_ADAPTER: ByRuntimeAdapter<string> = {
