@@ -239,7 +239,9 @@ def _has_group_column(config: FlagExposureConfig) -> bool:
     """The flag API accepts any group type index, but events hold a `$group_N` column only for the indexes below
     `GROUP_TYPES_LIMIT`. The scoring query of a window on another index fails, which stops the scoring of every window
     of the team, so such an edit opens no window."""
-    index = group_type_index((config.filters or {}).get("aggregation_group_type_index"))
+    # A config that is not a mapping is unreadable, and `_raises` already opens no window for it.
+    filters = config.filters if isinstance(config.filters, Mapping) else {}
+    index = group_type_index(filters.get("aggregation_group_type_index"))
     return index is None or 0 <= index < GROUP_TYPES_LIMIT
 
 
