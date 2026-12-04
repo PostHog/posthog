@@ -2,8 +2,9 @@
 
 Only the sentences about the brand are scored, so praise of a competitor in the same answer does not count as
 praise of the brand. A sentence is about the brand when it names it outside a link, or when it sits in a section
-whose heading names it. The classifier itself is the AI observability ONNX model; it runs on the AEO Temporal
-queue, and this module only prepares its input and folds its output back into one label per answer.
+whose heading names it. The classifier is the aspect sentiment model in `aspect_model.py`, which reads each
+(sentence, brand) pair on the AEO Temporal queue; this module prepares its input and folds its output back into
+one label per answer.
 """
 
 from __future__ import annotations
@@ -13,11 +14,16 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from posthog.dataclasses import frozen
-from posthog.hogql_queries.ai.sentiment_labeling import select_sentiment_label
 
 from products.aeo.backend.brand import brand_pattern
 
 SENTIMENT_LABELS = ("negative", "neutral", "positive")
+# A mention is positive when any of its sentences reaches ASPECT_POSITIVE, negative when any reaches ASPECT_NEGATIVE,
+# and mixed when both happen. The thresholds come from a benchmark on 42 labelled answers: tuned on one half, checked
+# on the other. Negative needs far more confidence, because the model reads plain facts about limits as negative.
+ASPECT_POSITIVE = 0.35
+ASPECT_NEGATIVE = 0.95
+MIXED = "mixed"
 # Stored on a brand row whose mentions no sentence of the answer holds, so the backlog moves past it.
 UNSCORABLE = "unscorable"
 # Bounds the classifier input per answer: an answer that names the brand in more sentences than
@@ -160,23 +166,36 @@ def _sentences(
     return sentences
 
 
-def sentence_sentiment(sentence: BrandSentence, scores: Mapping[str, float]) -> SentenceSentiment:
-    """The label of one sentence, picked with the same neutral margin as the answer's label."""
-    label = select_sentiment_label(dict(scores))
-    return SentenceSentiment(start=sentence.start, end=sentence.end, label=label, score=round(scores[label], 4))
+def aspect_label(sentence_probabilities: Sequence[Mapping[str, float]]) -> str:
+    """The mention's label from its sentences' probabilities: positive, negative, mixed or neutral."""
+    positive = any(p.get("positive", 0.0) >= ASPECT_POSITIVE for p in sentence_probabilities)
+    negative = any(p.get("negative", 0.0) >= ASPECT_NEGATIVE for p in sentence_probabilities)
+    if positive and negative:
+        return MIXED
+    return "positive" if positive else "negative" if negative else "neutral"
 
 
-def aggregate_sentiment(sentence_scores: Sequence[Mapping[str, float]]) -> AnswerSentiment | None:
-    """One label for the answer from its brand sentences' class scores.
+def sentence_sentiment(sentence: BrandSentence, probabilities: Mapping[str, float]) -> SentenceSentiment:
+    """The label of one sentence, with the thresholds of the answer's label."""
+    label = aspect_label([probabilities])
+    return SentenceSentiment(
+        start=sentence.start, end=sentence.end, label=label, score=round(probabilities.get(label, 0.0), 4)
+    )
 
-    The class scores are averaged over the sentences before the label is picked, so one strongly
-    negative sentence among neutral ones pulls the answer toward negative without a majority vote
-    flipping it, and the same neutral margin as AI observability keeps near-ties neutral."""
-    if not sentence_scores:
+
+def aggregate_sentiment(sentence_probabilities: Sequence[Mapping[str, float]]) -> AnswerSentiment | None:
+    """One label for the answer from its brand sentences' probabilities.
+
+    A mixed answer, recommended with a caveat, is stored as positive: Rankings shows three shares, and most answers
+    that recommend a brand add some caveat. The score is the probability that decided the label: the strongest
+    positive or negative sentence, or the mean neutral probability."""
+    if not sentence_probabilities:
         return None
-    mean_scores = {
-        label: round(sum(scores.get(label, 0.0) for scores in sentence_scores) / len(sentence_scores), 4)
-        for label in SENTIMENT_LABELS
-    }
-    label = select_sentiment_label(mean_scores)
-    return AnswerSentiment(label=label, score=mean_scores[label])
+    label = aspect_label(sentence_probabilities)
+    if label == MIXED:
+        label = "positive"
+    if label == "neutral":
+        score = sum(p.get("neutral", 0.0) for p in sentence_probabilities) / len(sentence_probabilities)
+    else:
+        score = max(p.get(label, 0.0) for p in sentence_probabilities)
+    return AnswerSentiment(label=label, score=round(score, 4))

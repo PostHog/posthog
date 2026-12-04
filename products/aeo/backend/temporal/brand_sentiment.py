@@ -1,11 +1,10 @@
 """Scores brand sentiment for one citation run.
 
-The ONNX sentiment model and its dependencies are only in the LLM analytics image,
-which the AEO Temporal queue's worker runs, so the runner cannot classify inline: it starts this
-workflow, and the activity reads the run's answers back from Postgres, scores the
-sentences that name the brand, and writes the label and score to the check rows.
-With time left, it scores the sentences that name each other catalog brand the same way,
-and writes those labels to the answer's brand rows.
+The aspect sentiment model and its ONNX dependencies are only in the AEO worker image, so the runner cannot
+classify inline: it starts this workflow, and the activity reads the run's answers back from Postgres, scores each
+sentence about the brand as a (sentence, brand) pair, and writes the label and score to the check rows. With time
+left, it scores the sentences that name each other catalog brand the same way, and writes those labels to the
+answer's brand rows.
 """
 
 from __future__ import annotations
@@ -37,8 +36,8 @@ from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.common.utils import close_db_connections
 
-from products.aeo.backend import sentiment_shadow
-from products.aeo.backend.brand import brand_pattern, brand_regex
+from products.aeo.backend import aspect_model, sentiment_shadow
+from products.aeo.backend.brand import brand_names, brand_pattern, brand_regex
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.engines import own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind
@@ -67,7 +66,6 @@ CLASSIFY_TIMEOUT = dt.timedelta(minutes=15)
 SCORING_BUDGET = dt.timedelta(minutes=10)
 # Each answer's score is saved as soon as it is classified, so progress shows up while a pass runs.
 ANSWERS_PER_WRITE = 1
-CLASSIFY_BATCH = 32
 # Brand rows are short, a few sentences each, so they are saved in larger groups.
 BRANDS_PER_WRITE = 20
 # Answers scored before the setting was turned on, or missed by a failed run, are picked up from
@@ -89,7 +87,9 @@ class AEOBrandSentimentInputs:
 class _PendingAnswer:
     check_id: str
     sentences: list[BrandSentence]
-    # The own brand's name as the answer writes it, for the shadow labelers that read a brand by name.
+    # The own brand's name as the answer first writes it, which the model reads each sentence against.
+    aspect: str
+    # The same name for the shadow labelers, or "" when the answer names more than one own brand.
     brand: str = ""
 
 
@@ -158,9 +158,23 @@ def _load_pending(inputs: AEOBrandSentimentInputs) -> _PendingBatch:
         if not sentences:
             continue
         pending.append(
-            _PendingAnswer(check_id=str(check_id), sentences=sentences, brand=_shadow_brand(sentences, pattern))
+            _PendingAnswer(
+                check_id=str(check_id),
+                sentences=sentences,
+                aspect=_own_aspect(text or "", sentences, pattern) or brand_names(target_domains)[0],
+                brand=_shadow_brand(sentences, pattern),
+            )
         )
     return _PendingBatch(answers=pending, own_domains_key=key)
+
+
+def _own_aspect(text: str, sentences: Sequence[BrandSentence], pattern: re.Pattern[str] | None) -> str:
+    """The own brand's first name in the brand sentences, as written. A sentence under a brand heading may not
+    repeat the name, so every sentence of the answer is read against this one."""
+    for sentence in sentences:
+        if pattern and (match := pattern.search(text, sentence.start, sentence.end)):
+            return match.group(0)
+    return ""
 
 
 def _shadow_brand(sentences: Sequence[BrandSentence], pattern: re.Pattern[str] | None) -> str:
@@ -262,14 +276,8 @@ def _write_brand_scores(team_id: int, scored: Mapping[str, AnswerSentiment]) -> 
     return written
 
 
-async def _classify(texts: list[str]) -> list[Mapping[str, float]]:
-    import posthog.temporal.ai_observability.sentiment.model as sentiment_model  # noqa: PLC0415 -- ONNX deps
-
-    scores: list[Mapping[str, float]] = []
-    for offset in range(0, len(texts), CLASSIFY_BATCH):
-        results = await sentiment_model.classify_in_executor(texts[offset : offset + CLASSIFY_BATCH])
-        scores.extend(result.scores for result in results)
-    return scores
+async def _classify(sentences: Sequence[BrandSentence], aspect: str) -> list[dict[str, float]]:
+    return await aspect_model.classify_in_executor([sentence.text for sentence in sentences], aspect)
 
 
 @activity.defn
@@ -302,9 +310,9 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
     if not pending and not brands:
         return {"scored": 0, "answers": 0, "brands_scored": 0}
 
-    # Fails fast when the worker image lacks the ONNX dependencies, before any answer is classified.
+    # Fails fast when the worker image lacks the model or its ONNX dependencies, before any answer is classified.
     try:
-        import posthog.temporal.ai_observability.sentiment.model  # noqa: F401, PLC0415 -- ONNX deps
+        await asyncio.to_thread(aspect_model.load)
     except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
         return _model_unavailable(inputs, pending, error)
 
@@ -317,15 +325,12 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         if start and time.monotonic() > deadline:
             break
         group = pending[start : start + ANSWERS_PER_WRITE]
-        try:
-            all_scores = await _classify([sentence.text for answer in group for sentence in answer.sentences])
-        except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
-            return _model_unavailable(inputs, pending, error)
         scored: list[_ScoredAnswer] = []
-        position = 0
         for answer in group:
-            sentence_scores = all_scores[position : position + len(answer.sentences)]
-            position += len(answer.sentences)
+            try:
+                sentence_scores = await _classify(answer.sentences, answer.aspect)
+            except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
+                return _model_unavailable(inputs, pending, error)
             sentiment = aggregate_sentiment(sentence_scores)
             if sentiment is not None:
                 scored.append(
@@ -351,15 +356,12 @@ async def classify_aeo_brand_sentiment(inputs: AEOBrandSentimentInputs) -> dict[
         if (start or classified) and time.monotonic() > deadline:
             break
         group_brands = brands[start : start + BRANDS_PER_WRITE]
-        try:
-            all_scores = await _classify([sentence.text for brand in group_brands for sentence in brand.sentences])
-        except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
-            return _model_unavailable(inputs, pending, error)
         brand_scores: dict[str, AnswerSentiment] = {}
-        position = 0
         for brand in group_brands:
-            sentiment = aggregate_sentiment(all_scores[position : position + len(brand.sentences)])
-            position += len(brand.sentences)
+            try:
+                sentiment = aggregate_sentiment(await _classify(brand.sentences, brand.brand))
+            except (ImportError, FileNotFoundError, ModelIntegrityError) as error:
+                return _model_unavailable(inputs, pending, error)
             if sentiment is not None:
                 brand_scores[brand.check_brand_id] = sentiment
         try:

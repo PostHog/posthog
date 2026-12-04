@@ -78,41 +78,53 @@ def test_brand_sentences_are_bounded():
 
 
 @pytest.mark.parametrize(
-    "scores, expected",
+    "probabilities, expected",
     [
         ([], None),
         ([{"positive": 0.9, "neutral": 0.08, "negative": 0.02}], AnswerSentiment(label="positive", score=0.9)),
-        # The mean decides: one strongly negative sentence beats two mildly neutral ones.
+        # One positive sentence among descriptive ones is enough; the score is the strongest positive sentence.
         (
             [
-                {"positive": 0.1, "neutral": 0.5, "negative": 0.4},
-                {"positive": 0.05, "neutral": 0.45, "negative": 0.5},
-                {"positive": 0.0, "neutral": 0.05, "negative": 0.95},
+                {"positive": 0.05, "neutral": 0.9, "negative": 0.05},
+                {"positive": 0.4, "neutral": 0.55, "negative": 0.05},
             ],
-            AnswerSentiment(label="negative", score=0.6167),
+            AnswerSentiment(label="positive", score=0.4),
         ),
-        # A polar label that only just beats neutral stays neutral, as in AI observability.
-        ([{"positive": 0.5, "neutral": 0.4, "negative": 0.1}], AnswerSentiment(label="neutral", score=0.4)),
-        ([{"positive": 1.0}], AnswerSentiment(label="positive", score=1.0)),
+        # Negative needs a confident sentence: a plain fact about a limit stays neutral.
+        (
+            [{"positive": 0.02, "neutral": 0.08, "negative": 0.9}, {"positive": 0.1, "neutral": 0.8, "negative": 0.1}],
+            AnswerSentiment(label="neutral", score=0.44),
+        ),
+        ([{"positive": 0.01, "neutral": 0.02, "negative": 0.97}], AnswerSentiment(label="negative", score=0.97)),
+        # Recommended with a caveat is mixed, stored as positive.
+        (
+            [
+                {"positive": 0.8, "neutral": 0.15, "negative": 0.05},
+                {"positive": 0.01, "neutral": 0.02, "negative": 0.97},
+            ],
+            AnswerSentiment(label="positive", score=0.8),
+        ),
     ],
 )
-def test_aggregate_sentiment_averages_sentence_scores_before_labeling(scores: list[dict[str, float]], expected):
-    assert aggregate_sentiment(scores) == expected
+def test_aggregate_sentiment_labels_the_answer_by_its_strongest_sentences(
+    probabilities: list[dict[str, float]], expected
+):
+    assert aggregate_sentiment(probabilities) == expected
 
 
 @pytest.mark.parametrize(
-    "scores, label, score",
+    "probabilities, label, score",
     [
-        ({"positive": 0.05, "neutral": 0.15, "negative": 0.8}, "negative", 0.8),
-        # The same neutral margin as the answer's label, so a sentence is never more polar than its answer.
-        ({"positive": 0.5, "neutral": 0.4, "negative": 0.1}, "neutral", 0.4),
+        ({"positive": 0.01, "neutral": 0.02, "negative": 0.97}, "negative", 0.97),
+        ({"positive": 0.05, "neutral": 0.15, "negative": 0.8}, "neutral", 0.15),
+        ({"positive": 0.4, "neutral": 0.55, "negative": 0.05}, "positive", 0.4),
     ],
 )
-def test_sentence_sentiment_keeps_the_span_and_labels_with_the_neutral_margin(
-    scores: dict[str, float], label: str, score: float
+def test_sentence_sentiment_keeps_the_span_and_labels_with_the_answer_thresholds(
+    probabilities: dict[str, float], label: str, score: float
 ):
     sentence = BrandSentence(start=4, end=20, text="Example is fine.")
-    assert sentence_sentiment(sentence, scores) == SentenceSentiment(start=4, end=20, label=label, score=score)
+    assert sentence_sentiment(sentence, probabilities) == SentenceSentiment(start=4, end=20, label=label, score=score)
 
 
 def _spans(answer: str, *surfaces: str) -> list[MentionSpan]:

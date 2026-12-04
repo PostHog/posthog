@@ -44,8 +44,11 @@ Each check stores `own_domains_key`, a hash of the own domains it was computed a
 Adding an own brand, or any kind or status edit, queues a recompute about a minute later.
 The recompute rewrites `cited`, `target_urls` and `target_best_position` of the checks whose key is stale, and clears their brand sentiment so the next sentiment run scores them for the current brand.
 The sentiment run only scores, and only writes, checks that carry the current key.
-With the `aeo-sentiment-shadow` flag on, the sentiment run also labels the mentions it scored with two candidate models: an aspect sentiment model and Jev.
+It reads each sentence about a brand together with the brand's name with an aspect sentiment model (DeBERTa-v3, baked into the AEO worker image), so praise of a competitor in the same sentence does not count for the brand.
+An answer is positive when one of its sentences is clearly positive, negative when one is confidently negative and none is positive, and neutral otherwise; one with both is stored as positive.
+With the `aeo-sentiment-shadow` flag on, the sentiment run also labels the mentions it scored with the aspect model's four-way label, mixed kept, and with Jev.
 It captures their labels as an `aeo sentiment shadow` event per answer in the team's project, next to the live label, and changes nothing on the checks.
+After a change to how sentiment is labeled, `python manage.py relabel_aeo_sentiment --team-id <id>` clears the labels in the sentiment run's 30-day window so the next runs score them again (`--dry-run` counts them first).
 Each citation run ends with the same reconcile, which repairs checks recorded while the own domains changed and any recompute that failed to queue or finish.
 
 ## Usage

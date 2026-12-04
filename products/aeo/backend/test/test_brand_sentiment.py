@@ -3,6 +3,8 @@ import uuid
 import asyncio
 import datetime as dt
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -19,10 +21,9 @@ from posthog.models.organization import Organization
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 from posthog.onnx_model_integrity import ModelIntegrityError
-from posthog.temporal.ai_observability.sentiment.schema import SentimentResult
 from posthog.temporal.ai_observability.sentiment.tests.test_model import bake
 
-from products.aeo.backend import sentiment_shadow
+from products.aeo.backend import aspect_model, sentiment_shadow
 from products.aeo.backend.brand import brand_pattern
 from products.aeo.backend.engines import CitationCheck, own_domains_key
 from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, CheckMode
@@ -40,6 +41,7 @@ from products.aeo.backend.test.factories import create_own_brand, store_what_the
 from products.ml_inference.backend.facade.contracts import ChoiceAnswer, DecisionAnswer, DecisionRequest, DecisionResult
 
 _MODULE = "products.aeo.backend.temporal.brand_sentiment"
+_ASPECT = "products.aeo.backend.aspect_model"
 _CURRENT_KEY = own_domains_key(["example.com"])
 
 
@@ -98,9 +100,15 @@ def _age(check: AEOCitationCheck, days: int) -> None:
         AEOCitationCheck.objects.filter(id=check.id).update(created_at=timezone.now() - dt.timedelta(days=days))
 
 
-def _result(**scores: float) -> SentimentResult:
-    label = max(scores, key=scores.__getitem__)
-    return SentimentResult(label=label, score=scores[label], scores=scores)
+def _result(**probabilities: float) -> dict[str, float]:
+    return probabilities
+
+
+@contextmanager
+def _aspect_model(classify: object) -> Iterator[None]:
+    """The aspect model, loaded, with `classify` standing in for its inference: (sentences, brand) -> probabilities."""
+    with patch(f"{_ASPECT}.load"), patch(f"{_ASPECT}.classify", classify):
+        yield
 
 
 @pytest.mark.django_db(transaction=True)
@@ -115,7 +123,7 @@ async def test_activity_scores_the_runs_answers_then_the_recent_unscored_backlog
     classify = MagicMock(
         side_effect=[
             [_result(positive=0.9, neutral=0.08, negative=0.02)],
-            [_result(positive=0.05, neutral=0.15, negative=0.8), _result(positive=0.75, neutral=0.2, negative=0.05)],
+            [_result(positive=0.02, neutral=0.01, negative=0.97), _result(positive=0.75, neutral=0.2, negative=0.05)],
             [_result(positive=0.1, neutral=0.85, negative=0.05)],
         ]
     )
@@ -123,7 +131,7 @@ async def test_activity_scores_the_runs_answers_then_the_recent_unscored_backlog
     # Cap of 4 leaves one backlog slot after the run's own rows. The older brand-less backlog row
     # must not take it from the newer answer that names the brand.
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _aspect_model(classify),
         patch(f"{_MODULE}.MAX_ROWS_PER_RUN", 4),
     ):
         result = await ActivityEnvironment().run(
@@ -156,13 +164,14 @@ async def test_activity_scores_the_runs_answers_then_the_recent_unscored_backlog
         ]
 
     assert await sync_to_async(sentences)("two_sentences") == [
-        ("Example is slow.", "negative", 0.8),
+        ("Example is slow.", "negative", 0.97),
         ("Still, Example is cheap.", "positive", 0.75),
     ]
     assert await sync_to_async(sentences)("no_brand") is None
+    # A recommendation with a caveat is mixed, stored as positive and scored on its strongest positive sentence.
     assert await sync_to_async(sentiments)() == {
         "praise": ("positive", 0.9),
-        "two_sentences": ("negative", 0.425),
+        "two_sentences": ("positive", 0.75),
         "no_brand": (None, None),
         "failed": (None, None),
         "scored": ("neutral", 0.5),
@@ -204,18 +213,22 @@ async def test_activity_scores_each_other_brand_on_the_sentences_that_name_it(se
     classify = MagicMock(
         side_effect=[
             [_result(positive=0.9, neutral=0.08, negative=0.02)],
-            [_result(positive=0.05, neutral=0.15, negative=0.8)],
+            [_result(positive=0.02, neutral=0.01, negative=0.97)],
         ]
     )
 
-    with patch("posthog.temporal.ai_observability.sentiment.model.classify", classify):
+    with _aspect_model(classify):
         result = await ActivityEnvironment().run(
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
         )
 
     assert result == {"scored": 1, "answers": 1, "brands_scored": 1}
-    # The own brand's sentence and the competitor's are classified apart, so praise of one is never the other's.
-    assert [call.args[0] for call in classify.call_args_list] == [["Example is fast."], ["Rival is slow and pricey."]]
+    # The own brand's sentence and the competitor's are classified apart, each against its own name, so praise of
+    # one is never the other's.
+    assert [call.args for call in classify.call_args_list] == [
+        (["Example is fast."], "Example"),
+        (["Rival is slow and pricey."], "Rival"),
+    ]
 
     def brand_sentiments() -> set[tuple[str, str, str | None]]:
         with team_scope(team.pk):
@@ -253,7 +266,7 @@ async def test_activity_scores_the_own_brand_when_the_worker_cannot_read_the_bra
     classify = MagicMock(return_value=[_result(positive=0.9, neutral=0.08, negative=0.02)])
 
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _aspect_model(classify),
         _brand_rows_raise(psycopg.errors.InsufficientPrivilege("permission denied for table posthog_aeo_check_brand")),
     ):
         result = await ActivityEnvironment().run(
@@ -274,7 +287,7 @@ async def test_activity_raises_other_database_errors_on_the_brand_rows(settings)
     run_id, _, _ = await sync_to_async(_seed_competitor_answers)(team)
 
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", MagicMock()),
+        _aspect_model(MagicMock()),
         _brand_rows_raise(psycopg.errors.UndefinedColumn('column "sentiment" does not exist')),
         pytest.raises(ProgrammingError),
     ):
@@ -329,18 +342,12 @@ async def test_shadow_labelers_record_one_event_per_scored_answer(
     team = await sync_to_async(_team)()
     run_id, recent, _ = await sync_to_async(_seed_competitor_answers)(team)
     await sync_to_async(_approve_ai_data_processing)(team, approved)
-    classify = MagicMock(
-        side_effect=[
-            [_result(positive=0.1, neutral=0.85, negative=0.05)],
-            [_result(positive=0.05, neutral=0.15, negative=0.8)],
-        ]
-    )
+    classify = MagicMock(side_effect=_fake_aspect)
     capture = MagicMock()
 
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _aspect_model(classify),
         patch(f"{_SHADOW}.get_feature_flag_or_none", return_value=flag),
-        patch(f"{_SHADOW}.classify_aspect", side_effect=_fake_aspect),
         patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=_fake_decide),
         patch(f"{_SHADOW}.capture_internal", capture),
     ):
@@ -364,7 +371,7 @@ async def test_shadow_labelers_record_one_event_per_scored_answer(
         (brand["brand"], brand["kind"], brand["live"], brand["aspect"], brand["jev"])
         for brand in properties["aeo_brands"]
     ] == [
-        ("Example", "own", "neutral", "positive", "positive"),
+        ("Example", "own", "positive", "positive", "positive"),
         ("Rival", "competitor", "negative", "negative", "mixed"),
     ]
 
@@ -378,14 +385,14 @@ async def test_shadow_labeler_failures_leave_the_live_scores_intact(settings) ->
     classify = MagicMock(
         side_effect=[
             [_result(positive=0.9, neutral=0.08, negative=0.02)],
-            [_result(positive=0.05, neutral=0.15, negative=0.8)],
+            [_result(positive=0.02, neutral=0.01, negative=0.97)],
         ]
     )
 
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _aspect_model(classify),
         patch(f"{_SHADOW}.get_feature_flag_or_none", return_value=True),
-        patch(f"{_SHADOW}.classify_aspect", side_effect=FileNotFoundError("no aspect model")),
+        patch(f"{_SHADOW}._run_aspect", side_effect=FileNotFoundError("no aspect model")),
         patch(f"{_SHADOW}.ml_inference.decide_when_available", side_effect=TimeoutError()),
         patch(f"{_SHADOW}.capture_internal", side_effect=ConnectionError()),
     ):
@@ -425,11 +432,11 @@ def test_aspect_model_refuses_to_load_a_tampered_model_onnx(tmp_path) -> None:
     (model_dir / "model.onnx").write_bytes(b"crafted graph")
 
     with (
-        patch.object(sentiment_shadow, "ASPECT_MODEL_CACHE", model_dir),
-        patch.dict(sentiment_shadow._aspect_cache, clear=True),
+        patch.object(aspect_model, "ASPECT_MODEL_CACHE", model_dir),
+        patch.dict(aspect_model._cache, clear=True),
     ):
         with pytest.raises(ModelIntegrityError, match="model.onnx"):
-            sentiment_shadow._aspect_model()
+            aspect_model.load()
 
 
 @pytest.mark.parametrize("stuck", ["_check_details", "_capture"])
@@ -545,7 +552,7 @@ def _seed_an_unscorable_row_before_a_scorable_one(team: Team) -> tuple[AEOCitati
 async def test_unscorable_brand_rows_are_marked_so_the_backlog_moves_past_them(settings) -> None:
     team = await sync_to_async(_team)()
     blocked, recent = await sync_to_async(_seed_an_unscorable_row_before_a_scorable_one)(team)
-    classify = MagicMock(return_value=[_result(positive=0.05, neutral=0.15, negative=0.8)])
+    classify = MagicMock(return_value=[_result(positive=0.01, neutral=0.02, negative=0.97)])
 
     def rival_sentiments() -> dict[str, str | None]:
         with team_scope(team.pk):
@@ -559,7 +566,7 @@ async def test_unscorable_brand_rows_are_marked_so_the_backlog_moves_past_them(s
 
     # With one row per pass, the oldest row is the unscorable one. The first pass marks it, the second scores the next.
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _aspect_model(classify),
         patch(f"{_MODULE}.MAX_ROWS_PER_RUN", 1),
     ):
         for _ in range(2):
@@ -586,9 +593,11 @@ async def test_a_pass_without_a_run_scores_the_whole_recent_backlog(settings) ->
         brand_sentiment_score=0.7,
     )
     await sync_to_async(_age)(label_only, 20)
-    classify = MagicMock(side_effect=lambda texts: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts])
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
+    )
 
-    with patch("posthog.temporal.ai_observability.sentiment.model.classify", classify):
+    with _aspect_model(classify):
         result = await ActivityEnvironment().run(
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=None)
         )
@@ -618,10 +627,12 @@ async def test_a_pass_that_runs_out_of_time_keeps_the_scores_it_finished(setting
     await sync_to_async(create_own_brand)(team, "example.com")
     _, checks = await sync_to_async(_seed_run)(team)
     await sync_to_async(_age)(checks["other_run"], 10)
-    classify = MagicMock(side_effect=lambda texts: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts])
+    classify = MagicMock(
+        side_effect=lambda texts, aspect: [_result(positive=0.6, neutral=0.3, negative=0.1) for _ in texts]
+    )
 
     with (
-        patch("posthog.temporal.ai_observability.sentiment.model.classify", classify),
+        _aspect_model(classify),
         patch(f"{_MODULE}.SCORING_BUDGET", dt.timedelta(0)),
     ):
         result = await ActivityEnvironment().run(
@@ -646,12 +657,12 @@ async def test_activity_drops_scores_of_checks_re_keyed_while_the_model_ran(sett
     run_id, checks = await sync_to_async(_seed_run)(team)
     re_keyed = checks["praise"]
 
-    def reconcile_meanwhile(texts: list[str]) -> list[SentimentResult]:
+    def reconcile_meanwhile(texts: list[str], aspect: str) -> list[dict[str, float]]:
         with team_scope(team.pk):
             AEOCitationCheck.objects.filter(id=re_keyed.id).update(own_domains_key=own_domains_key(["new.com"]))
         return [_result(positive=0.9, neutral=0.08, negative=0.02) for _ in texts]
 
-    with patch("posthog.temporal.ai_observability.sentiment.model.classify", reconcile_meanwhile):
+    with _aspect_model(reconcile_meanwhile):
         result = await ActivityEnvironment().run(
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
         )
@@ -678,7 +689,7 @@ async def test_activity_leaves_rows_unscored_when_the_model_is_unavailable(setti
     await sync_to_async(create_own_brand)(team, "example.com")
     run_id, checks = await sync_to_async(_seed_run)(team)
 
-    with patch("posthog.temporal.ai_observability.sentiment.model.classify", MagicMock(side_effect=error)):
+    with _aspect_model(MagicMock(side_effect=error)):
         result = await ActivityEnvironment().run(
             classify_aeo_brand_sentiment, AEOBrandSentimentInputs(team_id=team.id, run_id=str(run_id))
         )
