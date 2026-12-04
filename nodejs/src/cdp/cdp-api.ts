@@ -2022,11 +2022,13 @@ export class CdpApi {
                 return reply('unauthorized', 401, unauthorized)
             }
             let tokenUse: 'first_use' | 'used'
+            let rate: 'within' | 'over' = 'within'
             try {
-                if ((await withinTeamPushRate(this.redis, parseInt(req.params.team_id))) === 'over') {
-                    return reply('rate_limited', 429, { error: 'rate_limited' })
-                }
                 tokenUse = await useTransactionalPushToken(this.redis, claims.jti)
+                // Counted after the token's first use, so replaying a copied token can't spend the project's rate.
+                if (tokenUse === 'first_use') {
+                    rate = await withinTeamPushRate(this.redis, parseInt(req.params.team_id))
+                }
             } catch (error) {
                 logger.error('🔑', 'Transactional push token check failed', {
                     error: error instanceof Error ? error.message : String(error),
@@ -2035,6 +2037,9 @@ export class CdpApi {
             }
             if (tokenUse === 'used') {
                 return reply('token_reused', 401, unauthorized)
+            }
+            if (rate === 'over') {
+                return reply('rate_limited', 429, { error: 'rate_limited' })
             }
             const { distinct_id: distinctId, variables, idempotency_key: idempotencyKey } = parsed.data
 
@@ -2102,6 +2107,7 @@ export class CdpApi {
             const filterGlobals = convertToHogFunctionFilterGlobal({ event, person: undefined, groups: {}, variables })
             const invocation = createHogFlowInvocation(triggerGlobals, hogFlow, filterGlobals)
             invocation.state.triggerMetricPending = true
+            invocation.state.transactionalPush = true
             if (runId) {
                 invocation.id = runId
             }
