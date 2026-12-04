@@ -98,6 +98,13 @@ def flatten_state_version(row: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def flatten_account_user(row: dict[str, Any]) -> dict[str, Any]:
+    result = flatten_resource(row)
+    if isinstance(result.get("last_login_at"), str):
+        result["last_login_at"] = datetime.fromisoformat(result["last_login_at"])
+    return result
+
+
 def flatten_drifted_workspace(row: dict[str, Any]) -> dict[str, Any]:
     result = {key.replace("-", "_"): value for key, value in row.items()}
     if not result.get("workspace_id"):
@@ -109,6 +116,7 @@ def flatten_drifted_workspace(row: dict[str, Any]) -> dict[str, Any]:
 
 
 ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+    "account_users": flatten_account_user,
     "state_versions": flatten_state_version,
     "drifted_workspaces": flatten_drifted_workspace,
 }

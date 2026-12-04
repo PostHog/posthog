@@ -280,6 +280,30 @@ def test_list_walks_every_page_with_its_sort_and_account_filter(
         assert request.headers["accept"] == "application/vnd.api+json"
 
 
+@pytest.mark.parametrize(
+    ("last_login_at", "expected"),
+    [("2025-01-03T04:05:06Z", datetime(2025, 1, 3, 4, 5, 6, tzinfo=UTC)), (None, None)],
+)
+def test_account_user_last_login_is_a_timestamp(
+    config: ScalrSourceConfig, last_login_at: str | None, expected: datetime | None
+) -> None:
+    body = {
+        "data": [
+            {
+                "id": "au-1",
+                "type": "account-users",
+                "attributes": {"status": "Active", "last-login-at": last_login_at},
+            }
+        ],
+        "meta": {"pagination": {"next-page": None}},
+    }
+
+    result = SourceDriver(ScalrSource(), config).run("account_users", [response(body)])
+
+    assert result.raised is None
+    assert [(row["id"], row["status"], row["last_login_at"]) for row in result.rows] == [("au-1", "Active", expected)]
+
+
 def drift(workspace_id: str | None, last_check_at: str | None = "2025-01-01T00:00:00Z") -> dict[str, Any]:
     return {
         "workspace-id": workspace_id,
