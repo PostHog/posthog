@@ -908,23 +908,32 @@ describe('KafkaConsumerV2', () => {
             jest.useFakeTimers()
             try {
                 const read = triggerablePromise()
+                let slowReadStartedAt = 0
                 const eachBatch = jest
                     .fn()
-                    .mockImplementationOnce(() => awaitDependency(read.promise))
+                    .mockRejectedValueOnce(poolerTimeout())
+                    .mockRejectedValueOnce(poolerTimeout())
+                    .mockRejectedValueOnce(poolerTimeout())
+                    .mockRejectedValueOnce(poolerTimeout())
+                    .mockRejectedValueOnce(poolerTimeout())
+                    .mockImplementationOnce(() => {
+                        slowReadStartedAt = Date.now()
+                        return awaitDependency(read.promise)
+                    })
                     .mockResolvedValue({})
                 const starting = startConsuming(eachBatch)
                 await jest.advanceTimersByTimeAsync(5)
                 await starting
                 consumeCallback!(null, batch)
-                await jest.advanceTimersByTimeAsync(0)
+                // Five holds back off 1, 2, 4, 8 and 16 seconds, so the next hold would back off 30.
+                await jest.advanceTimersByTimeAsync(31_100)
+                expect(eachBatch).toHaveBeenCalledTimes(6)
 
-                const start = Date.now()
-                jest.setSystemTime(start + 149_500)
+                jest.setSystemTime(slowReadStartedAt + 140_000)
                 read.reject(poolerTimeout())
-                await jest.advanceTimersByTimeAsync(5)
+                await jest.advanceTimersByTimeAsync(9_500)
 
-                expect(eachBatch.mock.calls).toEqual([[batch], [batch]])
-                jest.setSystemTime(start + 150_500)
+                expect(eachBatch).toHaveBeenCalledTimes(7)
                 expect(consumer.isHealthy().status).toBe('ok')
             } finally {
                 jest.useRealTimers()
