@@ -18,6 +18,7 @@ from products.web_analytics.backend.facade.capture_settings import (
     HEATMAP_FREE_CAPTURE_URL_LIMIT,
     effective_capture_settings,
     is_capture_all_urls_entitled,
+    is_free_plan_capture_url,
     normalize_capture_url,
     save_capture_settings,
     top_heatmap_pages,
@@ -140,6 +141,15 @@ class HeatmapCaptureSettingsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericView
                     {
                         "url_allowlist": f"Your plan captures up to {HEATMAP_FREE_CAPTURE_URL_LIMIT} URLs. "
                         "Remove some, or upgrade to capture all pages."
+                    }
+                )
+            unsupported_wildcard_urls = [url for url in url_allowlist if not is_free_plan_capture_url(url)]
+            if unsupported_wildcard_urls:
+                raise serializers.ValidationError(
+                    {
+                        "url_allowlist": "On your plan, a URL with * must start with a page or folder, "
+                        "like https://example.com/docs/*. Change "
+                        f"{', '.join(unsupported_wildcard_urls)}, or upgrade to capture all pages."
                     }
                 )
 

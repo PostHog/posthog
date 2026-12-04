@@ -162,6 +162,7 @@ export function HeatmapCaptureSettings(): JSX.Element {
                         {captureUrlLimit != null ? `Your plan captures up to ${captureUrlLimit} URLs. ` : ''}
                         Enter full URLs. Use <code>*</code> to match any characters, for example{' '}
                         <code>https://example.com/docs/*</code>.
+                        {captureUrlLimit != null ? ' A URL with * must start with a page or folder.' : ''}
                     </p>
                 </div>
             )}
