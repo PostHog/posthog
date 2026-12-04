@@ -28,9 +28,9 @@
             "type": "number"
         },
         "output": {
-            "const": "json",
             "default": "json",
-            "description": "Response format. Always \"json\" for this tool.",
+            "description": "Response format. Leave it as json, the only format this tool returns.",
+            "enum": ["jsonl", "json"],
             "type": "string"
         },
         "scope": {

@@ -7,7 +7,6 @@ import {
     ChannelInstructionsBaseVersionSchema,
     TaskAgentCreateSchema,
     TaskAgentRunCreateSchema,
-    TaskRunLogEntriesOutputSchema,
 } from '@/schema/tool-inputs'
 import { normalizeParamAliases } from '@/tools/cast-helpers'
 import { withPostHogUrl, pickResponseFields, omitResponseFields, type WithPostHogUrl } from '@/tools/tool-utils'
@@ -778,7 +777,10 @@ const TasksRunsSessionLogsRetrieveSchema = () => {
         TasksRunsLogEntriesRetrieveParams.omit({ project_id: true })
             .extend(TasksRunsLogEntriesRetrieveQueryParams.omit({ before: true, tail_bytes: true, view: true }).shape)
             .extend({
-                output: TaskRunLogEntriesOutputSchema,
+                output: TasksRunsLogEntriesRetrieveQueryParams.shape['output']
+                    .default('json')
+                    .optional()
+                    .describe('Response format. Leave it as json, the only format this tool returns.'),
                 start: TasksRunsLogEntriesRetrieveQueryParams.shape['start'].describe(
                     'Zero-based index of the first event to return (default 0). With a filter, it counts only the matching events.'
                 ),
