@@ -4729,17 +4729,17 @@ Note: `Groups` covers all three group operations. `/v1/mgmt/group/all` returns e
 
 ## Develocity — **thin**
 
-Today (5): `build_failures`, `build_tests`, `builds`, `gradle_builds`, `maven_builds`
+Today (7): `build_failures`, `build_tests`, `builds`, `gradle_builds`, `gradle_dependencies`, `maven_builds`, `maven_dependencies`
 
 Diffed against: <https://docs.develocity.ai/downloads/develocity-api-specification/develocity-api-specification-2026.3.0.yaml>
 
 - [x] `Build tests (GET /api/tests/build/{id})` — analyze individual test outcomes, durations, and retries beyond aggregate build test performance (high). Added as `build_tests` (fan-out over `builds`).
 - ~~`Failure groups (GET /api/failures/groups)` — track recurring build and test failures, affected builds, and first and last occurrences (high)~~ — skipped: groups have no identifier, their counts depend on the `buildStartTime` window of the query, and the response has no pagination past 1000 groups. `build_failures` carries the per-build failure rows.
 - ~~`Test cases (GET /api/tests/cases)` — measure failure and flakiness rates for individual tests across builds (medium)~~ — skipped: it takes one exact container name per call (so a fan-out over every container) and returns only outcome counts for the query window. `build_tests` carries the per-build outcomes these counts come from.
-- [ ] `Test containers (GET /api/tests/containers)` — compare test suite outcomes and locate containers with persistent failures or flaky tests (medium)
+- ~~`Test containers (GET /api/tests/containers)` — compare test suite outcomes and locate containers with persistent failures or flaky tests (medium)~~ — skipped: it needs a query window, returns only outcome counts and Build Scan ids for that window, and has no pagination. `build_tests` carries the per-build container outcomes these counts come from.
 - [x] `Build failures (GET /api/failures/builds/{id})` — attach failure messages and affected tasks or tests to imported builds (medium). Added as `build_failures` (fan-out over `builds`).
-- [ ] `Gradle dependencies (GET /api/builds/{id}/gradle-dependencies)` — analyze dependency versions and origins across Gradle builds (medium)
-- [ ] `Maven dependencies (GET /api/builds/{id}/maven-dependencies)` — analyze dependency versions and origins across Maven builds (medium)
+- [x] `Gradle dependencies (GET /api/builds/{id}/gradle-dependencies)` — analyze dependency versions and origins across Gradle builds (medium). Added as `gradle_dependencies` (fan-out over Gradle `builds`).
+- [x] `Maven dependencies (GET /api/builds/{id}/maven-dependencies)` — analyze dependency versions and origins across Maven builds (medium). Added as `maven_dependencies` (fan-out over Maven `builds`).
 
 Note: Parsed all GET paths and selected response schemas in the official 2026.3.0 OpenAPI specification. All three tables call /api/builds; tool tables request attributes, cache performance, and aggregate test performance. Missing test and failure collections need build or container fan-out, query windows, and pagination; failure APIs are marked beta. Access-control configuration, credentials, and optional model fields were excluded from these table gaps.
 
