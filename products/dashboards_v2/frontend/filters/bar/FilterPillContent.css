@@ -1,5 +1,6 @@
 .FilterPillContent__label {
     padding-right: 0.375rem;
+    margin-right: 0.25rem;
     color: var(--color-text-secondary);
     border-right: 1px solid var(--border);
 }

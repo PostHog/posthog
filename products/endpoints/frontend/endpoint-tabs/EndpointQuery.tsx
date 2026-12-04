@@ -90,7 +90,8 @@ function EndpointHogQLQuery({ version, query }: { version?: number; query: HogQL
                 },
                 display: ChartDisplayType.ActionsLineGraph,
             })
-            runQuery(query.query)
+            // Opening the endpoint page runs the query for the user, so don't show the agent hint
+            runQuery(query.query, undefined, false, true)
         }
     }, [query.query, query.variables, query.filters, queryInput]) // eslint-disable-line react-hooks/exhaustive-deps
 

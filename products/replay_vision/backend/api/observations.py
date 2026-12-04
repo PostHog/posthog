@@ -8,9 +8,8 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, QuerySet, Value, When
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -41,8 +40,8 @@ from posthog.models.user import User
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import ReplayVisionSearchBurstRateThrottle, ReplayVisionSearchSustainedRateThrottle
 from posthog.renderers import ServerSentEventRenderer
-from posthog.session_recordings.models.session_recording import SessionRecording
 
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.api.access import require_recording_access
@@ -72,7 +71,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
     annotate_output_number,
     hydrate_for_serialization,
-    jsonb_typeof,
+    snapshot_version,
 )
 from products.replay_vision.backend.models.replay_observation_feed_dismissal import (
     FeedDismissalReason,
@@ -113,6 +112,7 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
+from products.session_replay.backend.facade import api as session_replay_api
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -701,21 +701,23 @@ class _ObservationOrderByFilter(OrderByFilter):
                 annotate_output_number(qs, "confidence", "_order_confidence"), "_order_confidence", descending
             )
         if key == "scanner_version":
-            version_jsonb = KeyTransform("scanner_version", "scanner_snapshot")
-            version_text = KeyTextTransform("scanner_version", "scanner_snapshot")
-            qs = qs.annotate(
-                _version_type=jsonb_typeof(version_jsonb),
-                _order_version=Case(
-                    When(_version_type="number", then=Cast(version_text, IntegerField())),
-                    default=Value(None),
-                    output_field=IntegerField(),
-                ),
-            )
-            return self._order_nulls_last(qs, "_order_version", descending)
+            return self._order_nulls_last(qs.annotate(_order_version=snapshot_version()), "_order_version", descending)
         qs = qs.annotate(
             _order_verdict=KeyTextTransform("verdict", KeyTextTransform("model_output", "scanner_result")),
         )
         return self._order_nulls_last(qs, "_order_verdict", descending)
+
+
+# Retired filter names, each mapped to the name that replaced it. A filterset ignores unknown params, so a
+# client still sending only the old name would get unfiltered results without this check. Frontend bundles
+# from the deploy that added the new names send both, so the old name is ignored when its replacement is present.
+_RETIRED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
+
+
+def _refuse_retired_filters(request: Request) -> None:
+    for retired, replacement in _RETIRED_FILTER_NAMES.items():
+        if retired in request.query_params and replacement not in request.query_params:
+            raise ValidationError({retired: f"`{retired}` is no longer supported. Use `{replacement}` instead."})
 
 
 class _TeamAwareFilterBackend(DjangoFilterBackend):
@@ -782,18 +784,18 @@ class ReplayObservationFilter(django_filters.FilterSet):
         lookup_expr="icontains",
         help_text="Filter to observations whose person email contains this value (case-insensitive).",
     )
-    watch_group = django_filters.UUIDFilter(
+    highlight_group = django_filters.UUIDFilter(
         method="_filter_highlight_group",
         help_text=(
             "Only observations the highlight feed groups with this observation as near duplicates, including itself. "
             "Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     )
-    watch_category = django_filters.CharFilter(
+    highlight_category = django_filters.CharFilter(
         method="_filter_highlight_category",
         help_text=(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: "
-            "failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: "
+            "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
     )
     theme = django_filters.UUIDFilter(
@@ -975,7 +977,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def _filter_highlight_category(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "watch_category")
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "highlight_category")
         if not categories:
             return queryset
         if self._team is None:
@@ -1103,6 +1105,8 @@ class ReplayObservationViewSet(
         super().initial(request, *args, **kwargs)
         if self.action in {"retry"}:
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
+        if self.action in {"list", "retrieve", "stats"}:
+            _refuse_retired_filters(request)
 
     def _scanner_for_url(self) -> ReplayScanner:
         # Per-request cache so `stats` doesn't re-run the RBAC + scanner-lookup roundtrip.
@@ -1402,12 +1406,14 @@ class ReplayObservationViewSet(
         # Object-level access to the recording itself, which the export content endpoint used to apply to
         # these bytes before they moved here. A missing row falls back to the resource-level check
         # `_scanner_for_url` already ran.
-        recording = SessionRecording.objects.filter(
-            team_id=observation.team_id, session_id=observation.session_id
-        ).first()
-        if recording is not None and not self.user_access_control.check_access_level_for_object(
-            recording, required_level="viewer"
-        ):
+        recording_access = session_replay_api.recording_viewer_access(
+            observation.team_id,
+            [observation.session_id],
+            Subject(user_id=self.user_access_control.user.pk)
+            if isinstance(self.user_access_control.user, User) and self.user_access_control.user.pk is not None
+            else None,
+        )
+        if recording_access.get(observation.session_id) is False:
             raise NotFound()
         # Served from here, not through the export content endpoint: that one authorizes a recording
         # export by the recording alone, which would let a reader denied this scanner fetch its frames.

@@ -74,6 +74,7 @@ from products.signals.backend.scout_harness.message_routes import (
     scout_send_message_enabled,
 )
 from products.signals.backend.scout_harness.model_selection import RUNTIME_ADAPTER_CODEX, resolve_scout_model
+from products.signals.backend.scout_harness.operational import unedited_operational_skill_names
 from products.signals.backend.scout_harness.prompt import (
     HARNESS_PROMPT_VERSION,
     MEMORY_UPKEEP_SCOUT,
@@ -1008,6 +1009,9 @@ def _memory_upkeep_is_live(team: Team) -> bool:
     scratchpad, so there is no per-user access to check. The runner sets no ambient team scope and
     the scratchpad manager is fail-closed, so the read opens its own scope on the canonical team,
     where scratchpad rows are stored. A failed read is False: the section is optional steering.
+
+    The upkeep scout's skill must also be the unedited row the harness seeded. A team can author a
+    skill under that name, and the section would then point every scout at entries that skill wrote.
     """
     try:
         canonical_team_id = team.parent_team_id or team.id
@@ -1019,6 +1023,8 @@ def _memory_upkeep_is_live(team: Team) -> bool:
             .exists()
         )
         if not enabled:
+            return False
+        if MEMORY_UPKEEP_SCOUT not in unedited_operational_skill_names(canonical_team_id):
             return False
         with team_scope(canonical_team_id, canonical=True):
             return has_live_entry_created_by(team_id=canonical_team_id, skill_name=MEMORY_UPKEEP_SCOUT)

@@ -1,13 +1,14 @@
 import posthog from 'posthog-js'
 import type { ReactNode } from 'react'
 
-import { LemonButton, LemonCollapse, LemonTag, Link, Spinner, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonTag, Link, Spinner, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
 import { urls } from 'scenes/urls'
 
 import { aiCitationClickProps } from '../../components/Chat/aiCitationClickProps'
+import { TicketSidebarPanel } from '../../components/TicketSidebarWidgets/TicketSidebarPanel'
 import {
     type AITriage,
     type AITriageSource,
@@ -237,39 +238,30 @@ export function AIPanel({ aiTriage, onRerun, rerunning = false }: AIPanelProps):
     ) : null
 
     return (
-        <LemonCollapse
-            className="bg-surface-primary"
-            defaultActiveKey={hasData ? 'ai_triage' : undefined}
-            onChange={(activeKey) =>
+        <TicketSidebarPanel
+            title={
+                <span className="flex items-center min-w-0">
+                    AI triage
+                    <AITriageHeaderTag aiTriage={aiTriage} />
+                </span>
+            }
+            defaultOpen={hasData}
+            onOpenChange={(open) =>
                 // pinned: analytics event name. Dashboards break when it is renamed.
                 posthog.capture('support ai triage panel toggled', {
-                    expanded: activeKey !== null,
+                    expanded: open,
                     ai_triage_result: aiTriage?.result ?? null,
                 })
             }
-            panels={[
-                {
-                    key: 'ai_triage',
-                    header: (
-                        <span className="flex items-center min-w-0">
-                            AI triage
-                            <AITriageHeaderTag aiTriage={aiTriage} />
-                        </span>
-                    ),
-                    content: (
-                        <>
-                            {hasData && aiTriage ? (
-                                <AITriageDetails aiTriage={aiTriage} />
-                            ) : (
-                                <div className="text-muted-alt text-xs">
-                                    No AI draft yet. AI skips tickets your team already replied to.
-                                </div>
-                            )}
-                            {rerunButton}
-                        </>
-                    ),
-                },
-            ]}
-        />
+        >
+            {hasData && aiTriage ? (
+                <AITriageDetails aiTriage={aiTriage} />
+            ) : (
+                <div className="text-muted-alt text-xs">
+                    No AI draft yet. AI skips tickets your team already replied to.
+                </div>
+            )}
+            {rerunButton}
+        </TicketSidebarPanel>
     )
 }

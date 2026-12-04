@@ -24,6 +24,7 @@ export type ReportSheet =
     | 'priority'
     | 'decision'
     | 'pull_request_picker'
+    | 'ai_action'
 
 export type SheetEntry = 'action_bar' | 'chip' | 'inbox_menu'
 

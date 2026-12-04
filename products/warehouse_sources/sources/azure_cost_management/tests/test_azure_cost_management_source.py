@@ -107,9 +107,10 @@ class TestAzureCostManagementSource:
             "401 Client Error: Unauthorized for url: https://login.microsoftonline.com",
             "401 Client Error: Unauthorized for url: https://management.azure.com",
             "403 Client Error: Forbidden for url: https://management.azure.com — no access",
+            "424 Client Error: Failed Dependency for url: https://management.azure.com — Can't do forecast - cost training data is empty",
         ],
     )
-    def test_non_retryable_errors_match_credential_and_permission_failures(self, observed_error: str) -> None:
+    def test_non_retryable_errors_match_unfixable_failures(self, observed_error: str) -> None:
         assert any(key in observed_error for key in self.source.get_non_retryable_errors())
 
     @pytest.mark.parametrize(

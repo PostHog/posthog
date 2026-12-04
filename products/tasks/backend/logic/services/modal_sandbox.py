@@ -31,6 +31,7 @@ from modal._utils.async_utils import synchronizer as modal_synchronizer
 from modal.exception import (
     ConnectionError as ModalConnectionError,
     InvalidError as ModalInvalidError,
+    NotFoundError as ModalNotFoundError,
     ResourceExhaustedError as ModalResourceExhaustedError,
     SandboxFilesystemNotADirectoryError as ModalSandboxFilesystemNotADirectoryError,
     SandboxFilesystemNotFoundError as ModalSandboxFilesystemNotFoundError,
@@ -38,6 +39,7 @@ from modal.exception import (
     ServiceError as ModalServiceError,
     TimeoutError as ModalTimeoutError,
 )
+from modal.experimental import image_delete as modal_image_delete
 from modal.stream_type import StreamType
 from modal.types import (
     FileInfo as ModalFileInfo,
@@ -1997,7 +1999,7 @@ class ModalSandbox(AgentServerLaunchMixin):
         except Exception as e:
             logger.warning(f"Best-effort prune of heavy directories under {path} failed for sandbox {self.id}: {e}")
 
-    def create_directory_snapshot(self, path: str) -> str:
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str:
         if not self.is_running():
             raise SandboxNotRunningError(
                 f"Sandbox not in running state.",
@@ -2016,7 +2018,7 @@ class ModalSandbox(AgentServerLaunchMixin):
         try:
             quoted_path = shlex.quote(path)
             self._sandbox.exec("bash", "-c", f"mkdir -p {quoted_path} && test -d {quoted_path}", timeout=30).wait()
-            image = snapshot_directory(path, timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=None)
+            image = snapshot_directory(path, timeout=DIRECTORY_SNAPSHOT_TIMEOUT_SECONDS, ttl=ttl_seconds)
             snapshot_id = image.object_id
 
             logger.info(f"Created directory snapshot for sandbox {self.id}, path: {path}, snapshot ID: {snapshot_id}")
@@ -2072,11 +2074,12 @@ class ModalSandbox(AgentServerLaunchMixin):
 
     @staticmethod
     def delete_snapshot(external_id: str) -> None:
-        logger.info(f"Deleting snapshot {external_id}")
         try:
-            logger.info(f"Snapshot {external_id} marked for cleanup")
-        except Exception as e:
-            logger.warning(f"Failed to delete snapshot {external_id}: {e}")
+            modal_image_delete(external_id)
+        except ModalNotFoundError:
+            logger.info(f"Snapshot {external_id} is already gone")
+            return
+        logger.info(f"Deleted snapshot {external_id}")
 
     def destroy(self) -> None:
         try:

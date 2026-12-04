@@ -49,7 +49,7 @@ filter for them.
 
 ### Per-agreement tables
 
-The `agreement_activities`, `agreement_approval`, `agreement_clauses`, `agreement_endclauses`,
+The `agreement_activities`, `agreement_approval`, `agreement_clauses`, `agreement_comments`, `agreement_endclauses`,
 `agreement_fields`, `agreement_members`, `agreement_metadata`, `agreement_signature`, and
 `agreement_versions` tables describe one agreement at a time. Concord has no bulk endpoint for them,
 so syncing one makes a request per agreement on every sync. They are **deselected by default** —

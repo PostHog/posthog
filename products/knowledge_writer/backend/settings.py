@@ -57,9 +57,13 @@ def configured_writer_team_id() -> int | None:
     return get_from_env("KNOWLEDGE_WRITER_TEAM_ID", optional=True, type_cast=int)
 
 
+def configured_writer_user_id() -> int | None:
+    return get_from_env("KNOWLEDGE_WRITER_USER_ID", optional=True, type_cast=int)
+
+
 def writer_settings() -> WriterSettings | None:
     team_id = configured_writer_team_id()
-    user_id = get_from_env("KNOWLEDGE_WRITER_USER_ID", optional=True, type_cast=int)
+    user_id = configured_writer_user_id()
     docs_repository = get_from_env("KNOWLEDGE_WRITER_DOCS_REPOSITORY", optional=True)
     if team_id is None or user_id is None or not docs_repository:
         return None

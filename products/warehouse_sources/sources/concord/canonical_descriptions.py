@@ -251,4 +251,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "source": "Where the agreement came from, including whether it was created from a template.",
         },
     },
+    "agreement_comments": {
+        "description": "Comment threads on each agreement, one row per comment with its replies.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "agreement_uuid": "UID of the agreement. Joins to agreements.uuid.",
+            "uuid": "Unique identifier of the comment.",
+            "visibility": "Who can see the comment (e.g. COMPANY).",
+            "text": "Text of the comment.",
+            "commentedText": "Text in the document that the comment is attached to.",
+            "reply": "Replies to the comment, each with its text, author, version and creation date.",
+            "createdAt": "Creation date as a Unix timestamp in milliseconds.",
+            "createdBy": "User who wrote the comment.",
+            "version": "Document version number the comment was made on.",
+            "displayVersion": "Document version the comment was made on, as shown in Concord.",
+            "resolved": "Whether the comment thread is resolved.",
+            "wordData": "Author and date of a comment imported from a Word document.",
+        },
+    },
 }

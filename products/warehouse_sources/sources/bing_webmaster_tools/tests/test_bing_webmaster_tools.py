@@ -10,7 +10,9 @@ import requests
 from products.warehouse_sources.sources.bing_webmaster_tools import bing_webmaster_tools
 from products.warehouse_sources.sources.bing_webmaster_tools._config import BingWebmasterToolsSourceConfig
 from products.warehouse_sources.sources.bing_webmaster_tools.bing_webmaster_tools import (
+    NON_JSON_BODY_EXCERPT_CHARS,
     BingWebmasterToolsError,
+    BingWebmasterToolsNonJSONError,
     _request,
     _stats_row,
     parse_site_urls,
@@ -21,7 +23,12 @@ from products.warehouse_sources.sources.bing_webmaster_tools.bing_webmaster_tool
 from products.warehouse_sources.sources.bing_webmaster_tools.settings import BASE_URL
 from products.warehouse_sources.sources.bing_webmaster_tools.source import BingWebmasterToolsSource
 from products.warehouse_sources.sources.sdk import RetryableHTTPError, max_retry_after_seconds
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    ScriptedResponse,
+    SourceDriver,
+    error_message_matches,
+    scripted_network,
+)
 
 _SITES = [
     {
@@ -581,14 +588,15 @@ class TestGetRows:
     @pytest.mark.parametrize(
         "result_pages",
         [
-            # An empty body is not a rejected URL. A skip would delete the page's links on this full refresh.
-            [ScriptedResponse(status=200, body=b"")],
+            # An empty body that every retry gets again is not a rejected URL. A skip would delete the
+            # page's links on this full refresh.
+            [ScriptedResponse(status=200, body=b"")] * 5,
             # Bing already served the page, so a bad later result page must not cut its links short.
             [
                 ScriptedResponse(
                     json={"d": {"Details": [{"AnchorText": "a", "Url": "https://ref.example.org/"}], "TotalPages": 2}}
                 ),
-                ScriptedResponse(status=200, body=b""),
+                *[ScriptedResponse(status=200, body=b"")] * 5,
             ],
         ],
     )
@@ -605,6 +613,60 @@ class TestGetRows:
         )
 
         assert isinstance(result.raised, BingWebmasterToolsError)
+
+    @pytest.mark.parametrize(
+        "non_json_reply",
+        [
+            pytest.param(ScriptedResponse(status=200, body=b""), id="empty"),
+            pytest.param(ScriptedResponse(status=200, body=b"<html><body>Error</body></html>"), id="html"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "endpoint, script, retried_path",
+        [
+            # `None` marks where the non-JSON reply goes.
+            ("sites", [None, ScriptedResponse(json={"d": _SITES})], "GetUserSites"),
+            (
+                "query_stats",
+                [ScriptedResponse(json={"d": _SITES}), None, ScriptedResponse(json={"d": _QUERY_STATS})],
+                "GetQueryStats",
+            ),
+            (
+                "link_counts",
+                [
+                    ScriptedResponse(json={"d": _SITES}),
+                    None,
+                    ScriptedResponse(
+                        json={"d": {"Links": [{"Count": 5, "Url": "https://example.com/a"}], "TotalPages": 1}}
+                    ),
+                ],
+                "GetLinkCounts",
+            ),
+        ],
+    )
+    def test_site_level_call_retries_a_non_json_reply(self, non_json_reply, endpoint, script, retried_path):
+        replies = [non_json_reply if reply is None else reply for reply in script]
+
+        result = self._driver().run(endpoint, replies)
+
+        assert result.raised is None
+        assert result.rows
+        assert result.paths.count(f"/webmaster/api.svc/json/{retried_path}") == 2
+
+    def test_non_json_reply_that_never_clears_says_what_bing_sent(self):
+        body = "<html><body>Service unavailable for /GetQueryStats?apikey=key " + "x" * 500 + "</body></html>"
+        html = ScriptedResponse(status=200, body=body.encode())
+
+        result = self._driver().run("query_stats", [ScriptedResponse(json={"d": _SITES}), *[html] * 5])
+
+        excerpt = body[:NON_JSON_BODY_EXCERPT_CHARS].replace("apikey=key", "apikey=REDACTED")
+        assert isinstance(result.raised, BingWebmasterToolsNonJSONError)
+        assert str(result.raised) == (
+            "Bing Webmaster Tools GetQueryStats returned a non-JSON response "
+            f"(status 200, Content-Type application/json, body {excerpt!r})"
+        )
+        assert error_message_matches(str(result.raised), BingWebmasterToolsSource().get_retryable_errors())
+        assert not error_message_matches(str(result.raised), BingWebmasterToolsSource().get_non_retryable_errors())
 
     def test_crawl_issues_rows_skip_entries_without_url(self):
         issues = [

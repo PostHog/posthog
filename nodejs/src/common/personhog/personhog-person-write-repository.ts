@@ -16,8 +16,7 @@ import { FoldedPersonUpdate, PersonIdentity } from './persons'
 
 /**
  * Write-side person repository backed by personhog gRPC, the
- * counterpart to PersonHogPersonReadRepository speaking personhog's own
- * vocabulary rather than the Postgres-shaped contract. No verb touches
+ * counterpart to PersonHogPersonReadRepository. No verb touches
  * the replica: resolution goes to the identity service (primary), person
  * state and folded updates go through the router to the partition's
  * leader.
@@ -92,24 +91,6 @@ export class PersonHogPersonWriteRepository {
             () =>
                 timedGrpc(this.clientLabel, method, () =>
                     this.grpcClient.persons.updatePersonProperties(update, callerTag)
-                ),
-            this.clientLabel,
-            method
-        )
-    }
-
-    /** Primary-backed expansion via identity — the merge pre-checks read their own writes. */
-    getDistinctIdsForPersons(
-        teamId: number,
-        personIntIds: string[],
-        limitPerPerson?: number,
-        callerTag?: string
-    ): Promise<Record<string, string[]>> {
-        const method = 'getDistinctIdsForPersons'
-        return withRetry(
-            () =>
-                timedGrpc(this.clientLabel, method, () =>
-                    this.identity.getDistinctIdsForPersons(teamId, personIntIds, limitPerPerson, callerTag)
                 ),
             this.clientLabel,
             method

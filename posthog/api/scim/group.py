@@ -1,5 +1,7 @@
 import logging
+from collections.abc import Iterable
 from typing import Union, cast
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import QuerySet
@@ -14,6 +16,9 @@ from posthog.models.identity_provider_config import IdentityProviderConfig
 from products.access_control.backend.models.role import Role, RoleMembership
 
 logger = logging.getLogger(__name__)
+
+# Limit buffering across groups when server-side cursors are disabled.
+MEMBERSHIP_QUERY_BATCH_SIZE = 10_000
 
 
 class PostHogSCIMGroup(SCIMGroup):
@@ -43,25 +48,51 @@ class PostHogSCIMGroup(SCIMGroup):
     def display_name(self) -> str:
         return self.obj.name
 
+    @staticmethod
+    def _members_by_role(role_ids: Iterable[UUID], config: IdentityProviderConfig) -> dict[UUID, list[dict[str, str]]]:
+        members_by_role: dict[UUID, list[dict[str, str]]] = {role_id: [] for role_id in role_ids}
+        memberships = (
+            RoleMembership.objects.filter(role_id__in=members_by_role)
+            .valid_for_authorization()
+            .filter(user__in=User.objects.humans())
+            .order_by("role_id", "user_id")
+            .values_list("role_id", "user_id", "user__email")
+        )
+        users_url = f"/scim/v2/{config.scim_slug}/Users"
+        remaining_memberships = memberships
+        while True:
+            batch = list(remaining_memberships[: MEMBERSHIP_QUERY_BATCH_SIZE + 1])
+            last_role_id = None
+            if len(batch) > MEMBERSHIP_QUERY_BATCH_SIZE:
+                next_role_id = batch.pop()[0]
+                last_role_id = batch[-1][0]
+                if next_role_id == last_role_id:
+                    # Read a split roster in one statement so it reflects one database snapshot.
+                    batch = [row for row in batch if row[0] != last_role_id]
+                    batch.extend(memberships.filter(role_id=last_role_id))
+
+            for role_id, user_id, email in batch:
+                member_id = str(user_id)
+                members_by_role[role_id].append(
+                    {"value": member_id, "$ref": f"{users_url}/{member_id}", "display": email}
+                )
+            if last_role_id is None:
+                return members_by_role
+
+            remaining_memberships = memberships.filter(role_id__gt=last_role_id)
+
+    @classmethod
+    def serialize_page(cls, queryset: QuerySet[Role], config: IdentityProviderConfig) -> list[dict]:
+        roles = list(queryset)
+        members_by_role = cls._members_by_role((role.id for role in roles), config)
+        return [cls(role, config).to_dict(members=members_by_role[role.id]) for role in roles]
+
     @property
     def members(self) -> list[dict]:
         """
         Return list of group members in SCIM format.
         """
-        role_memberships = (
-            RoleMembership.objects.filter(role=self.obj)
-            .valid_for_authorization()
-            .filter(user__in=User.objects.humans())
-            .select_related("user")
-        )
-        return [
-            {
-                "value": str(rm.user.id),
-                "$ref": f"/scim/v2/{self._config.scim_slug}/Users/{rm.user.id}",
-                "display": rm.user.email,
-            }
-            for rm in role_memberships
-        ]
+        return self._members_by_role([self.obj.id], self._config)[self.obj.id]
 
     def __init__(self, obj: Role, config: IdentityProviderConfig):
         super().__init__(obj)
@@ -76,7 +107,7 @@ class PostHogSCIMGroup(SCIMGroup):
             "schema": constants.SchemaURI.GROUP,
         }
 
-    def to_dict(self) -> dict:
+    def to_dict(self, *, members: list[dict] | None = None) -> dict:
         """
         Convert Role to SCIM Group format.
         """
@@ -84,7 +115,7 @@ class PostHogSCIMGroup(SCIMGroup):
             "schemas": [constants.SchemaURI.GROUP],
             "id": self.id,
             "displayName": self.display_name,
-            "members": self.members,
+            "members": self.members if members is None else members,
             "meta": {
                 "resourceType": self.resource_type,
                 "location": f"/scim/v2/{self._config.scim_slug}/Groups/{self.id}",

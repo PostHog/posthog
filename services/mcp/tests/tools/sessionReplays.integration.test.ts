@@ -10,7 +10,7 @@ import {
     setActiveProjectAndOrg,
     validateEnvironmentVariables,
 } from '@/shared/test-utils'
-import { GENERATED_TOOLS } from '@/tools/generated/replay'
+import { GENERATED_TOOLS } from '@/tools/generated/session_replay'
 import type { Context } from '@/tools/types'
 
 describe('Session Replays', { concurrent: false }, () => {

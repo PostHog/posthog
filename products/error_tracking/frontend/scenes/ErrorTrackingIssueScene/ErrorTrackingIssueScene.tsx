@@ -384,14 +384,22 @@ const RightHandColumn = ({
     isOpen: boolean
     onClose: () => void
 }): JSX.Element | null => {
-    const { issue, issueId, issueLoading, selectedEvent, initialEvent, initialEventLoading, summary } =
+    const { issue, issueId, exceptionLoading, selectedEvent, initialEvent, summary } =
         useValues(errorTrackingIssueSceneLogic)
     const { setOnlyWithRecording } = useActions(issueRecordingFilterLogic({ issueId }))
     const tagRenderer = useErrorTagRenderer()
     const detailEvent = selectedEvent ?? initialEvent
     const showOnlyWithRecording = useCallback(() => setOnlyWithRecording(true), [setOnlyWithRecording])
+    const { exceptionViewMounted } = useActions(errorTrackingIssueSceneLogic)
+    const isHidden = isMobile && !isOpen
 
-    if (isMobile && !isOpen) {
+    useEffect(() => {
+        if (!isHidden) {
+            exceptionViewMounted()
+        }
+    }, [isHidden, exceptionViewMounted])
+
+    if (isHidden) {
         return null
     }
 
@@ -416,7 +424,7 @@ const RightHandColumn = ({
                 <ExceptionCard
                     issueId={issue?.id ?? 'no-issue'}
                     issueName={issue?.name ?? null}
-                    loading={issueLoading || initialEventLoading}
+                    loading={exceptionLoading}
                     event={detailEvent ?? undefined}
                     onShowOnlyWithRecording={showOnlyWithRecording}
                     eventMarkerColor={

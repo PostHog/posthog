@@ -1247,8 +1247,12 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 }
                 return
             }
+            if (read < session.lastReadHandedOver) {
+                return
+            }
             cache.pendingDesignEdit = false
             actions.setLatestEditUnsaved(false)
+            session.lastReadHandedOver = read
 
             cache.baselineConfirmedBy = editor
             // Only real changes propagate - an export identical to the last known editor state is a
@@ -1452,6 +1456,11 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                 }
                 if (cache.designEdits !== editsBeforeExport) {
                     continue
+                }
+                // A test send, Save and the edit debounce can read at once. A read that started before one already
+                // handed over holds an older canvas, and would put the older email back.
+                if (read < session.lastReadHandedOver) {
+                    return
                 }
                 cache.pendingDesignEdit = false
                 session.lastReadHandedOver = read

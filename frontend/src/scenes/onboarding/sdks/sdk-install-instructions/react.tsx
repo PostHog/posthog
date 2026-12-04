@@ -1,11 +1,11 @@
 import { useValues } from 'kea'
 
+import { SDK_DEFAULTS_DATE } from '@posthog/shared-onboarding/product-analytics'
+
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { apiHostOrigin } from 'lib/utils/apiHost'
 import SetupWizardBanner from 'scenes/onboarding/shared/SetupWizardBanner'
 import { teamLogic } from 'scenes/teamLogic'
-
-import { SDK_DEFAULTS_DATE } from '~/loadPostHogJS'
 
 import { ReactInstallSnippet } from './js-web'
 

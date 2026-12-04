@@ -65,6 +65,7 @@ import { TaskRunEventStreamSender } from "./event-stream-sender";
 import { buildPiProviderRoute, type PiProviderRoute } from "./gateway-env";
 import { type JwtPayload, JwtValidationError, validateJwt } from "./jwt";
 import { readRunLaunch } from "./launch/run-launch";
+import { assertRuntimeEnforcesRunPolicy } from "./launch/run-policy";
 import { createRtkSavingsNotification } from "./rtk-savings";
 import { RunUsageAccumulator, reportRunUsage, seedRunUsage } from "./run-usage";
 import { jsonRpcRequestSchema } from "./schemas";
@@ -698,6 +699,7 @@ export class PiAgentServer {
       config: this.config,
       env: process.env,
     });
+    assertRuntimeEnforcesRunPolicy(launch.policy, "pi");
     seedRunUsage(this.runUsage, launch.tokenUsage);
     // Before the prompt: its skills-store section counts the stubs on disk.
     const storeSkills = await syncStoreSkills(
