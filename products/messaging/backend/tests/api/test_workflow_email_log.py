@@ -21,7 +21,6 @@ from products.access_control.backend.facade.testing import (
     create_access_control,
     set_member_property_access,
 )
-from products.messaging.backend.presentation.views.workflow_email_log import SEND_NOT_FOUND, WORKFLOW_NOT_FOUND
 from products.workflows.backend.facade.testing import create_batch_job_for_test, create_workflow_for_test
 
 NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
@@ -38,8 +37,14 @@ EMAIL: FlagCondition = (None, {"key": "email", "type": "person"})
 
 OK, FORBIDDEN = (status.HTTP_200_OK, None), (status.HTTP_403_FORBIDDEN, None)
 FLAG_OFF = (status.HTTP_404_NOT_FOUND, "Not found.")
-NO_WORKFLOW = (status.HTTP_404_NOT_FOUND, WORKFLOW_NOT_FOUND)
-NO_SEND = (status.HTTP_404_NOT_FOUND, SEND_NOT_FOUND)
+NO_WORKFLOW = (
+    status.HTTP_404_NOT_FOUND,
+    "No workflow with this ID was found in this project, or you do not have access to view it.",
+)
+NO_SEND = (
+    status.HTTP_404_NOT_FOUND,
+    "No email send was found for this run and step, or you do not have access to view its workflow.",
+)
 
 
 def _outcome(response) -> tuple[int, str | None]:
@@ -269,13 +274,15 @@ class TestWorkflowEmailLog(ClickhouseTestMixin, APIBaseTest):
 
     def test_a_send_whose_workflow_cannot_be_found_is_not_found(self):
         run_id = self._run_id(NOW - timedelta(hours=2))
-        self._sent(run_id, "welcome", NOW - timedelta(hours=1), workflow_id=str(UUIDT()))
+        missing_workflow_id = str(UUIDT())
+        self._sent(run_id, "welcome", NOW - timedelta(hours=1), workflow_id=missing_workflow_id)
         flush_persons_and_events()
 
+        listed = self.client.get(self._url(), {"workflow_id": missing_workflow_id})
         detail = self.client.get(self._url(f"{run_id}/"), {"action_id": "welcome"})
         activity = self.client.get(self._url(f"{run_id}/activity/"), {"action_id": "welcome"})
 
-        assert (_outcome(detail), _outcome(activity)) == (NO_SEND, NO_SEND)
+        assert (_outcome(listed), _outcome(detail), _outcome(activity)) == (NO_WORKFLOW, NO_SEND, NO_SEND)
 
     def test_a_send_event_without_the_run_s_log_line_is_not_a_send(self):
         run_id = self._run_id(NOW - timedelta(hours=2))
