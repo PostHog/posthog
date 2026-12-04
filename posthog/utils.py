@@ -658,6 +658,11 @@ def _build_template_context(
     context["self_capture"] = settings.SELF_CAPTURE
     context["region"] = get_instance_region()
 
+    if template_name == "index.html":
+        from posthog.models.instance_setting import get_instance_setting
+
+        context["slack_app_id"] = get_instance_setting("SLACK_APP_ID")
+
     if settings.STRIPE_PUBLIC_KEY:
         context["stripe_public_key"] = settings.STRIPE_PUBLIC_KEY
 
