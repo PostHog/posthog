@@ -34,7 +34,7 @@ const HedgehogGreek = pngHoggie(greekPng)
 
 const OVERVIEW_OPTION_VALUE = '__workflow_overview__'
 
-export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: string; color: string }> = {
+export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: string; color?: string }> = {
     succeeded: {
         name: 'Success',
         description: 'Total number of events processed successfully',
@@ -54,6 +54,35 @@ export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: 
         name: 'Triggered',
         description: 'Total number of events that were triggered',
         color: METRIC_COLORS['Triggered'],
+    },
+    billable_invocation: {
+        name: 'Billable invocations',
+        description:
+            'Total number of times this step ran and counted toward your usage. Skipped and undelivered sends are not counted.',
+    },
+    early_exit: {
+        name: 'Exited early',
+        description:
+            "Total number of runs that left the workflow at this step because they met the workflow's exit condition",
+    },
+    canceled: {
+        name: 'Canceled',
+        description: 'Total number of runs canceled at this step, for example because the workflow was disabled',
+    },
+    message_frequency_cap_held: {
+        name: 'Held by frequency cap',
+        description:
+            'Total number of messages held because the person already got the most marketing messages the project allows in the cap window. The run waits at this step until a slot opens or the hold ends.',
+    },
+    message_frequency_cap_hold_ended: {
+        name: 'Frequency cap hold ended',
+        description:
+            'Total number of held messages that stopped waiting, because a slot opened or the hold ended. A message whose hold ended without a slot also counts as frequency capped.',
+    },
+    message_frequency_capped: {
+        name: 'Frequency capped',
+        description:
+            'Total number of messages not sent because the person already got the most marketing messages the project allows in the cap window. The workflow moves on to the next step.',
     },
     email_sandbox_sent: {
         name: 'Test sender emails sent',
@@ -87,6 +116,11 @@ export const WORKFLOW_METRICS_INFO: Record<string, { name: string; description: 
         color: METRIC_COLORS['Marked as spam'],
     },
 }
+
+// The run outcome chart renames each series to its display name, so it looks descriptions up by that name.
+const WORKFLOW_METRIC_DESCRIPTIONS_BY_NAME = Object.fromEntries(
+    Object.values(WORKFLOW_METRICS_INFO).map(({ name, description }) => [name, description])
+)
 
 export interface WorkflowMetricsProps extends WorkflowLogicProps {
     /**
@@ -296,7 +330,12 @@ function RunOutcomeMetrics({
                     />
                 ))}
             </div>
-            <AppMetricsTrends appMetricsTrends={appMetricsTrends} loading={loading} seriesColors={METRIC_COLORS} />
+            <AppMetricsTrends
+                appMetricsTrends={appMetricsTrends}
+                loading={loading}
+                seriesColors={METRIC_COLORS}
+                seriesDescriptions={WORKFLOW_METRIC_DESCRIPTIONS_BY_NAME}
+            />
         </>
     )
 }
