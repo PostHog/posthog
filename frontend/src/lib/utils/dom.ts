@@ -59,6 +59,10 @@ export function isMobile(): boolean {
     return navigator.userAgent.includes('Mobile')
 }
 
+export function isFirefox(): boolean {
+    return navigator.userAgent.includes('Firefox')
+}
+
 export function isMac(): boolean {
     return navigator.platform.includes('Mac')
 }
