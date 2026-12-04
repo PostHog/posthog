@@ -23,12 +23,12 @@ interface NoticeContent {
 function noticeContent(error: AccountAlreadyAddedError): NoticeContent {
     if (error.privateSession) {
         return {
-            text: `You signed in as ${error.email}, and that account is already on this phone. To add a different account, try again and sign in with it.`,
+            text: `You signed in as ${error.email}, and that account is already on this phone. To use a different account, try again and sign in with it.`,
             openBrowser: false,
         }
     }
     return {
-        text: `Your browser is still signed in to PostHog as ${error.email}, and that account is already on this phone. To add a different account, sign out of PostHog in the browser, then try again.`,
+        text: `Your browser is still signed in to PostHog as ${error.email}, and that account is already on this phone. To use a different account, sign out of PostHog in the browser, then try again.`,
         openBrowser: true,
     }
 }

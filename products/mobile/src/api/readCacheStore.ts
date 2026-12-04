@@ -47,9 +47,14 @@ export function boundedEntries(entries: readonly ReadCacheEntry[], now = Date.no
 
 export class ReadCacheStore {
     private writes: Promise<unknown> = Promise.resolve()
-    private generation = 0
+    /** Bumped by an account's removal, so its queued writes stop. Other accounts' writes go on. */
+    private generations = new Map<string, number>()
 
     constructor(private readonly storage: StringStorage) {}
+
+    private generation(account: string): number {
+        return this.generations.get(account) ?? 0
+    }
 
     private enqueue<T>(work: () => Promise<T>): Promise<T> {
         const result = this.writes.then(work)
@@ -161,30 +166,30 @@ export class ReadCacheStore {
     }
 
     evict(scope: ReadCacheScope, rejected: (entry: ReadCacheEntry) => boolean): Promise<void> {
-        const generation = this.generation
+        const generation = this.generation(scope.account)
         return this.enqueue(async () => {
-            if (generation !== this.generation) return
+            if (generation !== this.generation(scope.account)) return
             const remaining = (await this.read(scope)).filter((entry) => !rejected(entry))
-            if (generation !== this.generation) return
+            if (generation !== this.generation(scope.account)) return
             if (remaining.length) await this.write(scope, remaining)
             else await this.remove(cacheKey(scope))
         })
     }
 
     evictAccountViews(account: string, host: string): Promise<void> {
-        const generation = this.generation
+        const generation = this.generation(account)
         return this.enqueue(async () => {
             const raw = await this.storage.getItem(`${account}.scopes`)
             const keys: unknown = raw ? JSON.parse(raw) : []
             if (!Array.isArray(keys)) return
             for (const key of keys) {
-                if (generation !== this.generation) return
+                if (generation !== this.generation(account)) return
                 if (typeof key !== 'string' || !key.startsWith(`${account}.`)) continue
                 const projectId = Number(key.slice(account.length + 1))
                 if (!Number.isSafeInteger(projectId) || projectId <= 0) continue
                 const scope = { account, host, projectId }
                 const remaining = (await this.read(scope)).filter((entry) => entry.key[0] !== 'views')
-                if (generation !== this.generation) return
+                if (generation !== this.generation(account)) return
                 if (remaining.length) await this.write(scope, remaining)
                 else await this.remove(key)
             }
@@ -192,9 +197,9 @@ export class ReadCacheStore {
     }
 
     save(scope: ReadCacheScope, entries: () => ReadCacheEntry[], current: () => boolean): Promise<void> {
-        const generation = this.generation
+        const generation = this.generation(scope.account)
         return this.enqueue(async () => {
-            if (generation !== this.generation || !current()) return
+            if (generation !== this.generation(scope.account) || !current()) return
             const index = `${scope.account}.scopes`
             const raw = await this.storage.getItem(index)
             const parsed: unknown = raw ? JSON.parse(raw) : []
@@ -210,13 +215,13 @@ export class ReadCacheStore {
             await Promise.all(order.slice(0, -READ_CACHE_PROJECT_LIMIT).map((stale) => this.remove(stale)))
             if (order.length > READ_CACHE_PROJECT_LIMIT)
                 await this.storage.setItem(index, JSON.stringify(order.slice(-READ_CACHE_PROJECT_LIMIT)))
-            if (generation !== this.generation || !current()) return
+            if (generation !== this.generation(scope.account) || !current()) return
             await this.write(scope, boundedEntries(entries()))
         })
     }
 
     clearAccount(account: string): Promise<void> {
-        this.generation++
+        this.generations.set(account, this.generation(account) + 1)
         return this.enqueue(async () => {
             const index = `${account}.scopes`
             const raw = await this.storage.getItem(index)

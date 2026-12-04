@@ -81,13 +81,13 @@ describe('SignInScreen', () => {
         [
             'a shared browser session',
             false,
-            'Your browser is still signed in to PostHog as maya@example.com, and that account is already on this phone. To add a different account, sign out of PostHog in the browser, then try again.',
+            'Your browser is still signed in to PostHog as maya@example.com, and that account is already on this phone. To use a different account, sign out of PostHog in the browser, then try again.',
             true,
         ],
         [
             'a private browser session',
             true,
-            'You signed in as maya@example.com, and that account is already on this phone. To add a different account, try again and sign in with it.',
+            'You signed in as maya@example.com, and that account is already on this phone. To use a different account, try again and sign in with it.',
             false,
         ],
     ])(

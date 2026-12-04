@@ -114,7 +114,7 @@ describe('account data on a device with several accounts', () => {
     beforeEach(() => {
         mockSecureItems.clear()
         jest.mocked(Notifications.cancelScheduledNotificationAsync).mockClear()
-        useSnoozeStore.setState({ accounts: {}, legacy: null })
+        useSnoozeStore.setState({ accounts: {}, legacy: null, reminderOwners: {} })
         usePinPrefs.setState({ accounts: {}, legacy: null })
         useDeviceRecent.setState({ accounts: {}, legacy: null })
         useAiConsentStore.setState({ accepted: {} })
@@ -209,6 +209,7 @@ describe('account data on a device with several accounts', () => {
         expect(useSnoozeStore.getState().accounts).toEqual({
             [key]: { [snoozeKey(SCOPE, 'report-1')]: kept },
         })
+        expect(useSnoozeStore.getState().reminderOwners).toEqual({ 'reminder-kept': { account: key, until: LATER } })
         await waitFor(() =>
             expect(Notifications.cancelScheduledNotificationAsync).toHaveBeenCalledWith('reminder-dropped')
         )

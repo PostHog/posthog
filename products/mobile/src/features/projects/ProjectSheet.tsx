@@ -202,8 +202,9 @@ export function ProjectSheet({ visible, onClose, onSelect }: ProjectSheetProps):
         </Pressable44>
     )
 
+    // With several accounts a search drops the active account's section, and its load error with it.
     const refreshError =
-        !demo && accountError && projects.length > 0 ? (
+        !demo && accountError && (projects.length > 0 || (multi && needle)) ? (
             <View style={styles.footer} testID="project-refresh-error">
                 <Text style={styles.note}>Couldn't refresh the project list. {accountError}</Text>
                 {retry}

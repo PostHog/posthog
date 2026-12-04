@@ -105,12 +105,21 @@ export const useSnoozeStore = create<SnoozeState>()(
                     return []
                 }
                 const { owned, dropped } = legacyEntriesFor(legacy, account)
+                // The adopted reminders name their account too, so a tap opens them there and another account's
+                // preferences do not cancel them.
+                const owners: Record<string, ReminderOwner> = {}
+                for (const entry of Object.values(owned)) {
+                    if (account && entry.kind === 'until' && entry.notificationId) {
+                        owners[entry.notificationId] = { account: account.key, until: entry.until }
+                    }
+                }
                 set((state) => ({
                     legacy: null,
                     accounts:
                         account && Object.keys(owned).length > 0
                             ? { ...state.accounts, [account.key]: { ...owned, ...state.accounts[account.key] } }
                             : state.accounts,
+                    reminderOwners: { ...owners, ...state.reminderOwners },
                 }))
                 return dropped
             },

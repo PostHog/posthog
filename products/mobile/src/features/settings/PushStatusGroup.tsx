@@ -2,6 +2,7 @@ import { type ReactElement, useEffect } from 'react'
 import { ActivityIndicator, Linking, Text, View } from 'react-native'
 
 import { useAuthStore } from '@/auth/authStore'
+import { useDemoMode } from '@/demo/demoMode'
 import { accountLabel } from '@/features/accounts/accountLabel'
 import { refreshPushPermission, syncPushRegistration } from '@/features/notifications/pushRegistration'
 import { type PushState, usePushStore } from '@/features/notifications/pushStore'
@@ -47,8 +48,12 @@ export function PushStatusGroup(): ReactElement {
     const accounts = useAuthStore((state) => state.accounts)
     const activeKey = useAuthStore((state) => state.activeAccountKey)
     const active = accounts.find((account) => account.key === activeKey)
+    const demo = useDemoMode((state) => state.enabled)
+    // Only while this device is registered, so the footer never promises notifications that are off or blocked.
     const source =
-        accounts.length >= 2 && active ? `Notifications come from ${accountLabel(active, accounts)}.` : undefined
+        !demo && accounts.length >= 2 && active && push.permission === 'granted' && push.token
+            ? `Notifications come from ${accountLabel(active, accounts)}.`
+            : undefined
     const openSystemSettings = push.permission === 'denied' && !push.canAskAgain
     const canEnable =
         push.permission === 'unknown' ||

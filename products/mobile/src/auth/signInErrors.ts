@@ -52,7 +52,7 @@ export class AccountAlreadyAddedError extends Error {
     constructor(key: string, email: string, host: string, { privateSession = false }: AccountAlreadyAddedOptions = {}) {
         super(
             privateSession
-                ? `${email} is already on this phone. To add a different account, try again and sign in with it.`
+                ? `${email} is already on this phone. To use a different account, try again and sign in with it.`
                 : `${email} is already signed in on this device. To add another account, sign out of PostHog in your browser, then try again.`
         )
         this.name = 'AccountAlreadyAddedError'

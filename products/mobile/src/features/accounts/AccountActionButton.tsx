@@ -40,9 +40,10 @@ export function AccountActionButton({
 }
 
 const useStyles = createStyles(({ colors }) => ({
-    // 32pt visual; Pressable44's hit slop brings the target to 44pt.
+    // 32pt visual; Pressable44's hit slop brings the target to 44pt. Large text makes it taller instead of clipping.
     button: {
-        height: 32,
+        minHeight: 32,
+        paddingVertical: 4,
         paddingHorizontal: 12,
         borderRadius: radii.pill,
         borderWidth: 1,

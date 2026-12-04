@@ -351,7 +351,7 @@ In Live filters, dragging down from an editor returns to the filter list with th
   A saved Views stays: that version also saved Views on its own for organizations without AI approval, but most saved Views values were chosen in Settings.
 - **Accounts** (`features/accounts/`, two or more accounts on the phone): the Project card lists every account's projects under an account header (`AccountIdentity`, compact): the active account first, then the others in the order they were added, with a hairline between them.
   Organization labels show only for an account with more than one organization, and the check marks only the active account's project.
-  The card reaches down to 40pt above the bottom edge and its search field does not take focus, so the keyboard does not cover the headers; with one account it keeps its 52% height and focus.
+  The card reaches down to 40pt above the bottom edge and its search field does not take focus, so the keyboard does not cover the headers; with one account it keeps its height of 59% of the window.
   Search covers every account; an account that needs a sign-in shows "Session ended" with Sign in again and no projects, and a search names it in a note instead.
   A project of another account switches to that account: its row shows a spinner and every row waits until the switch settles. A failed switch shows "Couldn't switch to …" with Try again under that account.
   Copy names an account by its email, plus the region in parentheses only when another account on the phone has the same email (`accountLabel`). Sign-out confirmations say what happens next: which account the app switches to, which account stays signed in, or that pushes stop.

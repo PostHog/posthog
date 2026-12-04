@@ -935,7 +935,26 @@ export const useAuthStore = create<AuthState>()(
                             if (!active || !owner || !validateHost(owner.host).ok) {
                                 active = undefined
                                 clearSession()
-                                set({ ...SIGNED_OUT_ACCOUNT, accounts, activeAccountKey: null, unreadableAccountKeys })
+                                // Before the first complete read after an update, the session fields are still the
+                                // single-account app's metadata. A later restore matches them to their slot.
+                                const legacy =
+                                    restoreIncomplete && state.accounts.length === 0
+                                        ? {
+                                              user: state.user,
+                                              organizations: state.organizations,
+                                              projects: state.projects,
+                                              projectId: state.projectId,
+                                              recentProjectIds: state.recentProjectIds,
+                                              projectName: state.projectName,
+                                          }
+                                        : {}
+                                set({
+                                    ...SIGNED_OUT_ACCOUNT,
+                                    ...legacy,
+                                    accounts,
+                                    activeAccountKey: null,
+                                    unreadableAccountKeys,
+                                })
                                 return
                             }
                             set({
@@ -1316,7 +1335,12 @@ async function endActiveSession(
  */
 async function expireCredentials(key: string, failed: SessionTokens, session: number): Promise<void> {
     const work = async (): Promise<void> => {
-        if (sessionGeneration() === session && getSessionAccountKey() === key) {
+        // A failed switch that resumed this account starts a new generation with the same credentials.
+        const current = getSessionTokens()
+        if (
+            getSessionAccountKey() === key &&
+            (sessionGeneration() === session || (current !== null && sameCredentials(current, failed)))
+        ) {
             await endActiveSession('expired')
             return
         }
