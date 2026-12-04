@@ -5,6 +5,7 @@ import type { SignalScoutConfigApi as SignalScoutConfig } from 'products/signals
 import { scoutPausedByLine, scoutTurnedOnByLine } from '../../../utils/scoutGroups'
 import { ScoutRollup } from '../../../utils/scoutRunsWindow'
 import { ScoutExemptionBadge } from './ScoutBadges'
+import { ScoutDescription } from './ScoutDescription'
 import { ScoutHealthStrip } from './ScoutHealthStrip'
 import { ScoutOwners } from './ScoutOwners'
 import { ScoutRunBillingBadge } from './ScoutRunBillingBadge'
@@ -33,6 +34,7 @@ export function QuillScoutDetailSummary({
                 <ScoutRunBillingBadge config={config} />
                 <ScoutOwners config={config} />
             </div>
+            {config.description && <ScoutDescription text={config.description} />}
             <ScoutStatusChangeLine config={config} line={scoutPausedByLine(config) ?? scoutTurnedOnByLine(config)} />
             <ScoutSpendLimitStrip config={config} />
             <ScoutHealthStrip config={config} rollup={rollup} noteCount={noteCount} learnedCount={learnedCount} />
