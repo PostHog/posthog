@@ -6,8 +6,9 @@ TraceQueryRunner per-item, so sampling only needs IDs and timestamps.
 
 Sampling filters on event count only. Ingestion keeps the heavy AI properties
 in ai_events and out of events, so the events table cannot tell how large a
-trace's payload is. The fetch activity measures the payload in ai_events and
-skips an oversized trace before it loads it.
+trace's payload is. For a trace, the fetch activity measures the payload in
+ai_events and skips an oversized trace before it loads it. A sampled generation
+is loaded on its own, with no size check.
 """
 
 from typing import Any

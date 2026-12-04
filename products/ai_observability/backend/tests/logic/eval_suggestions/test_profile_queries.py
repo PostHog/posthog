@@ -24,11 +24,13 @@ from products.ai_observability.backend.logic.eval_suggestions.profile_queries im
 
 class TestProfileQueries(ClickhouseTestMixin, BaseTest):
     def _generation(
-        self, trace_id: str, hours_ago: float, properties: dict[str, Any], ai_events_copies: int = 1
+        self, trace_id: str | None, hours_ago: float, properties: dict[str, Any], ai_events_copies: int = 1
     ) -> None:
         event_uuid = str(uuid.uuid4())
         timestamp = self.end - timedelta(hours=hours_ago)
-        properties = {"$ai_trace_id": trace_id, "$ai_model": "example-model-mini", **properties}
+        properties = {"$ai_model": "example-model-mini", **properties}
+        if trace_id is not None:
+            properties["$ai_trace_id"] = trace_id
         _create_event(
             team=self.team,
             event="$ai_generation",
@@ -44,11 +46,12 @@ class TestProfileQueries(ClickhouseTestMixin, BaseTest):
                     "event_uuid": event_uuid,
                     "distinct_id": "user-1",
                     "team_id": self.team.pk,
-                    "timestamp": timestamp,
+                    # Copies with the same sort key collapse on insert, so each copy is a second later.
+                    "timestamp": timestamp + timedelta(seconds=copy),
                     "properties": properties,
                 }
+                for copy in range(ai_events_copies)
             ]
-            * ai_events_copies
         )
 
     def test_the_profile_reads_traffic_tools_errors_and_segments(self) -> None:
@@ -63,9 +66,10 @@ class TestProfileQueries(ClickhouseTestMixin, BaseTest):
         self._generation(
             "failed", 48, {"ai_product": "search", "$ai_is_error": True, "$ai_error": "RateLimitError: slow down"}
         )
+        self._generation(None, 5, {"ai_product": "search"})
         window = ProfileWindow(start=self.end - timedelta(days=7), end=self.end)
 
-        assert load_traffic_counts(self.team, window) == TrafficCounts(generations=4, sessions=1, session_traces=3)
+        assert load_traffic_counts(self.team, window) == TrafficCounts(generations=5, sessions=1, session_traces=3)
         daily = sorted(load_daily_traffic(self.team, window, 1000), key=lambda row: row.days_ago)
         assert [(r.days_ago, r.generations, r.traces, r.with_tools, r.with_session) for r in daily] == [
             (0, 3, 3, 3, 3),
