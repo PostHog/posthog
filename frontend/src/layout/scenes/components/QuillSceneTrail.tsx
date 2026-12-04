@@ -27,6 +27,7 @@ const STATIC_PARENT =
 export interface QuillSceneTrailCurrent {
     name: ReactNode
     description?: ReactNode
+    copyable?: boolean
 }
 
 export interface QuillSceneTrailProps {
@@ -94,6 +95,7 @@ export function QuillSceneTrail({ lead, parent, icon, iconLeadsName, current }: 
                     name={current.name}
                     icon={nameIcon}
                     description={current.description}
+                    copyable={current.copyable}
                     className={CRUMB}
                 />
             )}

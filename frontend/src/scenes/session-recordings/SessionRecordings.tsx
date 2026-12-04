@@ -1,10 +1,10 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useValues } from 'kea'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import * as explorerPng from '@posthog/brand/hoggies/png/explorer'
 import { IconGear, IconHeadset, IconUpload } from '@posthog/icons'
-import { LemonButton, LemonSegmentedButton, Link } from '@posthog/lemon-ui'
+import { LemonButton, Link } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 import { PostHogCaptureOnViewed } from '@posthog/react'
 
@@ -26,9 +26,9 @@ import { cn } from 'lib/utils/css-classes'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { LiveRecordingsCount } from 'scenes/session-recordings/components/LiveRecordingsCount'
+import { ReplayLayoutSwitch } from 'scenes/session-recordings/components/ReplayLayoutSwitch'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
-import { ReplayLayout, STAFF_REPLAY_LAYOUTS, isNewReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
-import { replayLayoutFeedbackLogic } from 'scenes/session-recordings/playlist/replayLayoutFeedbackLogic'
+import { isNewReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
@@ -53,18 +53,10 @@ import { SCENE_PLAYLIST_LOGIC_PROPS, humanFriendlyTabName, sessionReplaySceneLog
 
 const HedgehogExplorer = pngHoggie(explorerPng)
 
-const STAFF_REPLAY_LAYOUT_LABELS: Partial<Record<ReplayLayout, string>> = {
-    classic: 'Legacy',
-    compact: 'Compact',
-    youtube: 'YouTube',
-}
-
 function Header(): JSX.Element {
     const { tab } = useValues(sessionReplaySceneLogic)
     const { currentTeam } = useValues(teamLogic)
     const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
-    const { setStaffLayoutOverride } = useActions(playerSettingsLogic)
-    const { switchLayout } = useActions(replayLayoutFeedbackLogic)
     const recordingsDisabled = currentTeam && !currentTeam?.session_recording_opt_in
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { hasAvailableFeature } = useValues(userLogic)
@@ -75,30 +67,7 @@ function Header(): JSX.Element {
         <div className="flex items-center gap-2 @max-2xl/main-content:contents">
             {tab === ReplayTabs.Home && !recordingsDisabled && (
                 <>
-                    <span className="flex">
-                        {canOverrideLayout ? (
-                            <LemonSegmentedButton
-                                size="small"
-                                value={replayLayout}
-                                onChange={setStaffLayoutOverride}
-                                options={STAFF_REPLAY_LAYOUTS.map((layout) => ({
-                                    value: layout,
-                                    label: STAFF_REPLAY_LAYOUT_LABELS[layout] ?? layout,
-                                    'data-attr': `replay-layout-override-${layout}`,
-                                }))}
-                            />
-                        ) : watchLayoutOffered ? (
-                            <LemonSegmentedButton
-                                size="small"
-                                value={replayLayout === 'classic' ? 'classic' : 'new'}
-                                onChange={(value) => switchLayout(value === 'classic', 'header_switch')}
-                                options={[
-                                    { value: 'new', label: 'New layout', 'data-attr': 'replay-layout-switch-new' },
-                                    { value: 'classic', label: 'Legacy', 'data-attr': 'replay-layout-switch-classic' },
-                                ]}
-                            />
-                        ) : null}
-                    </span>
+                    <ReplayLayoutSwitch />
                     {watchLayoutOffered && !canOverrideLayout && isNewReplayLayout(replayLayout) && (
                         <FeedbackSurveyButton
                             surveyId={REPLAY_LAYOUT_FEEDBACK_SURVEY_ID}
@@ -360,6 +329,11 @@ export function SessionRecordingsPageTabs(): JSX.Element | null {
     )
 }
 
+const NARROW_TITLE_CLASS = cn(
+    '@max-xl/main-content:[&_h1[data-attr=scene-name]>span.truncate]:sr-only',
+    '@max-2xl/main-content:[&_.scene-name]:sr-only'
+)
+
 function ReplayTitleSection(): JSX.Element {
     const { tab } = useValues(sessionReplaySceneLogic)
     const { replayLayout } = useValues(playerSettingsLogic)
@@ -368,6 +342,8 @@ function ReplayTitleSection(): JSX.Element {
     return (
         <SceneTitleSection
             name={collectionsUnderRecordings ? humanFriendlyTabName(tab) : replayName}
+            nameCopyable={false}
+            className={collectionsUnderRecordings ? undefined : NARROW_TITLE_CLASS}
             resourceType={{
                 type: sceneConfigurations[Scene.Replay].iconType || 'default_icon_type',
             }}
