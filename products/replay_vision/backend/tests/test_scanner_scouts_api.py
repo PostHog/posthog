@@ -9,11 +9,10 @@ from posthog.models.integration import Integration
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
 
-from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.models.replay_scanner import ScannerOrigin, ScannerType
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.replay_vision.backend.scout_templates import ScoutTemplateKey, render_template_body
-from products.replay_vision.backend.tests.helpers import create_experiment
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment
 from products.replay_vision.backend.variant_analysis import (
     VARIANT_ANALYSIS_SCHEMA,
     VARIANT_ANALYSIS_TAG,
@@ -95,6 +94,16 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         assert second.status_code == 400, second.json()
         assert second.json()["attr"] == "variant_analysis"
 
+    @parameterized.expand([("create",), ("templates",)])
+    def test_an_inline_scanner_cannot_get_a_scout(self, endpoint: str) -> None:
+        inline = self._create_scanner(name="one-off", origin=ScannerOrigin.INLINE, inline_key="one-off")
+        url = self._scouts_url(str(inline.id))
+        if endpoint == "create":
+            response = self.client.post(url, data=self._payload(), format="json")
+        else:
+            response = self.client.get(f"{url}templates/")
+        assert response.status_code == 404, response.json()
+
     def test_variant_analysis_needs_an_experiment_scanner(self) -> None:
         response = self.client.post(
             self._scouts_url(str(self.scanner.id)), data=self._payload(variant_analysis=True), format="json"
@@ -143,21 +152,21 @@ class TestScannerScoutCreate(_VisionAPITestCase):
             "slack": {"integration_id": integration.id, "channel": "CSCOUTS|#scout-findings", "thread_reports": True}
         }
 
-    def test_a_scout_can_be_created_with_a_model_pin(self) -> None:
-        # The model gate reads the team from the serializer context, so a create without it rejected
-        # every pin as unavailable even where the flag was on.
-        model = scout_model_pin_catalog()[0]
+    @parameterized.expand([("model_pin", "model"), ("message_cap", "max_messages_per_day")])
+    def test_a_scout_can_be_created_with_a_setting_validated_against_the_team(self, _name: str, field: str) -> None:
+        # These validators read the team from the serializer context, and this route passes `team` rather than `get_team`.
+        value = scout_model_pin_catalog()[0] if field == "model" else 3
         with patch("products.signals.backend.scout_harness.serializers.scout_model_config_enabled", return_value=True):
             response = self.client.post(
                 self._scouts_url(str(self.scanner.id)),
-                data=self._payload(config={"model": model}),
+                data=self._payload(config={field: value}),
                 format="json",
             )
 
         assert response.status_code == 201, response.json()
         with team_scope(self.team.id):
             config = SignalScoutConfig.objects.get(skill_name="signals-scout-daily-digest")
-        assert config.model == model
+        assert getattr(config, field) == value
 
     def test_a_slack_destination_on_another_project_is_rejected_as_bad_input(self) -> None:
         # A destination the project does not own is the caller's mistake, so it must come back as a

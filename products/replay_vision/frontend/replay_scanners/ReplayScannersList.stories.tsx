@@ -186,7 +186,7 @@ export const HomeHighlightFeed: StoryObj = {
                             }),
                             reason: {
                                 kind: 'embedding_pick',
-                                watch_category: 'failure',
+                                highlight_category: 'failure',
                                 similar_count: 7,
                                 affected_people: 6,
                             },
@@ -228,7 +228,7 @@ export const HomeHighlightFeed: StoryObj = {
                                 })),
                                 viewed: true,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'revenue', similar_count: 0 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'revenue', similar_count: 0 },
                         },
                         {
                             observation: observation({
@@ -261,7 +261,7 @@ export const HomeHighlightFeed: StoryObj = {
                                 },
                                 viewed: true,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'struggle', similar_count: 3 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'struggle', similar_count: 3 },
                         },
                         {
                             observation: observation({
@@ -291,7 +291,7 @@ export const HomeHighlightFeed: StoryObj = {
                                 },
                                 viewed: true,
                             }),
-                            reason: { kind: 'embedding_pick', watch_category: 'revenue', similar_count: 0 },
+                            reason: { kind: 'embedding_pick', highlight_category: 'revenue', similar_count: 0 },
                         },
                     ],
                 },
@@ -335,7 +335,10 @@ export const StartupProgramCap: StoryObj = {
                 '/api/projects/:team_id/vision/scanners/': scanners,
                 '/api/projects/:team_id/vision/scanners/stats/': scannerStats,
                 '/api/projects/:team_id/vision/quota/': { ...quota, credit_limit: null, remaining: null },
-                '/api/billing/': { ...billingJson, startup_program_label: StartupProgramLabel.YC },
+                '/api/organizations/:organization_id/billing/': {
+                    ...billingJson,
+                    startup_program_label: StartupProgramLabel.YC,
+                },
             },
         }),
     ],

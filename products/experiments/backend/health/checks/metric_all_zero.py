@@ -55,6 +55,9 @@ MIN_EXPOSURES_WITH_A_SETTING_CAUSE = 100
 MIN_HOURS_WITH_A_SETTING_CAUSE = 12
 
 WAITS_FOR_DATA = f"Runs once a primary metric at 0 has {MIN_EXPOSURES:,} users and {MIN_HOURS_OF_DATA} hours of data"
+WAITS_FOR_CALCULATION = (
+    "Runs once a calculation includes the events that first arrived after the last calculation's data"
+)
 
 # A change to these settings recalculates the metric over the events up to the end, so they stay a warning after it.
 _FIXED_BY_A_SETTING = frozenset({BLANK_EVENT, OUTLIER_BOUND})
@@ -114,16 +117,20 @@ def metric_all_zero(ctx: HealthContext) -> CheckOutcome:
     hours_of_data = calculation.hours_of_data
     if calculation.finished_at is None or hours_of_data is None:
         return not_applicable("Runs once a calculation of the metrics has finished")
+    unexplained = [metric for metric in calculation.zero_metrics if not _explained_elsewhere(metric, ctx)]
+    stale = [metric for metric in unexplained if _counts_no_event_that_arrived_since(metric, ctx)]
     worded = [
         item
-        for metric in calculation.zero_metrics
-        if not _explained_elsewhere(metric, ctx) and (item := _word(metric, ctx, hours_of_data)) is not None
+        for metric in unexplained
+        if metric not in stale and (item := _word(metric, ctx, hours_of_data)) is not None
     ]
     if not worded:
+        # Wait for the next calculation only for a stale zero that would be reported now. The next calculation doesn't
+        # report any other stale zero either, so the data wait or the pass below already describes it.
+        if any(_word(metric, ctx, hours_of_data) is not None for metric in stale):
+            return not_applicable(WAITS_FOR_CALCULATION)
         # A primary metric at zero that no gate let through is too new to judge, which is not a pass.
-        waiting = any(
-            metric.role == "primary" and not _explained_elsewhere(metric, ctx) for metric in calculation.zero_metrics
-        )
+        waiting = any(metric.role == "primary" for metric in unexplained)
         return not_applicable(WAITS_FOR_DATA) if waiting else None
     worded.sort(key=lambda item: (item.metric.role != "primary", item.cause is None))
     # Both sides of a ratio can read zero, and each is its own item.
@@ -146,6 +153,12 @@ def _explained_elsewhere(metric: ZeroMetric, ctx: HealthContext) -> bool:
     # `metric_calculation_failed` and `zero_exposures` need no rule here: a failed metric has no zero to read, and a
     # result with exposures isn't zero exposures.
     return not ctx.has_ended and any(ctx.events_received.get(event) is False for event in metric.events)
+
+
+def _counts_no_event_that_arrived_since(metric: ZeroMetric, ctx: HealthContext) -> bool:
+    """Whether the zero comes from data that ends before an event of the metric first arrived. The next calculation
+    counts that event. After the end, the data of every calculation stops at the end, so the zero stays."""
+    return not ctx.has_ended and bool(metric.events_after_data)
 
 
 def _hours_that_count(metric: ZeroMetric, hours_of_data: float) -> float:

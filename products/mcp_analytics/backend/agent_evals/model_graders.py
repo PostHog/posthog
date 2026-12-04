@@ -1,6 +1,5 @@
 import json
 import asyncio
-import dataclasses
 from collections.abc import Callable
 
 from django.conf import settings as django_settings
@@ -16,7 +15,13 @@ from posthog.llm.system_one import NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import DEFAULT_TIMEOUT_SECONDS, SystemOneClient, TypeSafeSystemOneClient
 
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
-from products.mcp_analytics.backend.agent_evals.grading import Grader, Judgment, expected_tools_grader
+from products.mcp_analytics.backend.agent_evals.grading import (
+    Grader,
+    Judgment,
+    expected_tools_grader,
+    tool_errors_grader,
+)
+from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 
 DEFAULT_JUDGE_MODEL = "claude-sonnet-5-5"
@@ -104,14 +109,16 @@ def make_jev(client: SystemOneClient) -> Grader:
 
 @frozen
 class GraderSettings:
-    anthropic_api_key: str = dataclasses.field(repr=False)
     judge_model: str = DEFAULT_JUDGE_MODEL
+    allow_recorded_prompts: bool = False
 
 
 def _build_judge(settings: GraderSettings) -> Grader:
-    if not settings.anthropic_api_key:
-        raise GraderUnavailable("judge needs ANTHROPIC_API_KEY")
-    return make_judge(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key), settings.judge_model)
+    try:
+        client = eval_model_client("eval_judge", allow_recorded_prompts=settings.allow_recorded_prompts)
+        return make_judge(client, settings.judge_model)
+    except ModelUnavailable as unavailable:
+        raise GraderUnavailable(str(unavailable)) from None
 
 
 def _build_jev(settings: GraderSettings) -> Grader:
@@ -127,9 +134,10 @@ def _build_jev(settings: GraderSettings) -> Grader:
 
 
 # jev is opt-in by name: TypeSafe may only receive data PostHog owns, so a run asks for it knowingly.
-DEFAULT_GRADERS = ("expected_tools", "judge")
+DEFAULT_GRADERS = ("expected_tools", "tool_errors", "judge")
 GRADERS: dict[str, Callable[[GraderSettings], Grader]] = {
     "expected_tools": lambda _: expected_tools_grader,
+    "tool_errors": lambda _: tool_errors_grader,
     "judge": _build_judge,
     "jev": _build_jev,
 }

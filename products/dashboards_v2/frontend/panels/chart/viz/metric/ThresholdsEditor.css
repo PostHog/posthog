@@ -1,0 +1,43 @@
+.ThresholdsEditor {
+    display: flex;
+    flex-direction: column;
+    gap: 0.125rem;
+    padding: 0 0.25rem 0.25rem;
+}
+
+.ThresholdsEditor__row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    padding: 0.125rem 0.25rem;
+}
+
+.ThresholdsEditor__colorLabel {
+    display: inline-flex;
+    gap: 0.375rem;
+    align-items: center;
+}
+
+.ThresholdsEditor__dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+}
+
+.ThresholdsEditor__color {
+    width: 6.5rem;
+}
+
+.ThresholdsEditor__gt {
+    color: var(--muted-foreground);
+}
+
+.ThresholdsEditor__input {
+    width: 5rem;
+}
+
+.ThresholdsEditor__add {
+    align-self: flex-start;
+    color: var(--muted-foreground);
+}

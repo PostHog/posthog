@@ -64,6 +64,7 @@ SCOUT_RUN_CONTEXT_TOOLS = frozenset(
         "scout-project-profile-get",
         "scout-record-output",
         "scout-send-message",
+        "scout-messages-list",
         "scout-check-record-result",
         "scout-monitoring-result-submit",
     }

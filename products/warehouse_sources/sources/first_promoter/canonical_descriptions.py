@@ -202,4 +202,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://docs.firstpromoter.com/api-reference-v2/api-admin/reports/get-reports-for-traffic-sources",
         "columns": {**_METRIC_COLUMNS, "source": "Traffic source the clicks came from."},
     },
+    "reports_urls": {
+        "description": "All-time affiliate metrics for each landing page URL that referral traffic reached.",
+        "docs_url": "https://docs.firstpromoter.com/api-reference-v2/api-admin/reports/get-reports-for-urls",
+        "columns": {
+            "url": "Landing page URL the referral traffic arrived on.",
+            "clicks_count": "Referral link clicks that landed on the URL.",
+            "referrals_count": "Referrals (leads and signups) from traffic that landed on the URL.",
+            "customers_count": "Referrals from the URL that became paying customers.",
+            "sales_count": "Sales from referrals that landed on the URL.",
+            "refunds_count": "Refunds on sales from referrals that landed on the URL.",
+            "cancelled_customers_count": "Referred customers from the URL who cancelled.",
+            "revenue_amount": "Revenue from referred customers who landed on the URL.",
+            "promoter_earnings_amount": "Commissions promoters earned from traffic that landed on the URL.",
+            "referrals_to_customers_cr": "Share of referrals from the URL that converted to customers.",
+            "clicks_to_customers_cr": "Share of clicks on the URL that converted to customers.",
+            "clicks_to_referrals_cr": "Share of clicks on the URL that converted to referrals.",
+        },
+    },
 }

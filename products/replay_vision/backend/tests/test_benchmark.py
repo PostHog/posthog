@@ -17,16 +17,11 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from posthog.temporal.session_replay.rasterize_recording.types import (
-    RasterizationActivityInput,
-    RasterizationActivityOutput,
-    RasterizeRecordingInputs,
-)
-
 from products.replay_vision.backend.benchmark import labeling_api
 from products.replay_vision.backend.benchmark.consensus import Question, cell_consensus
 from products.replay_vision.backend.benchmark.labeling_api import LabelingExportClient, build_snapshot
 from products.replay_vision.backend.benchmark.layout import BenchmarkCase
+from products.replay_vision.backend.core.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 from products.replay_vision.backend.error_kinds import IneligibleSessionKind
 from products.replay_vision.backend.temporal import benchmark_workflow
 from products.replay_vision.backend.temporal.activities import benchmark as benchmark_activities
@@ -44,9 +39,13 @@ from products.replay_vision.backend.temporal.benchmark_types import (
     WriteBenchmarkManifestInputs,
 )
 from products.replay_vision.backend.temporal.benchmark_workflow import BuildBenchmarkWorkflow
-from products.replay_vision.backend.temporal.constants import BUILD_BENCHMARK_WORKFLOW_NAME
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError
 from products.replay_vision.backend.temporal.types import EventTable, ScannerLlmInputs, SessionMetadata
+from products.session_replay.backend.facade.contracts import (
+    RasterizationActivityInput,
+    RasterizationActivityOutput,
+    RasterizeRecordingInputs,
+)
 
 REC_1, REC_2, REC_3 = (f"00000000-0000-4000-8000-00000000000{i}" for i in range(1, 4))
 CASE_IDS = [f"00000000-0000-4000-8000-0000000000a{i}" for i in range(6)]

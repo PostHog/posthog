@@ -1,7 +1,7 @@
 import type { ChartSourceApi } from './generated/api.schemas'
 import { proposedUsageSummary } from './proposedSources'
 
-const NO_SOURCES = { people: 5, built: 30, viewed: 3, charts: [], other_charts: 0, surfaces: [], agents: null }
+const NO_SOURCES = { people: 5, built: 30, views: 3, charts: [], other_charts: 0, surfaces: [], agents: null }
 
 function chart(insightShortId: string, dashboardId: number | null): ChartSourceApi {
     return {

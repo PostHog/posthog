@@ -45,16 +45,24 @@ if TYPE_CHECKING:
 
 # `activities` pulls in Django, which the workflow sandbox can't safely re-import.
 with workflow.unsafe.imports_passed_through():
-    from products.replay_vision.backend.temporal.activities import (
+    from products.replay_vision.backend.temporal.activities.backfill import reap_backfill_schedules_activity
+    from products.replay_vision.backend.temporal.activities.complete_observation_requests import (
         complete_observation_requests_activity,
+    )
+    from products.replay_vision.backend.temporal.activities.reap_childless_inline_scanners import (
+        reap_childless_inline_scanners_activity,
+    )
+    from products.replay_vision.backend.temporal.activities.reap_orphaned_observations import (
+        reap_orphaned_observations_activity,
+    )
+    from products.replay_vision.backend.temporal.activities.reconciler_activities import (
         delete_scanner_schedule_activity,
         list_enabled_scanners_activity,
         list_scanner_schedules_activity,
-        reap_backfill_schedules_activity,
-        reap_childless_inline_scanners_activity,
-        reap_orphaned_observations_activity,
-        start_launched_scanners_activity,
         upsert_scanner_schedule_activity,
+    )
+    from products.replay_vision.backend.temporal.activities.start_launched_scanners import (
+        start_launched_scanners_activity,
     )
 
 

@@ -1,8 +1,6 @@
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { NotFound } from 'lib/components/NotFound'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { SceneExport } from 'scenes/sceneTypes'
 import { Settings } from 'scenes/settings/Settings'
 import type { SettingId } from 'scenes/settings/types'
@@ -27,18 +25,8 @@ export const scene: SceneExport = {
 }
 
 export function BusinessKnowledgeSettingsScene(): JSX.Element {
-    const isEnabled = useFeatureFlag('PRODUCT_BUSINESS_KNOWLEDGE')
-    const isMcpEnabled = useFeatureFlag('BUSINESS_KNOWLEDGE_MCP')
     const { hashParams } = useValues(router)
     const linkedSettingId = SETTING_IDS.find((id) => id === hashParams.selectedSetting)
-    // Open the first setting in the nav, which is "Connect your agent" only while its flag is on
-    const defaultSettingId: SettingId = isMcpEnabled
-        ? 'business-knowledge-connect-agent'
-        : 'business-knowledge-learn-from-support'
-
-    if (!isEnabled) {
-        return <NotFound object="Business knowledge" caption="This feature is not enabled for your project." />
-    }
 
     return (
         <SceneContent>
@@ -51,7 +39,7 @@ export function BusinessKnowledgeSettingsScene(): JSX.Element {
             <Settings
                 logicKey={BUSINESS_KNOWLEDGE_SETTINGS_LOGIC_KEY}
                 sectionId="environment-business-knowledge"
-                settingId={linkedSettingId ?? defaultSettingId}
+                settingId={linkedSettingId ?? 'business-knowledge-connect-agent'}
                 handleLocally
             />
         </SceneContent>

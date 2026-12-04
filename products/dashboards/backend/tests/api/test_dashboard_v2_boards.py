@@ -1,45 +1,22 @@
-import json
-from pathlib import Path
 from typing import Any
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
-
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
+from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES
+from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.enums import BoardManagedBy
-from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board
-from products.dashboards.backend.v2.board_schema import CURRENT_SCHEMA_VERSION, upgrade
-
-_FIXTURES = Path(__file__).parent.parent / "fixtures"
-
-
-class TestBoardSchemaUpgrade(SimpleTestCase):
-    @parameterized.expand([(path.name,) for path in sorted(_FIXTURES.glob("dashboard_v2_board_schema_*.json"))])
-    def test_a_stored_board_upgrades_to_the_current_schema_and_keeps_its_content(self, fixture: str) -> None:
-        stored = json.loads((_FIXTURES / fixture).read_text())
-
-        upgraded = upgrade(stored)
-
-        assert upgraded["version"] == CURRENT_SCHEMA_VERSION
-        assert upgraded["aFieldFromANewerClient"] == {"kept": True}
-        assert [tab["id"] for tab in upgraded["tabs"]] == [tab["id"] for tab in stored["tabs"]]
-        tiles = upgraded["tabs"][0]["tiles"]
-        assert [tile["id"] for tile in tiles] == ["t-stat", "t-shared", "s-more"]
-        assert list(upgraded["panels"]) == ["shared-count"] and "widgets" not in upgraded
-        nested = tiles[2]["panel"]["tiles"]
-        assert all("panel" in tile and "widget" not in tile for tile in [*tiles, *nested])
-        assert nested[0]["panel"]["config"] == {"text": "Hello"}
+from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
 
 
 def _nested(value: Any, depth: int) -> Any:
@@ -101,6 +78,34 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(uid)).status_code == status.HTTP_404_NOT_FOUND
         assert self.client.get(self._url()).json()["results"] == []
 
+        undeleted = self.client.post(f"{self._url(uid)}undelete/")
+        assert undeleted.status_code == status.HTTP_200_OK, undeleted.json()
+        assert self.client.get(self._url(uid)).json()["title"] == "Renamed"
+        assert self.client.post(f"{self._url(uid)}undelete/").status_code == status.HTTP_404_NOT_FOUND
+
+    def test_create_update_and_delete_are_in_the_activity_log(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+        self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
+        self.client.delete(self._url(uid))
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard").order_by("created_at")
+        assert [row.activity for row in rows] == ["created", "updated", "deleted"]
+        updated = rows[1].detail
+        assert updated is not None
+        renamed = {change["field"]: change for change in updated["changes"]}
+        assert "spec" not in renamed
+        assert (renamed["name"]["before"], renamed["name"]["after"]) == ("First", "Second")
+        assert (updated["type"], updated["short_id"]) == ("dashboard_v2", uid)
+        assert rows[2].user == self.user
+
+    def test_a_save_outside_a_request_is_logged(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
+        assert [row.user for row in rows] == [self.user]
+
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
         spec = {**_board(tags=["web", "web", 3], folder="Team/Growth"), "aFieldFromANewerClient": {"kept": True}}
         uid = self._create(spec).json()["uid"]
@@ -116,6 +121,35 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.put(self._url(uid), {"spec": _board("x")}, format="json").status_code == 403
         assert self.client.delete(self._url(uid)).status_code == 403
         assert self.client.get(self._url(uid)).json()["title"] == "Kitchen sink"
+
+    def test_every_save_is_kept_and_an_old_version_can_be_restored(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+        self.client.put(self._url(uid), {"spec": _board("Second"), "message": "rename"}, format="json")
+
+        restored = self.client.post(f"{self._url(uid)}restore/", {"version": 1, "base_version": 2}, format="json")
+
+        assert restored.status_code == status.HTTP_200_OK, restored.json()
+        assert (restored.json()["version"], restored.json()["spec"]["title"]) == (3, "First")
+        history = self.client.get(f"{self._url(uid)}versions/").json()["results"]
+        assert [(row["version"], row["message"]) for row in history] == [
+            (3, "Restored version 1"),
+            (2, "rename"),
+            (1, ""),
+        ]
+        missing = self.client.post(f"{self._url(uid)}restore/", {"version": 9}, format="json")
+        assert missing.status_code == status.HTTP_404_NOT_FOUND
+
+    @patch("products.dashboards.backend.v2.boards.MAX_BOARD_VERSIONS", 2)
+    def test_history_keeps_a_board_saved_before_history_and_drops_the_oldest_past_the_cap(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+        DashboardV2BoardVersion.objects.for_team(self.team.id).all().delete()
+
+        self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
+        assert self.client.post(f"{self._url(uid)}restore/", {"version": 1}, format="json").status_code == 200
+        self.client.put(self._url(uid), {"spec": _board("Fourth")}, format="json")
+
+        history = self.client.get(f"{self._url(uid)}versions/").json()["results"]
+        assert [row["version"] for row in history] == [4, 3]
 
     def test_update_based_on_an_old_version_is_refused(self) -> None:
         uid = self._create(_board()).json()["uid"]
@@ -136,7 +170,6 @@ class TestDashboardV2Boards(APIBaseTest):
             ("no_schema_version", {"title": "x", "tabs": []}),
             ("too_large", _board(description="x" * MAX_BOARD_SPEC_BYTES)),
             ("nul_character", {**_board(), "tabs": [{"id": "t", "tiles": [{"id": "a\x00b"}]}]}),
-            ("nul_character_deeply_nested", _board(extra=_nested({"note": "a\x00b"}, depth=600))),
             ("not_a_finite_number", _board(extra={"ratio": float("nan")})),
             ("nested_too_deep", _board(extra=_nested("x", depth=20000))),
         ]
@@ -154,6 +187,14 @@ class TestDashboardV2Boards(APIBaseTest):
         response = self.client.post(self._url(), body, content_type="application/json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+
+    def test_rejects_a_document_nested_deeper_than_json_dumps_can_recurse(self) -> None:
+        depth = 40000
+        body = '{"spec": ' + '{"k":' * depth + "1" + "}" * depth + "}"
+
+        response = self.client.post(self._url(), body, content_type="application/json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["attr"] == "spec"
 
     def test_another_teams_board_is_not_found(self) -> None:
@@ -194,6 +235,8 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.get(self._url(hidden["uid"])).status_code in (403, 404)
         patched = self.client.put(self._url(hidden["uid"]), {"spec": _board("x")}, format="json")
         assert patched.status_code in (403, 404)
+        activity = self.client.get(f"/api/projects/{self.team.id}/activity_log/?scope=Dashboard").json()["results"]
+        assert {row["detail"]["name"] for row in activity} == {"Shown"}
 
         admin = User.objects.create_and_join(self.organization, "admin@posthog.com", "password")
         OrganizationMembership.objects.filter(user=admin).update(level=OrganizationMembership.Level.ADMIN)

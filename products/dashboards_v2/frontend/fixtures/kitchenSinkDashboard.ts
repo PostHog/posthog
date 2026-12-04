@@ -1,11 +1,11 @@
 import { NodeKind } from '~/queries/schema/schema-general'
-import { BaseMathType } from '~/types'
+import { BaseMathType, RetentionPeriod } from '~/types'
 
 import { type Dashboard, GRID, type Tile } from '../dashboard/document/dashboardTypes'
 import type { ChartConfig } from '../panels/chart/chartSpec'
 import { type MetricOptions, metricSpec } from '../panels/chart/viz/metric/metricSpec'
 import { type PanelQuery } from '../query/querySchema'
-import { type ContentPanel, type SavedPanel } from '../panels/core/panelSchema'
+import { type ContentPanel, type SavedPanel, type TileDescriptionMode } from '../panels/core/panelSchema'
 
 // TODO(2026-11-25): Delete once the board list can open saved boards.
 // It stands in for a saved dashboard and shows every panel and layout case.
@@ -17,6 +17,10 @@ const chartOf = (title: string, query: PanelQuery, viz: ChartConfig['viz']): Con
 })
 const chart = (title: string, sql: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
     chartOf(title, { language: 'hogql', query: sql }, viz)
+const clicks = (panel: ContentPanel<ChartConfig>, clickProperty: string, click: string): ContentPanel<ChartConfig> => ({
+    ...panel,
+    config: { ...panel.config, click, clickProperty },
+})
 const metrics = (title: string, promql: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
     chartOf(title, { language: 'query', query: { kind: NodeKind.MetricsQuery, clauses: [], language: 'promql', promql } }, viz)
 const traces = (title: string, service: string, viz: ChartConfig['viz']): ContentPanel<ChartConfig> =>
@@ -30,12 +34,17 @@ const traces = (title: string, service: string, viz: ChartConfig['viz']): Conten
     )
 const metric = (title: string, sql: string, format?: MetricOptions['format']): ContentPanel<ChartConfig> =>
     chart(title, sql, format ? { type: 'metric', options: { format } } : { type: 'metric' })
+// The sessions table has no event properties, so an event property filter would fail its query.
+const eventFiltersOff = (panel: ContentPanel<ChartConfig>): ContentPanel<ChartConfig> => ({
+    ...panel,
+    config: { ...panel.config, ignoredFilterTypes: ['property'] },
+})
 const line = (title: string, sql: string): ContentPanel<ChartConfig> => chart(title, sql, { type: 'line' })
 const bar = (title: string, sql: string): ContentPanel<ChartConfig> => chart(title, sql, { type: 'bar' })
 const text = (markdown: string): SavedPanel => ({
     type: 'markdown',
     config: { text: markdown },
-    appearance: { backgroundColor: 'transparent' },
+    appearance: { backgroundColor: 'transparent', border: false },
 })
 
 const tile = (id: string, x: number, y: number, w: number, h: number, panel: Tile['panel']): Tile => ({
@@ -45,6 +54,10 @@ const tile = (id: string, x: number, y: number, w: number, h: number, panel: Til
 })
 const section = (id: string, x: number, y: number, w: number, title: string, tiles: Tile[], collapsed = false): Tile =>
     tile(id, x, y, w, GRID.collapsedSectionRows, { type: 'section', title, tiles, collapsed })
+const described = (tile: Tile, description: string, mode?: TileDescriptionMode): Tile => ({
+    ...tile,
+    panel: { ...tile.panel, description, ...(mode && { appearance: { description: mode } }) },
+})
 
 const METRIC_ROWS = metricSpec.size.h
 // Spreads the leftover columns over the row, so five metrics still fill 24 columns.
@@ -165,6 +178,19 @@ const SQL = {
     createdByType: daily('event, count() as created', "event in ('insight created', 'dashboard created')", 'day, event'),
 }
 
+const RETENTION: PanelQuery = {
+    language: 'query',
+    query: {
+        kind: NodeKind.RetentionQuery,
+        retentionFilter: {
+            period: RetentionPeriod.Week,
+            totalIntervals: 8,
+            targetEntity: { id: '$pageview', type: 'events' },
+            returningEntity: { id: '$pageview', type: 'events' },
+        },
+    },
+}
+
 const SAMPLE = {
     empty: `select toStartOfDay(timestamp) as day, count() as events from events where false group by day order by day -- sample: empty`,
     emptyTotal: 'select count() as events from events where false -- sample: empty',
@@ -198,9 +224,14 @@ export const kitchenSinkDashboard: Dashboard = {
     version: 2,
     title: 'Dashboards v2',
     description: 'Every panel, section and chart option on one dashboard.',
-    time: { from: 'now-14d', to: 'now' },
-    allowFilters: true,
-    filters: [{ id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } }],
+    showFilterBar: true,
+    filters: [
+        { id: 'time', type: 'time', label: 'Time range', config: {} },
+        { id: 'browser', type: 'property', label: 'Browser', config: { key: '$browser', source: 'event' } },
+        { id: 'path', type: 'property', label: 'Path', config: { key: '$pathname', source: 'event' } },
+        { id: 'source', type: 'property', label: 'Referring domain', config: { key: '$referring_domain', source: 'event' } },
+        { id: 'device', type: 'property', label: 'Device type', config: { key: '$device_type', source: 'event' } },
+    ],
     tabs: [
         {
             id: 'kitchen-sink',
@@ -214,13 +245,13 @@ export const kitchenSinkDashboard: Dashboard = {
                 tile('ks-metric-3', 18, 0, 6, METRIC_ROWS, { ...metric('Revenue', SQL.revenue, 'currency'), refreshedAt: REFRESHED_AT }),
                 tile('ks-trend', 0, 8, 16, 16, { ...line('Signups over time', SQL.signupsOverTime), description: 'New accounts per day', refreshedAt: REFRESHED_AT }),
                 tile('ks-notes', 16, 8, 8, 16, text('## Notes\n\nDrag a tile by its title. Resize it from its left, right or bottom edge.')),
-                section('ks-section', 0, 24, 24, 'Section with tiles', [
+                described(section('ks-section', 0, 24, 24, 'Section with tiles', [
                     tile('ks-s-bar', 0, 0, 12, 14, {
                         ...bar('Signups by country', SQL.signupsByCountry),
                         description: 'A longer description wraps inside the tooltip, so the header keeps its height whatever the text says.',
                     }),
                     tile('ks-s-line', 12, 0, 12, 14, line('Activation', SQL.activation)),
-                ]),
+                ]), 'Tiles in a section move, fold and export together.'),
                 section('ks-nested', 0, 42, 24, 'Section with a section inside', [
                     tile('ks-n-metric', 0, 0, 6, METRIC_ROWS, metric('Errors', SQL.errors)),
                     tile('ks-n-metric2', 6, 0, 6, METRIC_ROWS, metric('Error rate', SQL.sessionErrorRate, 'percentage')),
@@ -229,8 +260,8 @@ export const kitchenSinkDashboard: Dashboard = {
                     ]),
                 ]),
                 section('ks-left', 0, 66, 12, 'Half width', [tile('ks-l-bar', 0, 0, 12, 12, bar('Revenue by product', SQL.revenueByProduct))]),
-                section('ks-right', 12, 66, 12, 'Half width, empty', []),
-                section('ks-closed', 0, 86, 24, 'Closed section', [tile('ks-c-line', 0, 0, 24, 12, line('Hidden', SQL.pageviewsOverTime))], true),
+                described(section('ks-right', 12, 66, 12, 'Half width, empty', []), 'A section can carry a description too.', 'below'),
+                described(section('ks-closed', 0, 86, 24, 'Closed section', [tile('ks-c-line', 0, 0, 24, 12, line('Hidden', SQL.pageviewsOverTime))], true), 'A closed section keeps its description in the header.'),
                 tile('ks-headless', 0, 90, 8, 8, text('A tile without a title is dragged by its body.')),
                 section('ks-queries', 0, 98, 24, 'Every query language and chart option', [
                     tile('ks-q-hogql', 0, 0, 8, 14, line('HogQL query', SQL.pageviewsOverTime)),
@@ -248,7 +279,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 query: { kind: NodeKind.TrendsQuery, series: [{ kind: NodeKind.EventsNode, event: '$pageview' }] },
                             },
                             viz: { type: 'line' },
-                            time: { from: 'now-24h', to: 'now' },
+                            timeOverride: { from: 'now-24h', to: 'now' },
                         },
                     }),
                     tile('ks-q-multi', 0, 30, 24, 16, {
@@ -292,7 +323,7 @@ export const kitchenSinkDashboard: Dashboard = {
                                 },
                             ],
                             viz: { type: 'line' },
-                            time: { from: 'now-6h', to: 'now' },
+                            timeOverride: { from: 'now-6h', to: 'now' },
                         },
                     }),
                 ]),
@@ -307,7 +338,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     0,
                     0,
                     24,
-                    4,
+                    5,
                     text(
                         "**Custom panels** draw a product's own components in a tile. They have no menu or customizations unless the product opts in, and the browser list, period switcher and active hours change this dashboard's filters."
                     )
@@ -334,7 +365,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     0,
                     0,
                     24,
-                    4,
+                    5,
                     text(
                         '**Sample data.** A project that has not sent any events sees made-up charts instead of empty ones. ' +
                             '[Show this tab with sample data](/dashboard-v2?tab=tile-states&sample_data=true) or [with real data](/dashboard-v2?tab=tile-states).'
@@ -353,16 +384,16 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-good-markdown', 0, METRIC_ROWS + 14, 24, 12, text(RICH_MARKDOWN)),
                     tile('ts-good-custom', 0, METRIC_ROWS + 26, 24, 4, { type: 'custom', config: { content: 'kitchen-sink/setup-prompt' }, parts: { header: false } }),
                 ]),
-                section('ts-loading', 0, 40, 24, 'Loading and refreshing', [
+                described(section('ts-loading', 0, 40, 24, 'Loading and refreshing', [
                     tile('ts-slow-line', 0, 0, 12, 12, { ...line('Slow query', SAMPLE.slow), description: 'The sample runner answers after 4 seconds' }),
                     tile('ts-slow-metric', 12, 0, 6, METRIC_ROWS, metric('Slow total', SAMPLE.slowTotal)),
                     tile('ts-stale', 18, 0, 6, 12, { ...line('Stale result', SAMPLE.stale), refreshedAt: REFRESHED_AT }),
-                ]),
-                section('ts-failed', 0, 54, 24, 'Empty and failed queries', [
+                ]), 'Tiles that wait on a slow query, and one that shows an old result while a new one loads.', 'below'),
+                described(section('ts-failed', 0, 54, 24, 'Empty and failed queries', [
                     tile('ts-empty-line', 0, 0, 8, 12, line('Empty result', SAMPLE.empty)),
-                    tile('ts-empty-metric', 8, 0, 4, METRIC_ROWS, metric('Empty total', SAMPLE.emptyTotal)),
-                    tile('ts-error-metric', 12, 0, 4, METRIC_ROWS, metric('Failed total', SAMPLE.error)),
-                    tile('ts-error-line', 16, 0, 8, 12, line('Failed query', SAMPLE.error)),
+                    tile('ts-empty-metric', 8, 0, 5, METRIC_ROWS, metric('Empty total', SAMPLE.emptyTotal)),
+                    tile('ts-error-metric', 13, 0, 5, METRIC_ROWS, metric('Failed total', SAMPLE.error)),
+                    tile('ts-error-line', 18, 0, 6, 12, line('Failed query', SAMPLE.error)),
                     tile('ts-partial', 0, 12, 24, 14, {
                         type: 'chart',
                         title: 'One of two queries failed',
@@ -374,7 +405,7 @@ export const kitchenSinkDashboard: Dashboard = {
                             viz: { type: 'line' },
                         },
                     }),
-                ]),
+                ]), 'Each tile here has no data or a query that failed. A total and a chart say so in their own way, and a tile with two queries still draws the one that ran. This description is long so that the tooltip shows where it cuts off, which is after a few lines: the rest of this text only pads it out until it runs past the limit and ends in an ellipsis.'),
                 section('ts-broken', 0, 82, 24, 'Broken tiles', [
                     tile('ts-throws', 0, 0, 8, 10, { ...line('Panel throws', SAMPLE.malformed), description: 'The sample runner returns a frame without fields' }),
                     tile('ts-unknown-type', 8, 0, 8, 10, { type: 'heatmap', title: 'Unknown panel type', config: {} }),
@@ -400,6 +431,31 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-kind-error-heatmap', 18, 0, 6, 12, chart('Failed heatmap', SAMPLE.error, { type: 'heatmap' })),
                     tile('ts-kind-stale-funnel', 0, 12, 24, 12, { ...chart('Stale funnel', SAMPLE.stale, { type: 'funnel' }), refreshedAt: REFRESHED_AT }),
                 ]),
+                section('ts-metric-colors', 0, 190, 24, 'Metric colors', [
+                    tile('ts-color-up', 0, 0, 6, 10, chart('Higher is better', SQL.pageviewsOverTime, { type: 'metric' })),
+                    tile('ts-color-down', 6, 0, 6, 10, chart('Lower is better', SQL.pageviewsOverTime, { type: 'metric', options: { lowerIsBetter: true } })),
+                    tile('ts-color-red', 12, 0, 6, 10, chart('Red above 100', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 100, color: 'red' }] } })),
+                    tile('ts-color-yellow', 18, 0, 6, 10, chart('Yellow above 150, red above 500', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 150, color: 'yellow' }, { above: 500, color: 'red' }] } })),
+                    tile('ts-color-green', 0, 10, 6, 10, chart('Green above 50, lower is better', SQL.pageviewsOverTime, { type: 'metric', options: { lowerIsBetter: true, thresholds: [{ above: 50, color: 'green' }] } })),
+                    tile('ts-color-none', 6, 10, 6, 10, chart('Below every threshold', SQL.pageviewsOverTime, { type: 'metric', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
+                ]),
+                section('ts-big-number-colors', 0, 212, 24, 'Big number colors', [
+                    tile('ts-big-color-plain', 0, 0, 6, 10, chart('No thresholds', SQL.pageviewsOverTime, { type: 'big-number' })),
+                    tile('ts-big-color-red', 6, 0, 6, 10, chart('Red above 100', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 100, color: 'red' }] } })),
+                    tile('ts-big-color-yellow', 12, 0, 6, 10, chart('Yellow above 150, red above 500', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 150, color: 'yellow' }, { above: 500, color: 'red' }] } })),
+                    tile('ts-big-color-green', 18, 0, 6, 10, chart('Green above 50', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 50, color: 'green' }] } })),
+                    tile('ts-big-color-none', 0, 10, 6, 10, chart('Below every threshold', SQL.pageviewsOverTime, { type: 'big-number', options: { thresholds: [{ above: 1000, color: 'red' }] } })),
+                ]),
+                section('ts-large-values', 0, 234, 24, 'Large and decimal values', [
+                    tile('ts-large-metric', 0, 0, 6, 10, chart('Metric, millions', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'metric' })),
+                    tile('ts-large-metric-currency', 6, 0, 6, 10, chart('Metric, currency', daily('count() * 98765.43 as revenue', PAGEVIEW), { type: 'metric', options: { format: 'currency' } })),
+                    tile('ts-large-metric-decimal', 12, 0, 6, 10, chart('Metric, decimals', daily('count() / 7.3 as pageviews', PAGEVIEW), { type: 'metric' })),
+                    tile('ts-large-metric-narrow', 18, 0, 4, 10, chart('Metric, narrow', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'metric' })),
+                    tile('ts-large-big', 0, 10, 6, 10, chart('Big number, millions', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'big-number' })),
+                    tile('ts-large-big-currency', 6, 10, 6, 10, chart('Big number, currency', daily('count() * 98765.43 as revenue', PAGEVIEW), { type: 'big-number', options: { format: 'currency' } })),
+                    tile('ts-large-big-decimal', 12, 10, 6, 10, chart('Big number, decimals', daily('count() / 7.3 as pageviews', PAGEVIEW), { type: 'big-number' })),
+                    tile('ts-large-big-narrow', 18, 10, 3, 6, chart('Big number, narrow', daily('count() * 1234567 as pageviews', PAGEVIEW), { type: 'big-number' })),
+                ]),
                 section('ts-skeletons', 0, 138, 24, 'Loading skeletons', [
                     tile('ts-skeleton-metric', 0, 0, 6, 10, chart('Metric', SAMPLE.loading, { type: 'metric' })),
                     tile('ts-skeleton-line', 6, 0, 6, 10, chart('Line', SAMPLE.loading, { type: 'line' })),
@@ -416,7 +472,9 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-skeleton-box-plot', 0, 30, 6, 10, chart('Box plot', SAMPLE.loading, { type: 'box-plot' })),
                     tile('ts-skeleton-slope', 6, 30, 6, 10, chart('Slope', SAMPLE.loading, { type: 'slope' })),
                     tile('ts-skeleton-sankey', 12, 30, 6, 10, chart('Sankey', SAMPLE.loading, { type: 'sankey' })),
+                    tile('ts-skeleton-big-number', 18, 30, 6, 10, chart('Big number', SAMPLE.loading, { type: 'big-number' })),
                     tile('ts-skeleton-flame-graph', 0, 40, 12, 10, chart('Flame graph', SAMPLE.loading, { type: 'flame-graph' })),
+                    tile('ts-skeleton-retention', 12, 40, 12, 10, chart('Retention', SAMPLE.loading, { type: 'retention-grid' })),
                 ]),
             ],
         },
@@ -428,20 +486,20 @@ export const kitchenSinkDashboard: Dashboard = {
                     metric('Visitors', SQL.visitors),
                     metric('Page views', SQL.pageviews),
                     metric('Sessions', SQL.sessions),
-                    metric('Session duration', SQL.sessionDuration),
-                    metric('Bounce rate', SQL.bounceRate, 'percentage'),
+                    eventFiltersOff(metric('Session duration', SQL.sessionDuration)),
                 ]),
                 tile('wa-trend', 0, 8, 24, 16, chart('Visitors and page views', SQL.eventsByType, { type: 'area' })),
-                tile('wa-paths', 0, 24, 12, 10, chart('Top paths', SQL.paths, { type: 'bar-list' })),
-                tile('wa-sources', 12, 24, 12, 10, chart('Top sources', SQL.sources, { type: 'bar-list' })),
-                tile('wa-devices', 0, 34, 8, 14, chart('Device types', SQL.devices, { type: 'pie' })),
+                tile('wa-paths', 0, 24, 12, 10, clicks(chart('Top paths', SQL.paths, { type: 'bar-list' }), '$pathname', 'menu')),
+                tile('wa-sources', 12, 24, 12, 10, clicks(chart('Top sources', SQL.sources, { type: 'bar-list' }), '$referring_domain', 'filter-to')),
+                tile('wa-devices', 0, 34, 8, 14, clicks(chart('Device types', SQL.devices, { type: 'pie' }), '$device_type', 'menu')),
                 tile('wa-geo', 8, 34, 8, 14, chart('Countries', SQL.countries, { type: 'bar-list' })),
                 tile('wa-hours', 16, 34, 8, 14, chart('Active days', SQL.devices, { type: 'heatmap' })),
                 section('wa-goals', 0, 48, 24, 'Goals', [
                     tile('wa-goal-funnel', 0, 0, 12, 14, chart('Visit to signup', SQL.paths, { type: 'funnel' })),
                     tile('wa-goal-trend', 12, 0, 12, 14, line('Goal conversions', SQL.signupsOverTime)),
-                    tile('wa-goal-rate', 0, 14, 12, METRIC_ROWS, metric('Conversion rate', SQL.conversionRate, 'percentage')),
-                    tile('wa-goal-total', 12, 14, 12, METRIC_ROWS, metric('Conversions', SQL.signups)),
+                    tile('wa-goal-rate', 0, 14, 8, METRIC_ROWS, metric('Conversion rate', SQL.conversionRate, 'percentage')),
+                    tile('wa-goal-total', 8, 14, 8, METRIC_ROWS, metric('Conversions', SQL.signups)),
+                    tile('wa-goal-bounce', 16, 14, 8, METRIC_ROWS, eventFiltersOff(metric('Bounce rate', SQL.bounceRate, 'percentage'))),
                 ]),
             ],
         },
@@ -484,9 +542,9 @@ export const kitchenSinkDashboard: Dashboard = {
                     metric('Error rate', SQL.aiErrorRate, 'percentage'),
                 ]),
                 tile('apm-p95', 20, 0, 4, METRIC_ROWS, chart('p95 latency', SQL.p95, { type: 'gauge', options: { max: 3000 } })),
-                tile('apm-requests', 0, 8, 12, 16, metrics('Requests and errors', 'sum by (status) (rate(http_server_requests_total[5m]))', { type: 'combo' })),
-                tile('apm-latency', 12, 8, 12, 16, metrics('Latency', 'histogram_quantile(0.95, sum by (le) (rate(http_server_duration_bucket[5m])))', { type: 'line' })),
-                tile('apm-latency-heatmap', 0, 24, 24, 14, metrics('Latency distribution', 'sum by (le) (rate(http_server_duration_bucket[5m]))', { type: 'heatmap' })),
+                tile('apm-requests', 0, 8, 12, 16, metrics('Requests and errors', 'sum by (status_class) (label_replace(rate(http_requests_total[5m]), "status_class", "${1}xx", "status", "([0-9]).*"))', { type: 'combo' })),
+                tile('apm-latency', 12, 8, 12, 16, metrics('Latency', 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))', { type: 'line' })),
+                tile('apm-latency-heatmap', 0, 24, 24, 14, metrics('Latency distribution', 'sum by (le) (rate(http_request_duration_seconds_bucket[5m]))', { type: 'heatmap' })),
                 section('apm-endpoints', 0, 38, 24, 'Endpoints', [
                     tile('apm-slowest', 0, 0, 12, 14, traces('Slowest operations', 'posthog-web-django', { type: 'bar-list' })),
                     tile('apm-busiest', 12, 0, 12, 14, traces('Busiest operations', 'posthog-web-django', { type: 'bar', options: { stack: true } })),
@@ -508,18 +566,18 @@ export const kitchenSinkDashboard: Dashboard = {
                     metric('Ad visitors', SQL.adVisitors),
                     metric('Campaigns', SQL.campaigns),
                     metric('Signups from campaigns', SQL.adSignups),
-                    metric('Clicks per visitor', SQL.clicksPerVisitor),
-                    metric('Conversion rate', SQL.conversionRate, 'percentage'),
                 ]),
                 tile('mk-trend', 0, 8, 16, 16, chart('Ad clicks and signups', SQL.clicksAndSignups, { type: 'combo' })),
                 tile('mk-funnel', 16, 8, 8, 16, chart('Click to signup', SQL.clicksAndSignups, { type: 'funnel' })),
-                tile('mk-share', 0, 24, 24, 6, chart('Clicks by network', SQL.clicksAndSignups, { type: 'proportion' })),
-                section('mk-google', 0, 30, 12, 'Google Ads', [
+                tile('mk-rate-0', 12, 24, 6, METRIC_ROWS, metric('Clicks per visitor', SQL.clicksPerVisitor)),
+                tile('mk-rate-1', 18, 24, 6, METRIC_ROWS, metric('Conversion rate', SQL.conversionRate, 'percentage')),
+                tile('mk-share', 0, 24, 12, 8, chart('Clicks by network', SQL.clicksAndSignups, { type: 'proportion' })),
+                section('mk-google', 0, 32, 12, 'Google Ads', [
                     ...metricRow('mk-g', 0, 12, [metric('Clicks', SQL.googleClicks), metric('Visitors', SQL.googleVisitors)]),
                     tile('mk-g-bar', 0, 8, 12, 8, chart('Campaigns', SQL.googleCampaigns, { type: 'bar-list' })),
                     tile('mk-g-slope', 0, 16, 12, 12, chart('Campaign change', SQL.googleCampaigns, { type: 'slope' })),
                 ]),
-                section('mk-meta', 12, 30, 12, 'Meta Ads', [
+                section('mk-meta', 12, 32, 12, 'Meta Ads', [
                     ...metricRow('mk-m', 0, 12, [metric('Clicks', SQL.metaClicks), metric('Visitors', SQL.metaVisitors)]),
                     tile('mk-m-bar', 0, 8, 12, 8, chart('Campaigns', SQL.metaCampaigns, { type: 'bar-list' })),
                     tile('mk-m-slope', 0, 16, 12, 12, chart('Campaign change', SQL.metaCampaigns, { type: 'slope' })),
@@ -530,7 +588,7 @@ export const kitchenSinkDashboard: Dashboard = {
             id: 'chart-kinds',
             title: 'Chart kinds',
             tiles: [
-                tile('kind-intro', 0, 0, 24, 4, text('Every kind of chart quill draws, each from the query a team would give it. Change a tile\'s kind from its menu to compare kinds on the same data.')),
+                tile('kind-intro', 0, 0, 24, 5, text('Every kind of chart quill draws, each from the query a team would give it. Change a tile\'s kind from its menu to compare kinds on the same data.')),
                 section('kind-time', 0, 4, 24, 'Over time', [
                     tile('kind-line', 0, 0, 12, 14, line('Line', SQL.paths)),
                     tile('kind-bar', 12, 0, 12, 14, chart('Stacked bar', SQL.paths, { type: 'bar', options: { stack: true } })),
@@ -546,7 +604,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('kind-pie', 0, 0, 8, 14, chart('Pie', SQL.devices, { type: 'pie' })),
                     tile('kind-bar-list', 8, 0, 8, 14, chart('Bar list', SQL.sources, { type: 'bar-list' })),
                     tile('kind-funnel', 16, 0, 8, 14, chart('Funnel', SQL.paths, { type: 'funnel' })),
-                    tile('kind-proportion', 0, 14, 24, 6, chart('Proportion bar', SQL.devices, { type: 'proportion' })),
+                    tile('kind-proportion', 0, 14, 24, 8, chart('Proportion bar', SQL.devices, { type: 'proportion' })),
                 ]),
                 section('kind-distribution', 0, 66, 24, 'Distribution and change', [
                     tile('kind-heatmap', 0, 0, 12, 14, chart('Heatmap', SQL.countries, { type: 'heatmap' })),
@@ -557,6 +615,9 @@ export const kitchenSinkDashboard: Dashboard = {
                 section('kind-flow', 0, 96, 24, 'Flows and trees', [
                     tile('kind-sankey', 0, 0, 12, 16, chart('Sankey', SQL.sources, { type: 'sankey' })),
                     tile('kind-flame-graph', 12, 0, 12, 16, traces('Flame graph', 'posthog-web-django', { type: 'flame-graph' })),
+                ]),
+                section('kind-cohorts', 0, 114, 24, 'Cohorts', [
+                    tile('kind-retention', 0, 0, 24, 16, chartOf('Retention', RETENTION, { type: 'retention-grid' })),
                 ]),
             ],
         },

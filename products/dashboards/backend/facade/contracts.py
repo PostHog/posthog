@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -294,6 +295,7 @@ class DashboardTemplateWriteRejected(ValueError):
 class DashboardTemplateCreator:
     """The user fields a template response shows for its creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -435,6 +437,9 @@ class FrameMeta:
     previous: bool = False
     # The table had more rows than were returned, so the frame is cut.
     truncated: bool = False
+    # A Metric tile's whole-period number. Unique-user and formula math don't add up across intervals, so the
+    # client can't get it by summing the values.
+    total: float | None = None
 
 
 @frozen
@@ -465,17 +470,19 @@ class QueryBatchTarget:
 
 @frozen
 class QueryBatchInput:
-    """One query of a batch. `date_from` and `date_to` are expressions like `now-7d` and `now`."""
+    """One query of a batch. `date_from` and `date_to` are expressions like `now-7d` and `now`. Without them, a query
+    node keeps its own saved range and SQL runs with no date filter; PromQL and LogQL use `TELEMETRY_DEFAULT_RANGE`."""
 
     target: QueryBatchTarget
-    date_from: str
-    date_to: str
+    date_from: str | None = None
+    date_to: str | None = None
     variables: dict[str, Any] | None = None
     interval: str | None = None
     swr: bool = False
     cache_only: bool = False
     max_data_points: int | None = None
     tile: str | None = None
+    properties: list[dict[str, Any]] | None = None
 
 
 @frozen
@@ -647,17 +654,12 @@ class DashboardCustomizationRejected(ValueError):
         self.field = field
 
 
-# A board document is stored as the client sends it. Only its size and schema version are checked, so a malformed
-# tile still saves and the scene shows it as an error tile.
-MAX_BOARD_SPEC_BYTES = 1_000_000
-
-
 class BoardNotFound(Exception):
     """No live board in this team has the uid."""
 
 
-class BoardSpecInvalid(Exception):
-    """The board document is not one this code can read, or is over the size cap. The message says why."""
+class BoardUidTaken(Exception):
+    """A live board already holds the uid of the deleted board being brought back."""
 
 
 class BoardReadOnly(Exception):
@@ -671,6 +673,20 @@ class BoardVersionConflict(Exception):
         super().__init__(f"current={current_version} base={base_version}")
         self.current_version = current_version
         self.base_version = base_version
+
+
+class BoardVersionNotFound(Exception):
+    """The board has no saved version with this number."""
+
+
+@dataclass(frozen=True)
+class BoardVersionSummary:
+    """One saved document in a board's history, without the document."""
+
+    version: int
+    message: str
+    created_at: datetime
+    created_by_id: int | None
 
 
 @dataclass(frozen=True)

@@ -186,7 +186,7 @@ jobs:
                           environment, log_url: runUrl, description: 'Building preview…',
                       });
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               continue-on-error: true
               with:
                   ref: ${{ github.event.repository.default_branch }}
@@ -260,7 +260,7 @@ jobs:
                               `with the hogland token in scope.`);
                       }
 
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # A dispatched run would otherwise check out master (the dispatch ref)
                   # and ship master's SPA as the "PR frontend" — dispatch is the only
@@ -403,7 +403,7 @@ jobs:
             # Trusted checkout: the tool code that runs with HOG_TOKEN comes from
             # the default branch, never the PR.
             # A blip is infra: bring-up then fails into the failure reporter, not a red X.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               continue-on-error: true
               with:
                   ref: ${{ github.event.repository.default_branch }}
@@ -411,7 +411,7 @@ jobs:
             - name: Connect to Tailscale (tag:hogland-ci)
               id: tailnet
               continue-on-error: true
-              uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.2
+              uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
               with:
                   oauth-client-id: ${{ vars.TS_HOGLAND_CI_CLIENT_ID }}
                   audience: ${{ vars.TS_HOGLAND_CI_AUDIENCE }}
@@ -670,13 +670,13 @@ jobs:
             # needed, so master's copy is correct.
             # Fails open throughout: a missed destroy is reaped by the daily sweep in
             # hogbox-preview-cleanup.yml, so hogland being down never reds the PR.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               continue-on-error: true
               with:
                   ref: ${{ github.event.repository.default_branch }}
             - name: Connect to Tailscale (tag:hogland-ci)
               continue-on-error: true
-              uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.2
+              uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
               with:
                   oauth-client-id: ${{ vars.TS_HOGLAND_CI_CLIENT_ID }}
                   audience: ${{ vars.TS_HOGLAND_CI_AUDIENCE }}

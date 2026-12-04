@@ -12,6 +12,7 @@ import type { TransactionalEmailImpactApi } from 'products/messaging/frontend/ge
 
 import { emailImpactLogic } from './emailImpactLogic'
 import { EmailImpactTab } from './EmailImpactTab'
+import type { SensitiveSends } from './impactSteps'
 
 const WORKFLOW_ID = '0190a1b2-0000-7000-8000-0000000000f1'
 
@@ -50,8 +51,8 @@ const Template: StoryFn<{
     event: string | null
     replay?: boolean
     linkTagging?: boolean
-    sensitive?: boolean
-}> = ({ impact, event, replay = true, linkTagging = true, sensitive = false }) => {
+    sensitive?: SensitiveSends
+}> = ({ impact, event, replay = true, linkTagging = true, sensitive = 'none' }) => {
     const team = useMemo(
         () => ({
             ...MOCK_DEFAULT_TEAM,
@@ -95,7 +96,7 @@ const Template: StoryFn<{
         setReady(true)
     }, [loadCurrentTeamSuccess, setEvent, event, team])
 
-    return ready ? <EmailImpactTab workflowId={WORKFLOW_ID} alwaysSensitive={sensitive} /> : <></>
+    return ready ? <EmailImpactTab workflowId={WORKFLOW_ID} sensitive={sensitive} /> : <></>
 }
 
 export const WithConversionEvent = Template.bind({})
@@ -114,4 +115,7 @@ export const LinkTaggingOff = Template.bind({})
 LinkTaggingOff.args = { impact: untagged, event: 'plan upgraded', linkTagging: false }
 
 export const SensitiveEmail = Template.bind({})
-SensitiveEmail.args = { impact: untagged, event: 'plan upgraded', linkTagging: false, sensitive: true }
+SensitiveEmail.args = { impact: tracked, event: 'plan upgraded', sensitive: 'every-send' }
+
+export const SensitiveCodeEmail = Template.bind({})
+SensitiveCodeEmail.args = { impact: tracked, event: 'plan upgraded', sensitive: 'by-default' }

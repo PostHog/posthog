@@ -2,6 +2,14 @@ import { inboxFromReports, reportsFromPages } from './inbox'
 import { reportFixture } from './testFixtures'
 
 describe('inbox adapters', () => {
+    test('uses the list summary lead for previews and omits blank descriptions', () => {
+        const items = inboxFromReports([
+            reportFixture({ summary_lead: ' More exports finished. ' }),
+            reportFixture({ summary_lead: '  ' }),
+        ])
+        expect(items.map((item) => item.description)).toEqual(['More exports finished.', undefined])
+    })
+
     test('keeps the first place of a report that a later page ranks again', () => {
         const page = (ids: string[], next: string | null) => ({
             results: ids.map((id) => reportFixture({ id })),
