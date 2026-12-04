@@ -207,6 +207,7 @@ class TestMessagingFailureDigest(BaseTest):
         assert "shop.test" not in visible
         assert "evil.\u200btest" in visible
         assert "In project shop.\u200btest" in visible
+        assert [href for href in re.findall(r'href="([^"]+)"', body) if "evil" in href or "shop" in href] == []
         [subject] = [message.subject for message in mail.outbox if "Promo" in message.subject]
         assert "evil.test" not in subject
 
