@@ -6,6 +6,8 @@ from django.test import SimpleTestCase
 
 from parameterized import param, parameterized
 
+from posthog.constants import GROUP_TYPES_LIMIT
+
 from products.feature_flags.backend.exposure_change import FlagExposureConfig
 from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion
 from products.feature_flags.backend.flag_windows.life_cycle import TrackedWindow, observation_window, plan_tick
@@ -17,17 +19,22 @@ MAX_DURATION = timedelta(days=7)
 FLAG_ID = 1
 
 
-def _flag(rollout: float) -> FlagExposureConfig:
+def _flag(rollout: float, aggregation: int | None = None) -> FlagExposureConfig:
     return FlagExposureConfig(
         active=True,
-        filters={"groups": [{"properties": [], "rollout_percentage": rollout, "variant": None}]},
+        filters={
+            "aggregation_group_type_index": aggregation,
+            "groups": [{"properties": [], "rollout_percentage": rollout, "variant": None}],
+        },
         key="new-checkout",
         bucketing_identifier=None,
         ensure_experience_continuity=False,
     )
 
 
-def _history(*versions: tuple[timedelta | None, float | None, str | None]) -> FlagHistory:
+def _history(
+    *versions: tuple[timedelta | None, float | None, str | None], aggregation: int | None = None
+) -> FlagHistory:
     """Each version as (time since the first edit, rollout, activity log entry). A rollout of None is a flag that the
     first entry created."""
     return FlagHistory(
@@ -35,7 +42,7 @@ def _history(*versions: tuple[timedelta | None, float | None, str | None]) -> Fl
         versions=tuple(
             FlagVersion(
                 since=EDITED_AT + offset if offset is not None else None,
-                config=_flag(rollout) if rollout is not None else None,
+                config=_flag(rollout, aggregation) if rollout is not None else None,
                 activity_log_id=entry,
             )
             for offset, rollout, entry in versions
@@ -76,6 +83,10 @@ class TestPlanTick(SimpleTestCase):
                 opened=[("a", "off", "25%", None)],
             ),
             param("a_lowering_opens_no_window", histories=[_history((None, 25, None), (timedelta(0), 10, "a"))]),
+            param(
+                "a_raise_on_a_group_type_without_a_column_opens_no_window",
+                histories=[_history((None, 10, None), (timedelta(0), 25, "a"), aggregation=GROUP_TYPES_LIMIT)],
+            ),
             param(
                 "a_version_that_an_earlier_tick_read_changes_nothing",
                 histories=[_history((None, 10, None), (timedelta(0), 25, "a"))],

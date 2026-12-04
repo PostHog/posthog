@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+from posthog.constants import GROUP_TYPES_LIMIT
 from posthog.dataclasses import frozen
 
 from products.feature_flags.backend.exposure_change import (
@@ -19,6 +20,7 @@ from products.feature_flags.backend.exposure_change import (
     classify_exposure_change,
 )
 from products.feature_flags.backend.facade.config import ConfigFormatError
+from products.feature_flags.backend.facade.edits import group_type_index
 from products.feature_flags.backend.flag_windows.history import FlagHistory
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.window import (
@@ -149,7 +151,7 @@ class _Tick:
             if version.since is None or version.config is None or version.activity_log_id is None:
                 continue
             superseded = self._advance(history.flag_id, version.since, version.config)
-            if version.activity_log_id in known_edits:
+            if version.activity_log_id in known_edits or not _has_group_column(version.config):
                 continue
             previous = history.versions[index - 1].config if index else None
             # A flag created in the range served nobody before.
@@ -224,6 +226,14 @@ class _Tick:
                 ),
             )
         )
+
+
+def _has_group_column(config: FlagExposureConfig) -> bool:
+    """The flag API accepts any group type index, but events hold a `$group_N` column only for the indexes below
+    `GROUP_TYPES_LIMIT`. The scoring query of a window on another index fails, which stops the scoring of every window
+    of the team, so such an edit opens no window."""
+    index = group_type_index((config.filters or {}).get("aggregation_group_type_index"))
+    return index is None or 0 <= index < GROUP_TYPES_LIMIT
 
 
 def _raises(before: FlagExposureConfig, after: FlagExposureConfig) -> bool:
