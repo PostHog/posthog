@@ -4,8 +4,8 @@ import { type ReactNode, useState } from 'react'
 import { Text } from '@posthog/quill'
 
 import { CommandBlock } from 'lib/components/CommandBlock/CommandBlock'
-import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { useWizardCommand } from 'lib/onboarding/useWizardCommand'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 
 import { WizardModeShell } from './WizardModeShell'
 

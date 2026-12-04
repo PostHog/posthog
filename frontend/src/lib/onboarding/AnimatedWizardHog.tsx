@@ -18,7 +18,10 @@ type WizardHogAnimation = [player: LottiePlayer, data: unknown]
 let loading: Promise<WizardHogAnimation> | null = null
 
 function loadWizardHogAnimation(): Promise<WizardHogAnimation> {
-    loading ??= Promise.all([import('lottie-web/build/player/lottie_light'), import('./wizardHogAnimation.json')]).then(
+    loading ??= Promise.all([
+        import('lottie-web/build/player/lottie_light'),
+        import('scenes/onboarding/shared/wizardHogAnimation.json'),
+    ]).then(
         ([player, data]): WizardHogAnimation => [player.default, data.default],
         (error) => {
             loading = null

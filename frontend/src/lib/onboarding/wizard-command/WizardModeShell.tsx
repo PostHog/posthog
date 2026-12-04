@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from 'react'
 
-import { cn } from 'lib/utils/css-classes'
 import { AnimatedWizardHog } from 'lib/onboarding/AnimatedWizardHog'
+import { cn } from 'lib/utils/css-classes'
 
 import androidImage from '../logos/android.svg'
 import angularImage from '../logos/angular.svg'
