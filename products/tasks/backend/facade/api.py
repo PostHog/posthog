@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from urllib.parse import urlparse
@@ -3652,19 +3653,23 @@ _AGENT_WRITTEN_RUN_STATE_KEYS = frozenset(
 )
 _LISTED_RUN_STATE_PATCH_KEYS = _TASK_RUN_PUBLIC_STATE_KEYS | _TASK_RUN_AGENT_STATE_KEYS | _AGENT_WRITTEN_RUN_STATE_KEYS
 _MAX_LOGGED_STATE_KEYS = 20
+_STATE_KEY_SAFE_TO_LOG = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
-def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: set[str], *, caller_is_agent: bool) -> None:
+def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: Iterable[str], *, caller_is_agent: bool) -> None:
     from products.tasks.backend.metrics import observe_run_state_patch_unlisted_keys  # noqa: PLC0415
 
-    unlisted_state_keys = sorted(state_keys - _LISTED_RUN_STATE_PATCH_KEYS)
-    if not unlisted_state_keys:
+    unlisted = (key for key in state_keys if key not in _LISTED_RUN_STATE_PATCH_KEYS)
+    sampled = set(islice(unlisted, _MAX_LOGGED_STATE_KEYS))
+    if not sampled:
         return
     observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
+    named = sorted(key for key in sampled if isinstance(key, str) and _STATE_KEY_SAFE_TO_LOG.fullmatch(key))
     structured_logger.info(
         "task_run_state_patch_unlisted_keys",
         run_id=str(run_id),
-        keys=[str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
+        keys=named,
+        withheld_key_count=len(sampled) - len(named),
     )
 
 
@@ -4210,7 +4215,7 @@ def update_task_run(
     has_state_mutation = has_state_merge or bool(state_remove_keys) or bool(state_append)
     _note_unlisted_run_state_patch_keys(
         run.id,
-        {*(validated_data["state"] if has_state_merge else ()), *state_remove_keys, *state_append},
+        chain(validated_data["state"] if has_state_merge else (), state_remove_keys, state_append),
         caller_is_agent=caller_is_agent,
     )
     update_fields: set[str] = set()
