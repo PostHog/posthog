@@ -71,6 +71,11 @@ class TestShouldProxyTokenLookup(SimpleTestCase):
         request = _make_drf_request({"grant_type": "authorization_code", "code": "unknown_code"})
         assert _should_proxy_token_lookup(request, "US") is True
 
+    def test_proxies_when_the_auth_code_cache_is_unreachable(self):
+        request = _make_drf_request({"grant_type": "authorization_code", "code": "unknown_code"})
+        with patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()):
+            assert _should_proxy_token_lookup(request, "US") is True
+
     def test_skips_when_auth_code_in_cache(self):
         cache.set(f"{AUTH_CODE_CACHE_PREFIX}known_code", {"user_id": 1}, timeout=300)
         request = _make_drf_request({"grant_type": "authorization_code", "code": "known_code"})

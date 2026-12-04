@@ -193,8 +193,13 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
         code = payload.get("code", "")
         if not is_well_formed_token(code):
             return False
-        cache_key = f"{AUTH_CODE_CACHE_PREFIX}{code}"
-        return provisioning_cache.get(cache_key) is None
+        try:
+            return provisioning_cache.get(f"{AUTH_CODE_CACHE_PREFIX}{code}") is None
+        except Exception:
+            # An unreachable cache can't confirm the code is local, and a local exchange would need that same
+            # cache. Forwarding gives a code minted in the other region a working path.
+            logger.warning("provisioning.proxy.auth_code_cache_unreachable")
+            return True
 
     if grant_type == "refresh_token":
         refresh_token_value = payload.get("refresh_token", "")
