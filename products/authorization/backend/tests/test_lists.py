@@ -11,11 +11,13 @@ from django.db.models import Model
 
 from parameterized import parameterized
 
+from posthog.auth import ProjectSecretAPIKeyUser
 from posthog.constants import AvailableFeature
-from posthog.models import Organization, OrganizationMembership, Team, User
+from posthog.models import Element, ElementGroup, Organization, OrganizationMembership, Team, User
 from posthog.models.file_system.file_system import FileSystem
 from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.synthetic_user import SyntheticUser
+from posthog.test.api_keys import create_project_secret_api_key
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.testing import add_role_member, create_access_control, create_role
@@ -29,12 +31,14 @@ from products.authorization.backend.facade.contracts import ObjectIds, Resource,
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.logic import session
 from products.authorization.backend.presentation.querysets import (
+    _project_team_ids,
     can_filter_queryset,
     filter_file_system_queryset,
     filter_projects,
     filter_queryset,
     filter_visible_projects,
 )
+from products.cdp.backend.models.plugin import Plugin
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.warehouse_sources.backend.facade.api import denied_table_ids
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
@@ -226,7 +230,7 @@ class TestListsMatchCurrentRules(BaseTest):
         )
 
         expected = UserAccessControl(self.user, self.team).filter_queryset_by_access_level(
-            rows, include_all_if_admin=include_all_if_admin
+            rows.filter(team_id__in=_project_team_ids(self.team.id)), include_all_if_admin=include_all_if_admin
         )
         assert str(filtered.query) == str(expected.query)
 
@@ -305,10 +309,62 @@ class TestListsMatchCurrentRules(BaseTest):
             ("falls_back_to_a_parent", DataWarehouseTable, True),
             ("project", Team, False),
             ("organization", Organization, False),
+            ("no_team", Plugin, False),
+            ("team_through_one_of_two_relations", Element, False),
         ]
     )
     def test_can_filter_queryset(self, _name: str, model: type[Model], expected: bool) -> None:
         assert can_filter_queryset(model) is expected
+
+    def test_filter_queryset_keeps_only_rows_of_the_project(self) -> None:
+        environment = Team.objects.create(organization=self.organization, project=self.team.project, name="Env")
+        elsewhere = Team.objects.create(organization=self.organization, name="Elsewhere")
+        Dashboard.objects.create(team=environment, name="Environment's", created_by=self.other_user)
+        Dashboard.objects.create(team=elsewhere, name="Elsewhere's", created_by=self.other_user)
+        dashboard_resource = Resource(type=ResourceType.DASHBOARD, project_id=self.team.id)
+
+        dashboards = filter_queryset(
+            Dashboard.objects.all(), resource=dashboard_resource, subject=Subject(user_id=self.user.id)
+        )
+
+        assert set(dashboards.values_list("name", flat=True)) == {"Shared", "Restricted", "Own", "Environment's"}
+        for team in (self.team, elsewhere):
+            ElementGroup.objects.create(team=team, elements=[Element(tag_name=team.name)])
+        elements = filter_queryset(
+            Element.objects.all(),
+            resource=Resource(type=ResourceType.ELEMENT, project_id=self.team.id),
+            subject=Subject(user_id=self.user.id),
+            team_lookup="group__team_id",
+        )
+        assert list(elements.values_list("tag_name", flat=True)) == [self.team.name]
+        with pytest.raises(ValueError):
+            filter_queryset(Element.objects.all(), resource=dashboard_resource, subject=Subject(user_id=self.user.id))
+
+    @parameterized.expand(
+        [
+            ("read_scope", ["dashboard:read"], True, True),
+            ("write_scope", ["dashboard:write"], True, True),
+            ("other_scope", ["insight:read"], True, False),
+            ("key_of_another_project", ["dashboard:read"], False, False),
+        ]
+    )
+    def test_project_secret_key_lists_every_row_its_scope_reads(
+        self, _name: str, scopes: list[str], own_project: bool, everything: bool
+    ) -> None:
+        self._rule("dashboard", "none", str(self.restricted.id))
+        team = self.team if own_project else Team.objects.create(organization=self.organization, name="Other")
+        key, _ = create_project_secret_api_key(team, scopes=scopes)
+
+        with session.scope(lambda: ProjectSecretAPIKeyUser(key)):
+            result = authorization.list_objects(
+                resource=Resource(type=ResourceType.DASHBOARD, project_id=self.team.id), action=Action.VIEW
+            )
+
+        assert result == (
+            ObjectIds(ids=frozenset(), complete=True, excluded=True)
+            if everything
+            else ObjectIds(ids=frozenset(), complete=True)
+        )
 
     def test_list_objects_lists_every_model_that_can_filter_queryset_reports(self) -> None:
         for model in apps.get_models():

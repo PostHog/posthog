@@ -142,14 +142,20 @@ def request_subject(request: Request) -> Optional[Subject]:
 
 
 def filter_visible_project_objects[M: Model](
-    queryset: QuerySet[M], *, team_id: int, include_all_if_admin: bool, user_id: int | None = None
+    queryset: QuerySet[M],
+    *,
+    team_id: int,
+    include_all_if_admin: bool,
+    user_id: int | None = None,
+    team_lookup: str | None = None,
 ) -> QuerySet[M]:
-    """Filter rows already scoped to the project for the given user, or the current request's user."""
+    """Keep the project's rows that the given user, or the current request's user, may view."""
     return filter_queryset(
         queryset,
         resource=Resource(type=ResourceType(cast(str, model_to_resource(queryset.model))), project_id=team_id),
         subject=Subject(user_id=user_id) if user_id is not None else None,
         include_all_if_admin=include_all_if_admin,
+        team_lookup=team_lookup,
     )
 
 
