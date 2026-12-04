@@ -1,4 +1,5 @@
 import json
+from contextlib import AbstractContextManager
 from datetime import timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -81,6 +82,9 @@ CONNECTED_REPOS_PATH = "products.signals.backend.scout_harness.tools.report._con
 SET_REPOSITORY_PATH = "products.signals.backend.scout_harness.tools.report.set_scout_report_repository"
 REVISION_COUNT_PATH = "products.signals.backend.scout_harness.tools.report.get_content_revision_count"
 REFUSAL_COUNTER_PATH = "products.signals.backend.scout_report.judge.increment_scout_report_safety_refusal"
+REPLAY_EXISTS_PATH = "products.signals.backend.scout_harness.tools.replay_links.SessionReplayEvents.batch_exists"
+_RECORDED_SESSION = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+_UNRECORDED_SESSION = "0190a1b2-c3d4-7e5f-8a9b-1234-0c1d2e3f4a5b"
 _CONNECTED_REPOS = ["acme/widgets", "acme/gadgets"]
 _MERGED_PR = {"state": "closed", "merged": True, "merged_at": "2026-01-15T10:00:00Z"}
 _DRAFT_PR = {"state": "open", "draft": True}
@@ -93,6 +97,16 @@ def _safe_judge(choice: bool = True, explanation: str = ""):
 
 def _refusing_judge():
     return patch(JUDGE_PATH, new=AsyncMock(side_effect=LLMRefusalError("Model refused the request")))
+
+
+def _recordings_in(*team_ids: int) -> AbstractContextManager[Any]:
+    return patch(
+        REPLAY_EXISTS_PATH,
+        autospec=True,
+        side_effect=lambda _self, session_ids, team: {
+            session_id: session_id == _RECORDED_SESSION and team.id in team_ids for session_id in session_ids
+        },
+    )
 
 
 UNSAFE_JUDGES = [
@@ -597,6 +611,55 @@ class TestScoutReportAPI(APIBaseTest):
             ("emit_report", "suggested_prompt_too_long", run.skill_name),
             ("edit_report", "literal_newline_escapes", run.skill_name),
         ]
+
+    def _replay_link(self, session_id: str) -> str:
+        return f"[recording](http://localhost:8010/project/{self.team.project_id}/replay/{session_id}?t=78)"
+
+    @parameterized.expand(["emit_summary", "emit_evidence", "edit_summary", "edit_evidence"])
+    def test_a_report_write_that_links_a_missing_recording_is_refused_before_the_judge(self, field: str) -> None:
+        run = _make_run(self.team)
+        with _safe_judge(), patch(EMBED_PATH):
+            created = self.client.post(self._emit_url(str(run.id)), data=self._payload(), format="json").json()
+        link = self._replay_link(_UNRECORDED_SESSION)
+        evidence = [{"description": f"p99 doubled {link}", "source_id": "obs-2"}]
+        url, body = {
+            "emit_summary": (self._emit_url, self._payload(summary=f"p99 doubled, see {link}")),
+            "emit_evidence": (self._emit_url, self._payload(evidence=evidence)),
+            "edit_summary": (self._edit_url, {"report_id": created["report_id"], "summary": f"See {link}"}),
+            "edit_evidence": (self._edit_url, {"report_id": created["report_id"], "append_evidence": evidence}),
+        }[field]
+        with _recordings_in(self.team.id), _safe_judge() as judge, patch(EMBED_PATH):
+            response = self.client.post(url(str(run.id)), data=body, format="json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert _UNRECORDED_SESSION in response.json()["detail"]
+        judge.assert_not_awaited()
+        assert SignalReport.objects.filter(team=self.team).count() == 1
+        report = SignalReport.objects.get(id=created["report_id"], team=self.team)
+        assert report.signal_count == 1
+        assert report.summary is not None
+        assert _UNRECORDED_SESSION not in report.summary
+
+    @parameterized.expand(["recorded", "recorded_in_another_environment", "lookup_fails"])
+    def test_a_report_that_links_a_recording_is_stored_unless_the_lookup_says_it_is_missing(self, case: str) -> None:
+        run = _make_run(self.team)
+        sibling = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team, name="Sibling"
+        )
+        recordings, session_id = {
+            "recorded": (_recordings_in(self.team.id), _RECORDED_SESSION),
+            "recorded_in_another_environment": (_recordings_in(sibling.id), _RECORDED_SESSION),
+            "lookup_fails": (patch(REPLAY_EXISTS_PATH, side_effect=RuntimeError("lookup failed")), _UNRECORDED_SESSION),
+        }[case]
+        link = self._replay_link(session_id)
+        payload = self._payload(
+            summary=f"p99 doubled, see {link}", evidence=[{"description": f"p99 doubled {link}", "source_id": "obs-1"}]
+        )
+        with recordings, _safe_judge(), patch(EMBED_PATH):
+            response = self.client.post(self._emit_url(str(run.id)), data=payload, format="json")
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        summary = SignalReport.objects.get(id=response.json()["report_id"], team=self.team).summary
+        assert summary is not None
+        assert link in summary
 
     def test_edit_report_writes_typed_links_and_rejects_a_cycle(self) -> None:
         # A scout that splits one finding into a stack has to be able to record the order, and the

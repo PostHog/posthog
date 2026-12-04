@@ -119,6 +119,10 @@ from products.signals.backend.scout_harness.tools.emit import (
     remediation_for_skip,
 )
 from products.signals.backend.scout_harness.tools.notes import MAX_NOTE_CONTENT_LENGTH
+from products.signals.backend.scout_harness.tools.replay_links import (
+    missing_recordings_message,
+    missing_replay_session_ids,
+)
 from products.signals.backend.scout_harness.tools.report_author import USER_REPORT_DAILY_LIMIT_REASON, ReportAuthor
 from products.signals.backend.scout_harness.tools.report_quality import (
     QualityHint,
@@ -1109,6 +1113,13 @@ def _validate_emit_inputs(title: str, summary: str, evidence: list[ReportEvidenc
             raise InvalidScoutReportError(
                 f"evidence description exceeds {MAX_EVIDENCE_DESCRIPTION_LENGTH} chars ({len(item.description)})"
             )
+
+
+def _raise_if_replay_links_missing(team: Team, texts: list[str | None]) -> None:
+    """Refuse a write whose replay links name a recording the project does not have. Runs before the
+    safety judge, so a refused call costs no LLM call."""
+    if missing := missing_replay_session_ids(team, texts):
+        raise InvalidScoutReportError(missing_recordings_message(missing))
 
 
 def _build_charts(charts: list[ReportChartInput] | None) -> list[ReportChart]:
@@ -2418,6 +2429,9 @@ async def emit_report(
         explanation=actionability_explanation, choice=actionability, already_addressed=already_addressed
     )
     priority_assessment = _build_priority(priority, priority_explanation)
+    await database_sync_to_async(_raise_if_replay_links_missing, thread_sensitive=False)(
+        team, [title, summary, *(item.description for item in evidence)]
+    )
     emit_key = _emit_idempotency_key(
         author=author, supplied=idempotency_key, title=title, summary=summary, evidence=evidence
     )
@@ -2651,6 +2665,7 @@ def emit_report_sync(
         explanation=actionability_explanation, choice=actionability, already_addressed=already_addressed
     )
     priority_assessment = _build_priority(priority, priority_explanation)
+    _raise_if_replay_links_missing(team, [title, summary, *(item.description for item in evidence)])
     emit_key = _emit_idempotency_key(
         author=author, supplied=idempotency_key, title=title, summary=summary, evidence=evidence
     )
@@ -3527,6 +3542,9 @@ def _validate_edit_inputs(
             "suggested_reviewers, repository, charts, metrics, suggested_prompts, links, actionability, priority, "
             "tags, source_issues, pull_requests"
         )
+    _raise_if_replay_links_missing(
+        team, [title, summary, append_note, *(item.description for item in append_evidence or [])]
+    )
 
 
 @_private_report_gateway_async

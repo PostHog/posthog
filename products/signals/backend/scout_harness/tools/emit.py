@@ -38,6 +38,10 @@ from posthog.sync import database_sync_to_async
 from products.signals.backend.models import SignalScoutConfig, SignalScoutEmission, SignalScoutRun, SignalSourceConfig
 from products.signals.backend.scout_harness.slack_delivery_queue import queue_configured_scout_slack_delivery
 from products.signals.backend.scout_harness.tags import slugify_tag
+from products.signals.backend.scout_harness.tools.replay_links import (
+    missing_recordings_message,
+    missing_replay_session_ids,
+)
 from products.tasks.backend.facade import api as tasks_facade
 
 logger = logging.getLogger(__name__)
@@ -134,6 +138,9 @@ async def emit_finding(
     """
     _assert_team_owns_run(team, run)
     _validate_inputs(description, evidence, finding_id)
+    await database_sync_to_async(_raise_if_replay_links_missing, thread_sensitive=False)(
+        team, description, hypothesis, evidence
+    )
     finding_id = finding_id or _new_finding_id()
     tags = normalize_tags(tags)
     task_id = await database_sync_to_async(_resolve_task_id, thread_sensitive=False)(run)
@@ -225,6 +232,7 @@ def emit_finding_sync(
 
     _assert_team_owns_run(team, run)
     _validate_inputs(description, evidence, finding_id)
+    _raise_if_replay_links_missing(team, description, hypothesis, evidence)
     finding_id = finding_id or _new_finding_id()
     tags = normalize_tags(tags)
     task_id = _resolve_task_id(run)
@@ -348,6 +356,14 @@ def _validate_inputs(
     # id can overflow `source_id` and silently drop the emission + tally (see MAX_FINDING_ID_LENGTH).
     if finding_id is not None and len(finding_id) > MAX_FINDING_ID_LENGTH:
         raise InvalidEmitError(f"finding_id exceeds {MAX_FINDING_ID_LENGTH} chars ({len(finding_id)})")
+
+
+def _raise_if_replay_links_missing(
+    team: Team, description: str, hypothesis: str | None, evidence: list[EvidenceEntry]
+) -> None:
+    texts = [description, hypothesis, *(entry.summary for entry in evidence)]
+    if missing := missing_replay_session_ids(team, texts):
+        raise InvalidEmitError(missing_recordings_message(missing))
 
 
 def _resolve_task_id(run: SignalScoutRun) -> str | None:
