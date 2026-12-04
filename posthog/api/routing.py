@@ -7,11 +7,13 @@ from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db.models.query import QuerySet
+from django.http import HttpRequest, HttpResponseBase
 
 import structlog
 from opentelemetry import trace
 from rest_framework.exceptions import AuthenticationFailed, NotFound, ValidationError
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.routers import DefaultRouter
 from rest_framework.viewsets import GenericViewSet
 
@@ -70,6 +72,10 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.presentation.querysets import can_filter_queryset
 
 if TYPE_CHECKING:
+    from contextvars import Token
+
+    from posthog.models.scoping import _TeamScope
+
     _GenericViewSet = GenericViewSet
 else:
     _GenericViewSet = object
@@ -237,6 +243,9 @@ class RouterRegistry:
 # IMPORTANT: Almost all viewsets should inherit from this mixin. It should be the first thing it inherits from to ensure
 # that typing works as expected
 class TeamAndOrgViewSetMixin(_GenericViewSet):
+    _credential_denied_token: "Token[frozenset[str]] | None"
+    _team_scope_token: "Token[_TeamScope | None] | None"
+
     # Defer early IP checks so permissions can resolve token and organization overrides after authentication.
     _ip_restrictions_use_view_scope = True
 
@@ -331,7 +340,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
                 # A malformed id names no object, so the answer is 404, the same as from a queryset view.
                 raise NotFound()
 
-    def dispatch(self, request, *args, **kwargs):
+    def dispatch(self, request: HttpRequest, *args, **kwargs) -> HttpResponseBase:
         """
         Outermost wrapper for the request lifecycle. The try/finally below
         ensures cleanup across the standard `initial`/`finalize_response`
@@ -362,7 +371,7 @@ class TeamAndOrgViewSetMixin(_GenericViewSet):
                 reset_credential_denied_scopes(credential_token)
                 self._credential_denied_token = None
 
-    def initial(self, request, *args, **kwargs):
+    def initial(self, request: Request, *args, **kwargs) -> None:
         """
         Set team scope context to the canonical team_id (parent if the URL
         team is a child environment, the URL team itself otherwise). This is

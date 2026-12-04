@@ -568,12 +568,12 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
         responses={200: QueryStatusResponse},
     )
     @monitor(feature=MonitoringFeature.QUERY, endpoint="query", method="GET")
-    def retrieve(self, request: Request, pk=None, *args, **kwargs) -> JsonResponse:
+    def retrieve(self, request: Request, pk: str | None = None, *args, **kwargs) -> JsonResponse:
         show_progress: bool = request.query_params.get("show_progress", False) == "true"
         show_progress = (
             show_progress or request.query_params.get("showProgress", False) == "true"
         )  # TODO: Remove this once we have a consistent naming convention
-        query_status = get_query_status(team_id=self.team.pk, query_id=pk, show_progress=show_progress)
+        query_status = get_query_status(team_id=self.team.pk, query_id=cast(str, pk), show_progress=show_progress)
         held_scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
         required_scopes = get_activity_query_status_scopes(query_status.labels or [])
         if (

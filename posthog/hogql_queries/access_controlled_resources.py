@@ -587,7 +587,7 @@ def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) ->
     }
 
 
-def _has_placeholder_table(select) -> bool:
+def _has_placeholder_table(select: ast.SelectQuery | ast.SelectSetQuery) -> bool:
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql import ast  # noqa: PLC0415
     from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
@@ -605,7 +605,7 @@ def _has_placeholder_table(select) -> bool:
     return finder.found
 
 
-def _has_subquery(node) -> bool:
+def _has_subquery(node: ast.AST) -> bool:
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
 
@@ -623,7 +623,7 @@ def _has_subquery(node) -> bool:
     return finder.found
 
 
-def _has_query_tag(node) -> bool:
+def _has_query_tag(node: ast.AST) -> bool:
     """True when a HogQLX tag anywhere in the tree expands to a query, which can read any table."""
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.hogqlx import HOGQLX_COMPONENTS, HOGQLX_TAGS  # noqa: PLC0415
@@ -642,7 +642,7 @@ def _has_query_tag(node) -> bool:
     return finder.found
 
 
-def _data_warehouse_table_names(value) -> Iterator[str]:
+def _data_warehouse_table_names(value: object) -> Iterator[str]:
     """Table names read by the warehouse nodes anywhere in a structured query's tree."""
     if isinstance(value, (DataWarehouseNode, FunnelsDataWarehouseNode, LifecycleDataWarehouseNode)):
         yield value.table_name
