@@ -967,17 +967,14 @@ tools:
     flag-windows-list:
         operation: flag_windows_list
         enabled: true
+        scopes:
+            - feature_flag:read
+            - signal_scout_internal:write
         title: List suspicious flag windows
         description: >
             List the flag edits whose errors look suspicious and wait for a verdict from the flag rollback scout, oldest
             first. Each window has the flag config before and after the edit. Judge the windows it returns, and leave
             the rest for a later run.
-        # Only a scout sandbox token carries `signal_scout_internal:write`, so the MCP server hides the tool from every
-        # other caller. A feature flag cannot do this, because the server evaluates the flag for the scout's acting user
-        # and project, not for the teams that the tick watches.
-        scopes:
-            - feature_flag:read
-            - signal_scout_internal:write
     flag-windows-verdict-create:
         operation: flag_windows_record_verdict_create
         enabled: true
