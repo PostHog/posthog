@@ -5946,6 +5946,7 @@ describe('CDP API', () => {
                     'the workflow only sends a push',
                     400,
                     'not_sendable',
+                    null,
                     async () => {
                         await hub.postgres.query(
                             PostgresUse.COMMON_WRITE,
