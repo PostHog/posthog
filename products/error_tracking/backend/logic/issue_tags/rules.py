@@ -1,6 +1,7 @@
 import json
 from enum import Enum, StrEnum
 from typing import Any
+from uuid import UUID
 
 from django.db import connection, transaction
 
@@ -14,7 +15,11 @@ from posthog.models.user import User
 
 from products.error_tracking.backend.logic.ai_features import is_ai_data_processing_approved
 from products.error_tracking.backend.logic.ids import parse_uuid
-from products.error_tracking.backend.logic.issue_tags.enabled import _VISIBILITY_FIELDS, _rule_visibility
+from products.error_tracking.backend.logic.issue_tags.enabled import (
+    _VISIBILITY_FIELDS,
+    _rule_visibility,
+    _RuleVisibility,
+)
 from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.gate import require_issue_tags
 from products.error_tracking.backend.logic.issue_tags.registry import JEV_STATE_PROPERTIES, MAX_JEV_RULES_PER_TEAM
@@ -200,8 +205,8 @@ def update_issue_tag_rule(
     with transaction.atomic():
         # The row lock holds off a concurrent edit and the tagger's auto-disable from the read to the save, so the
         # version goes up exactly when the stored filters or the stored question change.
-        rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=parsed_id).first()
-        if rule is None or not visibility.shows(rule):
+        rule = _locked_rule(team_id, parsed_id, visibility)
+        if rule is None:
             return None
         _reject_fields_of_another_kind(rule.kind, filters=filters, question=question)
         if question is not None and question != rule.question:
@@ -209,17 +214,7 @@ def update_issue_tag_rule(
             rule.version += 1
             rule.question = question
         if filters is not None:
-            compiled = _normalize_and_compile(team_id, filters)
-            if compiled.filters != rule.filters:
-                rule.version += 1
-            if _read_properties(compiled.filters) != _read_properties(rule.filters):
-                ErrorTrackingIssueTag.objects.for_team(team_id).filter(key=rule.key).delete()
-                rule.key = ErrorTrackingIssueTagRule._meta.get_field("key").get_default()
-            rule.filters = compiled.filters
-            rule.bytecode = compiled.bytecode
-            rule.disabled_data = None
-            if not visibility.shows(rule):
-                raise IssueTagRuleFiltersError(RESTRICTED_PROPERTY_MESSAGE)
+            _replace_filters(team_id, rule, filters, visibility)
         if label is not None:
             rule.label = label
         if description is not None:
@@ -244,8 +239,8 @@ def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> ErrorTracki
     visibility = _rule_visibility(team_id, user)
     with transaction.atomic():
         # Lock the rule before its tags, in the same order as an edit, so a concurrent edit and delete cannot deadlock.
-        rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=parsed_id).first()
-        if rule is None or not visibility.shows(rule):
+        rule = _locked_rule(team_id, parsed_id, visibility)
+        if rule is None:
             return None
         ErrorTrackingIssueTag.objects.for_team(team_id).filter(key=rule.key).delete()
         rule.delete()
@@ -267,6 +262,27 @@ def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) ->
         if visibility.shows(rule)
     }
     _reorder_rules(rules, {rule_id: order for rule_id, order in canonical_orders.items() if rule_id in visible_ids})
+
+
+def _locked_rule(team_id: int, rule_id: UUID, visibility: _RuleVisibility) -> ErrorTrackingIssueTagRule | None:
+    """The team's rule, locked until the transaction ends. None when the team has no such rule that the user can see."""
+    rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=rule_id).first()
+    return rule if rule is not None and visibility.shows(rule) else None
+
+
+def _replace_filters(team_id: int, rule: ErrorTrackingIssueTagRule, filters: dict, visibility: _RuleVisibility) -> None:
+    """Put new filters on a property rule, with the new version or the new key that `update_issue_tag_rule` describes."""
+    compiled = _normalize_and_compile(team_id, filters)
+    if compiled.filters != rule.filters:
+        rule.version += 1
+    if _read_properties(compiled.filters) != _read_properties(rule.filters):
+        ErrorTrackingIssueTag.objects.for_team(team_id).filter(key=rule.key).delete()
+        rule.key = ErrorTrackingIssueTagRule._meta.get_field("key").get_default()
+    rule.filters = compiled.filters
+    rule.bytecode = compiled.bytecode
+    rule.disabled_data = None
+    if not visibility.shows(rule):
+        raise IssueTagRuleFiltersError(RESTRICTED_PROPERTY_MESSAGE)
 
 
 def _reject_fields_of_another_kind(kind: str, *, filters: dict | None, question: str | None) -> None:
