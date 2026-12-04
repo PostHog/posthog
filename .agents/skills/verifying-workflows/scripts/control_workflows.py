@@ -518,7 +518,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     actions = [step if action["id"] == state["action_id"] else action for action in workflow["actions"]]
     payload = {
         "configuration": {
-            **{key: workflow[key] for key in ("name", "trigger", "edges") if key in workflow},
+            **{key: workflow[key] for key in ("name", "trigger", "edges", "variables") if key in workflow},
             "actions": actions,
         },
         "globals": {
@@ -540,7 +540,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             "groups": {},
             "project": {"id": team, "name": "Default project", "url": f"{DJANGO}/project/{team}"},
             "source": {"name": workflow["name"], "url": f"{DJANGO}/project/{team}"},
-            "variables": {},
+            "variables": {variable["key"]: variable.get("default") for variable in workflow.get("variables") or []},
         },
         "mock_async_functions": False,
         "current_action_id": state["action_id"],
@@ -770,10 +770,10 @@ def main() -> None:
     if shutil.which("hogli") is None and args.command == "launch":
         raise SystemExit("hogli is not on PATH: run through scripts/control, which enters Flox.")
     try:
-        if args.command in ("launch", "doctor"):
+        if args.command == "doctor":
             sys.exit(args.func(args))
         with run_lock():
-            if CURRENT.exists():
+            if args.command != "launch" and CURRENT.exists():
                 require_this_checkout(load_state())
             code = args.func(args)
         sys.exit(code)

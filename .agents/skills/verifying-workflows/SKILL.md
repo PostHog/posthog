@@ -69,13 +69,13 @@ $C delivery restore
 ```
 
 `send` posts to `hog_flows/<id>/invocations` with `mock_async_functions: false`, the call behind the editor's Test tab.
-It sends the step as the editor shows it, with any staged draft applied, and changes only the subject, so each send has a unique subject.
+It sends the workflow as the editor's Test tab does, with any staged draft applied and the variable defaults as variables, and changes only the subject, so each send has a unique subject.
 `send` exits 0 whenever the API answers 200, even when the step did not send: it prints the step's status, its reason and the SES message id.
 `check` checks the last send, or `--send <n>`, by its SES message id, or by its unique subject when the API reply carried no id. It waits up to 30 seconds (`--wait`) for the mail and exits 0 `DELIVERED`, 1 `SUBMITTED_NOT_DELIVERED` or 2 `NOT_SUBMITTED`.
 Exit 1 is the expected result with delivery broken: in a `set -e` script, write `$C check || test $? -eq 1`.
 On `NOT_SUBMITTED`, match the printed reason in the test sender's Gotchas.
 For a send made outside `control`, such as from the browser, `check --subject <subject>` finds its one SES acceptance by subject instead; it takes no `--send`.
-Commands that touch the run take a lock, so a second `send` or `check` waits for the first to finish.
+Every command except `doctor` takes a lock, so a second `launch`, `send` or `check` waits for the first to finish.
 
 ## Evidence
 
