@@ -338,9 +338,9 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
             patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()),
             patch.object(RegionProxyThrottle, "cache", UnreachableCache()),
         ):
-            forwarded = self._post_api("/api/agentic/oauth/token", data=exchange)
+            forwarded = self._post_api("/api/agentic/oauth/token", data=exchange, HTTP_X_FORWARDED_FOR="198.51.100.1")
             mock_proxy.reset_mock()
-            capped = self._post_api("/api/agentic/oauth/token", data=exchange)
+            capped = self._post_api("/api/agentic/oauth/token", data=exchange, HTTP_X_FORWARDED_FOR="198.51.100.2")
 
         assert forwarded.json()["access_token"] == "pha_from_the_other_region"
         assert capped.status_code == 429

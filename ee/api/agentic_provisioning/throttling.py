@@ -102,6 +102,14 @@ class RegionProxyThrottle(IPThrottle):
     scope = "agentic_provisioning_region_proxy"
     rate = REGION_PROXY_RATE_LIMIT
     error_message: ClassVar[str] = "Too many cross-region requests. Try again later."
+    counts_per_address = True
+
+    def get_cache_key(self, request: Request, view: APIView) -> str:
+        if self.counts_per_address:
+            return super().get_cache_key(request, view)
+        # A per-process count can't rely on the request's address, which a client can set when the ingress
+        # doesn't overwrite X-Forwarded-For, so every caller shares one count.
+        return self.cache_format % {"scope": self.scope, "ident": "process"}
 
     def allow_http_request(self, request: HttpRequest) -> bool:
         """Count a request from the proxy's ``dispatch``, where DRF's ``Request`` doesn't exist yet.
@@ -114,6 +122,7 @@ class RegionProxyThrottle(IPThrottle):
         except (RedisError, ConnectionInterrupted):
             logger.warning("provisioning.proxy.forwarding_budget_cache_unavailable")
             self.cache = process_forwarding_budget()
+            self.counts_per_address = False
             return self.allow_request(cast(Request, request), cast(APIView, None))
 
 
