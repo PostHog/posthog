@@ -109,7 +109,7 @@ def _json_text(value: Any) -> str:
     return "{" + ",".join(f"{_json_string(key)}:{_json_text(member)}" for key, member in value) + "}"
 
 
-def _sampled_taxonomy(rows: list[tuple[str, datetime]], max_values: int) -> list[tuple[str, list[str], int]]:
+def _sampled_taxonomy(rows: list[tuple[str, datetime]], max_values: int) -> list[EventTaxonomyItem]:
     """The properties of the sampled events, each with its most frequent values and its number of distinct values.
 
     Each value is the text `JSONExtractKeysAndValues(properties, 'String')` returns for it: a string as it is, and any
@@ -126,10 +126,10 @@ def _sampled_taxonomy(rows: list[tuple[str, datetime]], max_values: int) -> list
             count, latest_seen = values.get(text, (0, timestamp))
             values[text] = (count + 1, max(latest_seen, timestamp))
 
-    taxonomy: list[tuple[str, list[str], int]] = []
+    taxonomy: list[EventTaxonomyItem] = []
     for key, values in sorted(values_by_key.items(), key=lambda item: (-len(item[1]), item[0])):
         ranked = sorted(values, key=lambda text: (*values[text], text), reverse=True)
-        taxonomy.append((key, ranked[:max_values], len(values)))
+        taxonomy.append(EventTaxonomyItem(property=key, sample_values=ranked[:max_values], sample_count=len(values)))
     return taxonomy
 
 
@@ -168,7 +168,10 @@ class EventTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[EventTax
                     limit_context=self.limit_context,
                     context=self.build_hogql_context(use_new_events_schema=self._use_new_events_schema),
                 )
-                rows = self.paginator.results
+                results = [
+                    EventTaxonomyItem(property=prop, sample_values=sample_values, sample_count=sample_count)
+                    for prop, sample_values, sample_count in self.paginator.results
+                ]
                 has_more = self.paginator.has_more()
             else:
                 response = execute_hogql_query(
@@ -183,18 +186,8 @@ class EventTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[EventTax
                 )
                 taxonomy = _sampled_taxonomy(response.results, self.query.maxPropertyValues or 5)
                 end = self.paginator.offset + self.paginator.limit
-                rows = taxonomy[self.paginator.offset : end]
+                results = taxonomy[self.paginator.offset : end]
                 has_more = len(taxonomy) > end
-
-        results: list[EventTaxonomyItem] = []
-        for prop, sample_values, sample_count in rows:
-            results.append(
-                EventTaxonomyItem(
-                    property=prop,
-                    sample_values=sample_values,
-                    sample_count=sample_count,
-                )
-            )
 
         return EventTaxonomyQueryResponse(
             results=results,

@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.schema import CachedEventTaxonomyQueryResponse, EventTaxonomyQuery
+from posthog.schema import CachedEventTaxonomyQueryResponse, EventTaxonomyItem, EventTaxonomyQuery
 
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.printer import prepare_and_print_ast
@@ -47,7 +47,10 @@ class TestSampledTaxonomyValues(SimpleTestCase):
     ) -> None:
         taxonomy = _sampled_taxonomy([(f'{{"prop": {value}}}', datetime(2026, 1, 1, tzinfo=UTC))], 5)
 
-        self.assertEqual(taxonomy, [("prop", sample_values, 1)] if sample_values else [])
+        expected = (
+            [EventTaxonomyItem(property="prop", sample_values=sample_values, sample_count=1)] if sample_values else []
+        )
+        self.assertEqual(taxonomy, expected)
 
 
 @override_settings(IN_UNIT_TESTING=True)
