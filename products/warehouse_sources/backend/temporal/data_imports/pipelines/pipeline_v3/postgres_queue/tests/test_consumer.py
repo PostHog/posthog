@@ -3,7 +3,8 @@ import math
 import time
 import asyncio
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Coroutine, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, NamedTuple, cast
 
@@ -188,6 +189,16 @@ def _make_orphaned_run_ref(**overrides: Any) -> OrphanedRunRef:
     }
     defaults.update(overrides)
     return OrphanedRunRef(**defaults)
+
+
+@asynccontextmanager
+async def _running_until_exit(consumer: BatchConsumer, loop: Coroutine[Any, Any, None]) -> AsyncIterator[None]:
+    task = asyncio.create_task(loop)
+    try:
+        yield
+    finally:
+        consumer._shutdown.set()
+        await asyncio.wait_for(task, timeout=5.0)
 
 
 def _make_consumer(max_attempts: int = 3, **kwargs) -> BatchConsumer:
@@ -1213,10 +1224,8 @@ class TestDnsResolutionTransientErrorClassification:
             patch.object(consumer, "_connect", new_callable=AsyncMock, return_value=_make_healthy_conn()),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(swept.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(swept.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1250,10 +1259,8 @@ class TestSchemaLagErrorClassification:
             patch.object(consumer, "_reconcile_failed_runs", new_callable=AsyncMock),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(swept.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(swept.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1296,10 +1303,8 @@ class TestConnectTimeoutErrorClassification:
             patch.object(consumer, "_reconcile_failed_runs", side_effect=flaky_reconcile),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(second_reconcile_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(second_reconcile_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1344,10 +1349,8 @@ class TestConnectTimeoutErrorClassification:
             ),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1373,10 +1376,8 @@ class TestConnectTimeoutErrorClassification:
             patch.object(consumer, "_connect", new_callable=AsyncMock, return_value=_make_healthy_conn()),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(swept.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(swept.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1427,10 +1428,8 @@ class TestAdminShutdownErrorClassification:
             patch.object(consumer, "_reconcile_failed_runs", side_effect=flaky_reconcile),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(second_reconcile_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(second_reconcile_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1476,10 +1475,8 @@ class TestAdminShutdownErrorClassification:
             ),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1529,10 +1526,8 @@ class TestAdminShutdownErrorClassification:
             ),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
 
         assert fetch_calls == QUEUE_RETRY_MAX_ATTEMPTS + 1
         mock_capture.assert_not_called()
@@ -1572,10 +1567,8 @@ class TestAdminShutdownErrorClassification:
             patch.object(consumer_module.BatchQueue, "release_all_owned_leases", new_callable=AsyncMock),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            await asyncio.wait_for(recovered.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                await asyncio.wait_for(recovered.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
         # Every attempt, the last one included, dropped its session, so no later poll reuses a
@@ -1640,10 +1633,8 @@ class TestAdminShutdownErrorClassification:
                 consumer._adapter, "observe_queue_gauges", new_callable=AsyncMock, return_value=False
             ) as probe,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(second_tick.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(second_tick.wait(), timeout=2.0)
 
         assert (probe.await_count > 0) is expect_probe
 
@@ -1669,10 +1660,8 @@ class TestAdminShutdownErrorClassification:
             patch.object(consumer, "_connect", new_callable=AsyncMock, return_value=_make_healthy_conn()),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(swept.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(swept.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -1742,12 +1731,10 @@ class TestStartupLiveness:
                 new_callable=AsyncMock,
             ),
         ):
-            run_task = asyncio.create_task(consumer.run())
-            # With the sweep blocked indefinitely, liveness must still be reported.
-            await asyncio.wait_for(health_reported.wait(), timeout=1.0)
-            consumer._shutdown.set()
-            release_sweep.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                # With the sweep blocked indefinitely, liveness must still be reported.
+                await asyncio.wait_for(health_reported.wait(), timeout=1.0)
+                release_sweep.set()
 
 
 class TestQueueOperationTimeouts:
@@ -1790,11 +1777,9 @@ class TestQueueOperationTimeouts:
                 new_callable=AsyncMock,
             ),
         ):
-            run_task = asyncio.create_task(consumer.run())
-            # A second poll can only start if the first hung one timed out instead of wedging.
-            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                # A second poll can only start if the first hung one timed out instead of wedging.
+                await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
 
     @pytest.mark.asyncio
     async def test_hung_startup_sweep_times_out_and_polling_starts(self):
@@ -1833,11 +1818,9 @@ class TestQueueOperationTimeouts:
                 new_callable=AsyncMock,
             ),
         ):
-            run_task = asyncio.create_task(consumer.run())
-            # Polling can only begin if the hung startup sweep was abandoned by the timeout.
-            await asyncio.wait_for(polling_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                # Polling can only begin if the hung startup sweep was abandoned by the timeout.
+                await asyncio.wait_for(polling_started.wait(), timeout=2.0)
 
     @pytest.mark.asyncio
     async def test_startup_sweep_error_does_not_crash_consumer_and_polling_starts(self):
@@ -1880,11 +1863,9 @@ class TestQueueOperationTimeouts:
             ),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            # Polling can only begin if the startup sweep error was contained instead of crashing run().
-            await asyncio.wait_for(polling_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                # Polling can only begin if the startup sweep error was contained instead of crashing run().
+                await asyncio.wait_for(polling_started.wait(), timeout=2.0)
 
         mock_capture.assert_called_once()
 
@@ -1933,11 +1914,9 @@ class TestQueueOperationTimeouts:
                 new_callable=AsyncMock,
             ),
         ):
-            run_task = asyncio.create_task(consumer.run())
-            # Polling can only begin if the startup DNS blip was retried instead of crashing run().
-            await asyncio.wait_for(polling_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                # Polling can only begin if the startup DNS blip was retried instead of crashing run().
+                await asyncio.wait_for(polling_started.wait(), timeout=2.0)
 
         assert connect_attempts >= 2
 
@@ -1993,11 +1972,9 @@ class TestQueueOperationTimeouts:
             ),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            # A second poll can only start if the wrapped timeout was treated as recoverable.
-            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                # A second poll can only start if the wrapped timeout was treated as recoverable.
+                await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -2046,10 +2023,8 @@ class TestQueueOperationTimeouts:
             ),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            run_task = asyncio.create_task(consumer.run())
-            await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                await asyncio.wait_for(second_poll_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -2084,10 +2059,8 @@ class TestQueueOperationTimeouts:
             patch.object(consumer, "_reconcile_failed_runs", side_effect=flaky_reconcile),
             patch(f"{batch_consumer_module.__name__}.capture_exception") as mock_capture,
         ):
-            loop_task = asyncio.create_task(consumer._recovery_loop())
-            await asyncio.wait_for(second_reconcile_started.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(loop_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer._recovery_loop()):
+                await asyncio.wait_for(second_reconcile_started.wait(), timeout=2.0)
 
         mock_capture.assert_not_called()
 
@@ -2233,12 +2206,10 @@ class TestPollFailureLiveness:
             ),
             patch(f"{batch_consumer_module.__name__}.random.uniform", side_effect=record_window),
         ):
-            run_task = asyncio.create_task(consumer.run())
-            await asyncio.wait_for(succeeded.wait(), timeout=2.0)
-            assert consumer._consecutive_poll_failures == 0
-            await asyncio.wait_for(refailed.wait(), timeout=2.0)
-            consumer._shutdown.set()
-            await asyncio.wait_for(run_task, timeout=5.0)
+            async with _running_until_exit(consumer, consumer.run()):
+                await asyncio.wait_for(succeeded.wait(), timeout=2.0)
+                assert consumer._consecutive_poll_failures == 0
+                await asyncio.wait_for(refailed.wait(), timeout=2.0)
 
         # The failure after the successful poll starts the backoff over at one interval.
         assert jitter_windows == [0.01, 0.02, 0.01]

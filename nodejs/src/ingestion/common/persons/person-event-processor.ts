@@ -89,10 +89,9 @@ export class PersonEventProcessor {
                     })
                     return dlq('Merge limit exceeded', error)
                 case 'SYNC':
-                    // Postgres moves are unbounded in SYNC mode, so only the
-                    // personhog saga's move limit produces this here. DLQ
-                    // rather than drop or throw: the payload stays replayable,
-                    // and a throw would only redeliver into the same limit.
+                    // The saga's move limit produces this. DLQ rather than
+                    // drop or throw: the payload stays replayable, and a
+                    // throw would only redeliver into the same limit.
                     logger.error('Merge limit exceeded in SYNC mode; routing the event to the DLQ', {
                         team_id: event.team_id,
                         distinct_id: event.distinct_id,
