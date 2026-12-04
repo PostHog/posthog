@@ -210,14 +210,14 @@ Note: Parsed all collection GET operations in the official Adobe Swagger referen
 
 ## Adobe Commerce (Magento) — gaps
 
-Today (17): `carts`, `categories`, `countries`, `coupons`, `creditmemos`, `customer_groups`, `customers`, `invoices`, `orders`, `product_attributes`, `products`, `shipments`, `store_groups`, `store_views`, `tax_classes`, `transactions`, `websites`
+Today (21): `attribute_sets`, `carts`, `categories`, `companies`, `countries`, `coupons`, `creditmemos`, `customer_groups`, `customers`, `inventory_source_items`, `invoices`, `orders`, `product_attributes`, `products`, `sales_rules`, `shipments`, `store_groups`, `store_views`, `tax_classes`, `transactions`, `websites`
 
 Diffed against: <https://adobe-commerce.redoc.ly/2.4.7-admin/>
 
-- [ ] `Sales rules (GET /V1/salesRules/search)` — resolve coupon rule_id to promotion names, discount logic, and eligibility for campaign analysis (high)
-- [ ] `Attribute sets (GET /V1/products/attribute-sets/sets/list)` — resolve product attribute_set_id to named product groups and attribute structures (high)
-- [ ] `Companies (GET /V1/company/)` — resolve company IDs in B2B customer attributes and group sales by business account (high)
-- [ ] `Inventory source items (GET /V1/inventory/source-items)` — measure inventory quantity and availability by SKU and fulfillment source alongside sales (high)
+- [x] `Sales rules (GET /V1/salesRules/search)` — resolve coupon rule_id to promotion names, discount logic, and eligibility for campaign analysis (high)
+- [x] `Attribute sets (GET /V1/products/attribute-sets/sets/list)` — resolve product attribute_set_id to named product groups and attribute structures (high)
+- [x] `Companies (GET /V1/company/)` — resolve company IDs in B2B customer attributes and group sales by business account (high)
+- [x] `Inventory source items (GET /V1/inventory/source-items)` — measure inventory quantity and availability by SKU and fulfillment source alongside sales (high)
 - [ ] `Returns (GET /V1/returns)` — analyze return requests, reasons, and progress before refunds appear as credit memos (medium)
 - [ ] `Inventory sources and stocks (GET /V1/inventory/sources; GET /V1/inventory/stocks)` — identify fulfillment locations and sales channels when analyzing inventory across sources (medium)
 - [ ] `Company credit history (GET /V1/companyCredits/history)` — track B2B credit usage, repayments, and credit changes over time (medium)
@@ -4844,24 +4844,24 @@ Note: `/admin/users/list/{flag}.json` is the same user records as `/admin/users.
 
 ## Dixa — gaps
 
-Today (10): `agents`, `conversation_activity_log`, `conversation_messages`, `conversation_ratings`, `conversations`, `endusers`, `queues`, `tags`, `team_members`, `teams`
+Today (13): `agents`, `conversation_activity_log`, `conversation_flows`, `conversation_messages`, `conversation_notes`, `conversation_ratings`, `conversations`, `custom_attributes`, `endusers`, `queues`, `tags`, `team_members`, `teams`
 
-Diffed against: <https://docs.dixa.io/_spec/openapi/dixa-api/@v1/v1.yaml>
+Diffed against: <https://docs.dixa.io/openapi-specs/dixa-v1.json>
 
 - [x] `GET /v1/conversations/{conversationId}/ratings` — CSAT ratings — Dixa's headline quality metric, absent entirely today (high)
 - [x] `GET /v1/conversations/{conversationId}/messages` — message-level fact table under each synced conversation; needed for response-time and volume analysis (high)
 - [x] `GET /v1/conversations/activitylog (and /v1/conversations/{id}/activitylog)` — state-transition history (assignment, status changes) driving handling-time metrics (high)
 - [x] `GET /v1/teams and /v1/teams/{teamId}/agents` — team lookup plus agent↔team membership; agents sync today with no team dimension (high)
-- [ ] `GET /v1/custom-attributes` — lookup resolving custom attribute IDs carried on conversations (medium)
-- [ ] `GET /v1/conversations/flows` — lookup resolving the flow/channel ID on each conversation (medium)
-- [ ] `GET /v1/conversations/{conversationId}/notes` — internal agent notes attached to synced conversations (medium)
-- [ ] `GET /v1/analytics/records/{recordId}` — Dixa's own metric record catalogue — pre-aggregated breakdown dimensions for reporting (medium)
+- [x] `GET /v1/custom-attributes` — lookup resolving custom attribute IDs carried on conversations (medium)
+- [x] `GET /v1/conversations/flows` — lookup resolving the flow/channel ID on each conversation (medium)
+- [x] `GET /v1/conversations/{conversationId}/notes` — internal agent notes attached to synced conversations (medium)
+- [ ] `GET /v1/analytics/records/{recordId}` — Dixa's own metric record catalogue — pre-aggregated breakdown dimensions for reporting (medium) Skipped: The records catalog already returns the same query metadata for each record.
 - [ ] `GET /v1/contact-endpoints` — lookup resolving the inbound email/phone endpoint a conversation arrived on (medium)
 - [ ] `GET /v1/queues/{queueId}/members` — queue↔agent membership; queues and agents both sync but are unlinked (medium)
 - [ ] `GET /v1/agents/presence` — agent availability state for staffing/occupancy analysis (low)
 - [ ] `GET /v1/business-hours/schedules` — schedule definitions needed to compute SLA within business hours (low)
 
-Note: Conversations are synced via /conversation_export rather than the paged conversation endpoints, so the sub-resources above (messages, ratings, activitylog) require per-conversation fan-out.
+Notes, messages, and ratings use one request per conversation from `/conversation_export`. The activity log uses the organization-wide endpoint.
 
 ## Dockerhub — gaps
 
@@ -7239,10 +7239,10 @@ Today (10): `account`, `audio_voices`, `avatar_groups`, `avatar_looks`, `lipsync
 Diffed against: <https://developers.heygen.com/openapi/external-api.json>
 
 - [x] `Lipsyncs (GET /v3/lipsyncs)` — track dubbing jobs, completion status, failures, and output duration alongside generated videos (high)
-- [ ] `Workflow runs (GET /v3/workflow-runs)` — measure automated video workflows by run status, creation time, and failure rate (medium)
-- [ ] `Workflow run nodes (GET /v3/workflow-runs/{run_id}/nodes)` — identify slow or failed workflow steps from node status and timestamps (medium)
-- [ ] `AI Clipping (GET /v3/ai-clipping)` — analyze clipping job outcomes and the clips produced from each source video (medium)
-- [ ] `HyperFrames renders (GET /v3/hyperframes/renders)` — track composition renders that the videos endpoint does not list (medium)
+- [ ] `Workflow runs (GET /v3/workflow-runs)` — measure automated video workflows by run status, creation time, and failure rate (medium) Skipped: marked excluded in the vendor spec and absent from the public API reference.
+- [ ] `Workflow run nodes (GET /v3/workflow-runs/{run_id}/nodes)` — identify slow or failed workflow steps from node status and timestamps (medium) Skipped: marked excluded in the vendor spec and absent from the public API reference.
+- [x] `AI Clipping (GET /v3/ai-clipping)` — analyze clipping job outcomes and the clips produced from each source video (medium)
+- [x] `HyperFrames renders (GET /v3/hyperframes/renders)` — track composition renders that the videos endpoint does not list (medium)
 - [ ] `Proofread sessions (GET /v3/video-translations/proofreads)` — track subtitle review status before translated videos reach final generation (medium)
 - [ ] `Podcasts (GET /v3/podcasts)` — analyze podcast generation outcomes and output across the workspace (medium)
 - [ ] `Background removals (GET /v3/background-removals)` — measure background removal job volume, outcomes, and failures (medium)

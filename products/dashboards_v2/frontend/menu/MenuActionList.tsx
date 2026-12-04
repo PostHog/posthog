@@ -233,6 +233,15 @@ function SwatchRow({
 
 function MenuEntry({ action, parts }: { action: MenuAction; parts: MenuParts }): JSX.Element {
     const { Group, Label, Separator, Item, CheckboxItem, Sub, SubTrigger, SubContent } = parts
+    if (action.inlineForm) {
+        return (
+            <Group>
+                <Label>{action.label}</Label>
+                {/* The menu reads letters as a jump to an entry, so typing stays in the form. Escape still closes it. */}
+                <div onKeyDown={(event) => event.key !== 'Escape' && event.stopPropagation()}>{action.inlineForm}</div>
+            </Group>
+        )
+    }
     if (action.submenu && action.choice && action.submenu.every((choice) => choice.swatch !== undefined)) {
         return <SwatchRow action={action} choices={action.submenu} parts={parts} />
     }
