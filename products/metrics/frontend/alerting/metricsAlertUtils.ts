@@ -153,6 +153,12 @@ function toCondition(form: MetricsAlertFormType): MetricsPlatformAlertConditionA
     }
 }
 
+export function groupByLabelsHelp(form: MetricsAlertFormType): string {
+    return form.groupByAllLabels
+        ? 'This alert keeps one alert per distinct set of labels. Add labels here to group by only those labels.'
+        : 'One alert per distinct value of these labels, so each fires and resolves on its own. Leave empty to treat all series as one alert.'
+}
+
 function toGrouping(form: MetricsAlertFormType): GroupingApi {
     if (form.groupByLabels.length > 0) {
         return { mode: GroupingModeEnumApi.ByResultLabels, keys: form.groupByLabels, max_instances: form.maxInstances }

@@ -71,6 +71,26 @@ def edit_of(configuration: PlatformAlertConfiguration) -> PlatformAlertConfigura
     )
 
 
+def _check_grouping_and_rule_metadata(
+    source_kind: SourceKind, grouping_modes: frozenset[GroupingMode], edit: PlatformAlertConfigurationEdit
+) -> None:
+    if edit.grouping.mode not in grouping_modes:
+        raise InvalidPlatformAlertEdit(
+            "grouping", f"A {source_kind} alert cannot use the {edit.grouping.mode.value} grouping mode."
+        )
+    try:
+        rule_metadata.validate_labels(edit.labels)
+    except rule_metadata.InvalidRuleMetadata as error:
+        raise InvalidPlatformAlertEdit("labels", str(error)) from error
+    try:
+        rule_metadata.validate_annotations(
+            edit.annotations,
+            None if edit.grouping.carries_all_labels else {*edit.grouping.keys, *edit.labels},
+        )
+    except rule_metadata.InvalidRuleMetadata as error:
+        raise InvalidPlatformAlertEdit("annotations", str(error)) from error
+
+
 def _validated(
     source_kind: SourceKind,
     current: PlatformAlertConfigurationEdit | None,
@@ -82,10 +102,7 @@ def _validated(
     spec = source_configs.spec(source_kind, alert_kind)
     if spec is None:
         raise PlatformAlertNotEditable(f"{source_kind} alerts cannot be edited through this API.")
-    if edit.grouping.mode not in spec.grouping_modes:
-        raise InvalidPlatformAlertEdit(
-            "grouping", f"A {source_kind} alert cannot use the {edit.grouping.mode.value} grouping mode."
-        )
+    _check_grouping_and_rule_metadata(source_kind, spec.grouping_modes, edit)
     for name, value in (
         ("evaluation_periods", edit.evaluation_periods),
         ("datapoints_to_alarm", edit.datapoints_to_alarm),
@@ -100,17 +117,6 @@ def _validated(
         schedule_restriction = validate_and_normalize_schedule_restriction(edit.schedule_restriction)
     except ValueError as error:
         raise InvalidPlatformAlertEdit("schedule_restriction", str(error)) from error
-    try:
-        rule_metadata.validate_labels(edit.labels)
-    except rule_metadata.InvalidRuleMetadata as error:
-        raise InvalidPlatformAlertEdit("labels", str(error)) from error
-    try:
-        rule_metadata.validate_annotations(
-            edit.annotations,
-            None if edit.grouping.carries_all_labels else {*edit.grouping.keys, *edit.labels},
-        )
-    except rule_metadata.InvalidRuleMetadata as error:
-        raise InvalidPlatformAlertEdit("annotations", str(error)) from error
     source_config = edit.source_config
     # Settings the edit leaves alone may predate the schema, or name rows deleted since, and must not
     # block an unrelated change.
