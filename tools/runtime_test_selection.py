@@ -13,7 +13,7 @@ top-level functions, methods, class bodies and module bodies.
 - A changed config file, a file that matches one of snob's full-run patterns, a file that does not parse,
   or a file that is not Python and was read during collection requests a full run.
 - A changed file that is not Python and that no test read falls back to snob's selection when one is given.
-  So does a changed function the map does not know, a changed class body in a models module, and a migration.
+  So does a function the map does not know that existed at the base revision, a changed class body in a models module, and a migration.
 - A change to Python source also runs the tests that spawn interpreters or read source, which the map cannot see.
 
 Print the selection in the shape `tools/test_selection_verdict.py` reads:
@@ -192,6 +192,7 @@ class FileChange:
     changed_functions: frozenset[str]
     changed_containers: frozenset[str]
     unparsable: bool = False
+    added_functions: frozenset[str] = frozenset()
 
     @classmethod
     def between(cls, path: str, before: str | None, after: str | None) -> FileChange:
@@ -202,6 +203,7 @@ class FileChange:
             path,
             frozenset(changed_keys(old.functions, new.functions)),
             frozenset(changed_keys(old.containers, new.containers)),
+            added_functions=frozenset(new.functions.keys() - old.functions.keys()),
         )
 
 
@@ -416,7 +418,8 @@ class RuntimeSelector:
         for function in sorted(change.changed_functions):
             unit_id = self.test_map.unit_id(change.path, function)
             if unit_id is None:
-                selection.reasons.append(f"unknown_unit:{change.path}::{function}")
+                if function not in change.added_functions:
+                    selection.reasons.append(f"unknown_unit:{change.path}::{function}")
                 continue
             selection.changed_functions += 1
             selection.tests |= self.test_map.tests_for_units([unit_id])

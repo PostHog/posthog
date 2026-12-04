@@ -96,6 +96,10 @@ def build():
     return 1
 
 
+def unmapped():
+    return 3
+
+
 class Report:
     kind = "daily"
 
@@ -141,11 +145,18 @@ PYTHON_RECORD = {
         ("global class body under the full policy runs everything", 'kind = "daily"', 'kind = "x"', "full", None),
         ("syntax error runs everything", "return 1", "return (", "reach", None),
         (
-            "function the map has not seen falls back to snob",
+            "existing function the map has not seen falls back to snob",
+            "return 3",
+            "return 30",
+            "reach",
+            {"posthog/test/test_snob_pick.py"},
+        ),
+        (
+            "added function selects nothing on its own",
             "class Report:",
             "def added():\n    return 3\n\n\nclass Report:",
             "reach",
-            {"posthog/test/test_snob_pick.py"},
+            set(),
         ),
         (
             "model class body change falls back to snob",
