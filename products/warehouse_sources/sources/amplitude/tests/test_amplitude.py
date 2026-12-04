@@ -608,9 +608,7 @@ class TestDashboardCharts:
         result = _driver().run(
             COMPOSITION_ENDPOINT,
             [
-                rejected
-                if prop == rejected_property
-                else ScriptedResponse(json={"data": charts.get(prop, {})})
+                rejected if prop == rejected_property else ScriptedResponse(json={"data": charts.get(prop, {})})
                 for prop in COMPOSITION_PROPERTIES
             ],
         )
