@@ -6,7 +6,7 @@ import { IconPlus, IconX } from '@posthog/icons'
 import { Button, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@posthog/quill'
 
 import type { OptionEditorProps } from '../../vizTypes'
-import { THRESHOLD_COLORS, THRESHOLD_COLOR_NAMES, type Threshold } from './metricSpec'
+import { THRESHOLD_COLORS, THRESHOLD_COLOR_NAMES, type Threshold, thresholdsSchema } from './metricSpec'
 
 type Row = { id: number; above: string; color: Threshold['color'] }
 
@@ -27,7 +27,11 @@ function ColorLabel({ color }: { color: Threshold['color'] }): JSX.Element {
 /** A row whose number isn't valid yet stays in the form and out of the saved options. */
 export function ThresholdsEditor({ value, onChange, disabledReason }: OptionEditorProps<Threshold[]>): JSX.Element {
     const [rows, setRows] = useState<Row[]>(() =>
-        (value ?? []).map(({ above, color }) => ({ id: nextRowId++, above: String(above), color }))
+        (thresholdsSchema.safeParse(value).data ?? []).map(({ above, color }) => ({
+            id: nextRowId++,
+            above: String(above),
+            color,
+        }))
     )
     const commit = (next: Row[]): void => {
         const valid = next
