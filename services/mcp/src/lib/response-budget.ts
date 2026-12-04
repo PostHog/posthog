@@ -290,13 +290,14 @@ function projectLinkedRows(
     const keptRows: unknown[] = []
     const keptEntries: Record<string, unknown> = {}
     let keptEntryCount = 0
+    const omittedEntries = new Set<string>()
     let spent = 4
     const referenceOf = (row: unknown): string | undefined => {
         const reference = isRecord(row) ? row[references.referenceField] : undefined
         return typeof reference === 'string' && hasKey(entries, reference) ? reference : undefined
     }
     const entryCost = (reference: string | undefined): number =>
-        reference === undefined || hasKey(keptEntries, reference)
+        reference === undefined || hasKey(keptEntries, reference) || omittedEntries.has(reference)
             ? 0
             : byteLength(JSON.stringify(reference)) + 1 + jsonBytes(entries[reference]) + (keptEntryCount > 0 ? 1 : 0)
     const keepEntry = (reference: string): void => {
@@ -312,7 +313,7 @@ function projectLinkedRows(
         const cost = jsonBytes(row) + (keptRows.length > 0 ? 1 : 0) + linkedCost
         if (spent + cost <= budget) {
             keptRows.push(row)
-            if (reference !== undefined) {
+            if (reference !== undefined && !omittedEntries.has(reference)) {
                 keepEntry(reference)
             }
             spent += cost
@@ -342,6 +343,7 @@ function projectLinkedRows(
             keepEntry(reference)
             spent += linkedCost
         } else if (reference !== undefined) {
+            omittedEntries.add(reference)
             // Listed before the row's own field cuts, which can outnumber the cuts the notice names.
             cuts.splice(cutsBeforeRow, 0, `${entriesPath}.${reference} omitted`)
         }

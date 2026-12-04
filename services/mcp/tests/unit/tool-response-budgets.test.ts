@@ -6,12 +6,14 @@ import { buildToolResultPayload, capResponseToBudget } from '@/lib/build-tool-re
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
 import { byteLength, maxResponseBytes } from '@/lib/response-budget'
+import { createExecTool } from '@/tools/exec'
 import { GENERATED_TOOLS as BILLING_TOOLS } from '@/tools/generated/billing'
 import { GENERATED_TOOLS as CORE_TOOLS } from '@/tools/generated/core'
 import { GENERATED_TOOLS as LOGS_TOOLS } from '@/tools/generated/logs'
 import { GENERATED_TOOLS as PRODUCT_ANALYTICS_TOOLS } from '@/tools/generated/product_analytics'
 import { GENERATED_TOOLS as SIGNALS_TOOLS } from '@/tools/generated/signals'
 import { GENERATED_TOOLS as WORKFLOWS_TOOLS } from '@/tools/generated/workflows'
+import { getToolDefinition } from '@/tools/toolDefinitions'
 import type { Context } from '@/tools/types'
 
 /** Each budget keeps one default page usable in an agent's context, not the size the payload is today. */
@@ -816,6 +818,49 @@ describe('tool response budgets', () => {
             }
         )
 
+        it.each(['json', 'toon'] as const)(
+            'a capped exec call keeps each row with its full resource (%s)',
+            async (format) => {
+                const definition = getToolDefinition('query-logs')
+                const queryLogsDefinition = {
+                    title: definition.title,
+                    description: definition.description,
+                    scopes: definition.required_scopes ?? [],
+                    annotations: definition.annotations,
+                }
+                const response = createLogsQueryResponse(POD_COUNT)
+                const context = createMockContext(response)
+                const exec = createExecTool(
+                    [{ ...tool, ...queryLogsDefinition }],
+                    context,
+                    '',
+                    '',
+                    undefined,
+                    undefined,
+                    [],
+                    {
+                        toolResultTokenLimit: 4_000,
+                    }
+                )
+                const args = { query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' } } }
+
+                const text = (await exec.handler(context, {
+                    command: `call ${format === 'json' ? '--json ' : ''}query-logs ${JSON.stringify(args)}`,
+                })) as string
+                const capped = (format === 'json' ? JSON.parse(text) : decode(text)) as ReturnType<typeof capLogs>
+
+                expect(byteLength(text)).toBeLessThanOrEqual(maxResponseBytes(4_000))
+                expect(capped.results.length).toBeGreaterThan(0)
+                expect(capped.results.length).toBeLessThan(LOG_ROW_COUNT)
+                for (const row of capped.results) {
+                    const index = Number(row.uuid.split('-').at(-1))
+                    expect(capped.resources[row.resource_fingerprint]).toEqual(
+                        createResourceAttributes(index % POD_COUNT)
+                    )
+                }
+            }
+        )
+
         /** The API returns each requested custom column on every row, ahead of the fixed fields, under a hashed alias. */
         function addCustomColumns(response: Record<string, unknown>, width: number): string[] {
             const keys = Array.from({ length: 50 }, (_, column) => `widget_field_${column}`)
@@ -833,14 +878,21 @@ describe('tool response budgets', () => {
             return expressions
         }
 
-        function giveFirstRowOwnResource(response: Record<string, unknown>, labelRepeats: number): Record<string, any> {
-            const first = (response.results as Record<string, any>[])[0]!
-            first.resource_fingerprint = '18446744073709551599'
-            first.resource_attributes = {
+        function giveRowsNewResource(
+            response: Record<string, unknown>,
+            labelRepeats: number,
+            rowCount = 1
+        ): Record<string, any> {
+            const resource = {
                 ...createResourceAttributes(0),
                 'k8s.pod.labels': 'app=widget-api,'.repeat(labelRepeats),
             }
-            return { ...first.resource_attributes, fingerprint: first.resource_fingerprint }
+            const fingerprint = '18446744073709551599'
+            for (const row of (response.results as Record<string, any>[]).slice(0, rowCount)) {
+                row.resource_fingerprint = fingerprint
+                row.resource_attributes = { ...resource }
+            }
+            return { ...resource, fingerprint }
         }
 
         it('shortens a first row with a long body and keeps its message start and full resource', async () => {
@@ -858,7 +910,7 @@ describe('tool response budgets', () => {
 
         it('keeps the fingerprint and full resource of a first row with wide custom columns', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
-            const { fingerprint, ...resource } = giveFirstRowOwnResource(response, 300)
+            const { fingerprint, ...resource } = giveRowsNewResource(response, 300)
             const expressions = addCustomColumns(response, 400)
 
             const capped = capLogs(await shapeLogs(response, expressions), 'json', 4_000)
@@ -869,14 +921,14 @@ describe('tool response budgets', () => {
 
         it.each([
             { page: 'wide rows', customColumnWidth: 400, rowCount: LOG_ROW_COUNT, minRows: 1 },
-            { page: 'narrow rows', customColumnWidth: 0, rowCount: LOG_ROW_COUNT, minRows: 2 },
+            { page: 'narrow rows', customColumnWidth: 0, rowCount: LOG_ROW_COUNT, minRows: 3 },
             { page: 'one narrow row', customColumnWidth: 0, rowCount: 1, minRows: 1 },
         ])(
-            '$page: keeps the first row whose resource alone fills the cap, names the omission once, and keeps filling',
+            '$page: keeps the rows whose resource alone fills the cap, names the omission once, and keeps filling',
             async ({ customColumnWidth, rowCount, minRows }) => {
                 const response = createLogsQueryResponse(POD_COUNT)
                 response.results = (response.results as unknown[]).slice(0, rowCount)
-                const { fingerprint } = giveFirstRowOwnResource(response, 2_500)
+                const { fingerprint } = giveRowsNewResource(response, 2_500, 2)
                 const expressions = addCustomColumns(response, customColumnWidth)
 
                 const capped = capLogs(await shapeLogs(response, expressions), 'json', 4_000) as Record<string, any>
@@ -889,7 +941,7 @@ describe('tool response budgets', () => {
                 expect(capped.resources ?? {}).not.toHaveProperty(fingerprint)
                 expect(listedCuts).toContain(`resources.${fingerprint} omitted`)
                 expect(notice.split(`resources.${fingerprint} omitted`)).toHaveLength(2)
-                for (const row of rest) {
+                for (const row of rest.filter((kept) => kept.resource_fingerprint !== fingerprint)) {
                     const index = Number(row.uuid.split('-').at(-1))
                     expect(capped.resources[row.resource_fingerprint]).toEqual(
                         createResourceAttributes(index % POD_COUNT)
