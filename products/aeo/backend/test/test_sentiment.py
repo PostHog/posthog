@@ -41,11 +41,28 @@ def test_brand_names_come_from_the_registrable_domain(domains: list[str], names:
         ("EXAMPLE works\nRival too\nexample's docs help", ["EXAMPLE works", "example's docs help"]),
         ("\U0001f680 Rival first\n  - Example is second.  \n", ["- Example is second."]),
         ("A counterexample: nothing here. Examples abound.", []),
+        # A brand named only in a citation link's title or URL is the engine pointing at a page.
+        (
+            "- Rival is cheaper [Example vs Rival](https://rival.io/compare?a=(b)).\nSee https://example.com/x.\nExample is fast.",
+            ["Example is fast."],
+        ),
+        # A heading that names the brand makes its section the brand's, nested headings included, until the
+        # next heading of the same level.
+        (
+            "## Example\n- Fast setup.\n### Pricing\nFree tier.\n## Rival\n- Weak on mobile.",
+            ["## Example", "- Fast setup.", "### Pricing", "Free tier."],
+        ),
+        (
+            "**Example strengths:**\n- Free tier.\n**Rival strengths:**\n- Cheap.",
+            ["**Example strengths:**", "- Free tier."],
+        ),
+        # A comparison title covers every brand it names, so its section is not the brand's.
+        ("# Example vs Rival\nRival is cheap.\nExample is fast.", ["# Example vs Rival", "Example is fast."]),
         ("", []),
         (None, []),
     ],
 )
-def test_brand_sentences_keep_only_sentences_that_name_the_brand(answer: str | None, expected: list[str]):
+def test_brand_sentences_keep_only_sentences_about_the_brand(answer: str | None, expected: list[str]):
     sentences = brand_sentences(answer, TARGET)
     assert [sentence.text for sentence in sentences] == expected
     assert [(answer or "")[sentence.start : sentence.end] for sentence in sentences] == expected
@@ -112,6 +129,12 @@ def _spans(answer: str, *surfaces: str) -> list[MentionSpan]:
             ["For boots, Dr. Martens is the classic pick."],
         ),
         ("Yahoo! is excellent for news. Rival is not.", ["Yahoo!"], ["Yahoo! is excellent for news."]),
+        ("Rival leads [Acme vs Rival](https://rival.io/a).\nRival is cheap.", ["Acme"], []),
+        (
+            "### Acme\n- Cheap.\n- Slow support.\n### Rival\n- Fast.",
+            ["Acme"],
+            ["### Acme", "- Cheap.", "- Slow support."],
+        ),
         ("Use U.S. Bank. Or J. Crew? Neither.", ["U.S. Bank", "J. Crew"], ["Use U.S. Bank.", "Or J. Crew?"]),
         ("Rival leads.\nAcme follows. Acme is cheap.", ["Acme"], ["Acme follows."]),
         ("No mention here.", [], []),

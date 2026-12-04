@@ -1,9 +1,9 @@
 """How an answer engine's reply speaks about the brand.
 
-Only the sentences that name the brand are scored, so praise of a competitor in
-the same answer does not count as praise of the brand. The classifier itself is
-the AI observability ONNX model; it runs on the AEO Temporal queue, and this
-module only prepares its input and folds its output back into one label per answer.
+Only the sentences about the brand are scored, so praise of a competitor in the same answer does not count as
+praise of the brand. A sentence is about the brand when it names it outside a link, or when it sits in a section
+whose heading names it. The classifier itself is the AI observability ONNX model; it runs on the AEO Temporal
+queue, and this module only prepares its input and folds its output back into one label per answer.
 """
 
 from __future__ import annotations
@@ -25,6 +25,16 @@ UNSCORABLE = "unscorable"
 MAX_BRAND_SENTENCES = 20
 MAX_SENTENCE_CHARS = 1000
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|\n+")
+# A markdown link, its title included, or a bare URL. A brand named only there is the engine pointing at a page,
+# as in a bullet about a competitor that ends with `[Example vs Rival](https://...)`, not the answer speaking
+# about the brand.
+_LINK = re.compile(r"\[[^\[\]\n]*\]\((?:[^()\s]|\([^()\s]*\))*\)|https?://[^\s<>()\[\]]+")
+# A markdown heading, or a line that is only bold text, such as `**Example strengths:**`, which answers use as one.
+_HEADING = re.compile(r"#{1,6}(?=\s)|\*\*[^*\n]+\*\*:?$")
+# A heading that compares brands titles a section about all of them, so it does not make the section the brand's.
+_COMPARISON = re.compile(r"\bvs\b|\bversus\b", re.IGNORECASE)
+# Bold-line headings rank below every markdown level, so any heading ends their section.
+_BOLD_HEADING_LEVEL = 7
 
 
 @frozen
@@ -73,6 +83,10 @@ def mention_sentences(answer_text: str | None, spans: Iterable[MentionSpan]) -> 
     mentions = sorted(spans, key=lambda span: (span.start, span.end))
     if not answer_text or not mentions:
         return []
+    links = [match.span() for match in _LINK.finditer(answer_text)]
+    mentions = [span for span in mentions if not any(start <= span.start < end for start, end in links)]
+    if not mentions:
+        return []
 
     def in_mention(position: int) -> bool:
         return any(span.start <= position < span.end for span in mentions)
@@ -80,8 +94,12 @@ def mention_sentences(answer_text: str | None, spans: Iterable[MentionSpan]) -> 
     return _sentences(
         answer_text,
         wanted=lambda start, end: any(start < span.end and span.start < end for span in mentions),
-        # The break's first character follows the punctuation that ends the sentence.
-        breaks_at=lambda break_start, break_end: not in_mention(break_start - 1) and not in_mention(break_start),
+        # The break's first character follows the punctuation that ends the sentence. A line end always breaks,
+        # so a heading that ends with the name stays its own sentence.
+        breaks_at=lambda break_start, break_end: (
+            "\n" in answer_text[break_start:break_end]
+            or (not in_mention(break_start - 1) and not in_mention(break_start))
+        ),
     )
 
 
@@ -97,10 +115,19 @@ def stored_mention_spans(answer_text: str, mentions: list[dict[str, Any]]) -> li
 
 
 def matching_sentences(answer_text: str | None, pattern: re.Pattern[str] | None) -> list[BrandSentence]:
-    """The sentences of an answer that the pattern matches, in order, trimmed and bounded."""
+    """The sentences of an answer that the pattern matches outside links, in order, trimmed and bounded."""
     if not answer_text or pattern is None:
         return []
-    return _sentences(answer_text, wanted=lambda start, end: bool(pattern.search(answer_text, start, end)))
+    # Blanked with spaces of the same length, so offsets and word boundaries stay where they were.
+    prose = _LINK.sub(lambda link: " " * len(link.group()), answer_text)
+    return _sentences(answer_text, wanted=lambda start, end: bool(pattern.search(prose, start, end)))
+
+
+def _heading_level(text: str) -> int | None:
+    match = _HEADING.match(text)
+    if match is None:
+        return None
+    return len(match.group()) if match.group().startswith("#") else _BOLD_HEADING_LEVEL
 
 
 def _sentences(
@@ -109,18 +136,27 @@ def _sentences(
     wanted: Callable[[int, int], bool],
     breaks_at: Callable[[int, int], bool] = lambda break_start, break_end: True,
 ) -> list[BrandSentence]:
+    """The wanted sentences, and every sentence under a heading that is wanted, up to the next heading of the
+    same or a higher level. Answers often name a brand once in a heading and list its pros and cons below."""
     sentences: list[BrandSentence] = []
     position = 0
+    # The level of the heading whose section is the brand's, while inside one.
+    section: int | None = None
     breaks = [match.span() for match in _SENTENCE_BREAK.finditer(answer_text) if breaks_at(*match.span())]
     for break_start, break_end in [*breaks, (len(answer_text), len(answer_text))]:
         raw = answer_text[position:break_start]
         text = raw.strip()
         start = position + len(raw) - len(raw.lstrip())
-        if text and wanted(start, start + len(text)):
+        position = break_end
+        if not text:
+            continue
+        level = _heading_level(text)
+        if level is not None and (section is None or level <= section):
+            section = level if wanted(start, start + len(text)) and not _COMPARISON.search(text) else None
+        if section is not None or wanted(start, start + len(text)):
             sentences.append(BrandSentence(start=start, end=start + len(text), text=text[:MAX_SENTENCE_CHARS]))
             if len(sentences) == MAX_BRAND_SENTENCES:
                 break
-        position = break_end
     return sentences
 
 
