@@ -794,6 +794,18 @@ describe('SesWebhookHandler', () => {
                 0,
                 'transactional_api',
             ],
+            [
+                'sole-recipient delivery with trailing whitespace in a quoted local part',
+                {
+                    ...confirmedMail,
+                    destination: ['"jo "@example.com'],
+                    commonHeaders: { to: ['"jo "@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['"jo "@example.com'], processingTimeMillis: 130 },
+                130,
+                'transactional_api',
+            ],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
             async (_desc, mail, delivery, processingTimeMillis, source) => {
