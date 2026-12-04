@@ -78,6 +78,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysq
     _TLSRequiredConnection,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.source import (
+    _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
     _INVALID_CREDENTIALS_ERROR,
     _SSH_FORWARD_FAILED_ERROR,
     _SSH_FORWARD_FAILED_MESSAGE,
@@ -3157,6 +3158,20 @@ class TestMySQLSourceValidateCredentials:
             (
                 pymysql.err.OperationalError(1045, "Access denied for user 'u'@'1.2.3.4' (using password: YES)"),
                 _INVALID_CREDENTIALS_ERROR,
+            ),
+            # Transient connect failures that outlast the in-process connect retry. None of them
+            # match a non-retryable pattern, because a sync retries them.
+            (
+                pymysql.err.OperationalError(2013, "Lost connection to MySQL server during query"),
+                _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
+            ),
+            (
+                pymysql.err.InternalError("Packet sequence number wrong - got 1 expected 2"),
+                _CONNECTION_CLOSED_DURING_CONNECT_ERROR,
+            ),
+            (
+                pymysql.err.OperationalError(1040, "Too many connections"),
+                "Could not connect to MySQL. Please check all connection details are valid.",
             ),
         ],
     )

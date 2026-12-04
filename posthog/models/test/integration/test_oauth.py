@@ -20,9 +20,11 @@ from django.test import SimpleTestCase, override_settings
 
 import jwt
 import requests
+import responses
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from parameterized import parameterized
+from prometheus_client import REGISTRY, generate_latest
 from rest_framework.exceptions import ValidationError
 
 from posthog.integrations.mirror.snapshot import snapshot_of
@@ -292,6 +294,32 @@ class TestOauthIntegrationModel(BaseTest):
                 == challenge
             )
             assert cache.get("oauth_pkce_verifier/exchange_state_token") is None
+
+    def test_slack_code_exchange_is_recorded_by_the_slack_transport(self):
+        labels = {
+            "workspace_id": "",
+            "method": "POST",
+            "endpoint": "oauth.v2.access",
+            "status_code": "200",
+            "source": "oauth",
+        }
+        before = REGISTRY.get_sample_value("slack_api_requests_total", labels) or 0.0
+
+        with (
+            self.settings(SLACK_APP_CLIENT_ID="slack-client-id", SLACK_APP_CLIENT_SECRET="slack-client-secret"),
+            responses.RequestsMock() as slack,
+        ):
+            slack.post(
+                "https://slack.com/api/oauth.v2.access",
+                json={"ok": True, "access_token": "xoxb-secret-token", "team": {"id": "T123", "name": "Acme"}},
+            )
+            integration = OauthIntegration.integration_from_oauth_response(
+                "slack", self.team.id, self.user, {"code": "code", "state": "next=/projects/test"}
+            )
+
+        assert integration.integration_id == "T123"
+        assert REGISTRY.get_sample_value("slack_api_requests_total", labels) == before + 1
+        assert "xoxb-secret-token" not in generate_latest(REGISTRY).decode()
 
     @parameterized.expand(
         [

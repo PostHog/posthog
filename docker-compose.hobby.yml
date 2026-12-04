@@ -23,8 +23,31 @@ x-logging: &default-logging
 # credentials after start and rejects them until then.
 x-hypercache-s3: &hypercache-s3
     OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+    OBJECT_STORAGE_BUCKET: posthog-files
     AWS_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
     AWS_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+
+# objectstorage holds two buckets. Session recordings live in `posthog`, which Caddy never routes,
+# so no request from the internet reaches a recording, even one signed with a leaked key.
+# Everything else (exports, uploaded media, symbol sets, the flags cache) lives in `posthog-files`,
+# which browsers reach through Caddy with presigned URLs. objectstorage rejects every key it did
+# not register. web and worker already hold the install's keys, so they sign recording requests
+# with them too.
+x-recording-storage: &recording-storage
+    SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
+    SESSION_RECORDING_V2_S3_BUCKET: posthog
+    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
+    SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+
+# The replay services get a key that objectstorage limits to the `posthog` bucket, so a compromised
+# replay container cannot read exports, uploaded media or symbol sets. There is no fallback to the
+# install's Admin keys: an older upgrade script that did not add the replay key stops here, and the
+# next run of bin/upgrade-hobby adds it.
+x-replay-storage: &replay-storage
+    SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
+    SESSION_RECORDING_V2_S3_BUCKET: posthog
+    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:?}
+    SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:?}
 
 # Hobby runs one temporal-django-worker, and a worker polls one task queue. The services that
 # start workflows and the worker that runs them collapse every Temporal task queue onto that
@@ -178,10 +201,8 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+            OBJECT_STORAGE_BUCKET: posthog-files
             OBJECT_STORAGE_PUBLIC_ENDPOINT: https://$DOMAIN
-            SESSION_RECORDING_V2_S3_ENDPOINT: http://seaweedfs:8333
-            SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: 'any'
-            SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: 'any'
             OBJECT_STORAGE_ENABLED: true
             RECORDING_API_URL: http://recording-api:6738
             INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-$POSTHOG_SECRET}
@@ -197,7 +218,7 @@ services:
             HEATMAP_BROWSERLESS_URL: 'http://browserless:3000'
             HEATMAP_BROWSERLESS_TOKEN: ${BROWSERLESS_SECRET:-$POSTHOG_SECRET}
             HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: ${HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED:-false}
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -265,11 +286,9 @@ services:
             SECRET_KEY: $POSTHOG_SECRET
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
-            SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: 'any'
-            SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: 'any'
             OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+            OBJECT_STORAGE_BUCKET: posthog-files
             OBJECT_STORAGE_PUBLIC_ENDPOINT: https://$DOMAIN
-            SESSION_RECORDING_V2_S3_ENDPOINT: http://seaweedfs:8333
             OBJECT_STORAGE_ENABLED: true
             RECORDING_API_URL: http://recording-api:6738
             INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-$POSTHOG_SECRET}
@@ -287,7 +306,7 @@ services:
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
             PERSONHOG_ENABLED: 'true'
-            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture]
+            <<: [*single-temporal-queue, *batch-exports, *instance-config, *internal-capture, *recording-storage]
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -312,7 +331,6 @@ services:
             - clickhouse
             - kafka
             - objectstorage
-            - seaweedfs
             - personhog-router
 
     plugins:
@@ -336,10 +354,13 @@ services:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: http://objectstorage:19000
+            OBJECT_STORAGE_BUCKET: posthog-files
             OBJECT_STORAGE_PUBLIC_ENDPOINT: https://$DOMAIN
             OBJECT_STORAGE_ENABLED: true
             CDP_REDIS_HOST: redis7
             CDP_REDIS_PORT: 6379
+            # Workflow A/B test steps ask the Rust feature-flags container for each person's arm.
+            FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
             LOGS_REDIS_HOST: redis7
             LOGS_REDIS_PORT: 6379
             LOGS_REDIS_TLS: 'false'
@@ -381,8 +402,6 @@ services:
             kafka:
                 condition: service_started
             objectstorage:
-                condition: service_started
-            seaweedfs:
                 condition: service_started
             personhog-router:
                 condition: service_started
@@ -603,17 +622,14 @@ services:
         image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
         logging: *default-logging
         environment:
-            <<: *slow-idle-kafka-fetch
-            SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: 'any'
-            SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: 'any'
+            <<: [*slow-idle-kafka-fetch, *replay-storage]
             SESSION_RECORDING_V2_S3_TIMEOUT_MS: 120000
-            SESSION_RECORDING_V2_S3_ENDPOINT: http://seaweedfs:8333
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
         depends_on:
             - db
             - redis7
             - kafka
-            - seaweedfs
+            - objectstorage
 
     recording-api:
         extends:
@@ -623,14 +639,10 @@ services:
         image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
         logging: *default-logging
         environment:
-            <<: *slow-idle-kafka-fetch
-            # Read side of the session recording V2 blob store. Must point at the same
-            # SeaweedFS the ingestion-sessionreplay writer uses — without these the
-            # service falls back to its localhost:8333 default, so every playback
-            # request 500s with ECONNREFUSED ("We're unable to play this recording").
-            SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: 'any'
-            SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: 'any'
-            SESSION_RECORDING_V2_S3_ENDPOINT: http://seaweedfs:8333
+            # Read side of the session recording V2 blob store. Without these the service falls
+            # back to its localhost:8333 default, so every playback request fails with
+            # ECONNREFUSED ("We're unable to play this recording").
+            <<: [*slow-idle-kafka-fetch, *replay-storage]
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
             # RECORDING_API_JWT_SECRET must resolve to the same value as on the web, worker and
             # temporal-django-worker services. Those services sign a team-scoped token with it, and
@@ -642,7 +654,7 @@ services:
             - db
             - redis7
             - clickhouse
-            - seaweedfs
+            - objectstorage
 
     ingestion-error-tracking:
         extends:
@@ -719,6 +731,8 @@ services:
         environment:
             CADDY_TLS_BLOCK: $TLS_BLOCK
             CADDY_HOST: '$DOMAIN, http://, https://'
+            # Browsers reach only this bucket. Recordings stay in `posthog`, which Caddy refuses.
+            OBJECT_STORAGE_PUBLIC_BUCKET: posthog-files
         depends_on:
             - web
             - livestream
@@ -728,6 +742,31 @@ services:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
+        # SeaweedFS from 4.49 accepts identity changes over the S3 gRPC port only from a local
+        # client. Earlier versions accept them from any container on the network, and Caddy then
+        # forwards requests signed with such an identity from the internet.
+        image: chrislusf/seaweedfs:4.54
+        # Only the S3 gateway listens on the network. The master, volume server and filer bind to
+        # loopback, because their HTTP and gRPC ports have no authentication and would let any
+        # container read every object or change the stored identities. The Iceberg and Lance
+        # catalogs are off, because nothing in PostHog uses them. SeaweedFS creates a missing
+        # bucket when an Admin key writes to it, which S3 never does, so that is off too.
+        command:
+            [
+                'server',
+                '-master.port=19001',
+                '-s3',
+                '-s3.port=19000',
+                '-dir=/data',
+                '-volume.max=1000',
+                '-master.volumePreallocate=false',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
+            ]
         restart: unless-stopped
         logging: *default-logging
         # The dev/CI bootstrap this replaces also registers an `anonymous` identity with
@@ -735,77 +774,138 @@ services:
         # service: an anonymous identity opens every object to the internet. With only the
         # posthog identity, SeaweedFS rejects unsigned requests and the presigned URLs
         # Django hands out keep working. Caddy forwards signed requests as well, so the
-        # posthog identity uses the install's own keys from .env. SeaweedFS keeps identities
-        # on the data volume and adds a new key next to the old ones. So each start deletes
-        # the posthog identity and registers it again with only the install key, which
-        # removes the dev key that older installs registered and any key from before a
-        # rotation. The last command deletes the dev key again, in case .env names it. The
-        # service reports ready only when one read of the posthog identity shows exactly one
-        # key, the install key, so a failed read or a failed delete never counts as done. The
-        # keys reach the script through the environment, not through compose interpolation,
-        # because every account on the host can read a process's arguments. There is no
-        # duckgres here, so there is no ducklake-dev bucket either. bin/upgrade-hobby renders
-        # this file with envsubst for a fixed list of variables, so the doubled-dollar
-        # references below pass through unchanged.
+        # posthog identity uses the install's own keys from .env.
+        #
+        # SeaweedFS serves S3 without authentication while its identity store is empty, and the
+        # store is empty on a new volume, on the seaweedfs volume that an open-access server used,
+        # and for a moment while the posthog identity is deleted and registered again. So the
+        # script first starts SeaweedFS without the S3 gateway, writes the identities, and checks
+        # them. Only then does it stop that process and start the full server with S3, which
+        # reads the stored identities before it serves a request.
+        #
+        # SeaweedFS keeps identities on the data volume, and the open-access server that used the
+        # seaweedfs volume accepted identity changes from any container. So each start replaces
+        # the whole IAM configuration with s3.iam.import: the posthog identity with only the
+        # install key, and the replay and cymbal identities. Any other user, key, service
+        # account, policy or group is gone, including the dev key that older installs
+        # registered and any key from before a rotation. The bootstrap ends only when one export
+        # of the configuration holds exactly those names and keys, so a failed import never
+        # counts as done. The service reports ready only after it deletes every bucket policy and
+        # S3 refuses an unsigned request. The keys reach the script through the environment, not through
+        # compose interpolation, because every account on the host can read a process's
+        # arguments. There is no duckgres here, so there is no ducklake-dev bucket either.
+        # The replay identity covers the whole `posthog` bucket, which holds only recordings,
+        # and the cymbal identity covers symbol sets in `posthog-files`.
+        # bin/upgrade-hobby renders this file with envsubst for a fixed list of variables, so
+        # the doubled-dollar references below pass through unchanged.
         environment:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:?}
         entrypoint:
             - /bin/sh
             - -c
             - |
+                # A stopped container keeps /tmp, so a restart would report ready before S3 listens.
+                rm -f /tmp/objectstorage-ready
+                BOOTSTRAP=""
+                for arg in "$$@"; do
+                    case "$$arg" in -s3*) ;; *) BOOTSTRAP="$$BOOTSTRAP $$arg" ;; esac
+                done
+                /usr/bin/weed $$BOOTSTRAP -filer &
+                BOOTSTRAP_PID=$$!
+                # SeaweedFS reads the identities from a JSON file that holds the keys, so only this
+                # process may read it. The umask applies to that file alone, not to the data the
+                # server writes later.
+                IAM=/tmp/objectstorage-iam.json
+                (umask 077 && : > "$$IAM")
+                for value in "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
+                    "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
+                    "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY"; do
+                    case "$$value" in *'"'* | *'\'*)
+                        echo "The object storage keys in .env must not contain a quote or a backslash" >&2
+                        exit 1 ;;
+                    esac
+                done
+                identity() {
+                    printf '{"name":"%s","credentials":[{"accessKey":"%s","secretKey":"%s","status":"Active"}],"actions":[%s]}' "$$1" "$$2" "$$3" "$$4"
+                }
+                # A scoped identity exists only while .env holds its own key, and never with the
+                # install's key, which would give it Admin under another name.
+                EXPECTED_NAMES=posthog
+                EXPECTED_KEYS="$$OBJECT_STORAGE_ACCESS_KEY_ID"
+                scoped() {
+                    if [ -n "$$2" ] && [ "$$2" != "$$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
+                        printf ','
+                        identity "$$@"
+                        EXPECTED_NAMES="$$EXPECTED_NAMES $$1"
+                        EXPECTED_KEYS="$$EXPECTED_KEYS $$2"
+                    fi
+                }
+                {
+                    printf '{"identities":['
+                    identity posthog "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" '"Admin"'
+                    scoped replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
+                        '"Read:posthog","Write:posthog","List:posthog"'
+                    scoped cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY" \
+                        '"Read:posthog-files/symbolsets*","Write:posthog-files/symbolsets*","List:posthog-files"'
+                    printf ']}\n'
+                } > "$$IAM"
+                sorted() { printf '%s\n' $$1 | sort; }
+                exported() { echo "$$EXPORTED" | sed -n "s/^ *\"$$1\": *\"\([^\"]*\)\".*/\1/p" | sort; }
+                until
+                    printf 's3.bucket.create -name posthog\ns3.bucket.create -name posthog-files\ns3.bucket.create -name ai-blobs\ns3.iam.import -file %s -apply\n' "$$IAM" \
+                        | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
+                    EXPORTED=$$(echo 's3.iam.export' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    BUCKETS=$$(echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    echo "$$BUCKETS" | grep -qw posthog-files && echo "$$BUCKETS" | grep -qw ai-blobs \
+                        && [ "$$(exported name)" = "$$(sorted "$$EXPECTED_NAMES")" ] \
+                        && [ "$$(exported accessKey)" = "$$(sorted "$$EXPECTED_KEYS")" ] \
+                        && echo "$$EXPORTED" | grep -q '"accounts": *\[\]' \
+                        && echo "$$EXPORTED" | grep -q '"serviceAccounts": *\[\]' \
+                        && echo "$$EXPORTED" | grep -q '"policies": *\[\]' \
+                        && echo "$$EXPORTED" | grep -q '"groups": *\[\]'
+                do
+                    sleep 1
+                done
+                rm -f "$$IAM"
+                kill "$$BOOTSTRAP_PID"
+                wait "$$BOOTSTRAP_PID"
+                # A bucket policy can grant unsigned reads that keys do not override. The open-access
+                # server let any client set one, and SeaweedFS keeps it on the data volume, so each
+                # start deletes them all. 404 means the bucket had none. The keys go to curl on
+                # stdin, not as arguments.
+                no_policy() {
+                    STATUS=$$(printf 'user = "%s:%s"\n' "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
+                        | curl -s -o /dev/null -w '%{http_code}' -K - --aws-sigv4 aws:amz:us-east-1:s3 \
+                            -X DELETE "http://127.0.0.1:19000/$$1?policy")
+                    [ "$$STATUS" = 204 ] || [ "$$STATUS" = 404 ]
+                }
                 (
-                    while true; do
-                        printf 's3.configure -user=posthog -delete -apply\ns3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.configure -access_key=object_storage_root_user -user=posthog -delete -apply\n' \
-                                "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
-                                | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1 || true
-                        IDENTITY=$$(echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
-                        if echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null | grep -q ai-blobs \
-                                && [ "$$(echo "$$IDENTITY" | grep -c '"accessKey"')" -eq 1 ] \
-                                && echo "$$IDENTITY" | grep '"accessKey"' | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
-                                && ! echo "$$IDENTITY" | grep -q object_storage_root_user; then
-                            touch /tmp/objectstorage-ready
-                            echo "Objectstorage SeaweedFS ready with required buckets and identities"
-                            break
-                        fi
+                    until no_policy posthog && no_policy posthog-files && no_policy ai-blobs \
+                        && [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ]; do
                         sleep 1
                     done
+                    touch /tmp/objectstorage-ready
+                    echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests"
                 ) &
                 exec /usr/bin/weed "$$@"
             - --
-        # A new volume. SeaweedFS cannot read the MinIO layout, so the old objects stay on
-        # the `objectstorage` volume until the operator copies them across with
-        # bin/migrate-storage-hobby or deletes the volume.
+        # Existing installs keep their session recordings, usually their largest data, on the
+        # `seaweedfs` volume. So this service mounts that volume, and bin/merge-objectstorage-hobby
+        # copies the smaller objectstorage-data volume into it. SeaweedFS does not lock its data
+        # directory, so two servers on one volume corrupt it. The container name is the one the
+        # removed seaweedfs service used: Compose fails to create or rename this service's container
+        # while one with that name exists, and --remove-orphans removes that container first.
+        container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
         volumes:
-            - objectstorage-data:/data
+            - seaweedfs:/data
         ports:
             # Localhost only. MinIO published this port on every interface.
             - '127.0.0.1:19000:19000'
-
-    seaweedfs:
-        extends:
-            file: docker-compose.base.yml
-            service: seaweedfs
-        container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
-        restart: unless-stopped
-        logging: *default-logging
-        ports:
-            - '127.0.0.1:8333:8333' # S3 API
-            - '127.0.0.1:9333:9333' # Master server
-        volumes:
-            - seaweedfs:/data
-        healthcheck:
-            test:
-                [
-                    'CMD',
-                    'sh',
-                    '-c',
-                    "echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:9333 2>&1 | grep -q posthog",
-                ]
-            interval: 5s
-            timeout: 10s
-            retries: 30
-            start_period: 10s
 
     browserless:
         # Renders image exports and heatmap screenshots (no browser ships in the PostHog image).
@@ -887,6 +987,7 @@ services:
             # Exports and the other activities here need the install's own keys.
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_BUCKET: posthog-files
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_WRITE_PATH: 'leader'
             PERSONHOG_LIFECYCLE_ADDR: 'personhog-router-leader:50054'
@@ -921,7 +1022,6 @@ services:
             - clickhouse
             - kafka
             - objectstorage
-            - seaweedfs
             - temporal
             - browserless
             - personhog-router
@@ -1298,10 +1398,14 @@ services:
             - ./share:/share
         environment:
             KAFKA_HOSTS: 'kafka:9092'
-            OBJECT_STORAGE_BUCKET: posthog
-            OBJECT_STORAGE_ACCESS_KEY_ID: 'any'
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: 'any'
-            OBJECT_STORAGE_ENDPOINT: 'http://seaweedfs:8333'
+            OBJECT_STORAGE_BUCKET: posthog-files
+            # Django stores the symbol sets that posthog-cli uploads on objectstorage.
+            # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
+            # which cymbal does once at startup. Like the replay key, it has no fallback to the
+            # install's keys.
+            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_ENDPOINT: 'http://objectstorage:19000'
             OBJECT_STORAGE_FORCE_PATH_STYLE: 'true'
             BIND_HOST: '0.0.0.0'
             BIND_PORT: '3302'
@@ -1318,7 +1422,7 @@ services:
         depends_on:
             kafka-init:
                 condition: service_completed_successfully
-            seaweedfs:
+            objectstorage:
                 condition: service_healthy
             db:
                 condition: service_healthy
@@ -1341,16 +1445,20 @@ services:
         environment:
             CYMBAL_MODE: resolution
             GRPC_ADDRESS: '0.0.0.0:50061'
-            OBJECT_STORAGE_BUCKET: posthog
-            OBJECT_STORAGE_ACCESS_KEY_ID: 'any'
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: 'any'
-            OBJECT_STORAGE_ENDPOINT: 'http://seaweedfs:8333'
+            OBJECT_STORAGE_BUCKET: posthog-files
+            # Django stores the symbol sets that posthog-cli uploads on objectstorage.
+            # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
+            # which cymbal does once at startup. Like the replay key, it has no fallback to the
+            # install's keys.
+            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_ENDPOINT: 'http://objectstorage:19000'
             OBJECT_STORAGE_FORCE_PATH_STYLE: 'true'
             DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
             INTERNAL_API_SECRET: $POSTHOG_SECRET
             RUST_LOG: 'info'
         depends_on:
-            seaweedfs:
+            objectstorage:
                 condition: service_healthy
             db:
                 condition: service_healthy
@@ -1363,7 +1471,6 @@ volumes:
     zookeeper-data:
     zookeeper-datalog:
     zookeeper-logs:
-    objectstorage-data:
     seaweedfs:
     postgres-data:
     clickhouse-data:

@@ -148,6 +148,8 @@ See [monorepo-layout.md](/docs/internal/monorepo-layout.md) → "What a product 
 
 ## Adding a new product
 
+To move shared code out of an existing product into a new one, read [Shared code as its own product](architecture.md#shared-code-as-its-own-product) first.
+
 The easiest way is to use hogli:
 
 ```bash

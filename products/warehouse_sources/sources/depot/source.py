@@ -8,7 +8,7 @@ from products.warehouse_sources.sources.depot.depot import (
     depot_source,
     validate_credentials as validate_depot_credentials,
 )
-from products.warehouse_sources.sources.depot.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.depot.settings import ENDPOINTS, INCREMENTAL_FIELDS, OFF_BY_DEFAULT
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     CursorSource,
@@ -74,7 +74,7 @@ class DepotSource(ResumableSource[DepotSourceConfig, DepotResumeState], CursorSo
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="Depot",
             keywords=["depot.dev", "depot ci"],
-            caption="Sync Depot CI job attempts, job metrics, artifacts, and failure diagnoses for one GitHub repository. Create an organization API token in your Depot organization settings, then enter the repository as `owner/name`.",
+            caption="Sync Depot CI job attempts, job metrics, artifacts, failure diagnoses, and job attempt logs for one GitHub repository. Create an organization API token in your Depot organization settings, then enter the repository as `owner/name`.",
             releaseStatus=ReleaseStatus.GA,
             docsUrl="https://posthog.com/docs/cdp/sources/depot",
             iconPath="/static/services/depot.png",
@@ -125,7 +125,9 @@ class DepotSource(ResumableSource[DepotSourceConfig, DepotResumeState], CursorSo
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=ENDPOINTS)
+        return build_endpoint_schemas(
+            ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=ENDPOINTS, should_sync_default=OFF_BY_DEFAULT
+        )
 
     def validate_credentials(
         self,

@@ -56,7 +56,7 @@ export function WarehouseLoginsBody(): JSX.Element {
             <Empty>
                 <EmptyHeader>
                     <EmptyTitle>No logins yet</EmptyTitle>
-                    <EmptyDescription>Create a login for a project to connect a tool to it.</EmptyDescription>
+                    <EmptyDescription>Create a login to connect a tool to the warehouse.</EmptyDescription>
                 </EmptyHeader>
             </Empty>
         )
@@ -93,6 +93,12 @@ export function WarehouseLoginsBody(): JSX.Element {
                 </LinkPrimitive>
                 . A dash means the count isn't available.
             </Text>
+            {logins.some((login) => !login.works_with_trino) ? (
+                <Text size="xs" variant="muted" className="px-3 pt-2" render={<p />}>
+                    Project logins can't sign in to Trino yet, because Trino doesn't support project-scoped access. Use
+                    a full-access login to connect.
+                </Text>
+            ) : null}
         </>
     )
 }
