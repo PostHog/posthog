@@ -1872,7 +1872,7 @@ class TicketViewSet(
         )
         if filters:
             visible = apply_ticket_filters(visible, filters, team=self.team, user=user)
-        counts = filter_ai_handoffs(visible).aggregate(
+        counts = filter_ai_handoffs(visible, team=self.team).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
         )
