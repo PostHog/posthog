@@ -108346,7 +108346,8 @@ export namespace Schemas {
        * * `warehouse_destination` - Warehouse destination
        * * `metrics` - Metrics
        * * `traces` - Traces
-       * * `error_tracking` - Error tracking */
+       * * `error_tracking` - Error tracking
+       * * `billing` - Billing */
       value: PlatformAlertConfigurationSourceKindEnum;
       /** How many alerts are of this source kind. */
       count: number;

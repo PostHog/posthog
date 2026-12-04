@@ -2942,7 +2942,8 @@ export interface PlatformAlertSourceKindFacetValueApi {
      * * `warehouse_destination` - Warehouse destination
      * * `metrics` - Metrics
      * * `traces` - Traces
-     * * `error_tracking` - Error tracking */
+     * * `error_tracking` - Error tracking
+     * * `billing` - Billing */
     value: PlatformAlertConfigurationSourceKindEnumApi
     /** How many alerts are of this source kind. */
     count: number
