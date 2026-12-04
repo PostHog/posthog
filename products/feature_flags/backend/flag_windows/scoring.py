@@ -166,17 +166,16 @@ def _advance(
 
 
 def _store(row: FlagObservationWindow, outcome: TickOutcome, until: datetime, now: datetime) -> None:
-    row.scored_until = until
+    fields: dict[str, Any] = {"scored_until": until}
     if outcome.score is not None:
-        row.score = outcome.score.score
+        fields["score"] = outcome.score.score
     if outcome.state == WindowState.SUSPICIOUS:
-        row.state = FlagWindowState.SUSPICIOUS
-        row.suspicious_at = now
+        fields |= {"state": FlagWindowState.SUSPICIOUS, "suspicious_at": now}
     elif outcome.state == WindowState.CLOSED:
-        row.state = FlagWindowState.CLOSED
-        row.close_reason = outcome.close_reason
-        row.closed_at = now
-    row.save(update_fields=["scored_until", "score", "state", "suspicious_at", "close_reason", "closed_at"])
+        fields |= {"state": FlagWindowState.CLOSED, "close_reason": outcome.close_reason, "closed_at": now}
+    # The row was read before the ClickHouse queries. A score that outlives its activity timeout keeps running in its
+    # thread, so the next life cycle tick can close the window first. The state filter keeps that close.
+    FlagObservationWindow.objects.for_team(row.team_id).filter(pk=row.pk, state=FlagWindowState.OPEN).update(**fields)
 
 
 def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime) -> dict[str, WindowData]:

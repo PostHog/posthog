@@ -209,15 +209,35 @@ class TestScoreTeam(_FlagEdits):
 
         assert read.call_count == 2
 
-    def test_a_query_that_runs_out_of_time_leaves_the_window_for_the_next_tick(self) -> None:
-        with patch(
-            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
-            side_effect=ClickHouseQueryTimeOut("timeout"),
+    @parameterized.expand([("counts", "read_window_data"), ("error_hours", "errors_by_hour")])
+    def test_a_query_that_runs_out_of_time_leaves_the_window_for_the_next_tick(self, _name: str, query: str) -> None:
+        with (
+            patch(
+                "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+                side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
+            ),
+            patch(
+                f"products.feature_flags.backend.flag_windows.scoring.{query}",
+                side_effect=ClickHouseQueryTimeOut("timeout"),
+            ),
         ):
             score = score_team(self.team.pk, SCORED_AT)
 
         window = self._window()
         assert (score.failed, window.state, window.scored_until) == (1, "open", None)
+
+    def test_keeps_a_close_that_the_life_cycle_stores_while_the_score_runs(self) -> None:
+        def close_then_read(_team: Team, edits: list[Any], _start: datetime, _end: datetime) -> dict[str, WindowData]:
+            FlagObservationWindow.objects.for_team(self.team.pk).update(
+                state="closed", close_reason="reverted", closed_at=SCORED_AT
+            )
+            return {edit.id: _window_data(200) for edit in edits}
+
+        with patch("products.feature_flags.backend.flag_windows.scoring.read_window_data", side_effect=close_then_read):
+            score_team(self.team.pk, SCORED_AT)
+
+        window = self._window()
+        assert (window.state, window.close_reason, window.scored_until) == ("closed", "reverted", None)
 
     def test_leaves_a_revert_to_the_life_cycle(self) -> None:
         FeatureFlag.objects.filter(pk=self.flag.pk).update(filters=_filters(10))
