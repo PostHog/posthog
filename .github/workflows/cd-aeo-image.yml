@@ -217,15 +217,13 @@ jobs:
 
             - name: Generate ordered release tag
               id: ordered-release
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: PostHog/.github/.github/actions/container-image-metadata@main
+              uses: PostHog/.github/.github/actions/container-image-metadata@335ee20a71b4d77bd927855a5e1bf39940bdab1d # PostHog/.github main, #90
               with:
                   images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
                   generate-ordered-release-tag: 'true'
 
             - name: Publish ordered release alias
-              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: PostHog/.github/.github/actions/container-image-metadata@main
+              uses: PostHog/.github/.github/actions/container-image-metadata@335ee20a71b4d77bd927855a5e1bf39940bdab1d # PostHog/.github main, #90
               with:
                   images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
                   publish-ordered-release-tag: 'true'
