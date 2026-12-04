@@ -133,12 +133,12 @@ role "batch_exports" {
 }
 
 # FLAGS satellite: the feature flag evaluation store, split off the main cluster. Holds
-# sharded_flag_evaluations, the Kafka consumer and the MV that fills it, plus the
-# flag_evaluations read table. The data nodes read it through that table, so prod data
-# points it at this cluster (roles/data/prod). Dev is not modeled: no flags cluster is
-# confirmed there, and dev data keeps the storage table. The local flags node holds no
-# objects, because migration 0394 leaves the storage on data and the consumer on medium
-# outside prod.
+# sharded_flag_evaluations and its native-JSON counterpart sharded_flag_evaluations_json,
+# each with a Kafka consumer and the MV that fills it, plus the flag_evaluations read table.
+# The data nodes read it through that table, so prod data points it at this cluster
+# (roles/data/prod). Dev is not modeled: no flags cluster is confirmed there, and dev data
+# keeps the storage table. The local flags node holds no objects, because migration 0394 leaves
+# the storage on data and the consumer on medium outside prod.
 role "flags" {
   env "local-multi" { layers = ["roles/flags/local"] }
   env "prod-us" { layers = ["roles/shared", "roles/coshared/named_collections", "roles/coshared/custom_metrics", "roles/data/shared/flag_evaluations.hcl", "roles/data/prod/flag_evaluations.hcl", "roles/coshared/flag_evaluations_data", "roles/coshared/flag_evaluations_ingest", "roles/flags/shared"] }
