@@ -9,12 +9,14 @@ Run it through `scripts/control`, which puts it in the repository's Flox environ
 from __future__ import annotations
 
 import os
-import re
 import sys
+import copy
 import json
 import time
 import uuid
+import shlex
 import shutil
+import hashlib
 import argparse
 import subprocess
 from datetime import UTC, datetime
@@ -45,8 +47,8 @@ INTENTS = ("workflows", "debug_tools")
 TEST_SENDER_ADDRESS = "test-sender@example.com"
 
 # Every process of the stack inherits these, so Django, the CDP API and both Node workers agree.
+SANDBOX_SENDER_FLAG = "workflows-sandbox-sender"
 SANDBOX_ENV = {
-    "PERSISTED_FEATURE_FLAGS": "workflows-sandbox-sender",
     "WORKFLOWS_SANDBOX_EMAIL_RUNTIME_ENABLED": "true",
     "WORKFLOWS_SANDBOX_SENDER_ENABLED": "true",
     "SES_ENDPOINT": SES_STANDIN,
@@ -126,12 +128,44 @@ def http(method: str, url: str, body: Any = None, token: str | None = None, time
         return status, raw.decode(errors="replace")[:2000]
 
 
+def http_raw(url: str, timeout: float = 30) -> tuple[int, bytes]:
+    try:
+        with urlrequest.urlopen(url, timeout=timeout) as response:
+            return response.status, response.read()
+    except urlerror.HTTPError as http_error:
+        return http_error.code, http_error.read()
+    except (urlerror.URLError, OSError):
+        return 0, b""
+
+
 def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def checkout_fingerprint() -> dict[str, str]:
-    return {"head": git("rev-parse", "HEAD"), "dirty": git("status", "--porcelain", "--untracked-files=no")}
+    """HEAD plus a hash of every uncommitted change, so a second edit to an already modified file shows."""
+    digest = hashlib.sha256(
+        subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=REPO_ROOT, capture_output=True, check=True).stdout
+    )
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=REPO_ROOT, capture_output=True, check=True
+    ).stdout
+    for name in sorted(filter(None, untracked.split(b"\0"))):
+        path = REPO_ROOT / name.decode()
+        digest.update(name)
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return {"head": git("rev-parse", "HEAD"), "changes": digest.hexdigest()}
+
+
+def require_this_checkout(state: dict[str, Any]) -> None:
+    """The run directory is shared across worktrees, so refuse to drive another checkout's stack."""
+    launched_from = state.get("repo_root")
+    if launched_from and launched_from != str(REPO_ROOT):
+        raise ControlError(
+            f"The current run was launched from {launched_from}. Run this command from that checkout, "
+            "or launch a new run here once its stack is stopped."
+        )
 
 
 def listening(port: int) -> bool:
@@ -143,20 +177,20 @@ def listening(port: int) -> bool:
 
 
 def extra_procs() -> dict[str, Any]:
-    evidence = "$VERIFY_WORKFLOWS_EVIDENCE"
+    standin = shlex.quote(str(SCRIPTS_DIR / "ses_standin.py"))
+    worker = shlex.quote(
+        f"PLUGIN_SERVER_MODE=cdp-cyclotron-worker-email-sandbox HTTP_SERVER_PORT={SANDBOX_WORKER_PORT} ./bin/posthog-node"
+    )
     return {
         "ses-standin": {
-            "shell": f'python3 {SCRIPTS_DIR / "ses_standin.py"} --port {SES_STANDIN_PORT} --evidence-dir "{evidence}"',
+            "shell": f'python3 {standin} --port {SES_STANDIN_PORT} --evidence-dir "$VERIFY_WORKFLOWS_EVIDENCE"',
             "autorestart": True,
             "ready_pattern": "ses-standin listening",
             "groups": {"layer": "Tools", "tech": "Python"},
         },
         "email-sandbox-worker": {
-            "shell": (
-                "bin/wait-for-docker && "
-                f"PLUGIN_SERVER_MODE=cdp-cyclotron-worker-email-sandbox HTTP_SERVER_PORT={SANDBOX_WORKER_PORT} "
-                "./bin/posthog-node"
-            ),
+            # Same wrapper as the units dev:apply generates, so the worker gets the macOS sandbox too.
+            "shell": f"bin/wait-for-docker && bin/dev-sandbox {worker}",
             "ready_pattern": "All systems go",
             "groups": {"layer": "Processing", "tech": "Node"},
             "depends_on": ["docker-compose"],
@@ -185,8 +219,22 @@ def cmd_launch(args: argparse.Namespace) -> int:
     config["procs"].update(extra_procs())
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True))
 
-    save_state({"run_id": run_id, "launched_at": now(), "checkout": checkout_fingerprint(), "sends": []})
-    stack_env = {**os.environ, **SANDBOX_ENV, "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence")}
+    save_state(
+        {
+            "run_id": run_id,
+            "launched_at": now(),
+            "repo_root": str(REPO_ROOT),
+            "checkout": checkout_fingerprint(),
+            "sends": [],
+        }
+    )
+    flags = [flag for flag in os.environ.get("PERSISTED_FEATURE_FLAGS", "").split(",") if flag.strip()]
+    stack_env = {
+        **os.environ,
+        **SANDBOX_ENV,
+        "PERSISTED_FEATURE_FLAGS": ",".join(dict.fromkeys([*flags, SANDBOX_SENDER_FLAG])),
+        "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence"),
+    }
     log = (directory / "launch.log").open("w")
     print(f"run {run_id}: starting the stack, log in {directory / 'launch.log'}")
     subprocess.run(
@@ -270,9 +318,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ours = str(run_dir() / "phrocs.yaml")
     check("stack-owner", ours in phrocs, f"phrocs runs {'this run' if ours in phrocs else 'another config'}: {ours}")
 
+    launched_from = state.get("repo_root")
+    same_checkout = launched_from in (None, str(REPO_ROOT))
+    check("checkout", same_checkout, f"run launched from {launched_from or 'an unrecorded checkout'}")
+
     launched = state.get("checkout", {})
     current = checkout_fingerprint()
-    fresh = launched == current
+    fresh = same_checkout and launched == current
     check(
         "freshness",
         fresh,
@@ -438,10 +490,12 @@ def cmd_send(args: argparse.Namespace) -> int:
     )
     if status != 200:
         raise ControlError(f"reading the workflow failed: {status}")
-    actions = [
-        sandbox_action(state["action_id"], subject) if action["id"] == state["action_id"] else action
-        for action in workflow["actions"]
-    ]
+    step = next((action for action in workflow["actions"] if action["id"] == state["action_id"]), None)
+    if step is None or step.get("type") != "email_sandbox":
+        raise ControlError(f"the workflow has no test sender step {state['action_id']}: run `control seed` again")
+    step = copy.deepcopy(step)
+    step["config"]["inputs"]["email"]["value"]["subject"] = subject
+    actions = [step if action["id"] == state["action_id"] else action for action in workflow["actions"]]
     payload = {
         "configuration": {
             **{key: workflow[key] for key in ("name", "trigger", "edges") if key in workflow},
@@ -479,54 +533,86 @@ def cmd_send(args: argparse.Namespace) -> int:
         state["api_key"],
         timeout=120,
     )
-    record = {"subject": subject, "sent_at": sent_at, "status": status, "response": body}
-    slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")
-    path = write_evidence(f"send-{slug}.json", record)
-    state["sends"].append({"subject": subject, "sent_at": sent_at, "status": status, "evidence": str(path)})
+    send_id = len(state["sends"]) + 1
+    exec_result = body.get("execResult") if isinstance(body, dict) else None
+    exec_result = exec_result if isinstance(exec_result, dict) else {}
+    record = {"send": send_id, "subject": subject, "sent_at": sent_at, "status": status, "response": body}
+    path = write_evidence(f"send-{send_id}.json", record)
+    state["sends"].append(
+        {
+            "send": send_id,
+            "subject": subject,
+            "sent_at": sent_at,
+            "status": status,
+            "message_id": exec_result.get("message_id"),
+            "step_status": exec_result.get("status"),
+            "step_reason": exec_result.get("reason"),
+            "evidence": str(path),
+        }
+    )
     save_state(state)
     print(
-        f"submitted '{subject}': HTTP {status}, response status {body.get('status') if isinstance(body, dict) else '?'}"
+        f"send {send_id}, '{subject}': HTTP {status}, step {exec_result.get('status', '?')}"
+        + (f" ({exec_result['reason']})" if exec_result.get("reason") else "")
+        + (f", SES message {exec_result['message_id']}" if exec_result.get("message_id") else "")
     )
     print(f"evidence: {path}")
     return 0 if status == 200 else 2
 
 
-def standin_records(subject: str) -> list[dict[str, Any]]:
+def standin_records() -> list[dict[str, Any]]:
     log = evidence_dir() / "ses-standin.jsonl"
     if not log.exists():
         return []
-    records = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
-    return [record for record in records if record["subject"] == subject]
+    return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
 
 
-def maildev_messages(subject: str) -> list[dict[str, Any]]:
+def maildev_messages() -> list[dict[str, Any]]:
     status, body = http("GET", f"{MAILDEV}/email", timeout=10)
     if status != 200 or not isinstance(body, list):
         raise ControlError(f"maildev is not answering: {status}")
-    return [message for message in body if message.get("subject") == subject]
+    return body
+
+
+def ses_message_id(message: dict[str, Any]) -> str | None:
+    return (message.get("headers") or {}).get("x-ses-message-id")
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     state = load_state()
+    sends = state.get("sends", [])
+    send: dict[str, Any] | None = None
     if args.subject:
-        subject = args.subject
-    elif state.get("sends"):
-        subject = state["sends"][-1]["subject"]
+        label, subject = f"subject-{now()}", args.subject
     else:
-        raise ControlError("Nothing sent yet: run `control send` first.")
-    send = next((item for item in reversed(state.get("sends", [])) if item["subject"] == subject), None)
+        if not sends:
+            raise ControlError("Nothing sent yet: run `control send` first.")
+        number = args.send or len(sends)
+        send = next((item for item in sends if item.get("send") == number), None)
+        if send is None:
+            raise ControlError(f"no send {number} in this run")
+        label, subject = str(number), send["subject"]
+
     deadline = time.monotonic() + args.wait
-    accepted: list[dict[str, Any]] = []
-    delivered: list[dict[str, Any]] = []
     while True:
-        accepted = standin_records(subject)
-        delivered = maildev_messages(subject)
+        if send is not None:
+            # The SES message id ties the submission, the acceptance and the mail together, so an
+            # older mail with the same subject cannot pass for this send.
+            message_ids = {send["message_id"]} if send.get("message_id") else set()
+            accepted = [record for record in standin_records() if record["message_id"] in message_ids]
+        else:
+            accepted = [record for record in standin_records() if record["subject"] == subject]
+            if len(accepted) > 1:
+                raise ControlError(
+                    f"{len(accepted)} SES acceptances share the subject '{subject}': give each send a unique subject"
+                )
+            message_ids = {record["message_id"] for record in accepted}
+        delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or time.monotonic() >= deadline:
             break
         time.sleep(2)
 
-    submitted = bool(send and send["status"] == 200)
-    if delivered:
+    if accepted and delivered:
         verdict, code = "DELIVERED", 0
     elif accepted:
         verdict, code = "SUBMITTED_NOT_DELIVERED", 1
@@ -534,8 +620,14 @@ def cmd_check(args: argparse.Namespace) -> int:
         verdict, code = "NOT_SUBMITTED", 2
     result = {
         "verdict": verdict,
+        "send": send.get("send") if send else None,
         "subject": subject,
-        "submission": {"api_status": send["status"] if send else None, "ok": submitted},
+        "submission": {
+            "api_status": send["status"] if send else None,
+            "step_status": send.get("step_status") if send else None,
+            "step_reason": send.get("step_reason") if send else None,
+            "ses_message_id": send.get("message_id") if send else None,
+        },
         "ses_accepted": [
             {key: record[key] for key in ("message_id", "mode", "relayed", "received_at", "to")} for record in accepted
         ],
@@ -544,21 +636,22 @@ def cmd_check(args: argparse.Namespace) -> int:
                 "id": message.get("id"),
                 "to": [recipient.get("address") for recipient in message.get("to", [])],
                 "from": [sender.get("address") for sender in message.get("from", [])],
-                "date": message.get("date"),
-                "ses_message_id": (message.get("headers") or {}).get("x-ses-message-id"),
+                "ses_message_id": ses_message_id(message),
             }
             for message in delivered
         ],
         "checked_at": datetime.now(UTC).isoformat(),
     }
-    slug = re.sub(r"[^a-z0-9]+", "-", subject.lower()).strip("-")
-    path = write_evidence(f"check-{slug}.json", result)
+    path = write_evidence(f"check-{label}.json", result)
     if delivered:
-        status, raw = http("GET", f"{MAILDEV}/email/{delivered[0]['id']}/source", timeout=10)
-        if status == 200:
-            write_evidence(f"mail-{slug}.eml", raw if isinstance(raw, str) else json.dumps(raw))
-    print(f"{verdict}: '{subject}'")
-    print(f"  submitted: HTTP {result['submission']['api_status']}")
+        status, raw = http_raw(f"{MAILDEV}/email/{delivered[0]['id']}/source")
+        if status != 200:
+            raise ControlError(f"the mail arrived, but maildev did not return its source: HTTP {status}")
+        (evidence_dir() / f"mail-{label}.eml").write_bytes(raw)
+    print(f"{verdict}: send {label}, '{subject}'")
+    print(f"  submitted: HTTP {result['submission']['api_status']}, step {result['submission']['step_status']}")
+    if result["submission"]["step_reason"]:
+        print(f"  step reason: {result['submission']['step_reason']} (see the test sender's Gotchas)")
     print(f"  accepted by SES stand-in: {len(accepted)} (relayed: {[record['relayed'] for record in accepted]})")
     print(f"  in maildev: {len(delivered)}")
     print(f"evidence: {path}")
@@ -579,28 +672,45 @@ def cmd_delivery(args: argparse.Namespace) -> int:
 def cmd_cleanup(args: argparse.Namespace) -> int:
     directory = run_dir()
     state = load_state()
-    if state.get("workflow_id"):
-        status, _ = http(
-            "PATCH",
-            f"{DJANGO}/api/projects/{state['team_id']}/hog_flows/{state['workflow_id']}/",
-            {"status": "archived"},
-            state["api_key"],
-        )
-        print(f"workflow archived: HTTP {status}")
+    require_this_checkout(state)
+    failures: list[str] = []
+    if state.get("workflow_id") and not state.get("workflow_archived"):
+        if not state.get("api_key"):
+            failures.append("the workflow is not archived, and the run state has no API key to archive it")
+        else:
+            status, _ = http(
+                "PATCH",
+                f"{DJANGO}/api/projects/{state['team_id']}/hog_flows/{state['workflow_id']}/",
+                {"status": "archived"},
+                state["api_key"],
+            )
+            print(f"workflow archived: HTTP {status}")
+            if status == 200:
+                state["workflow_archived"] = True
+            else:
+                failures.append(f"archiving the workflow answered HTTP {status}")
     phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
     if str(directory / "phrocs.yaml") in phrocs:
-        subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
-        print("stack stopped")
+        stopped = subprocess.run(["phrocs", "stop", "--timeout", "60"], cwd=REPO_ROOT, check=False)
+        if stopped.returncode == 0:
+            print("stack stopped")
+        else:
+            failures.append(f"`phrocs stop` exited {stopped.returncode}")
     else:
         print("phrocs is not running this run's config: left alone")
-    state.pop("api_key", None)
+    if not failures:
+        state.pop("api_key", None)
     save_state(state)
     evidence = directory / "evidence"
     files = sorted(path.name for path in evidence.iterdir()) if evidence.exists() else []
     print(f"evidence kept in {evidence}: {len(files)} files")
     for name in files:
         print(f"  {name}")
-    return 0 if files else 1
+    for failure in failures:
+        print(f"FAIL {failure}: fix it and run `control cleanup` again")
+    if not files:
+        print("FAIL no evidence was kept")
+    return 0 if files and not failures else 1
 
 
 def main() -> None:
@@ -615,7 +725,10 @@ def main() -> None:
     send.add_argument("--subject", help="Subject; unique per send by default.")
     send.set_defaults(func=cmd_send)
     check = sub.add_parser("check", help="Did the email arrive? Exit 0 delivered, 1 accepted but lost, 2 not sent.")
-    check.add_argument("--subject", help="Subject to look for; the last send by default.")
+    check.add_argument("--send", type=int, help="Number of the `control send` to check; the last one by default.")
+    check.add_argument(
+        "--subject", help="Check a send made outside this CLI, such as from the UI, by its subject, unique in this run."
+    )
     check.add_argument("--wait", type=int, default=30, help="Seconds to wait for the mail to arrive.")
     check.set_defaults(func=cmd_check)
     delivery = sub.add_parser("delivery", help="Break or restore delivery behind a successful SES submission.")

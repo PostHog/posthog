@@ -24,4 +24,4 @@ Unproven.
 ## Gotchas
 
 - `run` needs an active workflow.
-- Manual runs answer 503 unless `WORKFLOWS_CANCEL_JWT_SECRET` is set; `control launch` does not set it.
+- Manual runs answer 503 when `WORKFLOWS_CANCEL_JWT_SECRET` resolves empty. Django and Node fall back to a dev key under `DEBUG`, so a local stack needs no setting; an empty value in the environment turns the fallback off.

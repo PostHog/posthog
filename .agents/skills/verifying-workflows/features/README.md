@@ -18,7 +18,7 @@ The user's password is `12345678`, so a browser can log in at `http://127.0.0.1:
 
 - Drive the API calls the UI makes, with the run's personal API key as a bearer token, through Django at `http://127.0.0.1:8010`.
   The UI entry point each call stands for is named in the feature file.
-- Give each send a subject unique to the run (`control send` does), so its submission, its SES record and its mail can be joined.
+- Join a send's submission, its SES record and its mail on the SES message id, as `control send` and `control check` do. A send made outside `control` needs a subject unique to the run, so `check --subject` can find it.
 - Keep every artifact under the run's `evidence/` directory, named after the feature and entry point.
 - Report a feature you did not drive as skipped, with the reason. A feature whose Drive section says "Unproven" has no tested recipe yet: write one while you drive it, then mark it proven in its file and in the index below.
 
