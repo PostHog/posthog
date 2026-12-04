@@ -237,7 +237,7 @@ The previous `workflow.patched` gate around discovery is gone: the loop cannot r
 The first orchestration activity, `alerts_platform_discover_demand_activity`, accepts a timezone-aware ISO-8601 cutoff.
 Scheduled runs use `TemporalScheduledStartTime`; manual runs use the workflow start time.
 Activity retries retain the same cutoff rather than reading the activity's clock.
-The activity returns an `AlertDemand` containing configuration IDs grouped by the shared `SourceKind` enum (`logs` and `insight`).
+The activity returns an `AlertDemand` containing configuration IDs grouped by the shared `SourceKind` enum in `products/alerts_platform/backend/facade/contracts.py`.
 Only nonempty groups are returned. Discovery does not reserve or claim IDs.
 Each source is bounded to its binding's `discovery_limit`, or to `DISCOVERY_LIMIT_PER_SOURCE` (1,000) without a binding, so the manifest stays near 55 KB per 1,000 keys, under the repository's 256 KB rule for Temporal payload fields.
 The insight binding allows up to 2,000 keys (`ALERTS_PLATFORM_INSIGHT_KEYS_PER_TICK`), about 110 KB.
@@ -292,7 +292,7 @@ A source in that map gets its own workflow started by name, carrying one batch k
 A source absent from it keeps the noop `alerts-platform-evaluate` path, which receives no key.
 The alerts product imports nothing from a source: the binding holds a name, and `test_every_source_evaluation_binding_names_a_registered_workflow` fails if that name is not registered on the evaluation queue.
 
-`logs` is bound to `logs-alert-evaluate`, which is the first real source evaluation.
+Every source kind has a binding, such as `logs` to `logs-alert-evaluate` and `traces` to `traces-alert-evaluate`.
 
 ### Start spread
 
@@ -381,6 +381,7 @@ Nothing is reaped while the configuration's checks fail, because a failed check 
 Logs is the first source that groups, by `service_name` and `severity_text` only.
 A grouped logs alert leaves the batched cohort and runs `GroupedAlertCheckQuery`, one query per alert, with its open groups ordered first and the rest worst first.
 A group with no instance whose check decides nothing is left out, so a quiet service costs no row, and an open group the query does not return is checked against a zero count so it can resolve.
+A grouped check that writes no group row writes one row for the whole configuration, with the empty grouping key and the nil `alert_id`, so its check time still moves.
 
 Insight groups by breakdown value, with `keys` set to `["breakdown"]`.
 `check_alert_per_series` judges every series on its own, where production's `check_alert_for_insight` stops at the first series that breaches, and the adapter runs each value through the shared machine against its own instance.
@@ -426,11 +427,12 @@ not reached, and ClickHouse never promises a merge will run.
 ClickHouse has no unique constraint, so the insert carries an `insert_deduplication_token` naming
 the batch by its contents.
 A retried batch arrives under a token the engine has already seen and is dropped.
-A reader still deduplicates on `(alert_id, evaluation_key)`, because the token only covers a retry
+A reader still deduplicates on `(configuration_id, alert_id, evaluation_key)`, because the token only covers a retry
 of the same batch and the engine only remembers a bounded window of them.
+The key needs the configuration, because every configuration-wide row has the nil `alert_id` and alerts on one schedule share evaluation keys.
 
-`labels` lands empty and stays empty until a source groups its results.
-It is the group's identity, not the alert's filter scope; service and severity live in
+`labels` is empty for an alert that does not group.
+For a grouped alert it is the group's identity, not the alert's filter scope; service and severity live in
 `source_config_snapshot`, which is where a message should read them.
 
 ### A mute holds the announcement, not the check
@@ -624,6 +626,7 @@ Run it only after the evaluation worker's chart sets `CLICKHOUSE_ALERTS_PLATFORM
 Insight checks tag their queries with `ClickHouseUser.ALERTS_PLATFORM_INSIGHT`, a user of their own, so the parallel run never takes from the per-user budget of the user that production insight alerts query as.
 Without that env the tag resolves to the worker's default user, which other workloads on the same servers already push against its concurrent query limit.
 Logs checks use their own user, `alerts_platform_logs`, on the logs cluster.
+Traces checks use `ClickHouseUser.ALERTS_PLATFORM_TRACES` (`alerts_platform_traces`), also on the logs cluster. The worker needs `CLICKHOUSE_ALERTS_PLATFORM_TRACES_USER` and its password or token file, or those checks query as the logs cluster's own user.
 Logs checks also wait for room in a fleet-wide pool of batches, `ALERTS_PLATFORM_LOGS_MAX_INFLIGHT_BATCHES` (default 5). A batch runs its cohort queries one after another, so this bounds the parallel run's concurrent logs queries however many teams are copied. A batch the pool turns away waits on a workflow timer and tries again for up to 20 seconds, so it usually still runs within its own minute. The wait holds no worker slot, because it is a timer in the workflow rather than a sleep in the evaluation activity. A batch still without a slot after that keeps its due time and a later tick picks it up, so a pool that is too small shows up as scheduler lag for `source=logs` and as `alerts_platform_checks_deferred_total{source="logs"}`.
 
 Two pools bound insight checks:
