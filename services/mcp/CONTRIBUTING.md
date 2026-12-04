@@ -206,8 +206,9 @@ Its own team reviews edits there, and a new file needs no change to core.
 Stamphog still sends a guidance change from outside the team-context-and-mcp team to a human reviewer, as it does for core guidance.
 
 1. Read [the guidance guide](src/hono/guidance/AGENTS.md) before you add a rule.
-2. After you add or remove a file, run `pnpm generate-guidance-rules` from `services/mcp` and commit `src/tools/generated/guidance-rules.ts`. `tests/hono/guidance-engine.test.ts` fails until you do.
-3. Test each call shape in `tests/hono/guidance-<product>.test.ts`.
+2. Each `.ts` file there, apart from tests, default-exports a list of rules. Put shared helpers in `src/hono/guidance/`.
+3. After you add or remove a file, run `hogli build:openapi` and commit `src/tools/generated/guidance-rules.ts`. `tests/hono/guidance-engine.test.ts` fails until you do.
+4. Test each call shape in `tests/hono/guidance-<product>.test.ts`.
 
 The engine, the rule schema, the shared helpers and the core rules stay in `src/hono/guidance/`, and a change there is a core change.
 

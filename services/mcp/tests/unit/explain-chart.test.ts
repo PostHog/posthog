@@ -188,6 +188,30 @@ describe('explain-chart', () => {
         expect(stored).toEqual([null, null, github, null])
     })
 
+    it('saves the classic query tool beside redrawable evidence, which older servers read instead', async () => {
+        const context = createContext({ kind: 'InsightVizNode', source: { kind: 'TrendsQuery', series: [] } })
+
+        await explainChartSaveHandler(context, {
+            insightId: 'abc12345',
+            series: 0,
+            headline: 'One day stands out.',
+            chapters: [
+                {
+                    title: 'A spike on October 2',
+                    start: '2026-10-02',
+                    evidence: [
+                        { text: 'Sign-ups spiked.', query: { kind: 'FunnelsQuery', series: [] } },
+                        { text: 'Raw events agree.', query: { kind: 'HogQLQuery', query: 'SELECT 1' } },
+                    ],
+                },
+            ],
+        })
+
+        const { saveExplanation } = vi.mocked(context.api.insights).mock.results[0]!.value
+        const stored = saveExplanation.mock.calls[0][0].data.chapters[0].evidence
+        expect(stored.map((item: { queryTool?: string }) => item.queryTool)).toEqual(['query-funnel', undefined])
+    })
+
     it.each([
         ['a step number', '2', undefined, [1, 1]],
         ['the drop between two steps', '1', 'step 3', [0, 2]],

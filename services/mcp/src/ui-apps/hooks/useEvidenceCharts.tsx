@@ -3,7 +3,10 @@ import { useCallback, useMemo, useRef, useState } from 'react'
 
 import { Button, Text } from '@posthog/quill'
 
-import type { StoryEvidence } from 'products/product_analytics/mcp/apps/explainChart/explainChartTypes'
+import type {
+    StoryEvidence,
+    StoryEvidenceRedraw,
+} from 'products/product_analytics/mcp/apps/explainChart/explainChartTypes'
 import type { StoryEvidenceCharts } from 'products/product_analytics/mcp/apps/explainChart/ExplainChartView'
 import { StoryEvidenceChart } from 'products/product_analytics/mcp/apps/explainChart/StoryEvidenceChart'
 import { isSeriesNamedIn } from 'products/product_analytics/mcp/apps/explainChart/storyNamedSeries'
@@ -22,9 +25,7 @@ type EvidenceChart =
     | { status: 'error' }
     | { status: 'ready'; payload: { query?: Record<string, unknown>; results: unknown[] } }
 
-interface Redraw {
-    tool: string
-    arguments: Record<string, unknown>
+interface Redraw extends StoryEvidenceRedraw {
     query: Record<string, unknown>
 }
 

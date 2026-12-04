@@ -14,12 +14,10 @@ on:
             - 'services/mcp/**'
             - '.github/workflows/cd-mcp-image.yml'
             # Bundled into the MCP image at build time (copy-instructions.ts `shared/` copy,
-            # product instruction sections, tools and guidance, shared parser sources) — without these paths an
+            # everything under a product's mcp/ folder, shared parser sources) — without these paths an
             # edit there never rebuilds the image and the bundle goes stale.
             - 'products/ai_observability/backend/prompts/parser_recipe_examples.yaml'
-            - 'products/*/mcp/instructions/**'
-            - 'products/*/mcp/tools/**'
-            - 'products/*/mcp/guidance/**'
+            - 'products/*/mcp/**'
             - 'packages/llm-normalizer/**'
     # paths mirror the push trigger; the build-mcp-image label only forces a
     # build on PRs touching these paths, use workflow_dispatch otherwise.
@@ -29,9 +27,7 @@ on:
             - 'services/mcp/**'
             - '.github/workflows/cd-mcp-image.yml'
             - 'products/ai_observability/backend/prompts/parser_recipe_examples.yaml'
-            - 'products/*/mcp/instructions/**'
-            - 'products/*/mcp/tools/**'
-            - 'products/*/mcp/guidance/**'
+            - 'products/*/mcp/**'
             - 'packages/llm-normalizer/**'
     workflow_dispatch:
 

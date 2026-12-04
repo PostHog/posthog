@@ -4,6 +4,7 @@ import { PostHogApiError } from '@/lib/errors'
 import { ExplainChartSaveInputSchema } from '@/schema/tool-inputs'
 import { type Context, POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, type ToolBase } from '@/tools/types'
 
+import type { ExplainChartData } from 'products/product_analytics/mcp/apps/explainChart/explainChartTypes'
 import { storedExplanation } from 'products/product_analytics/mcp/apps/explainChart/storedExplanation'
 
 import { buildExplanation } from './explain-chart'
@@ -20,6 +21,31 @@ type Result = {
 
 const NOT_LINKABLE =
     'This chart has no saved insight that shows the explanation beside it, so there is no link. Give the findings in text.'
+
+// A Django server that predates `redrawable` drops it and redraws only evidence that names one of these tools.
+const CLASSIC_QUERY_TOOL_BY_KIND: Record<string, string> = {
+    TrendsQuery: 'query-trends',
+    FunnelsQuery: 'query-funnel',
+    RetentionQuery: 'query-retention',
+    StickinessQuery: 'query-stickiness',
+    PathsQuery: 'query-paths',
+    LifecycleQuery: 'query-lifecycle',
+}
+
+function withClassicQueryTool(data: ExplainChartData): ExplainChartData {
+    return {
+        ...data,
+        chapters: data.chapters.map((chapter) => ({
+            ...chapter,
+            evidence: chapter.evidence.map((item) => {
+                const kind = item.query?.kind ?? 'TrendsQuery'
+                const queryTool =
+                    item.redrawable && typeof kind === 'string' ? CLASSIC_QUERY_TOOL_BY_KIND[kind] : undefined
+                return queryTool ? { ...item, queryTool } : item
+            }),
+        })),
+    }
+}
 
 function isNotFound(error: unknown): boolean {
     return error instanceof PostHogApiError && error.status === 404
@@ -42,7 +68,7 @@ export const explainChartSaveHandler: ToolBase<typeof schema, Result>['handler']
     }
     const insightId = chart.linkableInsightId
     const insights = context.api.insights({ projectId })
-    const stored = storedExplanation(data)
+    const stored = withClassicQueryTool(storedExplanation(data))
     try {
         const updated = params.explanationId
             ? await insights.updateExplanation({ insightId, explanationId: params.explanationId, data: stored })

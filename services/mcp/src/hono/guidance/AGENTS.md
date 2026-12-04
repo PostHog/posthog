@@ -72,7 +72,7 @@ This process is young. Change this section when the practice changes.
    Use shares, not counts, because the repository is public.
 3. **Put the rule in the file of the product that its notice points to**, `products/<name>/mcp/guidance/<name>.ts`, also when another product's tool triggers it.
    Name it `<product>-<state>-to-<target>`, such as `replay-empty-to-range` or `replay-sql-to-vision`.
-   A new file is registered by `pnpm --filter=@posthog/mcp run generate-guidance-rules`, and `guidance-engine.test.ts` fails until it is.
+   A new file is registered by `hogli build:openapi`, and `guidance-engine.test.ts` fails until it is.
    Import core helpers such as `emptyResultRule` through the `@/` alias, as code in `src/` does.
    Write the rules out, and share a helper only when it is obvious.
 4. **Pick the flag.**

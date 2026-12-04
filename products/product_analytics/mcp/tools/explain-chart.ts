@@ -81,24 +81,19 @@ const REDRAWABLE_KINDS = new Set([
     'LifecycleQuery',
 ])
 
-let queryWrappers: ToolBase<ZodObjectAny>[] | undefined
+let generatedWrappers: ToolBase<ZodObjectAny>[] | undefined
 
-function redrawable(query: Record<string, unknown> | undefined): boolean {
+// A roster can rename or combine the query tools, so the redraw goes through whichever tool in it runs the kind.
+function redrawThrough(
+    tools: NonNullable<Context['tools']>,
+    query: Record<string, unknown> | undefined
+): StoryEvidenceRedraw | null {
     // A trends query may leave out `kind`, which the trends wrapper fills in.
     const kind = query?.kind ?? 'TrendsQuery'
     if (!query || typeof kind !== 'string' || !REDRAWABLE_KINDS.has(kind)) {
-        return false
+        return null
     }
-    queryWrappers ??= Object.values(GENERATED_TOOLS).map((wrapper) => wrapper())
-    const wrapper = queryToolFor(queryWrappers, kind)
-    return !!wrapper && wrapper.schema.safeParse(queryToolArgs(wrapper, kind, query)).success
-}
-
-// The MCP app redraws through whichever tool in the caller's roster runs the kind, because a roster can rename or
-// combine the query tools.
-function redrawFor(context: Context, query: Record<string, unknown>): StoryEvidenceRedraw | null {
-    const kind = typeof query.kind === 'string' ? query.kind : 'TrendsQuery'
-    const tool = queryToolFor(context.tools ?? [], kind)
+    const tool = queryToolFor(tools, kind)
     if (!tool) {
         return null
     }
@@ -394,15 +389,16 @@ export async function buildExplanation(context: Context, params: Params): Promis
             confidence: chapter.confidence ?? null,
             confidenceReason: chapter.confidence_reason ?? null,
             evidence: (chapter.evidence ?? []).map((item) => {
-                const canRedraw = redrawable(item.query)
+                generatedWrappers ??= Object.values(GENERATED_TOOLS).map((wrapper) => wrapper())
+                const redrawable = !!redrawThrough(generatedWrappers, item.query)
                 const sql = isSqlQuery(item.query) ? sqlEvidence.get(JSON.stringify(item.query)) : undefined
                 return {
                     text: item.text,
                     url: evidenceUrl(baseUrl, item),
                     query: item.query ?? null,
                     insightShortId: item.insightShortId ?? null,
-                    redrawable: canRedraw,
-                    redraw: canRedraw && item.query ? redrawFor(context, item.query) : null,
+                    redrawable,
+                    redraw: redrawable ? redrawThrough(context.tools ?? [], item.query) : null,
                     chart: sql && 'chart' in sql ? sql.chart : null,
                 }
             }),

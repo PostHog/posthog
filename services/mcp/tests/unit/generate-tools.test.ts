@@ -7,6 +7,7 @@ import {
     addProductToolDefinitions,
     buildResponseFilter,
     composeToolSchema,
+    discoverProductGuidance,
     discoverProductTools,
     extractPathParams,
     generateBarrelCode,
@@ -3092,5 +3093,15 @@ describe('handwritten tools in products', () => {
         const tool = { name: 'explain-chart', module: 'products/insights/mcp/tools/explain-chart', definition }
 
         expect(() => addProductToolDefinitions(generated, handwritten, [tool])).toThrow('already defined')
+    })
+
+    it('finds guidance rule files, skipping tests and folders that start with an underscore', () => {
+        const root = productsDir({
+            'logs/mcp/guidance/logs.ts': 'export default []',
+            'logs/mcp/guidance/logs.test.ts': '',
+            '_template/mcp/guidance/example.ts': 'export default []',
+        })
+
+        expect(discoverProductGuidance(root)).toEqual(['products/logs/mcp/guidance/logs'])
     })
 })

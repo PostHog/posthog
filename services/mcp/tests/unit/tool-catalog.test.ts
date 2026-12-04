@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
+import { getToolsForFeatures } from '@/tools/toolDefinitions'
 import type { ToolBase, ZodObjectAny } from '@/tools/types'
 
 type FakeDefinition = {
@@ -71,46 +72,32 @@ const DEFINITIONS: Record<string, FakeDefinition> = {
     'update-feature-flag': fakeDef({ required_scopes: ['feature_flag:write'] }),
 }
 
-vi.mock('@/tools/toolDefinitions', async () => {
-    const { hasScopes } = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
-    return {
-        getToolDefinitions: () => DEFINITIONS,
-        getToolDefinition: (name: string) => {
-            const def = DEFINITIONS[name]
-            if (!def) {
-                throw new Error(`Tool definition not found for: ${name}`)
-            }
-            return def
-        },
-        getToolsForFeatures: (options?: {
-            features?: string[]
-            tools?: string[]
-            readOnly?: boolean
-            aiConsentGiven?: boolean
-            featureFlags?: Record<string, boolean>
-            excludeTools?: string[]
-            scopes?: string[]
-        }) => {
-            let names = Object.keys(DEFINITIONS).filter((n) => !options?.excludeTools?.includes(n))
-            if (options?.scopes) {
-                names = names.filter((n) => hasScopes(options.scopes!, DEFINITIONS[n]?.required_scopes ?? []))
-            }
-            if (options?.features?.length) {
-                names = names.filter((n) => {
-                    const def = DEFINITIONS[n]
-                    return def && options.features!.includes(def.feature as string)
-                })
-            }
-            if (options?.readOnly) {
-                names = names.filter((n) => {
-                    const def = DEFINITIONS[n]
-                    return def?.annotations.readOnlyHint === true
-                })
-            }
-            return names
-        },
-    }
-})
+vi.mock('@/tools/toolDefinitions', () => ({
+    getToolDefinitions: () => DEFINITIONS,
+    getToolDefinition: (name: string) => {
+        const def = DEFINITIONS[name]
+        if (!def) {
+            throw new Error(`Tool definition not found for: ${name}`)
+        }
+        return def
+    },
+    getToolsForFeatures: vi.fn((options?: { features?: string[]; readOnly?: boolean }) => {
+        let names = Object.keys(DEFINITIONS)
+        if (options?.features?.length) {
+            names = names.filter((n) => {
+                const def = DEFINITIONS[n]
+                return def && options.features!.includes(def.feature as string)
+            })
+        }
+        if (options?.readOnly) {
+            names = names.filter((n) => {
+                const def = DEFINITIONS[n]
+                return def?.annotations.readOnlyHint === true
+            })
+        }
+        return names
+    }),
+}))
 
 describe('ToolCatalog', () => {
     let catalog: ToolCatalog
@@ -246,25 +233,11 @@ describe('ToolCatalog', () => {
             expect(toolB?.infoFieldDescriptions).toEqual({ url: 'Run `schema tool-b url`.' })
         })
 
-        it('should exclude tools by name', () => {
-            const tools = catalog.getFilteredTools({
-                scopes: ['project:read', 'action:write'],
-                excludeTools: ['tool-b'],
-            })
-            const names = tools.map((t) => t.name).sort()
-            expect(names).toEqual(['gen-tool-c', 'tool-a'])
-        })
-
-        it('should filter by scopes', () => {
-            const tools = catalog.getFilteredTools({ scopes: ['project:read'] })
-            const names = tools.map((t) => t.name).sort()
-            expect(names).toEqual(['tool-a', 'tool-b'])
-        })
-
-        it('should exclude tools when scopes are missing', () => {
-            const tools = catalog.getFilteredTools({ scopes: [] })
-            const names = tools.map((t) => t.name)
-            expect(names).toEqual(['tool-b'])
+        it('passes the scope and exclude filters to getToolsForFeatures', () => {
+            catalog.getFilteredTools({ scopes: ['project:read'], excludeTools: ['tool-b'] })
+            expect(getToolsForFeatures).toHaveBeenLastCalledWith(
+                expect.objectContaining({ scopes: ['project:read'], excludeTools: ['tool-b'] })
+            )
         })
 
         it('should filter by readOnly when passed through to getToolsForFeatures', () => {

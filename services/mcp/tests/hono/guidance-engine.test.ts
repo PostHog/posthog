@@ -362,6 +362,25 @@ describe('GuidanceEngine', () => {
         expect(notice && `${notice.ruleId}:${notice.outcome}`).toBe(expected)
     })
 
+    it.each([
+        ['stays silent after a call to', ['query-trends', 'query-funnel'], 'query-trends', 'suppressed'],
+        ['stays out of a roster without', ['query-funnel'], 'query-funnel', undefined],
+    ])('the sql-aggregate-to-typed-runner rule %s query-trends', async (_label, roster, called, expected) => {
+        const typedRunnerRule = GUIDANCE_RULES.find((r) => r.id === 'sql-aggregate-to-typed-runner')!
+        const state = makeToolExecutorState(
+            [{ name: 'execute-sql' }, { name: 'read-data-schema' }, ...roster.map((name) => GENERATED_TOOLS[name]!())],
+            { toolFeatureFlags: { [typedRunnerRule.flag]: true }, suppressAnalytics: false }
+        )
+        const engine = new GuidanceEngine(makeGuidanceRedis(), [typedRunnerRule])
+        await engine.evaluate(state, { toolName: called, args: { series: [] }, isError: false })
+        const notice = await engine.evaluate(state, {
+            toolName: 'execute-sql',
+            args: { query: 'SELECT count() FROM events' },
+            isError: false,
+        })
+        expect(notice?.outcome).toBe(expected)
+    })
+
     it('shows the notice to a scout when the rule lists the scout preset', async () => {
         const scoutRule: GuidanceRule = { ...rule, trigger: { ...rule.trigger, presets: ['user', 'scout'] } }
         const engine = new GuidanceEngine(makeGuidanceRedis(), [scoutRule])
@@ -886,7 +905,7 @@ describe('GuidanceEngine', () => {
             const rules: GuidanceRule[] = (await import(file.href)).default
             expect(
                 rules.filter((r) => !registered.has(r.id)).map((r) => r.id),
-                `${file.pathname} is not registered: run pnpm --filter=@posthog/mcp run generate-guidance-rules`
+                `${file.pathname} is not registered: run pnpm --filter=@posthog/mcp run generate-tools`
             ).toEqual([])
         }
         expect(files.filter((file) => file.pathname.includes('/products/')).length).toBeGreaterThan(0)

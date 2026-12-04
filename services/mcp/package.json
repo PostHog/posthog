@@ -39,7 +39,6 @@
         "generate-mcp-types": "node scripts/generate-mcp-types.mjs",
         "generate-orval-schemas": "node scripts/generate-orval-schemas.mjs",
         "generate-tools": "tsx scripts/generate-tools.ts",
-        "generate-guidance-rules": "tsx scripts/generate-guidance-rules.ts",
         "generate-exec-docs": "tsx scripts/generate-exec-docs.ts",
         "generate-cli-agent-scopes": "tsx scripts/build-cli-agent-scopes.ts",
         "generate-webmcp-exec-tool": "tsx scripts/generate-webmcp-exec-tool.ts",
