@@ -498,23 +498,31 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
     }, 20000)
 
-    it('asks again when the step changes while the switch waits for an answer, and keeps the change', async () => {
-        useMocks(slackStepMocks())
+    it('asks again when another editor changes the step while the switch waits for an answer, and keeps the change', async () => {
+        let served = slackStepWorkflow([channelStep()])
+        useMocks(
+            reloadingMocks(
+                () => served,
+                () => Promise.resolve()
+            )
+        )
         await renderChannelStep()
         await waitForSwitchEnabled()
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Team member'))
         expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
-        act(() =>
-            logic.actions.setWorkflowAction(
-                SLACK_NODE_ID,
-                channelStep(undefined, 'C123', 'Edited while asking') as Parameters<
-                    typeof logic.actions.setWorkflowAction
-                >[1]
-            )
-        )
+        served = {
+            ...slackStepWorkflow([channelStep(undefined, 'C123', 'Edited while asking')]),
+            updated_at: EDITED_ELSEWHERE_AT,
+        }
+        saveElsewhere()
+        await act(async () => {
+            await jest.advanceTimersByTimeAsync(100)
+        })
         fireEvent.click(screen.getByText('Switch'))
+        await jest.advanceTimersByTimeAsync(3500)
+        expect(savedWorkflows).toEqual([])
         await confirmSwitch('Channel to post to')
         await jest.advanceTimersByTimeAsync(3500)
 
@@ -528,32 +536,32 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         )
     }, 20000)
 
-    it('does nothing more when the step already switched while the switch waited for an answer', async () => {
-        useMocks(slackStepMocks())
+    it('does nothing more when another editor already switched the step while the switch waited for an answer', async () => {
+        let served = slackStepWorkflow([channelStep()])
+        useMocks(
+            reloadingMocks(
+                () => served,
+                () => Promise.resolve()
+            )
+        )
         await renderChannelStep()
         await waitForSwitchEnabled()
         jest.useFakeTimers()
 
         fireEvent.click(sendToOption('Team member'))
         expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
-        act(() =>
-            logic.actions.setWorkflowAction(
-                SLACK_NODE_ID,
-                savedTeamMemberStep(SLACK_NODE_ID, 'Switched elsewhere') as Parameters<
-                    typeof logic.actions.setWorkflowAction
-                >[1]
-            )
-        )
+        served = {
+            ...slackStepWorkflow([savedTeamMemberStep(SLACK_NODE_ID, 'Switched elsewhere')]),
+            updated_at: EDITED_ELSEWHERE_AT,
+        }
+        saveElsewhere()
+        expect(await screen.findByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
         fireEvent.click(screen.getByText('Switch'))
         await jest.advanceTimersByTimeAsync(3500)
 
         expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
-        expect(savedSlackSteps().at(-1)).toMatchObject({
-            config: {
-                template_id: 'template-posthog-slack-dm-team-member',
-                inputs: { recipient: { value: 'ada@example.com' }, text: { value: 'Switched elsewhere' } },
-            },
-        })
+        expect(savedWorkflows).toEqual([])
+        expect(screen.getByText(/Email address or PostHog user ID of the person to message/)).toBeInTheDocument()
     }, 20000)
 
     function reloadingMocks(served: () => HogFlow, reloadGate: () => Promise<void>): Parameters<typeof useMocks>[0] {
