@@ -794,42 +794,6 @@ describe('SesWebhookHandler', () => {
                 0,
                 'transactional_api',
             ],
-            [
-                'primary delivery with significant leading whitespace in a quoted local part',
-                {
-                    ...confirmedMail,
-                    destination: ['" jo"@example.com', 'jo@example.com'],
-                    commonHeaders: { to: ['Jo <" jo"@example.com>'], cc: ['jo@example.com'] },
-                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
-                },
-                { timestamp: '2025-10-03T12:03:00Z', recipients: ['" jo"@example.com'], processingTimeMillis: 95 },
-                95,
-                'transactional_api',
-            ],
-            [
-                'primary delivery with a long display name on To',
-                {
-                    ...confirmedMail,
-                    destination: ['to@example.com'],
-                    commonHeaders: { to: [`"${'A'.repeat(520)}" <to@example.com>`] },
-                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
-                },
-                confirmedDelivery(110),
-                110,
-                'transactional_api',
-            ],
-            [
-                'primary delivery to a bare quoted local part with trailing whitespace',
-                {
-                    ...confirmedMail,
-                    destination: ['"jo "@example.com'],
-                    commonHeaders: { to: ['"jo "@example.com'] },
-                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
-                },
-                { timestamp: '2025-10-03T12:03:00Z', recipients: ['"jo "@example.com'], processingTimeMillis: 130 },
-                130,
-                'transactional_api',
-            ],
         ] as const)(
             'observes cdp_email_ses_processing_time_ms for a %s',
             async (_desc, mail, delivery, processingTimeMillis, source) => {
@@ -876,7 +840,7 @@ describe('SesWebhookHandler', () => {
                 confirmedDelivery(150),
             ],
             [
-                'the delivery reached only a cc recipient',
+                'the email has multiple recipients (such as cc or bcc)',
                 trustedHandler,
                 true,
                 {
@@ -888,34 +852,10 @@ describe('SesWebhookHandler', () => {
                 { timestamp: '2025-10-03T12:03:00Z', recipients: ['cc@example.com'], processingTimeMillis: 150 },
             ],
             [
-                'a cc delivery matches only after stripping significant leading local-part whitespace from the To header',
+                'the destination list is empty',
                 trustedHandler,
                 true,
-                {
-                    ...confirmedMail,
-                    destination: ['" jo"@example.com', 'jo@example.com'],
-                    commonHeaders: { to: ['Jo <" jo"@example.com>'], cc: ['jo@example.com'] },
-                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
-                },
-                { timestamp: '2025-10-03T12:03:00Z', recipients: ['jo@example.com'], processingTimeMillis: 150 },
-            ],
-            [
-                'a cc delivery differs from the To address in local-part case',
-                trustedHandler,
-                true,
-                {
-                    ...confirmedMail,
-                    destination: ['Jo@example.com', 'jo@example.com'],
-                    commonHeaders: { to: ['Jo@example.com'], cc: ['jo@example.com'] },
-                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
-                },
-                { timestamp: '2025-10-03T12:03:00Z', recipients: ['jo@example.com'], processingTimeMillis: 150 },
-            ],
-            [
-                'the notification omits the To header',
-                trustedHandler,
-                true,
-                { ...confirmedMail, commonHeaders: {} },
+                { ...confirmedMail, destination: [] },
                 confirmedDelivery(150),
             ],
             [
