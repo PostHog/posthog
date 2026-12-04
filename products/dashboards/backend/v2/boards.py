@@ -13,6 +13,7 @@ from uuid import UUID
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
+from posthog.dataclasses import frozen
 from posthog.paging import Page, PageRequest
 from posthog.scopes.catalog import APIScopeObject
 
@@ -46,16 +47,24 @@ QUERY_KIND_PRODUCT_ACCESS: dict[str, APIScopeObject] = {"RecordingsQuery": "sess
 CanAccess = Callable[[str], bool]
 
 
-def _gated_panels(spec: Any) -> set[tuple[str, str]]:
-    """Each gated tile as its product and a canonical key of its id and panel, so a comparison is a set lookup."""
+@frozen
+class _GatedTile:
+    product: str
+    # The tile's id and panel as canonical JSON, so comparing two documents is a set lookup.
+    key: str
+
+
+def _gated_panels(spec: Any) -> set[_GatedTile]:
     shared = spec.get("panels") if isinstance(spec, dict) else None
     shared = shared if isinstance(shared, dict) else {}
-    found: set[tuple[str, str]] = set()
+    found: set[_GatedTile] = set()
     # Shared panels are checked on their own too, so a tile can't hide one behind its own `type` or a chain of refs.
     for key, content in shared.items():
         product = _panel_product(content) if isinstance(content, dict) else None
         if product:
-            found.add((product, json.dumps(["panels", key, content], sort_keys=True, default=str)))
+            found.add(
+                _GatedTile(product=product, key=json.dumps(["panels", key, content], sort_keys=True, default=str))
+            )
     # Tiles nest inside sections, so the whole document is walked.
     stack: list[Any] = [spec]
     while stack:
@@ -75,7 +84,7 @@ def _gated_panels(spec: Any) -> set[tuple[str, str]]:
             panel = {**shared[ref], **panel}
         product = _panel_product(panel)
         if product:
-            found.add((product, json.dumps([node.get("id"), panel], sort_keys=True, default=str)))
+            found.add(_GatedTile(product=product, key=json.dumps([node.get("id"), panel], sort_keys=True, default=str)))
     return found
 
 
@@ -103,7 +112,7 @@ def _check_panel_access(old_spec: Any, new_spec: Any, can_access: CanAccess) -> 
         old = _gated_panels(upgrade(old_spec)) if old_spec is not None else set()
     except BoardSpecInvalid:
         old = _gated_panels(old_spec)
-    for product in sorted({product for product, _ in _gated_panels(new_spec) - old}):
+    for product in sorted({tile.product for tile in _gated_panels(new_spec) - old}):
         if not can_access(product):
             # Deferred: the widget catalog imports the dashboards facade, which imports this module.
             from products.dashboards.backend.widget_catalog import (  # noqa: PLC0415
