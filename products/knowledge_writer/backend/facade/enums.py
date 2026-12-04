@@ -5,6 +5,7 @@ class DocsRequestSource(StrEnum):
     REPO_MERGE = "repo_merge"
     COMMAND_TAG = "command_tag"
     DOCS_RECONCILE = "docs_reconcile"
+    FACTS_BRIEF = "facts_brief"
 
 
 class DocsChangeKind(StrEnum):
