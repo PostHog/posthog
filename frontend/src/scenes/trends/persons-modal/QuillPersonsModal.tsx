@@ -77,13 +77,18 @@ interface FooterAction {
     description?: string
 }
 
-function linkProps(action: FooterAction): { nativeButton: false; render: JSX.Element } | Record<string, never> {
-    return action.to
-        ? {
-              nativeButton: false,
-              render: <LinkPrimitive to={action.to} target={action.targetBlank ? '_blank' : undefined} />,
-          }
-        : {}
+function actionLink(action: FooterAction): JSX.Element | null {
+    return action.to ? <LinkPrimitive to={action.to} target={action.targetBlank ? '_blank' : undefined} /> : null
+}
+
+function buttonLinkProps(action: FooterAction): { nativeButton: false; render: JSX.Element } | Record<string, never> {
+    const link = actionLink(action)
+    return link ? { nativeButton: false, render: link } : {}
+}
+
+function menuItemLinkProps(action: FooterAction): { render: JSX.Element } | Record<string, never> {
+    const link = actionLink(action)
+    return link ? { render: <Button size="row" left render={link} /> } : {}
 }
 
 export function QuillPersonsModal({
@@ -315,7 +320,7 @@ export function QuillPersonsModal({
                                     disabledReason={mainAction.disabledReason}
                                     tooltip={mainAction.description}
                                     data-attr={mainAction.dataAttr}
-                                    {...linkProps(mainAction)}
+                                    {...buttonLinkProps(mainAction)}
                                 >
                                     {mainAction.label}
                                 </Button>
@@ -342,7 +347,7 @@ export function QuillPersonsModal({
                                                     disabledReason={action.disabledReason}
                                                     description={action.description}
                                                     data-attr={action.dataAttr}
-                                                    {...linkProps(action)}
+                                                    {...menuItemLinkProps(action)}
                                                 >
                                                     {action.label}
                                                 </DropdownMenuItem>
