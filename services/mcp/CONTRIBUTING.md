@@ -184,6 +184,21 @@ This runs:
 1. `build:ui-apps` - Builds React components to single HTML
 2. `tsup` - Builds npm package (CJS + ESM)
 
+## Product instruction sections
+
+A product owns the text of its sections of the server instructions in `products/<name>/mcp/instructions/`.
+Its own team reviews edits there, and a merged edit deploys like any other MCP change.
+
+To change a section:
+
+1. Edit the `.md` file. Keep its `{placeholders}`, because `src/lib/instructions-formatter.ts` fills them per client.
+2. From `services/mcp`, run `pnpm test tests/unit/instructions-formatter-snapshot.test.ts -u` and commit the snapshot diff. It shows the exact text agents will read.
+3. If a budget test in that file or in `tests/unit/execute-sql-description.test.ts` fails, shorten the text. Clients drop or cut text past those limits, so do not raise the budget.
+4. Measure the effect with the evals that cover the behavior, for example `hogli evals eval_typed_runner_misses --trials 3` for query routing. The eval harness serves the MCP from your checkout.
+
+A new section, or a change to where or when a section appears, is a change to the formatter.
+Agree it in `#team-context-and-mcp` first, as `AGENTS.md` describes.
+
 ## Client support
 
 The server follows the MCP spec, and that spec is the contract for every client.

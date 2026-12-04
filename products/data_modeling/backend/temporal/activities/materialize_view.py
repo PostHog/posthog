@@ -94,12 +94,13 @@ from products.data_modeling.backend.temporal.activities.incremental_write import
 )
 from products.data_modeling.backend.temporal.activities.utils import (
     bind_data_modeling_log_context,
+    retire_orphaned_endpoint_saved_query,
     strip_hostname_from_error,
 )
 from products.data_quality.backend.facade import api as data_quality_facade
 from products.data_quality.backend.facade.contracts import QUALITY_AUDIT_SKIP, QualityAuditMode
 from products.data_warehouse.backend.facade.api import delta_proxy_storage_options, ensure_bucket_exists, get_s3_client
-from products.endpoints.backend.facade.temporal import prepare_executable_query
+from products.endpoints.backend.facade.temporal import OrphanedEndpointSavedQueryError, prepare_executable_query
 from products.warehouse_sources.backend.facade.hooks import saved_query_binding
 from products.warehouse_sources.backend.facade.pipelines import CDPProducer
 from products.warehouse_sources.backend.facade.temporal import AccountPropertyRowSink, PersonPropertyRowSink
@@ -242,8 +243,10 @@ def _adaptive_retry_base_delay(error: Exception) -> dt.timedelta | None:
 KILL_SWITCH_MAX_THREADS: dict[KillSwitchLevel, int] = {KillSwitchLevel.LIGHT: 16, KillSwitchLevel.FULL: 8}
 
 # Above this many files, the per-run compaction is worth its full-table rewrite. Below it, skipping
-# keeps an incremental run's cost proportional to the rows it changed rather than the table's size.
-INCREMENTAL_COMPACT_FILE_THRESHOLD = 200
+# keeps an incremental run's cost proportional to the rows it changed, and spares a full refresh a
+# second pass over files that are already about one batch each.
+COMPACT_FILE_THRESHOLD = 200
+FULL_REFRESH_WRITER_PROPERTIES = deltalake.WriterProperties(compression="ZSTD", compression_level=4)
 
 # how often the producer/consumer wake from a blocking queue op to re-check the
 # stop flag
@@ -252,8 +255,7 @@ QUEUE_POLL_SECONDS = 1.0
 # Limits concurrent ClickHouse queries per worker. Each worker pod runs a single
 # process with a single event loop — all async activities share it, so this
 # module-level semaphore gates every activity on the same worker.
-MAX_CONCURRENT_CLICKHOUSE_QUERIES = 10
-_clickhouse_query_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CLICKHOUSE_QUERIES)
+_clickhouse_query_semaphore = asyncio.Semaphore(settings.DATA_MODELING_MAX_CONCURRENT_CLICKHOUSE_QUERIES)
 
 
 class EmptyHogQLResponseColumnsError(Exception):
@@ -425,12 +427,31 @@ class MaterializeViewResult:
     # Whether this run staged rows for a warehouse-view CDP trigger, so the workflow knows to start
     # the producer job. Defaulted so old workflow histories decode without it.
     should_trigger_cdp_producer: bool = False
+    file_sizes: dict[str, int] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
+class LiveFiles:
+    uris: list[str]
+    sizes_by_relative_path: dict[str, int]
+
+
+def _logged_file_sizes(delta_table: deltalake.DeltaTable) -> dict[str, int]:
+    try:
+        sizes = delta_table._table.get_add_file_sizes()
+    except Exception:
+        return {}
+    return {path: size for path, size in sizes.items() if isinstance(size, int)}
+
+
+def live_files(delta_table: deltalake.DeltaTable) -> LiveFiles:
+    return LiveFiles(uris=delta_table.file_uris(), sizes_by_relative_path=_logged_file_sizes(delta_table))
 
 
 @frozen
 class _FullMaterializationResult:
     row_count: int
-    file_uris: list[str]
+    files: LiveFiles
     person_property_complete_table_read: bool
 
 
@@ -819,7 +840,10 @@ def _get_matview_input_objects(
         .get(id=node.saved_query.id, team_id=inputs.team_id)
     )
     if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
-        prepare_executable_query(saved_query)
+        try:
+            prepare_executable_query(saved_query)
+        except OrphanedEndpointSavedQueryError as e:
+            retire_orphaned_endpoint_saved_query(saved_query, e)
 
     job = DataModelingJob.objects.get(id=inputs.job_id, team_id=inputs.team_id)
     return MatviewInputObjects(team=team, node=node, saved_query=saved_query, job=job)
@@ -1083,6 +1107,7 @@ async def _materialize_fully(
                         mode="overwrite",
                         schema_mode="overwrite",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
                     delta_table = await _open_delta_table(table_uri, storage_options)
                 else:
@@ -1093,6 +1118,7 @@ async def _materialize_fully(
                         mode="append",
                         schema_mode="merge",
                         storage_options=storage_options,
+                        writer_properties=FULL_REFRESH_WRITER_PROPERTIES,
                     )
             # Staged only once the batch is committed: a run that announces rows it then fails to write
             # cannot take the announcement back.
@@ -1111,20 +1137,18 @@ async def _materialize_fully(
             tracker.close()
 
     await logger.ainfo(f"Finished writing to delta table. row_count={row_count}")
-    file_uris: list[str] = []
+    files = LiveFiles(uris=[], sizes_by_relative_path={})
     if delta_table is not None:
-        await logger.ainfo("Compacting delta table")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+        await _compact_when_fragmented(delta_table, logger, progress)
         progress.enter("vacuuming the Delta table")
         await _vacuum(delta_table, logger)
-        file_uris = delta_table.file_uris()
-        if not file_uris and row_count == 0 and pa_schema is not None:
+        files = live_files(delta_table)
+        if not files.uris and row_count == 0 and pa_schema is not None:
             # delta-rs writes no parquet for an empty batch. emit one so the
             # queryable folder has a file with a schema attached that's queryable
             progress.enter("writing an empty parquet file")
             empty_parquet_uri = await _write_empty_parquet_for_zero_rows(table_uri, pa_schema, logger)
-            file_uris = [empty_parquet_uri]
+            files = LiveFiles(uris=[empty_parquet_uri], sizes_by_relative_path={})
 
     # Recording the watermark here is what lets the *next* run go incremental. A rebuild that
     # can't produce one (no config, or the key missing from the output) simply leaves the query
@@ -1140,7 +1164,7 @@ async def _materialize_fully(
         )
     return _FullMaterializationResult(
         row_count=row_count,
-        file_uris=file_uris,
+        files=files,
         person_property_complete_table_read=person_property_complete_table_read,
     )
 
@@ -1156,7 +1180,7 @@ async def _materialize_incrementally(
     person_property_sink: PersonPropertyRowSink | None = None,
     *,
     progress: _AttemptProgress,
-) -> tuple[int, list[str]]:
+) -> tuple[int, LiveFiles]:
     """Upsert only the rows at or after the watermark into the existing table.
 
     The watermark is saved after the last upsert but before the queryable publish. That is only
@@ -1257,17 +1281,24 @@ async def _materialize_incrementally(
     progress.enter("reopening the Delta table")
     delta_table = await _open_delta_table(table_uri, storage_options)
 
-    file_uris = delta_table.file_uris()
-    if len(file_uris) > INCREMENTAL_COMPACT_FILE_THRESHOLD:
-        await logger.ainfo(f"Compacting delta table ({len(file_uris)} files)")
-        progress.enter("compacting the Delta table")
-        await _compact(delta_table)
+    await _compact_when_fragmented(delta_table, logger, progress)
     progress.enter("vacuuming the Delta table")
     await _vacuum(delta_table, logger)
 
     # Re-listed after maintenance: compaction rewrites files, so the pre-compaction list would
     # name parquet the publish can no longer copy.
-    return row_count, delta_table.file_uris()
+    return row_count, live_files(delta_table)
+
+
+async def _compact_when_fragmented(
+    delta_table: deltalake.DeltaTable, logger: FilteringBoundLogger, progress: _AttemptProgress
+) -> None:
+    file_count = len(delta_table.file_uris())
+    if file_count <= COMPACT_FILE_THRESHOLD:
+        return
+    await logger.ainfo(f"Compacting delta table ({file_count} files)")
+    progress.enter("compacting the Delta table")
+    await _compact(delta_table)
 
 
 @tracer.start_as_current_span("materialize_view.compact")
@@ -1425,7 +1456,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                 person_property_complete_table_read = False
                 with _rust_panics_as_errors():
                     if plan.incremental:
-                        row_count, file_uris = await _materialize_incrementally(
+                        row_count, files = await _materialize_incrementally(
                             objects,
                             plan,
                             hogql_query,
@@ -1450,7 +1481,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             progress=progress,
                         )
                         row_count = full_materialization.row_count
-                        file_uris = full_materialization.file_uris
+                        files = full_materialization.files
                         person_property_complete_table_read = full_materialization.person_property_complete_table_read
             except (Exception, asyncio.CancelledError):
                 # A retry stages from scratch and a terminal failure produces nothing, so whatever
@@ -1482,7 +1513,8 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             node_name=objects.node.name,
             row_count=row_count,
             table_uri=table_uri,
-            file_uris=file_uris,
+            file_uris=files.uris,
+            file_sizes=files.sizes_by_relative_path,
             saved_query_id=str(objects.saved_query.id),
             quality_audit=quality_audit,
             incremental=plan.incremental,

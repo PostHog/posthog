@@ -16,15 +16,27 @@ class TestAlphaVantageSource:
 
     @parameterized.expand(
         [
-            ("enabled_null", None, {"earnings_call_transcript"}, False),
-            ("enabled_valid", "2024Q1", {"earnings_call_transcript"}, True),
-            ("disabled_empty", "", {"earnings_calendar"}, True),
+            ("enabled_null", None, None, {"earnings_call_transcript"}, False),
+            ("enabled_valid", "2024Q1", None, {"earnings_call_transcript"}, True),
+            ("disabled_empty", "", None, {"earnings_calendar"}, True),
+            ("index_data_without_index_symbols", None, None, {"index_data"}, False),
+            ("index_data_with_blank_index_symbols", None, " , ", {"index_data"}, False),
+            ("index_data_with_index_symbols", None, "SPX", {"index_data"}, True),
+            ("both_enabled_index_symbols_missing", "2024Q1", None, {"earnings_call_transcript", "index_data"}, False),
+            ("index_catalog_needs_no_index_symbols", None, None, {"index_catalog"}, True),
         ]
     )
-    def test_validate_sync_config_checks_quarter_for_enabled_transcripts(
-        self, _name: str, quarter: str | None, enabled_schemas: set[str], expected_valid: bool
+    def test_validate_sync_config_checks_settings_of_enabled_tables(
+        self,
+        _name: str,
+        quarter: str | None,
+        index_symbols: str | None,
+        enabled_schemas: set[str],
+        expected_valid: bool,
     ) -> None:
-        config = AlphaVantageSourceConfig(api_key="KEY", symbols="ACME", transcript_quarter=quarter)
+        config = AlphaVantageSourceConfig(
+            api_key="KEY", symbols="ACME", transcript_quarter=quarter, index_symbols=index_symbols
+        )
 
         error = AlphaVantageSource().validate_sync_config(lambda: config, enabled_schemas.__contains__)
 

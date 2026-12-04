@@ -13,29 +13,31 @@ Calendly REST API v2 — base URL `https://api.calendly.com`. Auth via a Persona
 
 ## Endpoints synced
 
-| Endpoint                   | Path                        | Incremental                          | Notes                                   |
-| -------------------------- | --------------------------- | ------------------------------------ | --------------------------------------- |
-| `event_types`              | `/event_types`              | full refresh                         | no server-side time filter              |
-| `scheduled_events`         | `/scheduled_events`         | `min_start_time` (on `start_time`)   | `sort=start_time:asc`                   |
-| `groups`                   | `/groups`                   | full refresh                         | no server-side time filter              |
-| `organization_memberships` | `/organization_memberships` | full refresh                         | no server-side time filter              |
-| `routing_forms`            | `/routing_forms`            | full refresh                         | no server-side time filter              |
-| `contacts`                 | `/contacts`                 | full refresh                         | account-scoped, `sort=created_at:asc`   |
-| `group_relationships`      | `/group_relationships`      | full refresh                         | no server-side time filter              |
-| `activity_log_entries`     | `/activity_log_entries`     | `min_occurred_at` (on `occurred_at`) | Enterprise plan, `sort=occurred_at:asc` |
-| `outgoing_communications`  | `/outgoing_communications`  | full refresh                         | Enterprise plan, no `uri`, no `sort`    |
-| `meeting_recaps`           | `/meeting_recaps`           | full refresh                         | account-scoped, `available` recaps only |
+| Endpoint                   | Path                                | Incremental                          | Notes                                                |
+| -------------------------- | ----------------------------------- | ------------------------------------ | ---------------------------------------------------- |
+| `event_types`              | `/event_types`                      | full refresh                         | no server-side time filter                           |
+| `scheduled_events`         | `/scheduled_events`                 | `min_start_time` (on `start_time`)   | `sort=start_time:asc`                                |
+| `groups`                   | `/groups`                           | full refresh                         | no server-side time filter                           |
+| `organization_memberships` | `/organization_memberships`         | full refresh                         | no server-side time filter                           |
+| `routing_forms`            | `/routing_forms`                    | full refresh                         | no server-side time filter                           |
+| `contacts`                 | `/contacts`                         | full refresh                         | account-scoped, `sort=created_at:asc`                |
+| `group_relationships`      | `/group_relationships`              | full refresh                         | no server-side time filter                           |
+| `activity_log_entries`     | `/activity_log_entries`             | `min_occurred_at` (on `occurred_at`) | Enterprise plan, `sort=occurred_at:asc`              |
+| `outgoing_communications`  | `/outgoing_communications`          | full refresh                         | Enterprise plan, no `uri`, no `sort`                 |
+| `meeting_recaps`           | `/meeting_recaps`                   | full refresh                         | account-scoped, `available` recaps only              |
+| `organization_invitations` | `/organizations/{uuid}/invitations` | full refresh                         | organization UUID in the path, `sort=created_at:asc` |
 
 ### Fanned out over a parent
 
-| Endpoint                    | Path                                  | Parent             | Notes                                                  |
-| --------------------------- | ------------------------------------- | ------------------ | ------------------------------------------------------ |
-| `invitees`                  | `/scheduled_events/{uuid}/invitees`   | `scheduled_events` | parent UUID in the path, `sort=created_at:asc`         |
-| `routing_form_submissions`  | `/routing_form_submissions?form=`     | `routing_forms`    | parent URI as a query param, `sort=created_at:asc`     |
-| `event_type_memberships`    | `/event_type_memberships?event_type=` | `event_types`      | Calendly calls these event type hosts; takes no `sort` |
-| `meeting_recap_transcripts` | `/meeting_recaps/{uuid}/transcript`   | `meeting_recaps`   | one object per recap; a 404 skips the recap            |
+| Endpoint                      | Path                                  | Parent                     | Notes                                                               |
+| ----------------------------- | ------------------------------------- | -------------------------- | ------------------------------------------------------------------- |
+| `invitees`                    | `/scheduled_events/{uuid}/invitees`   | `scheduled_events`         | parent UUID in the path, `sort=created_at:asc`                      |
+| `routing_form_submissions`    | `/routing_form_submissions?form=`     | `routing_forms`            | parent URI as a query param, `sort=created_at:asc`                  |
+| `event_type_memberships`      | `/event_type_memberships?event_type=` | `event_types`              | Calendly calls these event type hosts; takes no `sort`              |
+| `meeting_recap_transcripts`   | `/meeting_recaps/{uuid}/transcript`   | `meeting_recaps`           | one object per recap; a 404 skips the recap                         |
+| `user_availability_schedules` | `/user_availability_schedules?user=`  | `organization_memberships` | member's user URI as a query param; one unpaginated page, no `sort` |
 
-None of the five accepts a server-side timestamp filter, so all are full refresh and merge on `uri`.
+None of them accepts a server-side timestamp filter, so all are full refresh and merge on `uri`.
 Each object's `uri` is globally unique — an invitee URI embeds its event's UUID — so no fan-out child
 needs its parent id in the primary key.
 
@@ -66,6 +68,11 @@ needs its parent id in the primary key.
 - `/meeting_recaps` returns only `available` recaps when no `status` is passed. Recaps that are still
   processing appear on a later sync.
 
-## Not yet synced
+- `/user_availability_schedules` needs the `availability:read` scope and `/organizations/{uuid}/invitations`
+  needs `organizations:read`. A token that cannot read another member's schedules or the invitations gets
+  a 403, which fails only that table. Availability schedules have no timestamp, so the table is not partitioned.
 
-- `/user_availability_schedules` and `/organizations/{uuid}/invitations`.
+## Not synced
+
+- `/invitee_no_shows`: the API has no list operation, only get, create and delete by UUID. The no-show is
+  already on each synced invitee row as `no_show`.

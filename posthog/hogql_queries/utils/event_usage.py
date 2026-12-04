@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
+from posthog.event_usage import AnalyticsProps, EventSource
 from posthog.exceptions_capture import capture_exception
 from posthog.kafka_client.routing import get_producer
 from posthog.kafka_client.topics import KAFKA_APP_METRICS2
@@ -25,6 +26,25 @@ MAX_EVENTS_LOGGED_PER_QUERY = 50
 MAX_PROPERTIES_LOGGED_PER_QUERY = 50
 
 
+_USAGE_SOURCES = frozenset(str(source) for source in EventSource)
+
+
+def resolve_usage_source(analytics_props: Optional[AnalyticsProps], tagged_source: object) -> str:
+    """Where a query run came from, as the `metric_kind` of its usage rows.
+
+    The caller's analytics properties name the surface when the runner got them, such as an alert or a
+    subscription. Otherwise the request tag does. The result is one of the `EventSource` values, or an empty
+    string when neither names one: `metric_kind` is a low-cardinality column, so a free-form tag must not reach it.
+    """
+    source = analytics_props.get("source") if analytics_props else tagged_source
+    return str(source) if isinstance(source, str) and source in _USAGE_SOURCES else ""
+
+
+def event_usage_instance_id(event_name: str) -> str:
+    """The app_metrics2 identity of one event definition. Rows keep it forever, so the shape must not change."""
+    return f"event:{event_name}"
+
+
 def property_usage_instance_id(property_type: str, property_name: str, group_type_index: int | None = None) -> str:
     """The app_metrics2 identity of one property definition. Rows keep it forever, so the shape must not change.
 
@@ -43,6 +63,7 @@ def log_event_usage(
     event_name: str,
     team_id: int,
     user_id: Optional[int] = None,
+    source: str = "",
 ) -> None:
     """
     Logs an event usage metric to Kafka.
@@ -51,6 +72,7 @@ def log_event_usage(
         event_name: The name of the event to log.
         team_id: The ID of the team.
         user_id: The ID of the user. If not provided, defaults to "anonymous".
+        source: Where the query came from, from `resolve_usage_source`.
     """
     if not team_id:
         raise ValueError("Team ID must not be empty")
@@ -58,7 +80,8 @@ def log_event_usage(
         raise ValueError("Event name must not be empty")
 
     payload = {
-        "instance_id": f"event:{event_name}",
+        "instance_id": event_usage_instance_id(event_name),
+        "metric_kind": source,
         "metric_name": "viewed",
         "team_id": team_id,
         "app_source_id": str(user_id) if user_id else "anonymous",
@@ -75,6 +98,7 @@ def log_property_usage(
     team_id: int,
     user_id: Optional[int] = None,
     group_type_index: Optional[int] = None,
+    source: str = "",
 ) -> None:
     """
     Logs a property usage metric to Kafka.
@@ -85,6 +109,7 @@ def log_property_usage(
         team_id: The ID of the team.
         group_type_index: The group type index. Required for group properties.
         user_id: The ID of the user. If not provided, defaults to "anonymous".
+        source: Where the query came from, from `resolve_usage_source`.
     """
     if not team_id:
         raise ValueError("Team ID must not be empty")
@@ -93,6 +118,7 @@ def log_property_usage(
 
     payload = {
         "instance_id": property_usage_instance_id(property_type, property_name, group_type_index),
+        "metric_kind": source,
         "metric_name": "viewed",
         "team_id": team_id,
         "app_source_id": str(user_id) if user_id else "anonymous",
@@ -108,7 +134,8 @@ def log_event_usage_from_query_metadata(
     team_id: int,
     user_id: Optional[int] = None,
     log_properties: bool = True,
-):
+    source: str = "",
+) -> None:
     """
     Logs event and property usage from query metadata.
 
@@ -117,6 +144,7 @@ def log_event_usage_from_query_metadata(
         team_id: The ID of the team.
         user_id: The ID of the user. If not provided, defaults to "anonymous".
         log_properties: Whether to log the property references. Events are always logged.
+        source: Where the query came from, from `resolve_usage_source`.
     """
     if not query_metadata or not isinstance(query_metadata, dict):
         return
@@ -132,6 +160,7 @@ def log_event_usage_from_query_metadata(
                 event_name=event_name,
                 team_id=team_id,
                 user_id=user_id,
+                source=source,
             )
         except Exception as e:
             # fail silently
@@ -156,6 +185,7 @@ def log_event_usage_from_query_metadata(
                 team_id=team_id,
                 user_id=user_id,
                 group_type_index=entry.get("group_type_index"),
+                source=source,
             )
         except Exception as e:
             # fail silently

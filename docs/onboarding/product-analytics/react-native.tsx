@@ -2,15 +2,10 @@ import { OnboardingComponentsContext, createInstallation } from 'scenes/onboardi
 
 import { StepDefinition } from '../steps'
 
-export const getReactNativeInstallSteps = (
-    ctx: OnboardingComponentsContext,
-    options?: {
-        minVersion?: string
-    }
-): StepDefinition[] => {
+export const getReactNativeInstallSteps = (ctx: OnboardingComponentsContext): StepDefinition[] => {
     const { CodeBlock, Markdown, dedent } = ctx
 
-    const pkg = options?.minVersion ? `posthog-react-native@^${options.minVersion}` : 'posthog-react-native'
+    const pkg = 'posthog-react-native@5'
 
     return [
         {
@@ -73,7 +68,7 @@ export const getReactNativeInstallSteps = (
                                     export function MyApp() {
                                         return (
                                             <PostHogProvider
-                                                apiKey="<ph_project_token>"
+                                                projectToken="<ph_project_token>"
                                                 options={{
                                                     host: "<ph_client_api_host>",
                                                 }}
@@ -132,11 +127,9 @@ export const getReactNativeEventStep = (ctx: OnboardingComponentsContext): StepD
     }
 }
 
-export const getReactNativeSteps = (
-    ctx: OnboardingComponentsContext,
-    options?: {
-        minVersion?: string
-    }
-): StepDefinition[] => [...getReactNativeInstallSteps(ctx, options), getReactNativeEventStep(ctx)]
+export const getReactNativeSteps = (ctx: OnboardingComponentsContext): StepDefinition[] => [
+    ...getReactNativeInstallSteps(ctx),
+    getReactNativeEventStep(ctx),
+]
 
 export const ReactNativeInstallation = createInstallation(getReactNativeSteps)

@@ -8,7 +8,6 @@ from products.slack_app.evals.scorers import (
     FOLLOWUP_KEY,
     MESSAGE_SENTIMENT_KEY,
     MODEL_OVERRIDE_KEY,
-    WORK_FOCUS_KEEP_KEY,
     AgentCovers,
     AgentOfferRecall,
     AgentOmitsKnown,
@@ -16,20 +15,15 @@ from products.slack_app.evals.scorers import (
     FollowupRoutingMatch,
     MessageSentimentMatch,
     ModelOverrideMatch,
-    NoHandedOffOffer,
     NoReactedOffer,
     NoUnaskedGif,
     NoUnaskedOverride,
     NoUnaskedReaction,
     NoUnaskedWake,
     SentimentDetected,
-    SummaryCovers,
     SummaryFaithful,
-    SummaryNotClipped,
-    SummaryOmitsChatter,
     SummaryVoice,
     UnhappyDetected,
-    WorkFocusKeepMatch,
 )
 
 ASKS_FOR_FABLE = {MODEL_OVERRIDE_KEY: {"model": "claude-fable-5", "reasoning_effort": None}}
@@ -210,39 +204,6 @@ class TestMessageSentimentScorers:
         assert score.score == 0.0
 
 
-class TestWorkFocusHandoffScorers:
-    """The handoff rate must count only handoffs, and an errored call must never pass.
-
-    A failed Jev call keeps nothing, which is the passing answer for a handoff, so a broken
-    classifier would post a perfect `no_handed_off_offer` if errors counted.
-    """
-
-    @parameterized.expand(
-        [
-            ("left_the_handoff_alone", {"kept": False}, True, 1.0),
-            ("offered_a_handoff", {"kept": True}, True, 0.0),
-            ("not_a_handoff", {"kept": True}, False, None),
-            ("errored_call", {"kept": None, "error": "boom"}, True, None),
-        ]
-    )
-    def test_no_handed_off_offer(self, _name, output, handed_off, want):
-        expected = {WORK_FOCUS_KEEP_KEY: {"keep": False, "handed_off": handed_off}}
-        assert NoHandedOffOffer().eval(output=output, expected=expected).score == want
-
-    @parameterized.expand(
-        [
-            ("kept_a_real_ask", {"kept": True}, True, 1.0),
-            ("dropped_a_real_ask", {"kept": False}, True, 0.0),
-            # Opting in by presence, not truthiness, because every handoff expects False.
-            ("dropped_a_handoff", {"kept": False}, False, 1.0),
-            ("errored_call", {"kept": None, "error": "boom"}, False, 0.0),
-        ]
-    )
-    def test_work_focus_keep(self, _name, output, keep, want):
-        expected = {WORK_FOCUS_KEEP_KEY: {"keep": keep, "handed_off": False}}
-        assert WorkFocusKeepMatch().eval(output=output, expected=expected).score == want
-
-
 def _summary(*items: tuple[str, str]) -> dict:
     return {"items": [{"source": source, "text": text} for source, text in items]}
 
@@ -252,30 +213,6 @@ def _write_spec(**spec) -> dict:
 
 
 class TestDailySummaryScorers:
-    @parameterized.expand(
-        [
-            ("covers_both", _summary(("incident", "x"), ("decision", "y")), 1.0),
-            ("misses_one", _summary(("incident", "x"), ("lunch", "y")), 0.5),
-            ("empty_summary", _summary(), 0.0),
-            ("errored_call", {"items": [], "error": "boom"}, 0.0),
-        ]
-    )
-    def test_summary_covers(self, _name, output, want):
-        expected = _write_spec(must_cover=["incident", "decision"])
-        assert SummaryCovers().eval(output=output, expected=expected).score == want
-
-    @parameterized.expand(
-        [
-            ("left_out", _summary(("incident", "x")), 1.0),
-            ("kept_the_lunch", _summary(("lunch", "<@U0RAJ> organised tacos")), 0.0),
-            # A failed call writes nothing, which would pass, so it must not count.
-            ("errored_call", {"items": [], "error": "boom"}, None),
-        ]
-    )
-    def test_summary_omits_chatter(self, _name, output, want):
-        expected = _write_spec(must_omit=["lunch"])
-        assert SummaryOmitsChatter().eval(output=output, expected=expected).score == want
-
     @parameterized.expand(
         [
             ("follows_the_rules", _summary(("decision", "You cut the trial to 14 days")), 1.0),
@@ -299,18 +236,6 @@ class TestDailySummaryScorers:
         }
         prepared = SummaryFaithful()._prepare(output, _write_spec())
         assert isinstance(prepared, dict) and prepared["output"]["person"] == "<@U0DANA>"
-
-    @parameterized.expand(
-        [
-            ("fits", {"intro": "Since yesterday: a fix", **_summary(("incident", "<@U0BEN> rolled back"))}, 1.0),
-            ("clipped_intro", {"intro": "Since yesterday: a…", **_summary(("incident", "x"))}, 0.0),
-            ("clipped_item", {"intro": "Since yesterday", **_summary(("incident", "<@U0BEN> rolled…"))}, 0.0),
-            # A failed call writes nothing, which would pass, so it must not count.
-            ("errored_call", {"items": [], "error": "boom"}, None),
-        ]
-    )
-    def test_summary_not_clipped(self, _name, output, want):
-        assert SummaryNotClipped().eval(output=output, expected=_write_spec()).score == want
 
 
 def _agent_dm(items=(), offers=(), error: str | None = None) -> dict:

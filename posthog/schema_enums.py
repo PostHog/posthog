@@ -1522,6 +1522,7 @@ class ExperimentExposureHealthFindingActionKind(StrEnum):
     ADJUST_DISTRIBUTION = "adjust_distribution"
     USE_FIRST_SEEN_VARIANT = "use_first_seen_variant"
     MOVE_START_DATE = "move_start_date"
+    SHOW_SETUP_CODE = "show_setup_code"
 
 
 class ExperimentExposureHealthFindingCode(StrEnum):
@@ -2020,6 +2021,7 @@ class IntegrationKind(StrEnum):
     GOOGLE_PUBSUB = "google-pubsub"
     GOOGLE_CLOUD_SERVICE_ACCOUNT = "google-cloud-service-account"
     GOOGLE_CLOUD_STORAGE = "google-cloud-storage"
+    GOOGLE_ADMOB = "google-admob"
     GOOGLE_ADS = "google-ads"
     GOOGLE_ANALYTICS = "google-analytics"
     GOOGLE_CALENDAR = "google-calendar"
@@ -2061,6 +2063,7 @@ class IntegrationKind(StrEnum):
     S3_COMPATIBLE = "s3-compatible"
     SNOWFLAKE = "snowflake"
     MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     YOUTUBE_ANALYTICS = "youtube-analytics"
     TWITTER_ADS = "twitter-ads"
 
@@ -2302,6 +2305,7 @@ class MarketingAnalyticsRecommendationRule(StrEnum):
     SPEND_WITHOUT_CONVERSIONS = "spend_without_conversions"
     STRIKING_DISTANCE = "striking_distance"
     KEYWORD_TRACKING = "keyword_tracking"
+    CONVERSION_MISMATCH = "conversion_mismatch"
 
 
 class MarketingAnalyticsRecommendationsConversionSourceKind(StrEnum):
@@ -3465,6 +3469,12 @@ class TraceSpanBreakdownType(StrEnum):
     SPAN_RESOURCE_ATTRIBUTE = "span_resource_attribute"
 
 
+class AnnotationsStyle(StrEnum):
+    MARKERS = "markers"
+    LINES = "lines"
+    HOVER = "hover"
+
+
 class DetailedResultsAggregationType(StrEnum):
     TOTAL = "total"
     AVERAGE = "average"
@@ -3486,6 +3496,11 @@ class UsageMetricDisplay(StrEnum):
 class UsageMetricFormat(StrEnum):
     NUMERIC = "numeric"
     CURRENCY = "currency"
+
+
+class UserTypeEnumApi(StrEnum):
+    HUMAN = "human"
+    SERVICE_ACCOUNT = "service_account"
 
 
 class WarehouseSuggestionNoteKind(StrEnum):

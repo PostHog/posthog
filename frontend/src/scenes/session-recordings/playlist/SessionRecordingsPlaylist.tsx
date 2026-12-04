@@ -23,6 +23,7 @@ import { highlightPicksLogic } from 'products/replay_vision/frontend/replay_scan
 import { RecordingsUniversalFiltersEmbed } from '../filters/RecordingsUniversalFiltersEmbed'
 import { playerSettingsLogic } from '../player/playerSettingsLogic'
 import { SessionRecordingPlayer } from '../player/SessionRecordingPlayer'
+import { isPlayerFillingWindow } from '../player/sessionRecordingPlayerLogic'
 import { FeedDebugSlotContext } from '../player/watch/FeedDebugPanel'
 import { playlistFiltersLogic } from './playlistFiltersLogic'
 import { isFeedReplayLayout, isNewReplayLayout } from './replayLayout'
@@ -77,7 +78,7 @@ export function SessionRecordingsPlaylist({
 
     // Don't switch layout while in fullscreen — it would unmount the fullscreen element
     const layoutRef = useRef(windowSaysVertical)
-    if (!document.fullscreenElement) {
+    if (!document.fullscreenElement && !isPlayerFillingWindow()) {
         layoutRef.current = windowSaysVertical
     }
     const isVerticalLayout = layoutRef.current

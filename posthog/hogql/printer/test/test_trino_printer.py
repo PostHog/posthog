@@ -63,6 +63,10 @@ def _trino_modifiers() -> HogQLQueryModifiers:
     )
 
 
+def _group_array(values: str) -> str:
+    return f"coalesce(filter({values}, __hogql_group_array_value -> __hogql_group_array_value IS NOT NULL), ARRAY[])"
+
+
 def _context_with_trino_table() -> HogQLContext:
     database = Database(include_posthog_tables=False)
     database.tables.add_child(
@@ -375,7 +379,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayZip([1, 2], [3, 4])", "zip(ARRAY[1, 2], ARRAY[3, 4])"),
         (
             "arrayZip(groupArray(user_id), groupArray(created_at))",
-            'IF(cardinality(array_agg("users"."user_id")) = cardinality(array_agg("users"."created_at")), zip(',
+            "IF(cardinality(" + _group_array('array_agg("users"."user_id")') + ") = "
+            "cardinality(" + _group_array('array_agg("users"."created_at")') + "), zip(",
         ),
         ("extractURLParameter(user_id, 'ref')", "coalesce(substr(element_at(filter(split(IF(strpos("),
         ("extractAllGroups(user_id, '([a-z]+)')", "__hogql_index -> ARRAY[coalesce(element_at("),
@@ -404,13 +409,87 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("arrayFilter(value -> value > 1, [1, 2])", 'filter(ARRAY[1, 2], "value" -> ("value" > 1))'),
         ("arrayFold((state, value) -> state + value, [1, 2], 0)", "reduce(ARRAY[1, 2], 0,"),
         ("arrayReverseSort(value -> value, [1, 2])", "reverse(transform(array_sort("),
-        ("arrayElement([1, 2], 1)", "element_at(ARRAY[1, 2], 1)"),
+        (
+            "arrayElement([1, 2], 1)",
+            "element_at(transform(ARRAY[ROW(ARRAY[1, 2], 1)], __hogql_array_read -> "
+            "IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > cardinality(__hogql_array_read[1]) "
+            "OR __hogql_array_read[2] < -cardinality(__hogql_array_read[1])), TINYINT '0', "
+            "element_at(__hogql_array_read[1], __hogql_array_read[2]))), 1)",
+        ),
+        (
+            "arrayElement([1, 2], length(user_id) - 1)",
+            'ROW(ARRAY[1, 2], (length("users"."user_id") - 1))], __hogql_array_read -> '
+            "IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] = 0 OR ",
+        ),
+        (
+            "[1, 2][-1]",
+            "ROW(ARRAY[1, 2], -1)], __hogql_array_read -> IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > ",
+        ),
+        (
+            "arrayElement([1, 2], 0)",
+            "ROW(ARRAY[1, 2], 0)], __hogql_array_read -> IF(__hogql_array_read[1] IS NOT NULL AND (__hogql_array_read[2] > ",
+        ),
+        ("['a'][3]", "cardinality(__hogql_array_read[1])), '', element_at("),
+        ("[1.5, 2.5][3]", "cardinality(__hogql_array_read[1])), REAL '0', element_at("),
+        ("[assumeNotNull(toDecimal(id, 2))][3]", "cardinality(__hogql_array_read[1])), DECIMAL '0', element_at("),
+        ("[empty(user_id)][3]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("[created_at][3]", 'SELECT element_at(ARRAY["users"."created_at"], 3)'),
+        ("[[1]][3]", "cardinality(__hogql_array_read[1])), ARRAY[], element_at("),
+        ("[1, NULL][3]", "element_at(ARRAY[1, NULL], 3)"),
+        ("[properties][3]", 'element_at(ARRAY["users"."properties"], 3)'),
+        ("[uuid][3]", 'element_at(ARRAY["users"."uuid"], 3)'),
+        ("[now() - created_at][3]", 'element_at(ARRAY[(now() - "users"."created_at")], 3)'),
+        ("groupArray(empty(user_id))[1]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
+        ("[toDate(created_at)][3]", "cardinality(__hogql_array_read[1])), DATE '1970-01-01', element_at("),
+        ("[length(user_id) + 1][3]", "cardinality(__hogql_array_read[1])), TINYINT '0', element_at("),
+        (
+            "map('a', 1)['b']",
+            "SELECT element_at(transform(ARRAY[ROW(map(ARRAY['a'], ARRAY[1]), 'b')], __hogql_map_read -> "
+            "IF(contains(map_keys(__hogql_map_read[1]), __hogql_map_read[2]), "
+            "element_at(__hogql_map_read[1], __hogql_map_read[2]), "
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))), 1)",
+        ),
+        ("map('a', user_id)['b']", "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, ''))"),
+        ("map('a', [1])[user_id]", "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, ARRAY[]))"),
+        (
+            "map('a', empty(user_id))['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, FALSE))",
+        ),
+        ("map('a', toNullable(1))['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[1]), 'b')"),
+        ("map('a', created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[\"users\".\"created_at\"]), 'b')"),
+        ("map('a', now() - created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[(now() - "),
+        (
+            "mapFromArrays(['a'], [1])['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))",
+        ),
+        (
+            "mapFromArrays(['a'], groupArray(id))['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))",
+        ),
+        ("mapFromArrays(['a'], [toNullable(1)])['b']", "SELECT element_at(map("),
+        (
+            "mapFromArrays(['a'], [empty(user_id)])['b']",
+            "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, FALSE))",
+        ),
+        ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
+        ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
+        ("[greatest(now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[greatest("),
+        (
+            "groupArray(greatest(now() - created_at, now() - created_at))[1]",
+            "SELECT element_at(coalesce(filter(array_agg(greatest(",
+        ),
+        ("[assumeNotNull(empty(user_id))][1]", 'SELECT element_at(ARRAY[("users"."user_id" IS NULL'),
+        ("[assumeNotNull(isValidJSON(user_id))][1]", "SELECT element_at(ARRAY[(TRY(json_parse("),
+        ("[greatest(empty(user_id), empty(user_id))][1]", "SELECT element_at(ARRAY[greatest("),
+        ("[arrayMin([empty(user_id)])][1]", "SELECT element_at(ARRAY[array_min("),
+        ("arrayMap(s -> empty(s), [user_id])[1]", 'SELECT element_at(transform(ARRAY["users"."user_id"], "s" ->'),
         ("indexOf([1, 2], 2)", "array_position(ARRAY[1, 2], 2)"),
         ("leftPad(user_id, 4, '0')", 'lpad("users"."user_id", 4,'),
         ("right(user_id, 2)", 'substr("users"."user_id", -(2))'),
         ("upperUTF8(user_id)", 'upper("users"."user_id")'),
         ("fromUnixTimestamp64Milli(1000)", "from_unixtime((CAST(1000 AS DOUBLE) / 1000e0))"),
-        ("TRUNC(1.234, 2)", "truncate(1.234, 2)"),
+        ("TRUNC(1.234, 2)", "(truncate(DOUBLE '1.234' * power(10, 2)) / power(10, 2))"),
+        ("TRUNC(toDecimal(1.234, 3), 2)", "SELECT truncate(element_at(transform(ARRAY[DOUBLE '1.234']"),
         ("hasAny([1, 2], [2, 3])", "(cardinality(array_intersect(ARRAY[1, 2], ARRAY[2, 3])) > 0)"),
         (
             "range(2, 5)",
@@ -421,7 +500,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("JSON_VALUE(user_id, '$.key')", 'json_value("users"."user_id", \'lax $.key\')'),
         (
             "quantileIf(0.9)(length(user_id), user_id != '')",
-            'approx_percentile(length("users"."user_id"), 0.9) FILTER',
+            'approx_percentile(length("users"."user_id"), DOUBLE \'0.9\') FILTER',
         ),
         ("argMax(user_id, created_at)", 'max_by("users"."user_id", "users"."created_at")'),
         ("toIntervalMonth(3)", "(CAST(3 AS BIGINT) * INTERVAL '1' MONTH)"),
@@ -434,7 +513,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ),
         (
             "countEqual(groupArray(user_id), any(user_id))",
-            'ARRAY[ROW(array_agg("users"."user_id"), arbitrary("users"."user_id"))]',
+            "ARRAY[ROW(" + _group_array('array_agg("users"."user_id")') + ', arbitrary("users"."user_id"))]',
         ),
         ("coalesce(properties.enabled, false) = 0", "CAST(coalesce(CAST(json_extract_scalar("),
         ("countDistinctIf(user_id, user_id != '')", 'count(DISTINCT "users"."user_id") FILTER (WHERE'),
@@ -456,8 +535,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "replaceOne(user_id, 'a', 'b')",
             "CASE WHEN length('a') = 0 OR strpos(\"users\".\"user_id\", 'a') = 0",
         ),
-        ("floor(1.234, 2)", "(floor(1.234 * power(10, 2)) / power(10, 2))"),
-        ("ceil(-1.234, 2)", "(ceil(-1.234 * power(10, 2)) / power(10, 2))"),
+        ("floor(1.234, 2)", "(floor(DOUBLE '1.234' * power(10, 2)) / power(10, 2))"),
+        ("ceil(-1.234, 2)", "(ceil(DOUBLE '-1.234' * power(10, 2)) / power(10, 2))"),
         ("md5(user_id AS TEXT)", 'to_hex(md5(to_utf8(CAST("users"."user_id" AS VARCHAR))))'),
         ("splitByString(',', user_id, 2)", 'ELSE slice(split("users"."user_id", \',\'), 1, 2) END'),
         ("splitByString('', user_id)", 'regexp_extract_all("users"."user_id", \'(?s).\')'),
@@ -518,8 +597,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("ascii(user_id)", 'from_base(to_hex(substr(to_utf8("users"."user_id"), 1, 1)), 16)'),
         ("left(user_id, 2)", 'substr("users"."user_id", 1, 2)'),
         ("mapContains(mapFromArrays(['a'], [1]), 'a')", "contains(map_keys(map(ARRAY["),
-        ("json_agg(user_id)", 'json_format(CAST(array_agg("users"."user_id") AS JSON))'),
-        ("string_agg(user_id, ',')", 'array_join(array_agg("users"."user_id"),'),
+        ("json_agg(user_id)", "json_format(CAST(" + _group_array('array_agg("users"."user_id")') + " AS JSON))"),
+        ("string_agg(user_id, ',')", "array_join(" + _group_array('array_agg("users"."user_id")') + ","),
         ("every(length(user_id) > 0)", "bool_and(CAST((length("),
         ("stddevPop(length(user_id))", 'stddev_pop(length("users"."user_id"))'),
         ("varSamp(length(user_id))", 'var_samp(length("users"."user_id"))'),
@@ -647,6 +726,44 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "anyHeavyIf(user_id, id > 1) FILTER (WHERE id > 2)",
             'FILTER (WHERE (("users"."id" > 1)) AND (("users"."id" > 2)))',
         ),
+        ("any(user_id) FILTER (WHERE id > 2)", 'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 2))))'),
+        (
+            "anyLast(user_id) FILTER (WHERE id > 2)",
+            'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "stddevPop(id) FILTER (WHERE id)",
+            'stddev_pop("users"."id") FILTER (WHERE ((CAST("users"."id" AS BOOLEAN))))',
+        ),
+        (
+            "anyIf(user_id, id > 1) FILTER (WHERE id > 2)",
+            'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 1)) AND (("users"."id" > 2))))',
+        ),
+        (
+            "argMax(user_id, created_at) FILTER (WHERE id > 2)",
+            'max_by("users"."user_id", "users"."created_at") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "argMinIf(user_id, created_at, id > 1) FILTER (WHERE id > 2)",
+            'min_by("users"."user_id", "users"."created_at") FILTER (WHERE ((("users"."id" > 1)) AND (("users"."id" > 2))))',
+        ),
+        (
+            "quantile(0.9)(id) FILTER (WHERE id > 2)",
+            'approx_percentile("users"."id", DOUBLE \'0.9\') FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "uniq(user_id) FILTER (WHERE id > 2)",
+            'count(DISTINCT "users"."user_id") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        ("groupBitOr(id) FILTER (WHERE id > 2)", 'bitwise_or_agg("users"."id") FILTER (WHERE ((("users"."id" > 2))))'),
+        ("groupArray(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        ("COUNTDISTINCT(id) FILTER (WHERE id > 2)", 'count(DISTINCT "users"."id") FILTER (WHERE ("users"."id" > 2))'),
+        ("anyLastIf(user_id, id)", 'arbitrary("users"."user_id") FILTER (WHERE CAST("users"."id" AS BOOLEAN))'),
+        ("array_agg(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        (
+            "median(id) FILTER (WHERE id > 2)",
+            'approx_percentile("users"."id", 0.5) FILTER (WHERE ((("users"."id" > 2))))',
+        ),
         (
             "anyHeavy(toNullable(user_id))",
             'SELECT element_at(map_keys(approx_most_frequent(1, "users"."user_id", 10)), 1) FROM',
@@ -665,6 +782,45 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             'TRY(CAST(json_extract_scalar(json_extract("users"."properties", concat(\'$[\', json_format(CAST(CAST("users"."user_id" AS VARCHAR) AS JSON)), \']\')), \'$\') AS DOUBLE)), CAST(NULL AS DOUBLE))',
         ),
         ("JSONExtract(properties, 'a', 'Float64')", "AS DOUBLE)), CAST(0 AS DOUBLE))"),
+        (
+            "if(1 = 1, empty(''), notEmpty('a')) + 1",
+            "(CAST(CASE WHEN (1 = 1) THEN ('' IS NULL OR '' = '') ELSE ('a' IS NOT NULL AND 'a' <> '') END AS INTEGER) + 1)",
+        ),
+        (
+            "if(id > 0, 1, user_id = 'a')",
+            'CASE WHEN ("users"."id" > 0) THEN 1 ELSE CAST(("users"."user_id" = \'a\') AS INTEGER) END',
+        ),
+        (
+            "multiIf(id > 0, 1, id < 0, match(user_id, 'a'), 0)",
+            'THEN 1 WHEN ("users"."id" < 0) THEN CAST(regexp_like("users"."user_id", \'a\') AS INTEGER) ELSE 0 END',
+        ),
+        (
+            "coalesce(empty(''), empty('a')) + 1",
+            "(CAST(coalesce(('' IS NULL OR '' = ''), ('a' IS NULL OR 'a' = '')) AS INTEGER) + 1)",
+        ),
+        (
+            "created_at - (now() - created_at) * 2",
+            '("users"."created_at" - ((now() - "users"."created_at") * 2))',
+        ),
+        (
+            "toDate(created_at) - (today() - toDate(created_at))",
+            '(CAST("users"."created_at" AS DATE) - (CURRENT_DATE - CAST("users"."created_at" AS DATE)))',
+        ),
+        (
+            "created_at - if(id > 0, now() - created_at, now() - created_at)",
+            '("users"."created_at" - CASE WHEN',
+        ),
+        (
+            "max(created_at) - avg(now() - created_at)",
+            '(max("users"."created_at") - avg((now() - "users"."created_at")))',
+        ),
+        ("0.1 + 0.2", "(DOUBLE '0.1' + DOUBLE '0.2')"),
+        ("arrayResize([empty('')], 3)", "repeat(FALSE, "),
+        ("toDate(created_at) + if(1 = 1, empty(user_id), empty('a'))", "date_add('day', CAST(CAST(CASE WHEN"),
+        ("toDate(created_at) - empty(user_id)", 'date_add(\'day\', CAST(-(CAST(("users"."user_id" IS NULL'),
+        ("intDiv(if(1 = 1, empty(user_id), empty('a')), 2)", "(CAST(CASE WHEN"),
+        ("anyHeavy(if(1 = 1, empty(user_id), empty('a')))", "approx_most_frequent(1, CAST(CASE WHEN"),
+        ("roundBankers(2.45, 1)", "abs(__hogql_round_value - floor(__hogql_round_value)) = 0.5"),
     ],
 )
 def test_prints_core_trino_expression_mappings(expression: str, expected: str) -> None:
@@ -911,6 +1067,12 @@ def _shared_projection_chain(depth: int) -> str:
             6,
         ),
         ("SELECT toDecimal(id, 5) AS share, multiplyDecimal(amount, share) FROM ledger", 5),
+        ("SELECT multiplyDecimal(toDecimal(-1.0, 4), roundBankers(multiplyDecimal(amount, rate), 2)) FROM ledger", 8),
+        ("SELECT multiplyDecimal(round(amount, 1), toDecimal(1, 1)) FROM ledger", 2),
+        ("SELECT multiplyDecimal(rate - coalesce(amount, 0), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(amount + 1, amount) FROM ledger", 2),
+        ("SELECT multiplyDecimal(if(id > 0, amount - rate, least(amount, rate - amount)), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(greatest(amount, toDecimal(1, 4)), amount) FROM ledger", 4),
     ],
 )
 def test_multiply_decimal_takes_the_largest_operand_scale(query: str, scale: int) -> None:
@@ -956,6 +1118,11 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("avgWeighted(id, user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("toNullableString(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("anyHeavy(DISTINCT user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
+        ("every(id > 1) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("string_agg(user_id, ',') FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("any(DISTINCT user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("countIf() FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("topK(1)(user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("groupUniqArrayArray(0)([1, 2])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("to_timestamp(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("lagInFrame(id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
@@ -1105,6 +1272,12 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ("SELECT sumOrDefault(1.5 + 1) FROM users WHERE false", "DOUBLE '0'", "NULL)"),
         # nullIf can always return NULL, so sumOrDefault must not invent a 0.
         ("SELECT sumOrDefault(nullIf(true, 1)) FROM users", "NULL)", ", 0)"),
+        ("SELECT minOrDefault([empty(user_id)]) FROM users WHERE false", "ARRAY[])", "NULL)"),
+        (
+            "SELECT [q.d][2] FROM (SELECT now() - created_at AS d FROM users) AS q",
+            'SELECT element_at(ARRAY["q"."d"], 2)',
+            "__hogql_array_read",
+        ),
         # A window's OVER (ORDER BY ...) can't see output aliases, so the alias still expands there.
         (
             "SELECT toStartOfMonth(users.created_at) AS month, count() AS users, sum(count()) OVER (ORDER BY month) AS running FROM users GROUP BY month ORDER BY month",
@@ -1152,6 +1325,46 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
             "TRY_CAST(truncate(",
         ),
         ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
+        (
+            "SELECT groupArray(user_id) FROM users",
+            "SELECT " + _group_array('array_agg("users"."user_id")'),
+            "SELECT array_agg(",
+        ),
+        (
+            "SELECT groupArray(user_id) FILTER (WHERE id > 1) FROM users",
+            'array_agg("users"."user_id") FILTER (WHERE (("users"."id" > 1)))',
+            "SELECT array_agg(",
+        ),
+        (
+            "SELECT groupUniqArrayIf(user_id, id > 1) FROM users",
+            _group_array('array_agg(DISTINCT "users"."user_id") FILTER (WHERE (("users"."id" > 1)))'),
+            "SELECT array_agg(",
+        ),
+        ("SELECT groupArray(2)(user_id) FROM users", "SELECT slice(coalesce(filter(array_agg(", "SELECT array_agg("),
+        (
+            "SELECT groupArray(user_id) OVER (ORDER BY id) FROM users",
+            'SELECT coalesce(filter(array_agg("users"."user_id") OVER (',
+            "SELECT array_agg(",
+        ),
+        ("SELECT json_agg(user_id) FROM users", "CAST(coalesce(filter(array_agg(", "CAST(array_agg("),
+        (
+            "SELECT m[user_id] FROM (SELECT if(id > 0, map('a', 'x'), NULL) AS m, user_id FROM users)",
+            'IF(contains(map_keys("m"), "user_id"), element_at("m", "user_id"), '
+            'IF("m" IS NULL OR "user_id" IS NULL, NULL, \'\'))',
+            "__hogql_map_read",
+        ),
+        (
+            "SELECT toDecimal(-1.125, 2)",
+            "TRY_CAST(TRY_CAST(truncate(IF(typeof(__hogql_accurate_cast_value) = 'real', "
+            "CAST(__hogql_accurate_cast_value AS REAL) * REAL '1e2', "
+            "CAST(__hogql_accurate_cast_value AS DOUBLE) * DOUBLE '1e2')) AS BIGINT) * DECIMAL '0.01'",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
+        (
+            "SELECT toDecimal(user_id, 2) FROM users",
+            "truncate(TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 18)), 2)",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
         (
             "SELECT toDecimal(1 / 0, 8)",
             "BETWEEN DECIMAL '-92233720368.54775808' AND DECIMAL '92233720368.54775807'",
@@ -1201,7 +1414,9 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         # Trino rejects an aggregate inside a lambda, so the aggregate is computed outside and passed in.
         (
             "SELECT groupArray(id) AS ids, arrayMap(i -> ids[i], range(1, 3)) AS r FROM users",
-            'element_at(transform(ARRAY[ROW(array_agg("users"."id"))], __hogql_aggregates_0 -> transform(',
+            "element_at(transform(ARRAY[ROW("
+            + _group_array('array_agg("users"."id")')
+            + ")], __hogql_aggregates_0 -> transform(",
             '"i" -> element_at(array_agg(',
         ),
         (
@@ -1705,15 +1920,20 @@ def test_rejects_excessive_select_alias_expansion() -> None:
         prepare_and_print_ast(parse_select(f"SELECT {', '.join(projections)}"), _context_with_trino_table(), "trino")
 
 
-def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them() -> None:
-    projections = ["id AS a0", *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(1, 18)]]
+@pytest.mark.parametrize("seed_alias", ["a0", "id", "ID"])
+def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them(seed_alias: str) -> None:
+    projections = [
+        f"id + 1 AS {seed_alias}",
+        f"{seed_alias} + {seed_alias} AS a1",
+        *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(2, 18)],
+    ]
     sql, _ = prepare_and_print_ast(
         parse_select(f"WITH s AS (SELECT 1 AS id) SELECT {', '.join(projections)} FROM s"),
         _context_with_trino_table(),
         "trino",
     )
     with duckdb.connect(":memory:") as connection:
-        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(18))]
+        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(1, 19))]
 
 
 _LONG_ALIAS_CHAIN = ", ".join(["id AS a0", *[f"a{i - 1} + 1 AS a{i}" for i in range(1, 60)], "a0 + 1 AS z"])
@@ -1795,6 +2015,16 @@ def test_layered_select_aliases_keep_the_date_type_the_printer_inferred(date_ali
             "WITH s AS (SELECT properties FROM users) "
             "SELECT properties.flag AS a, coalesce(a, true) AS b, coalesce(a, false) AS c FROM s",
             'coalesce(CAST(json_extract_scalar("s"."properties", \'$["flag"]\') AS BOOLEAN), true)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b, "
+            "concat(properties.flag, '!') AS c FROM (SELECT properties, properties AS other FROM users) AS s",
+            'concat(CAST(json_extract_scalar("s"."other", \'$["flag"]\') AS VARCHAR)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b "
+            "FROM (SELECT properties, properties AS other FROM users) AS s WHERE properties.flag = 'x'",
+            'WHERE (json_extract_scalar("s"."other", \'$["flag"]\') = \'x\')',
         ),
     ],
 )
@@ -3016,7 +3246,7 @@ def test_prints_additional_semantics_safe_trino_expressions(expression: str, exp
             "UUIDv7ToDateTime(toUUID('01a09219-c11f-7429-a26e-794d5a382dd4'))",
             "from_base(substr(replace(CAST(",
         ),
-        ("make_timestamp(2024, 1, 2, 3, 4, 5.25)", "CAST(truncate(5.25) AS BIGINT)"),
+        ("make_timestamp(2024, 1, 2, 3, 4, 5.25)", "CAST(truncate(DOUBLE '5.25') AS BIGINT)"),
         (
             "make_timestamptz(2024, 1, 2, 3, 4, 5, 'America/New_York')",
             "with_timezone(IF(TRY_CAST(format(",
@@ -3335,7 +3565,6 @@ def test_prints_all_median_aggregate_combinators(name: str, window: str) -> None
         ("JSONHas(properties, user_id)", 'json_format(CAST(CAST("users"."user_id" AS VARCHAR) AS JSON))'),
         ("JSONExtractString(properties)", 'json_extract_scalar("users"."properties",'),
         ("created_at + 2", "date_add('second', CAST(2 AS BIGINT)"),
-        ("['a'][3]", "element_at(ARRAY['a'], 3)"),
         ("divideDecimal(toDecimal(1, 10), toDecimal(100, 10))", "1) / element_at(transform(ARRAY[100],"),
         (
             "divideDecimal(toDecimal(1, 10), toDecimal(100, 10), 4)",
@@ -3484,7 +3713,7 @@ def test_rejects_trino_identifiers_that_can_collide_with_parameter_binding(ident
         ("avgArrayOrNull([id]) OVER ()", 'count(ARRAY["users"."id"]) OVER ()'),
         ("avgArray([id]) OVER ()", "IF(cardinality(__hogql_values) = 0, nan()"),
         ("sumMap(map('a', id)) OVER ()", "map_from_entries(transform("),
-        ("avgWeighted(id, 1.0) OVER ()", 'array_agg(ROW("users"."id", 1.0)) OVER ()'),
+        ("avgWeighted(id, 1.0) OVER ()", 'array_agg(ROW("users"."id", DOUBLE \'1.0\')) OVER ()'),
         ("skewPopIf(id, id > 1) OVER ()", 'array_agg(IF((("users"."id" > 1)), CAST('),
         ("simpleLinearRegression(id, id * 2) OVER ()", "__hogql_state[5] * __hogql_state[1]"),
         ("groupUniqArrayArrayIf([id], id > 1) OVER ()", 'array_agg(IF((("users"."id" > 1)), ARRAY['),
@@ -3599,11 +3828,39 @@ def test_lowers_lag_in_frame_when_the_offset_is_inside_the_frame() -> None:
 
 
 @pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "SELECT row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT rank() OVER (ORDER BY created_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'rank() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT dense_rank() OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT first_value(user_id) OVER w, row_number() OVER w FROM users "
+            "WINDOW w AS (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            'first_value("users"."user_id") OVER "w", row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+    ],
+)
+def test_drops_the_frame_from_ranking_window_functions(query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_trino_table(), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
     ("expression", "feature_code"),
     [
         ("lag(user_id) OVER ()", "TRINO_WINDOW_ORDER_REQUIRED"),
         (
-            "row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "lag(user_id) OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
             "TRINO_WINDOW_FRAME_UNSUPPORTED",
         ),
     ],
@@ -3782,6 +4039,41 @@ def test_column_restricted_table_reads_only_its_allowed_columns() -> None:
     ],
 )
 def test_curated_array_field_over_a_text_column_compares_as_text(structure: str, query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
+    "structure, query, expected",
+    [
+        (
+            "`id` String, `tiers` Array(String)",
+            "SELECT groupArray(tiers)[1] FROM prices",
+            "cardinality(__hogql_array_read[1])), ARRAY[], element_at(",
+        ),
+        (
+            "`id` String, `tiers` Nullable(String)",
+            "SELECT groupArray(tiers)[1] FROM prices",
+            "cardinality(__hogql_array_read[1])), '', element_at(",
+        ),
+        *(
+            (structure, "SELECT tiers[1] FROM prices", 'SELECT element_at("prices"."tiers", 1)')
+            for structure in (
+                "`id` String, `tiers` Array(Tuple(a Int64, b String))",
+                "`id` String, `tiers` Array(Array(Int64))",
+                "`id` String, `tiers` Array(UUID)",
+            )
+        ),
+        (
+            "`id` String, `tiers` Array(String)",
+            "SELECT arrayMap(i -> tiers[i], [1]) FROM prices",
+            'IF("prices"."tiers" IS NOT NULL AND ("i" = 0 OR "i" > cardinality("prices"."tiers") '
+            'OR "i" < -cardinality("prices"."tiers")), \'\', element_at("prices"."tiers", "i"))',
+        ),
+    ],
+)
+def test_warehouse_array_read_defaults_to_the_stored_item_type(structure: str, query: str, expected: str) -> None:
     sql, _ = prepare_and_print_ast(parse_select(query), _context_with_warehouse_prices(structure), "trino")
 
     assert expected in sql

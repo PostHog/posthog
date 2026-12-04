@@ -71,7 +71,7 @@ QueryCacheS3Mode = Literal["off", "shadow", "on"]
 # while reads keep using the Redis copy; "on" stores the pointer in Redis and the entry in S3.
 QUERY_CACHE_S3_FLAG = "query-cache-s3-writes"
 
-# On the default registry, not get_cache_metrics_context: Celery and Temporal workers already
+# On the default registry, not the push gateway: Celery and Temporal workers already
 # serve scrape endpoints, and the push gateway replaces the whole job on every push, which
 # would collapse these per-call counters and histograms to the latest observation.
 S3_WRITE_COUNTER = Counter(

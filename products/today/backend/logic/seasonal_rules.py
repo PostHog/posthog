@@ -3,31 +3,38 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cached_property
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from django.utils import timezone
 
 from posthog.models import Team, User
 from posthog.models.oauth import has_live_claude_chat_connector_oauth_access
+from posthog.scopes.checks import scopes_not_covered
 
 from products.alerts.backend.facade.api import insight_ids_with_enabled_alerts
-from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Resource, Subject
-from products.authorization.backend.facade.enums import Action, ResourceType
+from products.dashboards.backend.facade.api import home_dashboard_insights
 from products.error_tracking.backend.facade.alerts import list_alerts, native_alerts_enabled
 from products.error_tracking.backend.facade.api import issue_exists
 from products.experiments.backend.facade.api import list_own_running_experiments
-from products.feature_flags.backend.facade.flags import has_active_flags
-from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insights_are_trends
+from products.experiments.backend.facade.contracts import RunningExperiment
+from products.feature_flags.backend.facade.api import RollingOutFlag, flags_rolling_out_created_by
+from products.product_analytics.backend.facade.api import recently_viewed_insights, viewable_insight_definitions
 from products.signals.backend.facade.inbox_status import InboxSetupState, get_inbox_status
 
 from ..facade.enums import SeasonalItemRule
+from .pulse_pins import INSIGHT_PREFIX, get_choices
 
 MAX_ITEMS = 4
 MIN_ITEMS = 2
+MAX_CHOICES = 3
 INSIGHT_VIEW_DAYS = 30
 RECENT_INSIGHTS_SCANNED = 20
+HOME_TILES_SCANNED = 12
 ISSUE_CREATED = "issue_created"
+TRENDS_QUERY = "TrendsQuery"
+UNTITLED_INSIGHT = "Untitled insight"
+
+KeyInsightSource = Literal["pinned", "dashboard", "recent"]
 
 
 @dataclass(frozen=True)
@@ -36,10 +43,19 @@ class InboxState:
     can_configure: bool
 
 
+@dataclass(frozen=True)
+class KeyInsight:
+    id: int
+    short_id: str
+    name: str
+    source: KeyInsightSource
+
+
 class Facts:
-    def __init__(self, team: Team, user: User) -> None:
+    def __init__(self, team: Team, user: User, scopes: frozenset[str] | None = None) -> None:
         self.team = team
         self.user = user
+        self.scopes = scopes
 
     @cached_property
     def uses_error_tracking(self) -> bool:
@@ -53,27 +69,47 @@ class Facts:
         )
 
     @cached_property
-    def recent_trends_insight_ids(self) -> list[int]:
+    def key_trends_insights(self) -> list[KeyInsight]:
+        candidates: dict[str, KeyInsightSource] = {}
+        for short_id in self._pinned_insights():
+            candidates.setdefault(short_id, "pinned")
+        for short_id in self._home_dashboard_insights():
+            candidates.setdefault(short_id, "dashboard")
+        for short_id in self._recently_viewed_insights():
+            candidates.setdefault(short_id, "recent")
+        definitions = viewable_insight_definitions(team=self.team, user=self.user, short_ids=list(candidates))
+        return [
+            KeyInsight(id=definition.id, short_id=short_id, name=definition.name or UNTITLED_INSIGHT, source=source)
+            for short_id, source in candidates.items()
+            if (definition := definitions.get(short_id)) is not None
+            and (definition.query.get("source") or {}).get("kind") == TRENDS_QUERY
+        ][:MAX_CHOICES]
+
+    def _pinned_insights(self) -> list[str]:
+        pins = get_choices(team=self.team, user_id=self.user.id, scopes=self.scopes).pins
+        return [pin.key.removeprefix(INSIGHT_PREFIX) for pin in pins if pin.key.startswith(INSIGHT_PREFIX)]
+
+    def _home_dashboard_insights(self) -> list[str]:
+        if self.scopes is not None and "*" not in self.scopes and scopes_not_covered(self.scopes, ("dashboard:read",)):
+            return []
+        home = home_dashboard_insights(team=self.team, user=self.user, limit=HOME_TILES_SCANNED)
+        return [tile.insight_short_id for tile in home.tiles] if home is not None else []
+
+    def _recently_viewed_insights(self) -> list[str]:
         since = timezone.now() - timedelta(days=INSIGHT_VIEW_DAYS)
-        recent = [
-            insight
+        return [
+            insight.short_id
             for insight in recently_viewed_insights(
                 team_id=self.team.id, user_id=self.user.id, limit=RECENT_INSIGHTS_SCANNED
             )
             if (viewed_at := getattr(insight, "last_viewed_at", None)) is not None and viewed_at >= since
         ]
-        trends = viewable_insights_are_trends(
-            team=self.team, user=self.user, short_ids=[insight.short_id for insight in recent]
-        )
-        return [insight.id for insight in recent if trends.get(insight.short_id)]
-
-    @property
-    def viewed_trends_insight(self) -> bool:
-        return bool(self.recent_trends_insight_ids)
 
     @cached_property
-    def has_insight_alert(self) -> bool:
-        return bool(insight_ids_with_enabled_alerts(team_id=self.team.id, insight_ids=self.recent_trends_insight_ids))
+    def alerted_insight_ids(self) -> set[int]:
+        return insight_ids_with_enabled_alerts(
+            team_id=self.team.id, insight_ids=[insight.id for insight in self.key_trends_insights]
+        )
 
     @cached_property
     def inbox(self) -> InboxState:
@@ -81,18 +117,14 @@ class Facts:
         return InboxState(setup_state=status.setup_state, can_configure=status.can_configure)
 
     @cached_property
-    def has_active_flags(self) -> bool:
-        allowed = authorization.list_objects(
-            resource=Resource(type=ResourceType.FEATURE_FLAG, project_id=self.team.parent_team_id or self.team.pk),
-            action=Action.VIEW,
-            subject=Subject(user_id=self.user.pk),
+    def rolling_out_flags(self) -> list[RollingOutFlag]:
+        return flags_rolling_out_created_by(
+            team=self.team.parent_team or self.team, user_id=self.user.pk, limit=MAX_CHOICES
         )
-        sees_every_flag = allowed.complete and allowed.excluded and not allowed.ids
-        return sees_every_flag and has_active_flags(self.team.parent_team or self.team)
 
     @cached_property
-    def has_running_experiment(self) -> bool:
-        return bool(list_own_running_experiments(team_id=self.team.id, user_id=self.user.id, limit=1))
+    def running_experiments(self) -> list[RunningExperiment]:
+        return list_own_running_experiments(team_id=self.team.id, user_id=self.user.id, limit=MAX_CHOICES)
 
     @cached_property
     def has_chat_connector(self) -> bool:
@@ -133,11 +165,12 @@ class _ErrorAlerts(Rule):
 
 class _MetricAlert(Rule):
     scopes = ("insight:read", "alert:read")
+    reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
-        if not facts.viewed_trends_insight:
+        if not facts.key_trends_insights:
             return HIDDEN
-        return RuleResult(shown=True, done=facts.has_insight_alert)
+        return RuleResult(shown=True, done=bool(facts.alerted_insight_ids))
 
 
 class _Scout(Rule):
@@ -152,12 +185,12 @@ class _Scout(Rule):
         return RuleResult(shown=True, done=False)
 
 
-class _ActiveFlags(Rule):
+class _RollingOutFlags(Rule):
     scopes = ("feature_flag:read",)
     reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
-        return RuleResult(shown=True) if facts.has_active_flags else HIDDEN
+        return RuleResult(shown=True) if facts.rolling_out_flags else HIDDEN
 
 
 class _RunningExperiments(Rule):
@@ -165,7 +198,7 @@ class _RunningExperiments(Rule):
     reads_project_owner = True
 
     def evaluate(self, facts: Facts) -> RuleResult:
-        return RuleResult(shown=True) if facts.has_running_experiment else HIDDEN
+        return RuleResult(shown=True) if facts.running_experiments else HIDDEN
 
 
 class _ChatConnector(Rule):
@@ -180,7 +213,7 @@ RULES: dict[SeasonalItemRule, Rule] = {
     SeasonalItemRule.ERROR_ALERTS: _ErrorAlerts(),
     SeasonalItemRule.METRIC_ALERT: _MetricAlert(),
     SeasonalItemRule.SCOUT: _Scout(),
-    SeasonalItemRule.ACTIVE_FLAGS: _ActiveFlags(),
+    SeasonalItemRule.ROLLING_OUT_FLAGS: _RollingOutFlags(),
     SeasonalItemRule.RUNNING_EXPERIMENTS: _RunningExperiments(),
     SeasonalItemRule.CHAT_CONNECTOR: _ChatConnector(),
 }

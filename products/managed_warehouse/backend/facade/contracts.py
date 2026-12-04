@@ -24,7 +24,9 @@ from posthog.dataclasses import frozen
 
 __all__ = [
     "ControlPlaneRejectedError",
+    "InvalidLoginNameError",
     "InvalidLoginTeamError",
+    "LoginAlreadyExistsError",
     "LoginKind",
     "LoginMode",
     "LoginNotFoundError",
@@ -38,6 +40,9 @@ __all__ = [
     "QueryHistoryPage",
     "QueryHistoryRow",
     "QueryNotFoundError",
+    "QueryCostEstimate",
+    "QueryCostTable",
+    "QueryCostWarning",
     "StorageOverview",
     "StorageTableUsage",
     "UsageBreakdownRow",
@@ -73,6 +78,7 @@ __all__ = [
     "ProvisionedWarehouseLogin",
     "ManagedWarehouseProvisionStatus",
     "ManagedWarehouseSourceAuth",
+    "ManagedWarehouseSourceJobDayCount",
     "ManagedWarehouseSourceJobRecord",
     "ManagedWarehouseSourceJobStatus",
     "ManagedWarehouseSourceJobUpdate",
@@ -403,6 +409,15 @@ class ManagedWarehouseSourceJobRecord:
 
 
 @dataclass(frozen=True, kw_only=True)
+class ManagedWarehouseSourceJobDayCount:
+    """Finished copy and register attempts for one calendar day in the requested timezone."""
+
+    day: date
+    completed: int
+    failed: int
+
+
+@dataclass(frozen=True, kw_only=True)
 class DuckLakeS3Secret:
     """One temporary DuckDB S3 secret, scoped to a single self-managed table's object path."""
 
@@ -718,6 +733,8 @@ class QueryHistoryRow:
     billable_bytes: int
     cpu_seconds: float | None
     query: str
+    # True for a query PostHog ran itself to list tables.
+    internal: bool
     # Marginal price of the row's billable bytes. The monthly free tier is not applied per row.
     estimated_cost_usd: Decimal
 
@@ -776,6 +793,14 @@ class InvalidLoginTeamError(ValueError):
     """The project does not belong to the organization."""
 
 
+class InvalidLoginNameError(ValueError):
+    """The login name is reserved or not allowed."""
+
+
+class LoginAlreadyExistsError(Exception):
+    """The warehouse already has a login with that name."""
+
+
 LoginKind = Literal["root", "project_reader", "project_user", "other"]
 LoginMode = Literal["reader", "user"]
 
@@ -793,6 +818,7 @@ class WarehouseLogin:
     updated_at: str | None
     queries_30d: int | None
     billable_bytes_30d: int | None
+    works_with_trino: bool
 
 
 @frozen
@@ -801,3 +827,36 @@ class WarehouseLoginCredential:
 
     login: WarehouseLogin
     password: str = field(repr=False)
+
+
+QueryCostWarning = Literal["no_filter_on_large_table", "exceeds_cap", "size_unknown"]
+
+
+@frozen
+class QueryCostTable:
+    catalog: str
+    schema: str
+    table: str
+    # Stored data bytes of the table, or None when the storage listing has no matching table.
+    size_bytes: int | None
+    # Whether the query constrains at least one column of the table.
+    has_filter: bool
+
+
+@frozen
+class QueryCostEstimate:
+    """The stored size of the distinct tables a SQL editor query reads, before it runs.
+
+    The size counts each table once. Trino's IO plan does not show how often a query scans a table, so a query that
+    reads a table more than once can scan more than ``upper_bound_bytes``.
+    """
+
+    tables: tuple[QueryCostTable, ...]
+    upper_bound_bytes: int | None
+    # Marginal compute price of the upper bound. The monthly free tier is not applied.
+    estimated_cost_usd: Decimal | None
+    cap_bytes: int | None
+    exceeds_cap: bool
+    # False when any table has an unknown size, so ``upper_bound_bytes`` undercounts.
+    complete: bool
+    warnings: tuple[QueryCostWarning, ...]
