@@ -52,3 +52,24 @@ export const retryOnDependencyUnavailableError = async <T>(
 
     throw new Error('Should not get here')
 }
+
+const CAUSE_DEPTH = 5
+
+/**
+ * A dependency that did not answer, such as a pooler past its query_wait_timeout or a dropped
+ * connection (SQLSTATE class 08), rather than a bug: the same work can succeed once it answers.
+ */
+export function isDependencyError(error: unknown): boolean {
+    let current = error
+    for (let depth = 0; current && depth < CAUSE_DEPTH; depth++) {
+        if (current instanceof DependencyUnavailableError) {
+            return true
+        }
+        const code = (current as { code?: unknown }).code
+        if (typeof code === 'string' && code.startsWith('08')) {
+            return true
+        }
+        current = (current as { cause?: unknown }).cause
+    }
+    return false
+}

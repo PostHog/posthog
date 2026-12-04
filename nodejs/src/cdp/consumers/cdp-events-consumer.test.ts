@@ -1204,6 +1204,44 @@ describe('CdpEventsConsumer', () => {
                 expect(invocations).toHaveLength(1)
             })
 
+            it('parks a malformed message once when its batch fails on a dependency and is read again', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.no_filters,
+                })
+                jest.spyOn(processor['hogFunctionManager'], 'getHogFunctionsForTeam').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+                const batch = [
+                    createKafkaMessage('not json at all'),
+                    createKafkaMessage(createIncomingEvent(team.id, {}), { offset: 1 }),
+                ]
+
+                await expect(handleBatch(batch)).rejects.toThrow('Postgres is down')
+                await handleBatch(batch)
+
+                expect(mockProducerObserver.getProducedKafkaMessagesForTopic('cdp_events_dlq_test')).toHaveLength(1)
+            })
+
+            it('releases the masking claims of a destination when the workflow build fails on a dependency', async () => {
+                await insertHogFunction({
+                    ...HOG_EXAMPLES.simple_fetch,
+                    ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                    ...HOG_FILTERS_EXAMPLES.no_filters,
+                    ...HOG_MASK_EXAMPLES.all,
+                })
+                const globals = await processor._parseKafkaBatch([createKafkaMessage(createIncomingEvent(team.id, {}))])
+                jest.spyOn(processor['hogFlowPipeline'], 'loadHogFlowsForTeams').mockRejectedValueOnce(
+                    new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+                )
+
+                await expect(processor.processBatch(globals)).rejects.toThrow('Postgres is down')
+
+                const { invocations } = await processor.processBatch(globals)
+                expect(invocations).toHaveLength(1)
+            })
+
             it('parks nothing when every function builds', async () => {
                 await insertHogFunction({
                     ...HOG_EXAMPLES.simple_fetch,

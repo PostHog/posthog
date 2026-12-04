@@ -1,6 +1,7 @@
 import { Message } from 'node-rdkafka'
 
 import { KafkaConsumerInterface, createKafkaConsumer } from '~/common/kafka/consumer'
+import { DEFAULT_DEPENDENCY_RETRY } from '~/common/kafka/consumer/consumer-v2'
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
 import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
@@ -39,6 +40,22 @@ const isEventObject = (value: unknown): value is RawClickHouseEvent =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
 type TeamWithEventNameGate = { team: Team; gate: EventNameGate }
+
+type Build = { release: () => Promise<void> }
+
+/**
+ * Like Promise.all, but waits for every build and releases the masking claims of those that
+ * succeeded when another one failed. The batch is read again, and a claim left in place would mask
+ * its events as duplicates.
+ */
+async function allOrRelease<A extends Build, B extends Build>(builds: [Promise<A>, Promise<B>]): Promise<[A, B]> {
+    const [a, b] = await Promise.allSettled(builds)
+    if (a.status === 'fulfilled' && b.status === 'fulfilled') {
+        return [a.value, b.value]
+    }
+    await Promise.all([a, b].flatMap((build) => (build.status === 'fulfilled' ? [build.value.release()] : [])))
+    throw a.status === 'rejected' ? a.reason : (b as PromiseRejectedResult).reason
+}
 
 const EVENT_HOG_FLOW_TRIGGER_TYPES: HogFlowTriggerType[] = ['event']
 
@@ -79,7 +96,7 @@ export class CdpEventsConsumer<
         super(config, deps)
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.kafkaConsumer = createKafkaConsumer({ groupId, topic })
+        this.kafkaConsumer = createKafkaConsumer({ groupId, topic, dependencyRetry: DEFAULT_DEPENDENCY_RETRY })
         this.deadLetterService = new CdpDeadLetterService(config, {
             outputs: this.outputs,
             output: CDP_EVENTS_DLQ_OUTPUT,
@@ -104,7 +121,7 @@ export class CdpEventsConsumer<
         // TODO: Add a helper to hog functions to determine if they require groups or not and then only load those
         await this.groupsManager.addGroupsToGlobalsList(invocationGlobals)
 
-        const [hogBuild, hogflowBuild] = await Promise.all([
+        const [hogBuild, hogflowBuild] = await allOrRelease([
             this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: runsOnEvents,
@@ -370,14 +387,21 @@ export class CdpEventsConsumer<
             })
 
             return await instrumentFn('cdpConsumer.handleEachBatch', async () => {
-                const invocationGlobals = await this._parseKafkaBatch(messages)
-                // Awaited, not backgrounded: the offsets for these messages are stored once this
-                // handler resolves, so a record has to exist by then or the event is gone.
-                const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
-                    this.deadLetterService.produceForBatch(messages)
-                )
+                try {
+                    const invocationGlobals = await this._parseKafkaBatch(messages)
+                    // Awaited, not backgrounded: the offsets for these messages are stored once this
+                    // handler resolves, so a record has to exist by then or the event is gone.
+                    const { backgroundTask } = await this.processBatch(invocationGlobals, () =>
+                        this.deadLetterService.produceForBatch(messages)
+                    )
 
-                return { backgroundTask }
+                    return { backgroundTask }
+                } catch (error) {
+                    // The consumer can read this batch again in the same process, which records its
+                    // failures again, so the ones recorded now would be parked twice.
+                    this.deadLetterService.discardPending()
+                    throw error
+                }
             })
         })
     }

@@ -1,6 +1,8 @@
 import { CODES, Message, KafkaConsumer as RdKafkaConsumer } from 'node-rdkafka'
 
 import { ImageFetchBatchJoiner } from '../../../ingestion/pipelines/sessionreplay/ml-mirror-image-fetch/image-fetch-batch-joiner'
+import { DependencyUnavailableError } from '../../utils/db/error'
+import { awaitDependency } from '../../utils/dependency-wait'
 import { captureException } from '../../utils/posthog'
 import { delay } from '../../utils/utils'
 import { KafkaConsumerV2 } from './consumer-v2'
@@ -116,6 +118,9 @@ describe('KafkaConsumerV2', () => {
             assign: jest.fn(),
             unassign: jest.fn(),
             rebalanceProtocol: jest.fn().mockReturnValue('COOPERATIVE'),
+            seek: jest
+                .fn()
+                .mockImplementation((_tp: unknown, _timeout: number, cb: (err: Error | null) => void) => cb(null)),
         }
 
         // Capture the rebalance callback the consumer registers via rdKafkaConfig
@@ -847,6 +852,73 @@ describe('KafkaConsumerV2', () => {
         // afterEach calls disconnect() — the loopDone has already settled, so it's a no-op.
     })
 
+    describe('with a dependency retry', () => {
+        const batch = [createMessage({ offset: 7, partition: 0 }), createMessage({ offset: 8, partition: 0 })]
+        const poolerTimeout = () =>
+            new DependencyUnavailableError('query_wait_timeout', 'Postgres', new Error('query_wait_timeout'))
+
+        beforeEach(() => {
+            consumer = new KafkaConsumerV2({
+                groupId: 'test-group',
+                topic: 'test-topic',
+                dependencyRetry: { initialBackoffMs: 1, maxBackoffMs: 1 },
+            })
+            mockRdKafka.seek.mockImplementation(((
+                tp: { partition: number; offset: number },
+                _timeout: number,
+                cb: any
+            ) => {
+                backlog.push(...batch.filter((m) => m.partition === tp.partition && m.offset >= tp.offset))
+                cb(null)
+            }) as any)
+        })
+
+        it.each([
+            ['a dependency error', poolerTimeout()],
+            [
+                'a connection-class SQLSTATE',
+                Object.assign(new Error('query_wait_timeout'), { code: '08P01', severity: 'FATAL' }),
+            ],
+            ['a dependency error as the cause', new Error('build failed', { cause: poolerTimeout() })],
+        ])('holds a batch that fails on %s and reads it again', async (_label, error) => {
+            const eachBatch = jest.fn().mockRejectedValueOnce(error).mockResolvedValue({})
+            await startConsuming(eachBatch)
+
+            consumeCallback!(null, batch)
+            await delay(20)
+
+            expect(eachBatch.mock.calls).toEqual([[batch], [batch]])
+            expect(mockRdKafka.offsetsStore.mock.calls).toEqual([[[{ topic: 'test-topic', partition: 0, offset: 9 }]]])
+            expect(consumer.hasFailed()).toBe(false)
+        })
+
+        it.each([
+            ['any other error', new Error('boom'), () => {}],
+            [
+                'a dependency error it cannot rewind',
+                poolerTimeout(),
+                () =>
+                    mockRdKafka.seek.mockImplementation(((_tp: any, _t: any, cb: any) =>
+                        cb(new Error('seek failed'))) as any),
+            ],
+        ])('stops the loop without storing offsets on %s', async (_label, error, arrange) => {
+            arrange()
+            const eachBatch = jest.fn().mockRejectedValue(error)
+            await consumer.connect(eachBatch)
+            const loopDone = (consumer as any).loopDone as Promise<void>
+            registeredRebalanceCb!({ code: CODES.ERRORS.ERR__ASSIGN_PARTITIONS } as any, [
+                { topic: 'test-topic', partition: 0 },
+            ])
+            releaseConsume()
+            await delay(5)
+
+            consumeCallback!(null, batch)
+
+            await expect(loopDone).rejects.toBe(error)
+            expect(mockRdKafka.offsetsStore).not.toHaveBeenCalled()
+        })
+    })
+
     it('callEachBatchWhenEmpty: empty batches still call eachBatch', async () => {
         consumer = (() => {
             jest.mocked(require('node-rdkafka').KafkaConsumer)
@@ -1059,6 +1131,29 @@ describe('KafkaConsumerV2', () => {
         const eachBatch = jest.fn(() => Promise.resolve({}))
         await startConsuming(eachBatch)
         expect(consumer.isHealthy().isError()).toBe(false)
+    })
+
+    it.each([
+        ['waits on a dependency', 61_000, () => awaitDependency(triggerablePromise().promise), 'degraded'],
+        ['waits on nothing it declared', 61_000, () => triggerablePromise().promise, 'error'],
+        [
+            'has waited on a dependency for too long',
+            11 * 60_000,
+            () => awaitDependency(triggerablePromise().promise),
+            'error',
+        ],
+    ])('Health: a batch that %s for %i ms reports %s', async (_label, elapsedMs, wait, status) => {
+        const eachBatch = jest.fn().mockImplementation(wait)
+        await startConsuming(eachBatch)
+        consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
+        await delay(5)
+
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + elapsedMs)
+        try {
+            expect(consumer.isHealthy().status).toBe(status)
+        } finally {
+            clock.mockRestore()
+        }
     })
 })
 
