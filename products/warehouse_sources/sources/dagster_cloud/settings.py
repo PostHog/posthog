@@ -306,9 +306,8 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         # Seen in production: a repository whose stored instigator state has become unreadable to
         # Dagster+ itself (a corrupted/legacy serialized id) makes every instigationStatesOrError
         # call for that one repository fail forever, on Dagster's side, not ours. Skipping it keeps
-        # this table syncing for every other repository instead of failing the whole table on one
-        # unreadable parent. INSTIGATION_STATE_PARENTS_CONFIG below keeps instigation_ticks off
-        # this skip, since its fan-out resumes by parent index.
+        # this table syncing for every other repository. INSTIGATION_STATE_PARENTS_CONFIG below
+        # keeps instigation_ticks off this skip.
         skip_message_substrings=("Invalid serialized InstigatorID",),
         fan_out=DagsterCloudFanOutConfig(
             parent_kind="repositories",
@@ -585,8 +584,6 @@ REPOSITORIES_PARENT_CONFIG = DagsterCloudEndpointConfig(
 
 ASSET_CHECK_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["assets"], query=ASSET_CHECK_PARENTS_QUERY)
 
-# instigation_ticks fans out over instigation_states as its parent and resumes by parent index.
-# Letting that walk skip a repository the way the instigation_states table does would shrink its
-# parent list between runs, shifting the index-based resume and the shared incremental watermark
-# onto the wrong parent, so this config keeps the message-based skip off.
+# instigation_ticks resumes its parent walk by index, so skipping a repository here would shift
+# that index (and the shared incremental watermark) onto the wrong parent.
 INSTIGATION_STATE_PARENTS_CONFIG = replace(DAGSTER_CLOUD_ENDPOINTS["instigation_states"], skip_message_substrings=())

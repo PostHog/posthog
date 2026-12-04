@@ -272,9 +272,8 @@ def _extract_rows(
         return None
     if typename != endpoint_config.success_typename:
         message = container.get("message", "")
-        # Restricted to PythonError: every OrError union here also has a domain-specific member
-        # (RepositoryNotFoundError, RunNotFoundError, ...) that exposes the same `message` field,
-        # and a substring meant for a vendor-internal failure must not also match one of those.
+        # A domain-specific member (RepositoryNotFoundError, RunNotFoundError, ...) exposes the
+        # same `message` field, so the skip must not match one of those by accident.
         if typename == "PythonError" and any(
             substring in message for substring in endpoint_config.skip_message_substrings
         ):
@@ -438,8 +437,7 @@ def _iter_run_parents(
 
 
 def _iter_instigation_state_parents(sess: requests.Session, url: str) -> Iterator[dict[str, Any]]:
-    # INSTIGATION_STATE_PARENTS_CONFIG, not the instigation_states table's own config: see its
-    # definition for why this parent walk must not skip a repository the way the table does.
+    # INSTIGATION_STATE_PARENTS_CONFIG, not the table's own config; see its definition.
     endpoint_config = INSTIGATION_STATE_PARENTS_CONFIG
     for repository in _iter_repository_parents(sess, url):
         payload = _execute_query(sess, url, endpoint_config.query, {"repositoryID": repository["repositoryId"]})

@@ -370,9 +370,7 @@ class TestRepositoryFanOut:
         assert [row["name"] for row in result.rows] == ["s"]
 
     def test_unreadable_instigator_state_is_skipped(self) -> None:
-        # Dagster+ wraps a corrupted/unreadable instigator state in a PythonError, not a
-        # dedicated OrError member, so matching the message (not just the typename) is needed
-        # to skip this one repository instead of failing the whole sync forever.
+        # Dagster+ wraps a corrupted instigator state in a PythonError, not a dedicated member.
         logger = MagicMock()
         result = _driver().run(
             "instigation_states",
@@ -408,9 +406,7 @@ class TestRepositoryFanOut:
         assert "Invalid serialized InstigatorID" in warning
 
     def test_unrelated_error_with_a_matching_message_still_raises(self) -> None:
-        # The skip is restricted to PythonError: schedulesOrError-style sibling unions also
-        # expose `message` on a domain-specific member, and that member must still fail the
-        # sync even if its text happens to contain the same words as the vendor's own bug.
+        # A domain-specific member must still fail the sync even with a matching message.
         result = _driver().run(
             "instigation_states",
             _route(
@@ -473,8 +469,7 @@ class TestTwoLevelFanOut:
         assert tick_variables["afterTimestamp"] == EPOCH_2024
 
     def test_an_unreadable_repository_fails_the_tick_parent_walk(self) -> None:
-        # This parent walk resumes by index and feeds a shared incremental watermark, so
-        # dropping a repository from it would shift the resume onto the wrong parent.
+        # This index-based resume would shift onto the wrong parent if one were dropped.
         result = _driver().run(
             "instigation_ticks",
             _route(
