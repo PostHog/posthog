@@ -29,7 +29,9 @@ _CREDENTIAL = re.compile(
     "|".join(
         (
             r"\b(?:" + "|".join(re.escape(prefix) for prefix in _POSTHOG_SECRET_PREFIXES) + r")[A-Za-z0-9]{16,}\b",
-            r"\bgh[psour]_[A-Za-z0-9]{20,}\b",
+            # A GitHub installation token can hold a JWT, so its pattern takes dots and dashes too.
+            r"\bghs_[A-Za-z0-9._-]{20,}",
+            r"\bgh[pour]_[A-Za-z0-9]{20,}\b",
             r"\bgithub_pat_[A-Za-z0-9_]{20,}\b",
             r"\bglpat-[A-Za-z0-9_-]{20,}",
             # Google.
