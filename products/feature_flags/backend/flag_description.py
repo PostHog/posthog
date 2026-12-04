@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from posthog.dataclasses import frozen
 
 from products.feature_flags.backend.facade.config import detect_config_format
-from products.feature_flags.backend.facade.edits import parse_percentage
+from products.feature_flags.backend.facade.edits import group_type_index, parse_percentage
 from products.feature_flags.backend.facade.filters import condition_aggregation, condition_rollout_percentage
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -17,6 +17,11 @@ class ConditionShape:
 
 @frozen
 class FlagDescription:
+    """Every field goes to analytics as is.
+
+    No field may hold a value a customer typed, such as a flag key or a variant key.
+    """
+
     active: bool
     holdout: bool
     enrollment: bool
@@ -31,10 +36,6 @@ def _mappings(value: object) -> list[Mapping]:
     return [item for item in value if isinstance(item, Mapping)] if isinstance(value, list) else []
 
 
-def _group_index(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
 def describe_flag(flag: FeatureFlag) -> FlagDescription | None:
     if detect_config_format(flag.filters).kind != "v1":
         return None
@@ -43,7 +44,7 @@ def describe_flag(flag: FeatureFlag) -> FlagDescription | None:
         ConditionShape(
             rollout=parse_percentage(condition_rollout_percentage(condition)),
             has_properties=bool(condition.get("properties")),
-            aggregation=_group_index(condition_aggregation(condition, flag.aggregation_group_type_index)),
+            aggregation=group_type_index(condition_aggregation(condition, flag.aggregation_group_type_index)),
         )
         for condition in _mappings(flag.conditions)
     )

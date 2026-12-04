@@ -17537,7 +17537,7 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
         self.addCleanup(recorder.stop)
 
     def _record(self, message: dict[str, Any]) -> dict[str, Any]:
-        if message["event"] == "feature flag launch checked":
+        if message["event"] == "feature flag targeting changed":
             self.sent.append(message)
         return message
 
@@ -17668,13 +17668,13 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
         flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
 
         def fail_launch_event(**kwargs: Any) -> None:
-            if kwargs["event"] == "feature flag launch checked":
+            if kwargs["event"] == "feature flag targeting changed":
                 raise ConnectionError("capture down")
 
         with patch("posthog.event_usage.posthoganalytics.capture", side_effect=fail_launch_event) as capture:
             response = self._patch(flag, {"filters": FULL})
 
-        assert "feature flag launch checked" in [call.kwargs["event"] for call in capture.call_args_list]
+        assert "feature flag targeting changed" in [call.kwargs["event"] for call in capture.call_args_list]
 
         assert response.status_code == status.HTTP_200_OK, response.content
         flag.refresh_from_db()
@@ -17684,9 +17684,27 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
         flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
         FeatureFlag.objects.filter(pk=flag.pk).update(filters=Value(None, JSONField()))
 
-        response = self._patch(flag, {"filters": FULL})
+        with patch("products.feature_flags.backend.api.feature_flag.capture_exception") as captured:
+            response = self._patch(flag, {"filters": FULL})
 
         assert response.status_code == status.HTTP_200_OK, response.content
         flag.refresh_from_db()
         assert flag.filters["groups"][0]["rollout_percentage"] == 100
         assert self.sent == []
+        assert [type(call.args[0]) for call in captured.call_args_list] == [AttributeError]
+
+    def test_save_succeeds_when_the_event_cannot_be_built(self):
+        flag = self._flag({"groups": [{"properties": [], "rollout_percentage": 50}]})
+        failure = RuntimeError("event source down")
+
+        with (
+            patch("products.feature_flags.backend.api.feature_flag.get_event_source", side_effect=failure),
+            patch("products.feature_flags.backend.api.feature_flag.capture_exception") as captured,
+        ):
+            response = self._patch(flag, {"filters": FULL})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        flag.refresh_from_db()
+        assert flag.filters["groups"][0]["rollout_percentage"] == 100
+        assert self.sent == []
+        assert [call.args[0] for call in captured.call_args_list] == [failure]
