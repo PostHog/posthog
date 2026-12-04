@@ -1056,7 +1056,11 @@ def _reads_tables_the_walk_cannot_name(
         .exclude(deleted=True)
         .values_list("source_table_name", "joining_table_name")
     ):
-        for key in forms(source):
+        sources = forms(source)
+        # The schema build mirrors a join from `persons` onto `events`, so a read of `events` reaches it too.
+        if _root_table_name(source) == "persons":
+            sources |= forms("events")
+        for key in sources:
             joins[key] |= forms(target)
     gated = {_name_key(name) for name in gated_tables}
     frontier = {key for name in set(read_names) | gated_tables for key in forms(name)}

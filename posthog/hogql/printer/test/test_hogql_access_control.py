@@ -688,6 +688,13 @@ class TestDeniedTableError(BaseTest):
                 denied=True,
             ),
             param(
+                "trace_read_through_a_join_mirrored_from_persons",
+                "none",
+                "SELECT event AS name FROM events",
+                joins=(("persons", "posthog.trace_spans"),),
+                denied=True,
+            ),
+            param(
                 "trace_read_through_chained_joins",
                 "none",
                 "SELECT event AS name FROM events",
