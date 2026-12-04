@@ -78,8 +78,19 @@ class TestTickTeam(BaseTest):
         self._edit(flag, 10, 25, STARTED_AT - HOUR)
 
         tick_team(self.team.pk, STARTED_AT)
+        tick_team(self.team.pk, STARTED_AT + timedelta(minutes=15))
 
         assert self._windows() == []
+
+    def test_an_entry_written_after_a_tick_with_an_earlier_time_opens_a_window(self) -> None:
+        flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        tick_team(self.team.pk, STARTED_AT + HOUR)
+        self._edit(flag, 10, 25, STARTED_AT + HOUR - timedelta(minutes=5))
+
+        tick_team(self.team.pk, STARTED_AT + HOUR + timedelta(minutes=15))
+
+        assert self._windows() == ["10% to 25%: open None"]
 
     def test_a_cursor_older_than_the_longest_window_skips_the_edits_before_it(self) -> None:
         flag = self._flag(10)
