@@ -325,7 +325,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         self._add_to_stored_day(1)
 
         with (
-            patch("products.alerts.backend.evaluation.trends.threshold_breached", side_effect=RuntimeError("replay")),
+            patch("products.alerts.backend.evaluation.trends.threshold_decision", side_effect=RuntimeError("replay")),
             patch(f"{_SHADOW}.capture_exception") as captured,
         ):
             _, properties = self._shadowed_check(alert)
@@ -334,7 +334,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             properties["outcome"],
             properties["decision_changed"],
             properties["live_breached"],
-            properties["decision_error"],
+            properties["decision_unknown"],
         ) == ("mismatch", None, None, "RuntimeError")
         assert captured.call_count == 1
 
@@ -744,7 +744,22 @@ class TestAsServedDecision(BaseTest):
                 ),
                 (False, False, None, 1),
             ),
-            ("nothing_would_be_served", _stored(SeriesValuesAsServed(settled_hours=6)), (None, None, None, 0)),
+            ("nothing_would_be_served", _stored(SeriesValuesAsServed(settled_hours=6)), (None, None, "not_served", 0)),
+            (
+                "compared_bucket_read_partly_from_stored_values_without_a_stored_value",
+                _stored(
+                    SeriesValuesAsServed(settled_hours=6, stored_buckets=frozenset({_EARLIER}), split_bucket=_LATER),
+                    {_EARLIER: 8.0},
+                ),
+                (None, False, "split_bucket", 2),
+            ),
+            (
+                "bucket_without_a_stored_value_that_the_check_does_not_compare",
+                _stored(SeriesValuesAsServed(settled_hours=6, split_bucket=_EARLIER), {_LATER: 20.0}),
+                (False, False, None, 1),
+                {"type": "absolute", "bounds": {"upper": 100}},
+                "absolute_value",
+            ),
             ("no_serving_asked_about", _stored(None), (None, None, None, None)),
             (
                 "settings_the_check_fails_on",
@@ -800,7 +815,7 @@ class TestAsServedDecision(BaseTest):
         assert (
             properties["decision_changed"],
             properties["live_breached"],
-            properties["decision_error"],
+            properties["decision_unknown"],
             properties["as_served_buckets"],
         ) == recorded
 

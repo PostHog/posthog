@@ -29,7 +29,7 @@ from posthog.tasks.alerts.trends import (
     query_excludes_incomplete_periods,
 )
 
-from products.alerts.backend.evaluation.comparator import evaluate_threshold
+from products.alerts.backend.evaluation.comparator import compared_points, evaluate_threshold
 from products.alerts.backend.evaluation.contract import (
     INSIGHT_TYPE_CHANGED_MESSAGE,
     ONGOING_PERIOD_EXCLUDED_MESSAGE,
@@ -314,10 +314,27 @@ class _PreparedExtraction:
         return series
 
 
-def threshold_breached(settings: TrendsThresholdSettings, query: Any, calculation_result: InsightResult) -> bool:
+@frozen
+class ThresholdDecision:
+    breached: bool
+    compared_dates: frozenset[str]
+
+
+def threshold_decision(
+    settings: TrendsThresholdSettings, query: Any, calculation_result: InsightResult
+) -> ThresholdDecision:
     extraction = _PreparedExtraction.of(settings, query)
     extracted = extraction.extract(calculation_result)
-    return bool(evaluate_threshold(extracted, extraction.condition, extraction.threshold).breaches)
+    evaluation = evaluate_threshold(extracted, extraction.condition, extraction.threshold)
+    return ThresholdDecision(
+        breached=bool(evaluation.breaches),
+        compared_dates=frozenset(
+            point.date
+            for series in extracted.series
+            for point in compared_points(series, extraction.condition)
+            if point.date is not None
+        ),
+    )
 
 
 def _breakdown_identity(result: dict[str, Any]) -> str:

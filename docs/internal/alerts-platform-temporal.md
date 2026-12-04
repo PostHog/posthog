@@ -689,10 +689,14 @@ It then runs the alert's own decision on the stored values for those buckets and
 A day bucket in a project that is not on UTC can be read partly from stored values and partly from events.
 The comparison tries that bucket both ways, and `decision_changed` is true when either one changes the decision.
 That is an estimate, because the comparison has no hourly values for the bucket, so `as_served_split_bucket` marks those comparisons.
+When that bucket has no stored value yet and the alert compares it, the decision cannot be replayed.
 The replay does not ask whether the query's filter kinds are trusted, because its answer is what decides which kinds to trust.
-`decision_changed` is empty when a served check would have read no stored bucket, when the comparison has no stored values, and when the check's own decision cannot be run again.
-`decision_error` names the failure in the last case.
+`decision_changed` is empty when the decision is not known, and `decision_unknown` says why.
+`not_served` means a served check would have read no stored bucket.
+`split_bucket` means the alert compares a bucket that would be read partly from stored values and has no stored value.
+Any other value names the error that stopped the check's own decision from running again.
 A query with modifiers is never served, so its comparison records no decision.
+A cumulative or smoothed insight records none either, because each of its values is built from several buckets.
 A comparison whose stored read runs out of time records `unavailable` with the reason `query_timed_out`, like one refused for load, and is not reported as an error.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.

@@ -43,7 +43,7 @@ from products.alerts.backend.evaluation.trends import (
     RELATIVE_CONDITION_ON_NON_TIME_SERIES_MESSAGE,
     TrendsExtractor,
     TrendsThresholdSettings,
-    threshold_breached,
+    threshold_decision,
     threshold_filters_override,
 )
 
@@ -373,7 +373,7 @@ class TestTrendsExtractorIncompletePeriods(TestCase):
             return bool(evaluate_threshold(extracted, condition, threshold).breaches)
 
         def handed_over() -> bool:
-            return threshold_breached(TrendsThresholdSettings.of(alert), query, result)
+            return threshold_decision(TrendsThresholdSettings.of(alert), query, result).breached
 
         assert _decision(fetched) == _decision(handed_over) == expected
 
