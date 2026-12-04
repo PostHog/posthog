@@ -771,6 +771,15 @@ describe('sceneLogic', () => {
         featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SKIP_ONBOARDING], {
             [FEATURE_FLAGS.SKIP_ONBOARDING]: variant,
         })
+        const skipRequests: unknown[] = []
+        useMocks({
+            post: {
+                '/api/users/@me/onboarding/skip/': async ({ request }) => {
+                    skipRequests.push(await request.json())
+                    return [200, MOCK_DEFAULT_USER] as const
+                },
+            },
+        })
         logic = sceneLogic.build({ scenes: testScenes })
         logic.mount()
 
@@ -780,6 +789,9 @@ describe('sceneLogic', () => {
         expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
             removeProjectIdIfPresent(expectedRoute)
         )
+        // The stored skip keeps the user out of onboarding after the experiment ends.
+        await expectLogic(logic).toFinishAllListeners()
+        expect(skipRequests).toEqual([{ reason: 'other', step_at_skip: 'skip-onboarding-experiment' }])
     })
 
     it.each([

@@ -55,6 +55,7 @@ import {
 import { urls } from 'scenes/urls'
 
 import { isSharedView } from '~/exporter/exporterViewLogic'
+import { usersOnboardingSkipCreate } from '~/generated/core/api'
 import { FileSystemIconType, ProductKey } from '~/queries/schema/schema-general'
 import { loadCoreFilterDefinitions } from '~/taxonomy/loadCoreFilterDefinitions'
 import { AccessControlLevel, UserType } from '~/types'
@@ -413,6 +414,9 @@ export interface sceneLogicActions {
         sceneId: string
         sceneKey: string | undefined
     }
+    recordOnboardingSkippedByExperiment: () => {
+        value: true
+    }
     reloadBrowserDueToImportError: (error: unknown) => {
         error: unknown
     }
@@ -535,6 +539,7 @@ export const sceneLogic = kea<sceneLogicType>([
             params,
             method,
         }),
+        recordOnboardingSkippedByExperiment: true,
         // 2. Start loading the scene's Javascript and mount any logic, then calls (3) `setScene`
         loadScene: (sceneId: string, sceneKey: string | undefined, params: SceneParams, method: string) => ({
             sceneId,
@@ -837,6 +842,21 @@ export const sceneLogic = kea<sceneLogicType>([
         ],
     }),
     listeners(({ values, actions, cache, props, selectors }) => ({
+        recordOnboardingSkippedByExperiment: async () => {
+            // Storing the skip keeps these users out of onboarding once the experiment ends.
+            if (cache.onboardingSkipRecorded) {
+                return
+            }
+            cache.onboardingSkipRecorded = true
+            try {
+                // pinned: step_at_skip is the value analysis filters the `onboarding skipped` event on.
+                await usersOnboardingSkipCreate('@me', { reason: 'other', step_at_skip: 'skip-onboarding-experiment' })
+                userLogic.actions.loadUser()
+            } catch {
+                // The next navigation tries again.
+                cache.onboardingSkipRecorded = false
+            }
+        },
         [preflightLogic.actionTypes.loadPreflightSuccess]: () => {
             if (isCloudOnlySceneOnSelfHosted(values.loadingScene ?? values.sceneId)) {
                 router.actions.replace(urls.moveToPostHogCloud())
@@ -1098,6 +1118,7 @@ export const sceneLogic = kea<sceneLogicType>([
                     ) {
                         // The test variant of `skip-onboarding` opens the app instead. It runs before the
                         // redirect below, so no other onboarding flag is read for these users.
+                        actions.recordOnboardingSkippedByExperiment()
                         if (removeProjectIdIfPresent(router.values.location.pathname) === urls.onboarding()) {
                             router.actions.replace(urls.projectHomepage())
                             return
