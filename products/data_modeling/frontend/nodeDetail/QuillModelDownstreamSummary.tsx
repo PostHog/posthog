@@ -22,7 +22,7 @@ export function QuillModelDownstreamSummary({
                 <Skeleton className="h-4 w-32" />
             ) : downstreamCount ? (
                 <Button variant="link" size="inline" render={<LinkPrimitive to={lineageUrl} />}>
-                    {`${downstreamCount} ${downstreamCount === 1 ? 'model' : 'models'}`}
+                    <span>{`${downstreamCount} ${downstreamCount === 1 ? 'model' : 'models'}`}</span>
                 </Button>
             ) : (
                 'No dependent models'

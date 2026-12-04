@@ -409,7 +409,6 @@ describe('marketingAnalyticsLogic', () => {
             ).toFinishAllListeners()
             featureFlagLogic.actions.setFeatureFlags([], {
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_ORGANIC_KEYWORDS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_EXTENDED_DRILL_DOWN]: true,
             })
             if (hideGoals) {
                 logic.actions.setShowConversionGoals(false)

@@ -32,9 +32,10 @@ export function pushAppId(integration: IntegrationType): string | null {
 }
 
 // Match the key or the key plus `:`, so `com.app` never counts devices of `com.app.dev`.
+// Delivery skips a value that is empty or not a string, so only a raw value that is a quoted, non-empty string counts.
 function hasDeviceFor(appId: string): string {
     const legacyKey = `${DEVICE_SUBSCRIPTION_PREFIX}${appId}`
-    return hogql`arrayExists(key -> key = ${legacyKey} OR startsWith(key, ${`${legacyKey}:`}), JSONExtractKeys(properties))`
+    return hogql`arrayExists(entry -> (tupleElement(entry, 1) = ${legacyKey} OR startsWith(tupleElement(entry, 1), ${`${legacyKey}:`})) AND startsWith(tupleElement(entry, 2), '"') AND tupleElement(entry, 2) != '""', JSONExtractKeysAndValuesRaw(properties))`
 }
 
 /** How many people have a push device registered with this app. */

@@ -20,10 +20,15 @@ import {
 import IngestionControls from 'lib/components/IngestionControls'
 import { QuillMatchTypeSelect } from 'lib/components/IngestionControls/QuillMatchTypeSelect'
 import { QuillTriggerGroupsEditor } from 'lib/components/IngestionControls/triggers/triggerGroups/QuillTriggerGroupsEditor'
-import { ReplayPlatform, TRIGGER_GROUPS_MIN_SDK_VERSION } from 'scenes/settings/environment/replayTriggersLogic'
+import {
+    TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS,
+    TRIGGER_GROUPS_MIN_SDK_VERSION,
+} from 'lib/components/IngestionControls/triggers/triggerGroups/triggerGroupSdkVersions'
+import { ReplayPlatform } from 'scenes/settings/environment/replayTriggersLogic'
 
 import { AccessControlResourceType } from '~/types'
 
+import { QuillMobileTriggerGroupsBanner } from './QuillMobileTriggerGroupsBanner'
 import { QuillSince } from './QuillSince'
 
 export function QuillReplayTriggers({
@@ -51,6 +56,34 @@ export function QuillReplayTriggers({
     summary: ReactNode
     mobileTriggers: ReactNode
 }): JSX.Element {
+    const triggerGroupsBadge = (
+        <QuillSince
+            web={{ version: TRIGGER_GROUPS_MIN_SDK_VERSION }}
+            ios={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.ios }}
+            android={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.android }}
+            reactNative={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.reactNative }}
+            flutter={{ version: TRIGGER_GROUPS_MIN_MOBILE_SDK_VERSIONS.flutter }}
+        />
+    )
+    const legacyHeading = (
+        <div className="flex flex-col gap-4 pt-2">
+            <Separator />
+            <Heading size="sm" render={<h3 className="m-0" />}>
+                Legacy recording conditions
+            </Heading>
+        </div>
+    )
+    const mobileLegacyControls = (
+        <>
+            {summary}
+            <QuillMatchTypeSelect
+                lockedToAllReason="Mobile only supports trigger matching of type 'all'."
+                titleBadge={<QuillSince web={{ version: '1.238.0' }} />}
+            />
+            {mobileTriggers}
+        </>
+    )
+
     return (
         <IngestionControls
             logicKey="session-replay"
@@ -69,22 +102,13 @@ export function QuillReplayTriggers({
                             <>
                                 {sdkCompatibilityBanner}
 
-                                <QuillTriggerGroupsEditor
-                                    titleBadge={<QuillSince web={{ version: TRIGGER_GROUPS_MIN_SDK_VERSION }} />}
-                                />
+                                <QuillTriggerGroupsEditor titleBadge={triggerGroupsBadge} />
                             </>
                         )}
 
                         {recordingExclusions}
 
-                        {isV2TriggersEnabled && (
-                            <div className="flex flex-col gap-4 pt-2">
-                                <Separator />
-                                <Heading size="sm" render={<h3 className="m-0" />}>
-                                    Legacy recording conditions
-                                </Heading>
-                            </div>
-                        )}
+                        {isV2TriggersEnabled && legacyHeading}
 
                         {isV2TriggersEnabled && shouldMinimizeLegacyConditions ? (
                             <Accordion>
@@ -119,20 +143,36 @@ export function QuillReplayTriggers({
                 </TabsContent>
                 <TabsContent value="mobile">
                     <div className="flex flex-col gap-2">
-                        <Item tone="info" size="sm">
-                            <ItemContent>
-                                <ItemDescription>
-                                    Trigger groups aren't available on mobile yet. Mobile recording uses the settings
-                                    below, which are shared with web. Changing a setting here also changes it on web.
-                                </ItemDescription>
-                            </ItemContent>
-                        </Item>
-                        {summary}
-                        <QuillMatchTypeSelect
-                            lockedToAllReason="Mobile only supports trigger matching of type 'all'."
-                            titleBadge={<QuillSince web={{ version: '1.238.0' }} />}
-                        />
-                        {mobileTriggers}
+                        {isV2TriggersEnabled ? (
+                            <>
+                                <QuillMobileTriggerGroupsBanner />
+                                <QuillTriggerGroupsEditor titleBadge={triggerGroupsBadge} showLegacyMigration={false} />
+                                {legacyHeading}
+                                <Item tone="warning" size="sm">
+                                    <ItemContent>
+                                        <ItemDescription>
+                                            Used by mobile SDKs older than the versions above, and as the fallback when
+                                            no trigger groups exist. Changing a setting here also changes the web legacy
+                                            recording conditions.
+                                        </ItemDescription>
+                                    </ItemContent>
+                                </Item>
+                                {mobileLegacyControls}
+                            </>
+                        ) : (
+                            <>
+                                <Item tone="info" size="sm">
+                                    <ItemContent>
+                                        <ItemDescription>
+                                            Trigger groups aren't available on mobile yet. Mobile recording uses the
+                                            settings below, which are shared with web. Changing a setting here also
+                                            changes it on web.
+                                        </ItemDescription>
+                                    </ItemContent>
+                                </Item>
+                                {mobileLegacyControls}
+                            </>
+                        )}
                     </div>
                 </TabsContent>
             </Tabs>

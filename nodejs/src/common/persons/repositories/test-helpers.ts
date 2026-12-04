@@ -2,7 +2,7 @@ import { DateTime } from 'luxon'
 
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { PERSON_COLUMNS } from '~/tests/helpers/sql'
-import { InternalPerson, PersonDistinctId, PersonUpdateFields, RawPerson, Team } from '~/types'
+import { InternalPerson, PersonDistinctId, RawPerson, Team } from '~/types'
 
 export const TEST_TIMESTAMP = DateTime.fromISO('2024-01-15T10:30:00.000Z').toUTC()
 
@@ -54,21 +54,5 @@ function toPerson(row: RawPerson): InternalPerson {
         created_at: DateTime.fromISO(row.created_at).toUTC(),
         version: Number(row.version || 0),
         last_seen_at: row.last_seen_at ? DateTime.fromISO(row.last_seen_at).toUTC() : null,
-    }
-}
-
-/**
- * Helper to create PersonUpdateFields for tests with all required fields.
- * Pass partial updates and it will fill in defaults from the person object.
- */
-export function createPersonUpdateFields(
-    person: InternalPerson,
-    updates: Partial<PersonUpdateFields>
-): PersonUpdateFields {
-    return {
-        properties: updates.properties ?? person.properties,
-        is_identified: updates.is_identified ?? person.is_identified,
-        created_at: updates.created_at ?? person.created_at,
-        ...(updates.version !== undefined && { version: updates.version }),
     }
 }

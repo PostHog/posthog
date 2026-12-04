@@ -7,7 +7,7 @@ import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import type { ChartConfig } from './chartSpec'
-import { VIZ_SECTIONS, type VizSpec } from './vizTypes'
+import { VIZ_SECTIONS, type VizDefinition, type VizSpec } from './vizTypes'
 
 type Options = Record<string, unknown>
 
@@ -15,9 +15,12 @@ function optionLabel(key: string, field: z.ZodType): string {
     return field.description ?? key.charAt(0).toUpperCase() + key.slice(1)
 }
 
-/** A menu entry for each option a kind of chart declares: a checkbox for a boolean, a submenu of choices for an enum. */
+type MenuViz = VizSpec & Pick<VizDefinition, 'optionEditors'>
+
+/** A menu entry for each option a kind of chart declares: the chart's own form when it has one, else a checkbox for a
+ * boolean and a submenu of choices for an enum. */
 function optionActions(
-    viz: VizSpec,
+    viz: MenuViz,
     { panel, setConfig, disabledReason }: PanelMenuContext<ChartConfig>
 ): MenuAction[] {
     if (!(viz.optionsSchema instanceof z.ZodObject)) {
@@ -32,6 +35,15 @@ function optionActions(
             const inner = field instanceof z.ZodOptional ? (field.unwrap() as z.ZodType) : field
             const label = optionLabel(key, field)
             const dataAttr = `dashboard-v2-chart-option-${key}`
+            const Editor = viz.optionEditors?.[key]
+            if (Editor) {
+                const inlineForm = createElement(Editor, {
+                    value: options[key],
+                    onChange: (value) => setOption(key, value),
+                    disabledReason,
+                })
+                return [{ key, label, dataAttr, disabledReason, inlineForm }]
+            }
             if (inner instanceof z.ZodBoolean) {
                 const checked = options[key] === true
                 return [{ key, label, dataAttr, disabledReason, checked, onSelect: () => setOption(key, !checked) }]
@@ -98,7 +110,7 @@ function sectionRank(viz: VizSpec): number {
 }
 
 export function chartMenuActions(
-    vizTypes: VizSpec[],
+    vizTypes: MenuViz[],
     context: PanelMenuContext<ChartConfig>,
     clickActions: ChartClickAction[] = [],
     defaultClick?: string
