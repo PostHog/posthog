@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 
 import { NotFound } from 'lib/components/NotFound'
 import { TZLabel } from 'lib/components/TZLabel'
+import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { compactNumber } from 'lib/utils/numbers'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
@@ -84,7 +85,12 @@ export function ErrorTrackingIssueDetail({
 }: NotebookNodeProps<ErrorTrackingIssueNotebookWidgetAttributes>): JSX.Element {
     const logic = errorTrackingIssueSceneLogic({ id: attributes.id })
     const { initialEvent, exceptionLoading, issue, issueLoading, selectedEvent, summary } = useValues(logic)
+    const { exceptionViewMounted } = useActions(logic)
     const detailEvent = selectedEvent || initialEvent || undefined
+
+    useOnMountEffect(() => {
+        exceptionViewMounted()
+    })
 
     if (!issue && !issueLoading) {
         return <NotFound object="error tracking issue" />

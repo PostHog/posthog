@@ -159,7 +159,13 @@ describe('errorTrackingIssueSceneLogic', () => {
             exceptionLoading: false,
         })
         expect(queryKinds).toEqual(['ErrorTrackingQuery'])
-        expect(capture.mock.calls.filter(([name]) => name === 'error_tracking_issue_exception_shown')).toEqual([
+        const shownCaptures = (): unknown[][] =>
+            capture.mock.calls.filter(([name]) => name === 'error_tracking_issue_exception_shown')
+        expect(shownCaptures()).toEqual([])
+
+        logic.actions.exceptionViewMounted()
+
+        expect(shownCaptures()).toEqual([
             [
                 'error_tracking_issue_exception_shown',
                 { issue_id: OTHER_ISSUE_ID, duration_since_mount_ms: expect.any(Number) },

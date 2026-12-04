@@ -390,8 +390,16 @@ const RightHandColumn = ({
     const tagRenderer = useErrorTagRenderer()
     const detailEvent = selectedEvent ?? initialEvent
     const showOnlyWithRecording = useCallback(() => setOnlyWithRecording(true), [setOnlyWithRecording])
+    const { exceptionViewMounted } = useActions(errorTrackingIssueSceneLogic)
+    const isHidden = isMobile && !isOpen
 
-    if (isMobile && !isOpen) {
+    useEffect(() => {
+        if (!isHidden) {
+            exceptionViewMounted()
+        }
+    }, [isHidden, exceptionViewMounted])
+
+    if (isHidden) {
         return null
     }
 
