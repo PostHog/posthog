@@ -4,7 +4,11 @@ import structlog
 
 from products.error_tracking.backend.logic.issue_summaries import is_ai_data_processing_approved
 from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
-from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition, JevTaggerConfig
+from products.error_tracking.backend.logic.issue_tags.registry import (
+    MAX_JEV_RULES_PER_TEAM,
+    IssueTagDefinition,
+    JevTaggerConfig,
+)
 from products.error_tracking.backend.logic.issue_tags.taggers.base import TagAnswer, TagContext
 from products.error_tracking.backend.logic.severity_inference import SEVERITY_INFERENCE_MODEL, build_exception_state
 from products.error_tracking.backend.logic.team_flags import team_flag_enabled
@@ -17,6 +21,7 @@ from products.ml_inference.backend.facade.enums import DecisionQuestionType
 logger = structlog.get_logger(__name__)
 
 TAG_STATE_MAX_TOKENS = 2000
+ISSUE_TAGS_AI_PRODUCT = "error_tracking_issue_tags"
 
 
 class JevTagger:
@@ -27,14 +32,23 @@ class JevTagger:
         return team_flag_enabled(JEV_ISSUE_TAGS_FLAG, team_id) and is_ai_data_processing_approved(team_id)
 
     def answer(self, context: TagContext, definitions: Sequence[IssueTagDefinition]) -> dict[str, TagAnswer]:
-        """Ask every tag question in one decision request. Raises the ml_inference gateway errors unchanged.
+        """Ask the tag questions in one decision request. Raises the ml_inference gateway errors unchanged.
 
-        Answer nothing, and make no model call, for an event without a stack trace.
+        Answer nothing, and make no model call, for an event without a stack trace. Ask only the first
+        MAX_JEV_RULES_PER_TEAM tags, in the order given, and answer nothing for the tags after them.
         """
         stacktrace = render_stacktrace(context.event_properties, TAG_STATE_MAX_TOKENS)
         if not stacktrace:
             return {}
-        configs = {definition.key: definition.tagger_config(JevTaggerConfig) for definition in definitions}
+        asked = definitions[:MAX_JEV_RULES_PER_TEAM]
+        if len(definitions) > len(asked):
+            logger.warning(
+                "error_tracking_jev_tagger_tags_left_out",
+                team_id=context.issue.team_id,
+                issue_id=str(context.issue.id),
+                left_out=[definition.key for definition in definitions[len(asked) :]],
+            )
+        configs = {definition.key: definition.tagger_config(JevTaggerConfig) for definition in asked}
         result = ml_inference.decide_when_available(
             DecisionRequest(
                 team_id=context.issue.team_id,
@@ -44,11 +58,12 @@ class JevTagger:
                     for key, config in configs.items()
                 },
                 model=SEVERITY_INFERENCE_MODEL,
+                ai_product=ISSUE_TAGS_AI_PRODUCT,
                 privacy_mode=True,
             )
         )
         answers: dict[str, TagAnswer] = {}
-        for definition in definitions:
+        for definition in asked:
             answer = result.answers.get(definition.key)
             if not isinstance(answer, NoulAnswer):
                 logger.warning(
@@ -59,6 +74,15 @@ class JevTagger:
                 )
                 continue
             if answer.probability < configs[definition.key].yes_at:
+                # No row stores an answer below the threshold, so this log is the only record of how often the model
+                # was unsure. The question and the request state stay out of it, because both hold customer text.
+                logger.info(
+                    "error_tracking_jev_tagger_below_threshold",
+                    team_id=context.issue.team_id,
+                    issue_id=str(context.issue.id),
+                    key=definition.key,
+                    probability=answer.probability,
+                )
                 continue
             answers[definition.key] = TagAnswer(
                 value=True,

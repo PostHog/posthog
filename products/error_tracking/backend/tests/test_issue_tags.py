@@ -25,7 +25,7 @@ from products.error_tracking.backend.facade.contracts import IssueTagColor
 from products.error_tracking.backend.logic import team_flags
 from products.error_tracking.backend.logic.issue_tags import registry, writer
 from products.error_tracking.backend.logic.issue_tags.registry import (
-    ISSUE_TAG_DEFINITIONS,
+    MAX_JEV_RULES_PER_TEAM,
     IssueTagDefinition,
     JevTaggerConfig,
 )
@@ -63,13 +63,9 @@ BLOCKS_CHECKOUT = IssueTagDefinition(
 
 
 class TestIssueTagRegistry(SimpleTestCase):
-    def test_every_jev_tag_fits_one_jev_request(self) -> None:
-        jev_questions = sum(
-            isinstance(tagger, JevTaggerConfig) for definition in ISSUE_TAG_DEFINITIONS for tagger in definition.taggers
-        )
-
+    def test_the_jev_rules_of_one_team_fit_one_jev_request(self) -> None:
         # One slot stays free for the severity question, so the tag request and the severity request can merge.
-        assert jev_questions + 1 <= MAX_QUESTIONS_PER_REQUEST
+        assert MAX_JEV_RULES_PER_TEAM + 1 <= MAX_QUESTIONS_PER_REQUEST
 
     def test_tag_colors_match_the_query_schema(self) -> None:
         # Issue list results are validated against the query schema, so a color it lacks fails the issue list.
