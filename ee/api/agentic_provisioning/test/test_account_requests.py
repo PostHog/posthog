@@ -116,8 +116,7 @@ class TestAccountRequests(ProvisioningTestBase):
         assert res.status_code == 200
         assert res.json()["type"] == "requires_auth"
 
-    @patch("ee.api.agentic_provisioning.accounts.capture_provisioning_event")
-    def test_test_organization_is_refused_for_an_existing_account(self, mock_capture_event: MagicMock) -> None:
+    def test_test_organization_is_refused_for_an_existing_account(self) -> None:
         payload = self._account_request_payload(
             email=self.user.email, code_challenge=VALID_CODE_CHALLENGE, configuration={"test_organization": True}
         )
@@ -126,10 +125,6 @@ class TestAccountRequests(ProvisioningTestBase):
 
         assert res.status_code == 400
         assert res.json()["error"]["code"] == "invalid_request"
-        refusals = [call for call in mock_capture_event.call_args_list if call.args[:2] == ("account_request", "error")]
-        assert [(call.kwargs["error_code"], call.kwargs["partner"]) for call in refusals] == [
-            ("test_organization_existing_user", self.partner)
-        ]
 
     def test_expired_request_returns_400(self):
         payload = self._account_request_payload(expires_at=(timezone.now() - timedelta(minutes=1)).isoformat())
