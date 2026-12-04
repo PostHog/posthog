@@ -103,7 +103,6 @@ class IntegrationServiceError(Exception):
     def __init__(self, code: str, message: str, *, status: int | None = None) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
-        # The HTTP status of the answer. None when the service did not answer.
         self.status = status
 
 
@@ -152,7 +151,6 @@ def _raise_for_error(response: requests.Response) -> NoReturn:
     if code == "not_found":
         raise IntegrationNotFound(message)
     if code == "forbidden_kind":
-        # A row of a kind that the token does not name is out of the scope of the accessor.
         raise IntegrationKindForbidden(message)
     if code == "version_mismatch":
         raise _VersionMismatch(message)
