@@ -67,7 +67,7 @@ class LinodeSource(ResumableSource[LinodeSourceConfig, LinodeResumeConfig]):
             caption="""Enter your Linode (Akamai Connected Cloud) personal access token to pull your account data into the PostHog Data warehouse.
 
 Create a personal access token in the [Linode Cloud Manager](https://cloud.linode.com/profile/tokens). Grant **read-only** access to the resources you want to sync:
-- Account (invoices, invoice items, payments, network transfer, events, users)
+- Account (invoices, invoice items, payments, network transfer, events, users, maintenance, support tickets)
 - Linodes
 - Volumes
 - NodeBalancers
@@ -75,6 +75,7 @@ Create a personal access token in the [Linode Cloud Manager](https://cloud.linod
 - Domains
 - Images
 - Databases
+- Object Storage
 """,
             iconPath="/static/services/linode.png",
             docsUrl="https://posthog.com/docs/cdp/sources/linode",

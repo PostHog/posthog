@@ -9079,7 +9079,7 @@ Re-audited 2026-11-19 against <https://docs.linkrunner.io/api-reference/data-api
 
 ## Linode — gaps
 
-Today (20): `account_transfer`, `database_types`, `databases`, `domains`, `events`, `images`, `invoice_items`, `invoices`, `linode_monthly_transfer`, `linode_types`, `linodes`, `lke_clusters`, `lke_node_pools`, `nodebalancers`, `payments`, `regions`, `users`, `volume_quota_usage`, `volume_quotas`, `volumes`
+Today (27): `account_transfer`, `database_types`, `databases`, `domains`, `events`, `images`, `invoice_items`, `invoices`, `linode_monthly_transfer`, `linode_types`, `linodes`, `lke_clusters`, `lke_node_pools`, `maintenances`, `nodebalancer_configs`, `nodebalancer_nodes`, `nodebalancers`, `object_storage_buckets`, `object_storage_transfer`, `payments`, `regions`, `support_ticket_replies`, `support_tickets`, `users`, `volume_quota_usage`, `volume_quotas`, `volumes`
 
 Diffed against: <https://raw.githubusercontent.com/linode/linode-api-openapi/main/openapi.json>
 
@@ -9091,10 +9091,10 @@ Diffed against: <https://raw.githubusercontent.com/linode/linode-api-openapi/mai
 - [x] `images` — custom and recovery images with size and expiry; a billed resource with no coverage today (medium)
 - [x] `databases/instances (plus databases/types)` — managed database inventory, a billed service class entirely absent from the current tables (medium)
 - [x] `lke/clusters/{clusterId}/pools` — node pool composition and autoscaling settings - the breakdown of the LKE clusters we already sync (medium)
-- [ ] `nodebalancers/{nodeBalancerId}/configs (+ /nodes)` — backend node membership per nodebalancer, resolving which instances sit behind each load balancer (medium)
-- [ ] `object-storage/buckets (+ object-storage/transfer, quotas usage)` — per-bucket size and object count plus transfer usage for storage cost attribution (medium)
-- [ ] `support/tickets (+ /{ticketId}/replies)` — support ticket volume and response history (medium)
-- [ ] `account/maintenance` — scheduled and completed host maintenance events per entity - explains reboots seen in the events table (medium)
+- [x] `nodebalancers/{nodeBalancerId}/configs (+ /nodes)` — backend node membership per nodebalancer, resolving which instances sit behind each load balancer (medium). Added as `nodebalancer_configs` (fan-out over `nodebalancers`) and `nodebalancer_nodes` (walks NodeBalancers, then configs, then nodes), both full refresh.
+- [x] `object-storage/buckets (+ object-storage/transfer, quotas usage)` — per-bucket size and object count plus transfer usage for storage cost attribution (medium). Added as `object_storage_buckets` and `object_storage_transfer` (one row), both full refresh. Object Storage quotas and their usage are not built yet.
+- [x] `support/tickets (+ /{ticketId}/replies)` — support ticket volume and response history (medium). Added as `support_tickets` (incremental on `updated` via X-Filter) and `support_ticket_replies` (fan-out over `support_tickets`, full refresh).
+- [x] `account/maintenance` — scheduled and completed host maintenance events per entity - explains reboots seen in the events table (medium). Added as `maintenances` (full refresh, no primary key: records have no id).
 - [x] `volumes/quotas (+ /volumes/quotas/{quotaId}/usage)` — Block Storage quota limits and current usage per region (medium). Added as `volume_quotas` and `volume_quota_usage` (fan-out over `volume_quotas`, full refresh). Quotas without usage data return 404 and get no usage row.
 
 Note: The Akamai/Linode techdocs site serves no spec directly; the authoritative OpenAPI is linode/linode-api-openapi on GitHub (openapi.json, spec version 4.229.1, 249 GET paths). Also unsynced but lower value: account/logins, tags, placement/groups, vpcs/subnets, networking/firewalls, longview, managed services and stackscripts.
