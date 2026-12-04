@@ -9,7 +9,7 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, Optional
 
 from django.conf import settings
-from django.db import connections, router, transaction
+from django.db import connections, transaction
 from django.db.models import Field
 
 import structlog
@@ -22,12 +22,12 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from django.db.models import Model
+    from django.db.models.options import Options
 
     from posthog.models.team.team import Team
 
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
-    from products.data_tools.backend.models.expression import DataWarehouseExpression
-    from products.data_tools.backend.models.join import DataWarehouseJoin
+    from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin
     from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 logger = structlog.get_logger(__name__)
@@ -144,38 +144,6 @@ def clear_warehouse_rows_cache() -> None:
         _inflight_fetches.clear()
 
 
-def _models() -> dict[str, type["Model"]]:
-    # Function-local: keeps the Django models off this module's import path, as in database.py.
-    from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
-        DataWarehouseManagedViewSet,
-        DataWarehouseSavedQuery,
-    )
-    from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
-    from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
-    from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
-        DataWarehouseCredential,
-        DataWarehouseTable,
-        ExternalDataSchema,
-        ExternalDataSource,
-    )
-
-    # ExternalDataSource's default manager joins this one-to-one row into every source it loads.
-    revenue_config = ExternalDataSource._meta.get_field("revenue_analytics_config").related_model
-    assert isinstance(revenue_config, type)
-
-    return {
-        "table": DataWarehouseTable,
-        "schema": ExternalDataSchema,
-        "source": ExternalDataSource,
-        "revenue_config": revenue_config,
-        "credential": DataWarehouseCredential,
-        "saved_query": DataWarehouseSavedQuery,
-        "managed_viewset": DataWarehouseManagedViewSet,
-        "join": DataWarehouseJoin,
-        "expression": DataWarehouseExpression,
-    }
-
-
 @cache
 def fingerprint_sql() -> str:
     """One statement that changes whenever a row the warehouse fetch reads is inserted, updated or deleted.
@@ -184,66 +152,86 @@ def fingerprint_sql() -> str:
     the count. Every write path changes these: ORM saves, queryset updates, bulk writes, raw SQL and
     migrations. Soft-deleted rows stay in, so an undelete also changes the fingerprint.
     """
-    models = _models()
+    # Function-local: keeps the Django models off this module's import path, as in database.py.
+    from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
+        DataWarehouseManagedViewSet,
+        DataWarehouseSavedQuery,
+    )
+    from products.data_tools.backend.facade.models import DataWarehouseExpression, DataWarehouseJoin  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
+        DataWarehouseCredential,
+        DataWarehouseTable,
+        ExternalDataSchema,
+        ExternalDataSource,
+    )
 
-    def table(name: str) -> str:
-        # Trusted: from Django model metadata.
-        db_table: str = models[name]._meta.db_table
-        return db_table
-
-    def column(name: str, field: str) -> str:
-        model_field = models[name]._meta.get_field(field)
+    def column(meta: "Options", field: str) -> str:
+        model_field = meta.get_field(field)
         assert isinstance(model_field, Field) and model_field.column is not None
         return model_field.column
 
+    # Table names are trusted: they come from Django model metadata.
+    table = DataWarehouseTable._meta
+    schema = ExternalDataSchema._meta
+    source = ExternalDataSource._meta
+    # ExternalDataSource's default manager joins this one-to-one row into every source it loads.
+    revenue_config_model = ExternalDataSource._meta.get_field("revenue_analytics_config").related_model
+    assert isinstance(revenue_config_model, type)
+    revenue_config = revenue_config_model._meta
+    credential = DataWarehouseCredential._meta
+    saved_query = DataWarehouseSavedQuery._meta
+    managed_viewset = DataWarehouseManagedViewSet._meta
+    join = DataWarehouseJoin._meta
+    expression = DataWarehouseExpression._meta
+
     row_hash = "coalesce(sum(hashtextextended(r.xmin::text || r.ctid::text, 0)::numeric), 0)"
-    team_id = column("table", "team")
+    team_id = column(table, "team")
     inputs = {
-        "warehouse_table": f"{table('table')} AS r WHERE r.{team_id} = %(team_id)s",
+        "warehouse_table": f"{table.db_table} AS r WHERE r.{team_id} = %(team_id)s",
         # A view's backing table can belong to another team.
-        "saved_query_table": f"{table('table')} AS r WHERE r.id IN (SELECT table_id FROM team_saved_queries)",
+        "saved_query_table": f"{table.db_table} AS r WHERE r.id IN (SELECT table_id FROM team_saved_queries)",
         # The fetch loads schemas by table id alone, so a schema row of another team counts too.
         "external_data_schema": (
-            f"{table('schema')} AS r WHERE r.{column('schema', 'team')} = %(team_id)s"
-            f" OR r.{column('schema', 'table')} IN (SELECT id FROM team_tables)"
+            f"{schema.db_table} AS r WHERE r.{column(schema, 'team')} = %(team_id)s"
+            f" OR r.{column(schema, 'table')} IN (SELECT id FROM team_tables)"
         ),
         "external_data_source": (
-            f"{table('source')} AS r WHERE r.{column('source', 'team')} = %(team_id)s"
+            f"{source.db_table} AS r WHERE r.{column(source, 'team')} = %(team_id)s"
             " OR r.id IN (SELECT external_data_source_id FROM team_tables)"
         ),
         "revenue_analytics_config": (
-            f"{table('revenue_config')} AS r WHERE r.{column('revenue_config', 'external_data_source')} IN"
-            f" (SELECT id FROM {table('source')} WHERE {column('source', 'team')} = %(team_id)s"
+            f"{revenue_config.db_table} AS r WHERE r.{column(revenue_config, 'external_data_source')} IN"
+            f" (SELECT id FROM {source.db_table} WHERE {column(source, 'team')} = %(team_id)s"
             " UNION SELECT external_data_source_id FROM team_tables)"
         ),
         "credential": (
-            f"{table('credential')} AS r WHERE r.{column('credential', 'team')} = %(team_id)s"
+            f"{credential.db_table} AS r WHERE r.{column(credential, 'team')} = %(team_id)s"
             " OR r.id IN (SELECT credential_id FROM team_tables)"
-            f" OR r.id IN (SELECT {column('table', 'credential')} FROM {table('table')}"
+            f" OR r.id IN (SELECT {column(table, 'credential')} FROM {table.db_table}"
             " WHERE id IN (SELECT table_id FROM team_saved_queries))"
         ),
-        "saved_query": f"{table('saved_query')} AS r WHERE r.{column('saved_query', 'team')} = %(team_id)s",
+        "saved_query": f"{saved_query.db_table} AS r WHERE r.{column(saved_query, 'team')} = %(team_id)s",
         "managed_viewset": (
-            f"{table('managed_viewset')} AS r WHERE r.{column('managed_viewset', 'team')} = %(team_id)s"
+            f"{managed_viewset.db_table} AS r WHERE r.{column(managed_viewset, 'team')} = %(team_id)s"
             " OR r.id IN (SELECT managed_viewset_id FROM team_saved_queries)"
         ),
-        "join": f"{table('join')} AS r WHERE r.{column('join', 'team')} = %(team_id)s",
-        "expression": f"{table('expression')} AS r WHERE r.{column('expression', 'team')} = %(canonical_team_id)s",
+        "join": f"{join.db_table} AS r WHERE r.{column(join, 'team')} = %(team_id)s",
+        "expression": f"{expression.db_table} AS r WHERE r.{column(expression, 'team')} = %(canonical_team_id)s",
     }
     ctes = (
         "WITH team_tables AS ("
-        f"SELECT id, {column('table', 'credential')} AS credential_id,"
-        f" {column('table', 'external_data_source')} AS external_data_source_id"
-        f" FROM {table('table')} WHERE {team_id} = %(team_id)s"
+        f"SELECT id, {column(table, 'credential')} AS credential_id,"
+        f" {column(table, 'external_data_source')} AS external_data_source_id"
+        f" FROM {table.db_table} WHERE {team_id} = %(team_id)s"
         "), team_saved_queries AS ("
-        f"SELECT {column('saved_query', 'table')} AS table_id,"
-        f" {column('saved_query', 'managed_viewset')} AS managed_viewset_id"
-        f" FROM {table('saved_query')} WHERE {column('saved_query', 'team')} = %(team_id)s"
+        f"SELECT {column(saved_query, 'table')} AS table_id,"
+        f" {column(saved_query, 'managed_viewset')} AS managed_viewset_id"
+        f" FROM {saved_query.db_table} WHERE {column(saved_query, 'team')} = %(team_id)s"
         ")"
     )
     selects = " UNION ALL ".join(
-        f"SELECT '{name}' AS input, count(*) AS row_count, {row_hash} AS row_hash FROM {source}"
-        for name, source in inputs.items()
+        f"SELECT '{name}' AS input, count(*) AS row_count, {row_hash} AS row_hash FROM {source_sql}"
+        for name, source_sql in inputs.items()
     )
     return f"{ctes} {selects}"
 
@@ -254,8 +242,19 @@ def database_alias() -> str | None:
     The fingerprint and the fetch must run in one transaction, so every model they read has to route
     to one database.
     """
-    aliases = {router.db_for_read(model) for model in _models().values()}
-    return aliases.pop() if len(aliases) == 1 else None
+    # Function-local, like the models: the facades pull in their products' models.
+    from products.data_modeling.backend.facade.api import saved_query_read_db_alias  # noqa: PLC0415
+    from products.data_tools.backend.facade.api import warehouse_joins_and_expressions_read_db_alias  # noqa: PLC0415
+    from products.warehouse_sources.backend.facade.api import warehouse_catalog_read_db_alias  # noqa: PLC0415
+
+    aliases = {
+        warehouse_catalog_read_db_alias(),
+        saved_query_read_db_alias(),
+        warehouse_joins_and_expressions_read_db_alias(),
+    }
+    if len(aliases) != 1 or None in aliases:
+        return None
+    return aliases.pop()
 
 
 @contextmanager

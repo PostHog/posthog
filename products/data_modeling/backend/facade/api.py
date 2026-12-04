@@ -57,6 +57,7 @@ _LAZY = {
     "get_saved_query_columns": "logic.saved_query_reads",
     "get_saved_query_ids_for_nodes": "logic.saved_query_reads",
     "get_saved_query_summary": "logic.saved_query_reads",
+    "saved_query_read_db_alias": "logic.saved_query_reads",
     "get_saved_query_sql": "logic.saved_query_reads",
     "saved_query_data_revision": "logic.saved_query_reads",
     "saved_query_ids_upstream_first": "logic.saved_query_reads",

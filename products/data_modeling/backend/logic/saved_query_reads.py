@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from django.conf import settings
+from django.db import router
 from django.db.models import Max
 from django.db.models.fields.json import KeyTransform
 
@@ -28,6 +29,7 @@ from ..models.data_modeling_job import (
     DataModelingJobRunMode,
     DataModelingJobStatus,
 )
+from ..models.datawarehouse_managed_viewset import DataWarehouseManagedViewSet
 from ..models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from ..models.edge import Edge
 from ..models.node import Node, NodeType
@@ -70,6 +72,12 @@ def get_saved_query_columns(team_id: int, saved_query_id: UUID | str) -> dict[st
         .first()
     )
     return {name: type_ for name, entry in (stored or {}).items() if (type_ := _clickhouse_type(entry)) is not None}
+
+
+def saved_query_read_db_alias() -> str | None:
+    """The database alias reads of saved queries and their managed viewsets run on, or None when the two differ."""
+    aliases = {router.db_for_read(DataWarehouseSavedQuery), router.db_for_read(DataWarehouseManagedViewSet)}
+    return aliases.pop() if len(aliases) == 1 else None
 
 
 def get_saved_query_summary(team_id: int, saved_query_id: UUID | str) -> SavedQuerySummary | None:

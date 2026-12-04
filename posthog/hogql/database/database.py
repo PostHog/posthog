@@ -2850,11 +2850,8 @@ class Database(BaseModel):
         timings: HogQLTimings,
         connection_id: str | None = None,
         include_tables: bool = True,
-        narrow_tables: Callable[
-            [QuerySet[DataWarehouseTable], list[str], Sequence[DataWarehouseJoin], Sequence[DataWarehouseExpression]],
-            QuerySet[DataWarehouseTable],
-        ]
-        | None = None,
+        # Called with the table queryset, the saved query names, the joins and the expressions.
+        narrow_tables: Callable[..., QuerySet[DataWarehouseTable]] | None = None,
     ) -> WarehouseRows:
         """Fetch the team's saved queries, joins, expressions and warehouse tables.
 

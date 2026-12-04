@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from django.db import transaction
+from django.db import router, transaction
 from django.db.models import Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.utils import timezone
 
@@ -53,6 +53,7 @@ from products.warehouse_sources.backend.models.column_annotation import (
 from products.warehouse_sources.backend.models.column_statistics import (
     WarehouseColumnStatistics as _WarehouseColumnStatistics,
 )
+from products.warehouse_sources.backend.models.credential import DataWarehouseCredential as _DataWarehouseCredential
 from products.warehouse_sources.backend.models.external_data_job import (
     ExternalDataJob as _ExternalDataJob,
     latest_completed_job_subquery,
@@ -98,6 +99,7 @@ if TYPE_CHECKING:
 __all__ = [
     # capability functions
     "get_source",
+    "warehouse_catalog_read_db_alias",
     "list_sources",
     "list_source_health",
     "redact_source_error_messages",
@@ -303,6 +305,25 @@ def _to_job(job: _ExternalDataJob) -> contracts.ExternalDataJob:
 
 
 # --- Capability functions (read) ---
+
+
+def warehouse_catalog_read_db_alias() -> str | None:
+    """The database alias reads of the warehouse catalog run on, or None when its models route to several.
+
+    The catalog is the tables, their schemas, sources and credentials, and the revenue analytics config
+    that every source query joins in.
+    """
+    revenue_analytics_config = _ExternalDataSource._meta.get_field("revenue_analytics_config").related_model
+    assert isinstance(revenue_analytics_config, type)
+    models = (
+        _DataWarehouseTable,
+        _ExternalDataSchema,
+        _ExternalDataSource,
+        revenue_analytics_config,
+        _DataWarehouseCredential,
+    )
+    aliases = {router.db_for_read(model) for model in models}
+    return aliases.pop() if len(aliases) == 1 else None
 
 
 def get_source(source_id: UUID, team_id: int) -> contracts.ExternalDataSource:
