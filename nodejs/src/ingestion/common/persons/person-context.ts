@@ -6,7 +6,6 @@ import { PluginEvent, Properties } from '~/plugin-scaffold'
 import { Team } from '~/types'
 
 import type { MergeFoldPlan } from './person-merge-fold'
-import { MergeMode } from './person-merge-types'
 import { PersonsStoreForBatch } from './persons-store-for-batch'
 
 /** Everything the person services need to know about one event. */
@@ -21,7 +20,6 @@ export class PersonContext {
         public readonly timestamp: DateTime,
         public readonly outputs: IngestionOutputs<IngestionWarningsOutput>,
         public readonly personStore: PersonsStoreForBatch,
-        public readonly mergeMode: MergeMode,
         public readonly updateAllProperties: boolean = false, // When true, all property changes trigger person updates
         public readonly shouldUpdateLastSeenAt: boolean = false,
         /** Fold plan shared by this event's consecutive $identify run; see person-merge-fold.ts. */

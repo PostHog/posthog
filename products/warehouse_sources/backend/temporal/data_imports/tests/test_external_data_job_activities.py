@@ -857,7 +857,7 @@ def test_warehouse_bucket_error_never_disables_the_schema_or_shows_source_copy(
         (
             "egress_proxy_bad_gateway",
             ExternalDataSourceType.SALESFORCE,
-            "ProxyError('Cannot connect to proxy.', OSError('Tunnel connection failed: 502 Bad gateway'))",
+            "ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 502 Bad gateway'))",
             TRANSIENT_EGRESS_MESSAGE,
         ),
         (
