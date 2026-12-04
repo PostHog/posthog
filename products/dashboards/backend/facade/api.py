@@ -1586,11 +1586,6 @@ def get_board(team_id: int, uid: str) -> contracts.BoardDetail:
     return v2_boards.get_board(team_id, uid)
 
 
-def record_board_view(team_id: int, uid: str) -> datetime | None:
-    """Stamp a live board as opened now and return the stamp, or None when no live board has this uid."""
-    return v2_boards.record_board_view(team_id, uid)
-
-
 def check_board_spec(spec: dict[str, JsonValue]) -> None:
     """Raise `BoardSpecInvalid` for a document nested too deep or holding a value Postgres refuses in jsonb.
 

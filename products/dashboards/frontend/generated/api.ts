@@ -66,7 +66,7 @@ import type {
     DataColorThemeApi,
     DeleteTileRequestApi,
     MoveTileRequestApi,
-    PaginatedBoardSummaryListApi,
+    PaginatedBoardListItemListApi,
     PaginatedBoardVersionListApi,
     PaginatedDashboardBasicListApi,
     PaginatedDashboardTemplateListApi,
@@ -269,8 +269,8 @@ export const dashboardV2BoardsList = async (
     projectId: string,
     params?: DashboardV2BoardsListParams,
     options?: RequestInit
-): Promise<PaginatedBoardSummaryListApi> => {
-    return apiMutator<PaginatedBoardSummaryListApi>(getDashboardV2BoardsListUrl(projectId, params), {
+): Promise<PaginatedBoardListItemListApi> => {
+    return apiMutator<PaginatedBoardListItemListApi>(getDashboardV2BoardsListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
@@ -301,7 +301,7 @@ export const getDashboardV2BoardsRetrieveUrl = (projectId: string, uid: string) 
 }
 
 /**
- * Get a board with its document. Opening it in the app stamps `last_accessed_at`.
+ * Get a board with its document.
  */
 export const dashboardV2BoardsRetrieve = async (
     projectId: string,

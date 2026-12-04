@@ -722,7 +722,6 @@ class BoardSummary:
     created_by_id: int | None
     last_modified_at: datetime
     last_modified_by_id: int | None
-    last_accessed_at: datetime | None
 
 
 @dataclass(frozen=True)

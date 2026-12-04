@@ -45,7 +45,6 @@ class DashboardV2Board(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
         "posthog.User", on_delete=models.SET_NULL, null=True, blank=True, db_constraint=False, related_name="+"
     )
     last_modified_at = models.DateTimeField(auto_now=True)
-    last_accessed_at = models.DateTimeField(null=True, blank=True)
     deleted = models.BooleanField(default=False)
 
     class Meta:

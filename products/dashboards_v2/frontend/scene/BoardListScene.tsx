@@ -35,7 +35,7 @@ import { SceneMenuBar, SceneMenuBarItem, SceneMenuBarMenu } from '~/layout/scene
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
-import type { BoardSummaryApi } from 'products/dashboards/frontend/generated/api.schemas'
+import type { BoardListItemApi } from 'products/dashboards/frontend/generated/api.schemas'
 
 import { boardListSceneLogic } from './boardListSceneLogic'
 
@@ -120,7 +120,7 @@ function BoardList(): JSX.Element {
                             <TableHead>Folder</TableHead>
                             <TableHead>Owner</TableHead>
                             <TableHead>Last saved</TableHead>
-                            <TableHead>Last accessed</TableHead>
+                            <TableHead>Last viewed by me</TableHead>
                             <TableHead />
                         </TableRow>
                     </TableHeader>
@@ -135,7 +135,7 @@ function BoardRows({
     onDelete,
     editDisabledReason,
 }: {
-    onDelete: (board: BoardSummaryApi) => void
+    onDelete: (board: BoardListItemApi) => void
     editDisabledReason: string | null
 }): JSX.Element {
     const { boards, boardsLoading } = useValues(boardListSceneLogic)
@@ -177,7 +177,7 @@ function BoardRows({
                     <TableCell>
                         <TZLabel time={board.last_modified_at} />
                     </TableCell>
-                    <TableCell>{board.last_accessed_at ? <TZLabel time={board.last_accessed_at} /> : '-'}</TableCell>
+                    <TableCell>{board.last_viewed_at ? <TZLabel time={board.last_viewed_at} /> : '-'}</TableCell>
                     <TableCell className="text-right">
                         <Button
                             size="sm"
@@ -196,7 +196,7 @@ function BoardRows({
     )
 }
 
-function deleteDisabledReason(board: BoardSummaryApi, editDisabledReason: string | null): string | undefined {
+function deleteDisabledReason(board: BoardListItemApi, editDisabledReason: string | null): string | undefined {
     if (board.managed_by !== 'native') {
         return 'This dashboard is read-only'
     }

@@ -1,1 +1,1 @@
-0033_dashboards_v2_board_last_accessed_at
+0032_dashboards_v2_board_version

@@ -1,4 +1,3 @@
-from dataclasses import replace
 from typing import Any, cast
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
@@ -12,7 +11,7 @@ from posthog.api.routing import PathParameter, TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.exceptions import Conflict
-from posthog.helpers.impersonation import is_impersonated
+from posthog.models.file_system.file_system_view_log import FileSystemViewLog
 from posthog.models.user import User
 from posthog.permissions import dashboard_v2_enabled, is_service_auth
 
@@ -47,12 +46,30 @@ class BoardSpecField(serializers.JSONField):
         return super().to_internal_value(data)
 
 
+# The type the board scene logs views under, as a canvas logs `canvas`.
+BOARD_VIEW_TYPE = "dashboard_v2"
+
+
+def _last_viewed(context: dict[str, Any], board_ids: list[Any]) -> dict[str, Any]:
+    request = context.get("request")
+    if request is None or not isinstance(request.user, User) or not board_ids:
+        return {}
+    views = FileSystemViewLog.objects.filter(
+        team_id=context["team_id"],
+        user_id=request.user.id,
+        type=BOARD_VIEW_TYPE,
+        ref__in=[str(board_id) for board_id in board_ids],
+    )
+    return dict(views.values_list("ref", "viewed_at"))
+
+
 class _BoardListSerializer(serializers.ListSerializer):
     def to_representation(self, data: Any) -> list[Any]:
         rows = list(data)
         # One query for the page's creators, not one per row.
         creator_ids = {row.created_by_id for row in rows if row.created_by_id is not None}
         self.context["creators"] = {user.id: user for user in User.objects.filter(id__in=creator_ids)}
+        self.context["last_viewed"] = _last_viewed(self.context, [row.id for row in rows])
         return super().to_representation(rows)
 
 
@@ -87,12 +104,6 @@ class BoardSummarySerializer(serializers.Serializer):
     last_modified_by_id = serializers.IntegerField(
         allow_null=True, help_text="ID of the user who last saved the board."
     )
-    last_accessed_at = serializers.DateTimeField(
-        allow_null=True, help_text="When someone last opened the board in the app, or null if never."
-    )
-
-    class Meta:
-        list_serializer_class = _BoardListSerializer
 
     @extend_schema_field(UserBasicSerializer(allow_null=True))
     def get_created_by(self, board: BoardSummary) -> dict[str, Any] | None:
@@ -104,6 +115,20 @@ class BoardSummarySerializer(serializers.Serializer):
         else:
             user = creators.get(board.created_by_id)
         return UserBasicSerializer(user).data if user else None
+
+
+class BoardListItemSerializer(BoardSummarySerializer):
+    last_viewed_at = serializers.SerializerMethodField(
+        help_text="When the requesting user last opened the board, or null if never."
+    )
+
+    class Meta:
+        list_serializer_class = _BoardListSerializer
+
+    @extend_schema_field(serializers.DateTimeField(allow_null=True))
+    def get_last_viewed_at(self, board: BoardSummary) -> str | None:
+        viewed_at = self.context.get("last_viewed", {}).get(str(board.id))
+        return serializers.DateTimeField().to_representation(viewed_at) if viewed_at else None
 
 
 class BoardDetailSerializer(BoardSummarySerializer):
@@ -214,13 +239,13 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             blocked_ids=access.blocked_ids,
         )
 
-    @extend_schema(responses={200: BoardSummarySerializer(many=True), 404: _NOT_FOUND})
+    @extend_schema(responses={200: BoardListItemSerializer(many=True), 404: _NOT_FOUND})
     def list(self, request: Request, **kwargs: Any) -> Response:
         """List the project's boards, the most recently saved first. Rows leave out the document."""
         return facade_page_response(
             self,
             lambda page: api.list_boards(self.team_id, page, self._list_access()),
-            serializer_class=BoardSummarySerializer,
+            serializer_class=BoardListItemSerializer,
         )
 
     @validated_request(
@@ -237,14 +262,8 @@ class DashboardV2BoardViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     @extend_schema(responses={200: BoardDetailSerializer, 404: _NOT_FOUND})
     def retrieve(self, request: Request, uid: str, **kwargs: Any) -> Response:
-        """Get a board with its document. Opening it in the app stamps `last_accessed_at`."""
-        board = self.get_object()
-        # Staff impersonation is not the team's own activity, so it leaves the stamp alone, as for classic dashboards.
-        if not is_impersonated(request):
-            last_accessed_at = api.record_board_view(self.team_id, uid)
-            if last_accessed_at is not None:
-                board = replace(board, last_accessed_at=last_accessed_at)
-        return Response(BoardDetailSerializer(board).data)
+        """Get a board with its document."""
+        return Response(BoardDetailSerializer(self.get_object()).data)
 
     @validated_request(
         request_serializer=BoardUpdateSerializer,

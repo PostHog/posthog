@@ -9,6 +9,7 @@ import { useChartTheme } from 'lib/charts/hooks'
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { NotFound } from 'lib/components/NotFound'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { useFileSystemLogView } from 'lib/hooks/useFileSystemLogView'
 import { dataThemeLogic } from 'lib/logic/dataThemeLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
@@ -163,7 +164,8 @@ const BUILT_IN_COLOR_THEMES: ColorTheme[] = [
 ]
 
 function DashboardV2(): JSX.Element {
-    const { dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
+    const { board, dashboard, canUndo, canRedo, unavailable, invalidProblems } = useValues(savedDashboardLogic)
+    useFileSystemLogView({ type: 'dashboard_v2', ref: board?.id })
     const { loadBoard } = useActions(savedDashboardLogic)
     const { activeTabId, activeTab, disabledReasonFor, filterValues } = useValues(dashboardSceneLogic)
     const { applyDashboardEdit, setActiveTab, undo, redo, openDashboard, setFilterValue } =

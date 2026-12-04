@@ -24693,29 +24693,11 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
-      /**
-         * When someone last opened the board in the app, or null if never.
-         * @nullable
-         */
-      last_accessed_at: string | null;
       /** The whole board document, upgraded to the current schema version. */
       spec: BoardDetailSpec;
     }
 
-    export interface BoardRestore {
-      /**
-         * The saved version whose document to restore.
-         * @minimum 1
-         */
-      version: number;
-      /**
-         * The `version` this restore is based on. A board at another version answers 409.
-         * @minimum 1
-         */
-      base_version?: number;
-    }
-
-    export interface BoardSummary {
+    export interface BoardListItem {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
       /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -24761,10 +24743,23 @@ export namespace Schemas {
          */
       last_modified_by_id: number | null;
       /**
-         * When someone last opened the board in the app, or null if never.
+         * When the requesting user last opened the board, or null if never.
          * @nullable
          */
-      last_accessed_at: string | null;
+      readonly last_viewed_at: string | null;
+    }
+
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
     }
 
     /**
@@ -85686,13 +85681,13 @@ export namespace Schemas {
       results: BillingTimeSeriesPoint[];
     }
 
-    export interface PaginatedBoardSummaryList {
+    export interface PaginatedBoardListItemList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: BoardSummary[];
+      results: BoardListItem[];
     }
 
     export interface PaginatedBoardVersionList {

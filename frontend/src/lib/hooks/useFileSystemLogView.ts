@@ -18,6 +18,7 @@ type FileSystemLogViewType =
     | 'link'
     | 'notebook'
     | 'canvas'
+    | 'dashboard_v2'
     | 'session_recording_playlist'
     | `hog_function/${string}`
 

@@ -340,7 +340,7 @@ export const BoardManagedByEnumApi = {
     Iac: 'iac',
 } as const
 
-export interface BoardSummaryApi {
+export interface BoardListItemApi {
     /** The board's row id. Object access rules on the `dashboard` resource use it. */
     id: string
     /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -386,19 +386,19 @@ export interface BoardSummaryApi {
      */
     last_modified_by_id: number | null
     /**
-     * When someone last opened the board in the app, or null if never.
+     * When the requesting user last opened the board, or null if never.
      * @nullable
      */
-    last_accessed_at: string | null
+    readonly last_viewed_at: string | null
 }
 
-export interface PaginatedBoardSummaryListApi {
+export interface PaginatedBoardListItemListApi {
     count: number
     /** @nullable */
     next?: string | null
     /** @nullable */
     previous?: string | null
-    results: BoardSummaryApi[]
+    results: BoardListItemApi[]
 }
 
 /**
@@ -461,11 +461,6 @@ export interface BoardDetailApi {
      * @nullable
      */
     last_modified_by_id: number | null
-    /**
-     * When someone last opened the board in the app, or null if never.
-     * @nullable
-     */
-    last_accessed_at: string | null
     /** The whole board document, upgraded to the current schema version. */
     spec: BoardDetailApiSpec
 }

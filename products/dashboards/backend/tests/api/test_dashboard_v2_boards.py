@@ -98,19 +98,21 @@ class TestDashboardV2Boards(APIBaseTest):
         assert (updated["type"], updated["short_id"]) == ("dashboard_v2", uid)
         assert rows[2].user == self.user
 
-    def test_opening_a_board_stamps_last_accessed_without_counting_as_a_save(self) -> None:
-        created = self._create(_board()).json()
-        assert created["last_accessed_at"] is None
-        assert created["created_by"]["id"] == self.user.id
-
-        opened = self.client.get(self._url(created["uid"])).json()
-
-        assert opened["last_accessed_at"] is not None
+    def test_list_shows_the_owner_and_when_the_requesting_user_last_viewed_each_board(self) -> None:
+        self._create(_board())
         listed = self.client.get(self._url()).json()["results"][0]
-        assert listed["last_accessed_at"] == opened["last_accessed_at"]
-        assert (listed["version"], listed["last_modified_at"]) == (1, created["last_modified_at"])
         assert listed["created_by"]["email"] == self.user.email
-        assert not ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated").exists()
+        assert listed["last_viewed_at"] is None
+
+        self.client.post(
+            f"/api/projects/{self.team.pk}/file_system/log_view/",
+            {"type": "dashboard_v2", "ref": listed["id"], "viewed_at": "2026-12-01T10:00:00Z"},
+        )
+
+        assert self.client.get(self._url()).json()["results"][0]["last_viewed_at"] == "2026-12-01T10:00:00Z"
+        other = User.objects.create_and_join(self.organization, "other@example.com", None)
+        self.client.force_login(other)
+        assert self.client.get(self._url()).json()["results"][0]["last_viewed_at"] is None
 
     def test_a_save_outside_a_request_is_logged(self) -> None:
         uid = self._create(_board("First")).json()["uid"]
