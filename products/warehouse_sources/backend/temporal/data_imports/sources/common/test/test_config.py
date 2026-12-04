@@ -812,6 +812,47 @@ def test_validate_dict():
     assert len(errors) == 0
 
 
+@pytest.mark.parametrize(
+    "config_dict,expected_errors",
+    [
+        ({"a": None}, ["Required field 'a' is missing"]),
+        ({"a": "test", "b": None}, []),
+        ({"a": "test", "c": None}, []),
+        ({"a": "test", "d": None}, []),
+    ],
+    ids=["required_str_null", "required_optional_null", "defaulted_null", "nested_config_null"],
+)
+def test_validate_dict_null_values(config_dict, expected_errors):
+    @config.config
+    class Nested:
+        x: str = "x"
+
+    @config.config
+    class TestConfig(config.Config):
+        a: str
+        b: str | None
+        c: str = "default"
+        d: Nested = config.value(default_factory=Nested)
+
+    config_dict = {"b": "test", **config_dict}
+
+    is_valid, errors = TestConfig.validate_dict(config_dict)
+
+    assert errors == expected_errors
+    assert is_valid is (not expected_errors)
+
+
+def test_postgres_source_rejects_null_host_before_credential_check():
+    from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
+
+    is_valid, errors = PostgresSource().validate_config(
+        {"host": None, "port": 5432, "database": "db", "user": "reader", "password": "secret", "schema": "public"}
+    )
+
+    assert not is_valid
+    assert "Required field 'host' is missing" in errors
+
+
 def test_validate_dict_alias():
     @config.config
     class TestConfig(config.Config):

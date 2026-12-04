@@ -141,14 +141,24 @@ def _iter_pages(
     if config.pagination == "token":
         token = start_token
         while True:
-            # A page_token carries the original window/order server-side, so subsequent requests must
-            # send only the token (plus page size) — re-sending the time filter alongside it can be
-            # rejected or shift the window.
-            if token:
-                params = {"page_size": PAGE_SIZE, "page_token": token}
-            else:
-                params = {**base_params}
-            data = _fetch(session, url, params, logger)
+            # Audit Trail requires organization_id on every request, so a follow-up page sends the full
+            # query plus the token, as Scaleway's SDKs do. A token-only request is rejected with 400.
+            params = {**base_params, "page_token": token} if token else {**base_params}
+            try:
+                data = _fetch(session, url, params, logger)
+            except requests.HTTPError as e:
+                # A token saved by an earlier attempt can expire or no longer match the recomputed time
+                # window. Nothing from this region has been yielded yet, so restart it from the first page.
+                if (
+                    token is not None
+                    and token == start_token
+                    and e.response is not None
+                    and e.response.status_code == 400
+                ):
+                    logger.warning("Scaleway rejected the saved page token, restarting the region from its first page")
+                    token = start_token = None
+                    continue
+                raise
             items = data.get(config.data_key) or []
             next_token = data.get("next_page_token") or None
             has_more = next_token is not None
