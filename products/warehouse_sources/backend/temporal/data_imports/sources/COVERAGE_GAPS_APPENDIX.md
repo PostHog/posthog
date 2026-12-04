@@ -4680,7 +4680,7 @@ Today (4): `artifacts`, `failure_diagnoses`, `job_attempts`, `job_metrics`
 Diffed against: <https://depot.dev/openapi/depot-ci/v1.json>
 
 - [x] `Job metrics (POST /depot.ci.v1.CIService/GetJobMetrics)` — measure CPU and memory use across attempts to identify inefficient jobs and improve runner sizing (high)
-- [ ] `Job attempt logs (POST /depot.ci.v1.CIService/GetJobAttemptLogs)` — analyze failure messages and workflow step activity across imported attempts (medium)
+- [x] `Job attempt logs (POST /depot.ci.v1.CIService/GetJobAttemptLogs)` — analyze failure messages and workflow step activity across imported attempts (medium)
 - [x] `Failure diagnosis (POST /depot.ci.v1.CIService/GetFailureDiagnosis)` — group recurring failures by fingerprint and compare causes across runs, workflows, and attempts (medium)
 - [x] `Artifacts (POST /depot.ci.v1.CIService/ListArtifacts)` — track artifact counts, sizes, and production times by workflow and job (medium)
 
@@ -5163,7 +5163,7 @@ Not covered, with reasons:
 
 ## Easybill — gaps
 
-Today (7): `Customers`, `CustomerGroups`, `DocumentPayments`, `Documents`, `IncomingDocuments`, `Positions`, `Projects`
+Today (11): `CustomerContacts`, `Customers`, `CustomerGroups`, `DocumentPayments`, `Documents`, `IncomingDocuments`, `Positions`, `Projects`, `SepaPayments`, `Tasks`, `TimeTrackings`
 
 Diffed against: <https://api.easybill.de/rest/v1/swagger.json>
 
@@ -5173,10 +5173,10 @@ Note: `/incoming-documents` is read-only and its only list filter is `created_at
 
 Re-audited 2026-11-19 against: <https://api.easybill.de/rest/v1/swagger.json>
 
-- [ ] `Customer contacts (GET /customers/{customerId}/contacts)` — contact people per customer, fan-out under the Customers table (medium)
-- [ ] `Time trackings (GET /time-trackings)` — billable time entries linked to projects and customers (medium)
-- [ ] `Tasks (GET /tasks)` — customer and project tasks with status and dates (medium)
-- [ ] `SEPA payments (GET /sepa-payments)` — direct debit payment runs tied to documents (medium)
+- [x] `Customer contacts (GET /customers/{customerId}/contacts)` — contact people per customer, fan-out under the Customers table (medium)
+- [x] `Time trackings (GET /time-trackings)` — billable time entries linked to projects and customers (medium)
+- [x] `Tasks (GET /tasks)` — customer and project tasks with status and dates (medium)
+- [x] `SEPA payments (GET /sepa-payments)` — direct debit payment runs tied to documents (medium)
 - [ ] `Position groups (GET /position-groups)` — product category lookup for the Positions table (low)
 - [ ] `Stocks (GET /stocks)` — stock level entries per position (low)
 - [ ] `Position discounts (GET /discounts/position; GET /discounts/position-group)` — per-customer discount rules on positions and groups (low)
@@ -9528,14 +9528,14 @@ Today (11): `companyratings`, `currencies`, `dividends`, `eod`, `exchanges`, `in
 Diffed against: <https://api.swaggerhub.com/apis/apilayer-863/MarketstackAPIv2/2.0.0/swagger.json>
 
 - [x] `/tickerinfo` — Company profile/fundamentals per symbol - the lookup table that resolves the tickers we already sync (high). Added as `tickerinfo` (one request per configured symbol, v2 only).
-- [ ] `/indexlist and /indexinfo` — Market index reference and metadata; benchmarking EOD prices against indices is a core use case (medium)
+- [x] `/indexlist and /indexinfo` — Market index reference and metadata; benchmarking EOD prices against indices is a core use case (medium). Added `indexlist` (offset-paginated reference table, v2 only). Skipped `indexinfo`: the spec does not document the `index` identifier format, `indexlist` returns only display benchmark names, and fanning out over 750+ indices would spend that many requests each sync.
 - [ ] `/etfholdings` — Constituent breakdown per ETF, a genuine breakdown dimension (medium). Skipped for now: the spec documents `limit`/`offset` and a date range on a single-filing response with no pagination block, holdings carry no documented unique identifier, and each call costs 20x quota, so the row grain can't be pinned down without a live account.
-- [ ] `/commodities and /commoditieshistory` — Commodity price time series alongside the equity EOD series (medium)
+- [x] `/commodities and /commoditieshistory` — Commodity price time series alongside the equity EOD series (medium). Added as `commodities` (latest price per configured commodity name) and `commoditieshistory` (one row per commodity and date, incremental on `date` via `date_from`); both one request per configured commodity, paced to one call per minute, v2 only.
 - [x] `/companyratings` — Analyst ratings per ticker, a common join onto price history (medium). Added as `companyratings` (one row per analyst rating, one request per configured symbol paced to the endpoint's one-call-per-minute limit, v2 only).
 - [x] `/submissions` — SEC submission history keyed by CIK, for fundamentals analysis (medium). Added as `submissions` (one row per recent filing, one request per configured CIK code, v2 only).
 - [ ] `/company_facts` — SEC XBRL filing facts keyed by CIK, for fundamentals analysis (medium). Skipped for now: facts are nested under dynamic taxonomy/concept/unit keys with no unique fact identifier, and the documented `limit`/`offset` don't say what they page over on a single-company response.
-- [ ] `/bondlist and /bond` — Bond reference and pricing data for fixed-income coverage (low)
-- [ ] `/etflist` — Lookup table of ETFs that etfholdings rows reference (low)
+- [x] `/bondlist and /bond` — Bond reference and pricing data for fixed-income coverage (low). Added as `bondlist` (country reference table) and `bond` (one request per `bondlist` country, one row per country and tenor), v2 only.
+- [x] `/etflist` — Lookup table of ETFs that etfholdings rows reference (low). Added as `etflist` (offset-paginated, v2 only; each request counts 20x against the quota).
 
 Note: PostHog deliberately targets API v1 (MARKETSTACK_BASE_URL is pinned to /v1, with an in-code comment that v1 is free-plan-available), and coverage of v1 is complete - https://marketstack.com/documentation lists exactly the 8 endpoints already synced. All gaps below are v2-only, so acting on them means a version bump; the source's warehouse-source-new-version path exists for that.
 
@@ -12659,11 +12659,11 @@ Diffed against: <https://docs.roark.ai/llms.txt>
 
 - [x] `call/list-call-metrics (GET /calls/{id}/metrics)` — the scored per-call metric values - the product's headline output and the only numeric quality data (high)
 - [x] `metric-collection-job/get-metric-values-produced-by-a-metric-collection-job` — metric values per collection job, giving metric history over time rather than only the latest run (high)
-- [ ] `call/list-call-evaluation-runs` — pass/fail evaluation results per call, the row grain quality dashboards are built on (high)
+- [ ] `call/list-call-evaluation-runs` — pass/fail evaluation results per call, the row grain quality dashboards are built on (high) Skipped: the current Roark OpenAPI spec has no call evaluation runs endpoint; per-call scores are in `call_metric`.
 - [x] `call/get-call-transcript` — turn-level transcript for the calls already synced; enables text and duration analysis (high)
-- [ ] `call/list-call-sentiment-runs` — sentiment scores and key phrases per call, a standard breakdown dimension (high)
-- [ ] `chat/list-chat-metrics` — the chat-channel equivalent of call metrics; chats are synced but their scores are not (medium)
-- [ ] `chat/get-chat-transcript` — message-level content under the chats already synced (medium)
+- [x] `call/list-call-sentiment-runs` — sentiment scores and key phrases per call, a standard breakdown dimension (high)
+- [x] `chat/list-chat-metrics` — the chat-channel equivalent of call metrics; chats are synced but their scores are not (medium)
+- [x] `chat/get-chat-transcript` — message-level content under the chats already synced (medium)
 - [ ] `metric-policy/list-metric-policies` — lookup defining the thresholds that turn raw metric values into pass/fail (medium)
 
 ## Rocketlane — gaps
@@ -13024,9 +13024,9 @@ Diffed against: <https://docs.scalr.io/llms.txt>
 - [x] `State versions (GET /api/iacp/v3/state-versions)` — resolve run state-version IDs and analyze infrastructure state history (high)
 - [ ] `Billing usages (GET /api/iacp/v3/reports/billing)` — analyze billed run usage by account, environment, workspace, and period (high) Skipped: each row is a run total for a required date range with no period column, so it is not a stable table; the runs table holds the same run counts.
 - [x] `Policy checks (GET /api/iacp/v3/runs/{run}/policy-checks)` — analyze policy failures and overrides associated with infrastructure changes (medium)
-- [ ] `Drifted workspaces (GET /api/iacp/v3/reports/environments/{environment}/drifted-workspaces)` — measure infrastructure drift and identify affected workspaces and resources (medium)
-- [ ] `Terraform resource usages (GET /api/iacp/v3/reports/resources)` — compare active and deleted infrastructure resources across workspaces (medium)
-- [ ] `Account to User relationships (GET /api/iacp/v3/account-users)` — analyze account membership, team relationships, status, and last login activity (medium)
+- [x] `Drifted workspaces (GET /api/iacp/v3/reports/environments/{environment}/drifted-workspaces)` — measure infrastructure drift and identify affected workspaces and resources (medium) → `drifted_workspaces`
+- [x] `Terraform resource usages (GET /api/iacp/v3/reports/resources)` — compare active and deleted infrastructure resources across workspaces (medium) → `resource_usages`
+- [x] `Account to User relationships (GET /api/iacp/v3/account-users)` — analyze account membership, team relationships, status, and last login activity (medium) → `account_users`
 
 Note: The official index and individual embedded OpenAPI definitions were fetched with curl to verify paths and response fields. Run and workspace schemas expose the user, tag, cost-estimate, plan, and state-version IDs behind the highest priorities. Costs and plans require requests for each referenced ID; policy checks and drift reports require requests for each run or environment. Tokens, provider credentials, variables, hooks, and other operational configuration are excluded.
 
@@ -15633,7 +15633,7 @@ Note: Diffed against the Developer API inventory in the docs llms.txt; individua
 
 ## Uptimerobot — gaps
 
-Today (13): `alert_contacts`, `incident_activity_log`, `incident_alerts`, `incidents`, `maintenance_windows`, `monitor_daily_uptime`, `monitor_groups`, `monitor_logs`, `monitors`, `response_times`, `status_page_announcements`, `status_pages`, `tags`
+Today (14): `alert_contacts`, `incident_activity_log`, `incident_alerts`, `incident_comments`, `incidents`, `maintenance_windows`, `monitor_daily_uptime`, `monitor_groups`, `monitor_logs`, `monitors`, `response_times`, `status_page_announcements`, `status_pages`, `tags`
 
 Diffed against: <https://cdn.uptimerobot.com/api/openapi.yaml>
 
@@ -15643,7 +15643,7 @@ Diffed against: <https://cdn.uptimerobot.com/api/openapi.yaml>
 - [x] `GET /tags` — lookup resolving tag ids on monitors; the main breakdown dimension (high)
 - [x] `GET /incidents/{id}/alerts` — which alert contacts were notified and when, per incident (medium)
 - [x] `GET /incidents/{id}/activity-log` — state-transition history of an incident (acknowledge, resolve, escalate) (medium)
-- [ ] `GET /incidents/{id}/comments` — human annotations on incidents, useful for postmortem analysis (low)
+- [x] `GET /incidents/{id}/comments` — human annotations on incidents, useful for postmortem analysis (low)
 - [x] `GET /psps/{pspId}/announcements` — published status-page announcements tied to status_pages we already sync (low)
 
 Note: The source is pinned to the legacy v2 API (UPTIMEROBOT_BASE_URL = https://api.uptimerobot.com/v2), and it covers essentially all of v2 (getMonitors, getAlertContacts, getMWindows, getPSPs, plus logs/response-times unpacked from getMonitors). All gaps above come from the current v3 REST API, whose OpenAPI spec is served at cdn.uptimerobot.com/api/openapi.yaml; capturing them means moving to v3 (or dual-pathing), not just adding endpoints. Excluded /integrations, /alert-contacts config CRUD and /user/me as plumbing/account settings.
@@ -16273,7 +16273,7 @@ Note: Parsed the live OData metadata, including entity sets and collection navig
 
 ## Wrike — gaps
 
-Today (10): `contacts`, `custom_fields`, `folders`, `groups`, `project_dependencies`, `spaces`, `tasks`, `timelog_categories`, `timelogs`, `workflows`
+Today (14): `approvals`, `comments`, `contacts`, `custom_fields`, `custom_item_types`, `folders`, `groups`, `job_roles`, `project_dependencies`, `spaces`, `tasks`, `timelog_categories`, `timelogs`, `workflows`
 
 Diffed against: <https://developers.wrike.com/sitemap.xml>
 
@@ -16281,10 +16281,10 @@ Diffed against: <https://developers.wrike.com/sitemap.xml>
 - [x] `timelog_categories (GET /timelog_categories)` — lookup resolving the category id on every timelog entry (high)
 - [x] `groups (GET /groups)` — user group membership lookup for the contacts we already sync (high)
 - [ ] `tasks_history (GET /tasks/{ids}/tasks_history)` — task status transition history, the only way to compute cycle time (high); skipped: v4 returns only budget history (planned and actual cost and fees), not status transitions, and it needs one call per batch of task ids
-- [ ] `custom_item_types (GET /custom_item_types)` — lookup resolving customItemTypeId on tasks and folders (medium)
-- [ ] `jobroles (GET /jobroles)` — lookup resolving the job role id on contacts, bookings and timelogs (medium)
-- [ ] `comments (GET /comments, GET /tasks/{id}/comments)` — collaboration volume per task and folder (medium)
-- [ ] `approvals (GET /approvals, GET /tasks/{id}/approvals)` — approval state and turnaround per task/folder (medium)
+- [x] `custom_item_types (GET /custom_item_types)` — lookup resolving customItemTypeId on tasks and folders (medium)
+- [x] `jobroles (GET /jobroles)` — lookup resolving the job role id on contacts, bookings and timelogs (medium)
+- [x] `comments (GET /comments, GET /tasks/{id}/comments)` — collaboration volume per task and folder (medium)
+- [x] `approvals (GET /approvals, GET /tasks/{id}/approvals)` — approval state and turnaround per task/folder (medium)
 - [ ] `dependencies (GET /tasks/{id}/dependencies)` — the task graph edges needed for critical-path and blocker analysis (medium)
 - [x] `project_dependencies (GET /folders/{folderId}/dependencies)` — project-to-project dependency edges for portfolio scheduling (medium)
 - [ ] `bookings (GET /bookings)` — resource allocations to compare planned vs logged effort (medium)

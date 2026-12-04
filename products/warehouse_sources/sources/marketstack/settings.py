@@ -37,9 +37,11 @@ class MarketstackEndpointConfig:
     # Stable datetime column for datetime partitioning (`date` never changes for a given row).
     partition_key: str | None = None
     description: str | None = None
-    # Lookup endpoints take one ticker / CIK per request, so they are requested once per value in
-    # the named source config list, with the value passed as `fan_out_param`.
-    fan_out_over: Literal["symbols", "cik_codes"] | None = None
+    # Lookup endpoints take one ticker / CIK / commodity per request, so they are requested once per
+    # value in the named source config list, with the value passed as `fan_out_param`.
+    fan_out_over: Literal["symbols", "cik_codes", "commodity_names"] | None = None
+    # (path, field): take the fan-out values from a field of each row of another list endpoint instead.
+    fan_out_list: tuple[str, str] | None = None
     fan_out_param: str | None = None
     data_selector: str = "data"
     # Only served under v2; hidden from sources still pinned to v1.
@@ -121,6 +123,62 @@ MARKETSTACK_ENDPOINTS: dict[str, MarketstackEndpointConfig] = {
         fan_out_param="cik_code",
         v2_only=True,
         description="Recent SEC filings (10-K, 10-Q, 8-K, and others) per configured CIK code, one row per filing. Requires CIK codes. Full refresh.",
+    ),
+    "commodities": MarketstackEndpointConfig(
+        name="commodities",
+        path="/commodities",
+        primary_keys=["commodity_name"],
+        fan_out_over="commodity_names",
+        fan_out_param="commodity_name",
+        v2_only=True,
+        # The endpoint allows one call per minute.
+        request_interval_seconds=60,
+        description="Latest price and day, week, month, and year changes per configured commodity. Requires commodity names. Rate-limited by Marketstack to one request per minute, so each commodity adds a minute to the sync. Full refresh.",
+    ),
+    "commoditieshistory": MarketstackEndpointConfig(
+        name="commoditieshistory",
+        path="/commoditieshistory",
+        primary_keys=["commodity_name", "date"],
+        fan_out_over="commodity_names",
+        fan_out_param="commodity_name",
+        incremental_fields=_DATE_INCREMENTAL_FIELDS,
+        default_incremental_field="date",
+        partition_key="date",
+        data_selector="result",
+        v2_only=True,
+        request_interval_seconds=60,
+        description="Daily historical prices per configured commodity. Requires commodity names. Rate-limited by Marketstack to one request per minute, so each commodity adds a minute to the sync. Incremental on date.",
+    ),
+    "bond": MarketstackEndpointConfig(
+        name="bond",
+        path="/bond",
+        # A country has one row per bond tenor.
+        primary_keys=["country", "type"],
+        fan_out_list=("/bondlist", "country"),
+        fan_out_param="country",
+        v2_only=True,
+        description="Latest government bond yields and changes for every country in the bond list, one row per country and tenor. Full refresh.",
+    ),
+    "bondlist": MarketstackEndpointConfig(
+        name="bondlist",
+        path="/bondlist",
+        primary_keys=["country"],
+        v2_only=True,
+        description="Reference table of countries with government bond data. Full refresh.",
+    ),
+    "indexlist": MarketstackEndpointConfig(
+        name="indexlist",
+        path="/indexlist",
+        primary_keys=["benchmark"],
+        v2_only=True,
+        description="Reference table of supported market indices (benchmarks). Full refresh.",
+    ),
+    "etflist": MarketstackEndpointConfig(
+        name="etflist",
+        path="/etflist",
+        primary_keys=["ticker"],
+        v2_only=True,
+        description="Reference table of supported ETF ticker symbols. Marketstack counts each ETF request as 20 requests against your monthly quota. Full refresh.",
     ),
     "tickers": MarketstackEndpointConfig(
         name="tickers",

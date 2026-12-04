@@ -7,6 +7,7 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { TRANSPORT_MAX_BACKOFF_MS, TRANSPORT_MAX_RETRIES } from '~/common/personhog/grpc-retry'
 import {
     DistinctIdKey,
+    MergeSagaResult,
     NOT_APPLIED_METADATA_KEY,
     SEMANTIC_REFUSAL_METADATA_KEY,
     SEMANTIC_REFUSAL_OP_ID_REUSED,
@@ -52,11 +53,6 @@ export const personhogStoreMergeDrainCounter = new Counter({
     name: 'personhog_store_merge_drain_total',
     help: 'What the pre-merge drain did with each affected lane, by action',
     labelNames: ['action'],
-})
-
-export const personhogStoreShadowShedCounter = new Counter({
-    name: 'personhog_store_shadow_shed_segments_total',
-    help: 'Unwritten segments discarded at batch release in shadow mode, where a failed flush cannot fail the batch',
 })
 
 export const personhogStoreFlushErrorCounter = new Counter({
@@ -108,7 +104,6 @@ export const personhogStoreSamePersonMergeCounter = new Counter({
 export interface PersonhogPersonsStoreOptions {
     /** Bounds concurrent RPC fan-out; separate from the Postgres store's same-named pool option. */
     maxConcurrentUpdates: number
-    /** Mirrors the Postgres store's option; both stores must be given the same value. */
     updateAllProperties: boolean
     /** The saga's per-source move guard for SYNC mode, which carries no limit of its own. */
     syncMergeMoveLimit: number
@@ -139,13 +134,7 @@ const DEFAULT_OPTIONS: PersonhogPersonsStoreOptions = {
 
 const CALLER_TAG = 'ingestion/personhog-store'
 
-type ResolveSite =
-    | 'prefetch'
-    | 'fetch_for_checking'
-    | 'fetch_for_update'
-    | 'merge_participants'
-    | 'redirect_survivor'
-    | 'held_lanes'
+type ResolveSite = 'prefetch' | 'fetch_for_checking' | 'fetch_for_update' | 'merge_participants' | 'redirect_survivor'
 
 type CacheFillOutcome = 'cached_found' | 'cached_absent' | 'filled' | 'already_resolved' | 'stale_generation'
 
@@ -221,37 +210,7 @@ interface OpsLaneEntry {
     directWriteSettled?: Promise<void>
     /** Resolves `directWriteSettled`; armed with it at claim time. */
     settleWrite?: () => void
-    /** Set when a shadow-mode release abandoned this entry mid-write; the settle sheds it once unreferenced. */
-    abandoned?: boolean
-    /** Set while the person is unknown here; the flush resolves the distinct id before writing. */
-    unresolved?: boolean
-    /** When the lane was held, epoch ms; bounds how long an id nobody owns yet keeps its ops. */
-    heldSince?: number
-    /** When a flush last asked identity who owns the lane's id, epoch ms. */
-    lastResolvedAt?: number
 }
-
-/** The lane for a distinct id with no known person; a numeric person id never starts with '?'. */
-function heldLaneKey(teamId: number, distinctId: string): string {
-    return `${teamId}:?${distinctId}`
-}
-
-/**
- * How long a held lane outlives flushes that find nobody owning its id. The
- * owner usually appears when another pod's shadow merge finishes, and that
- * merge may itself have been deferred to its pod's flush, so the window is
- * the ceiling one shadow verb may take rather than one flush.
- */
-const HELD_LANE_MAX_AGE_MS = 60_000
-
-/** How soon after one answer a flush may ask again who owns a held lane's id. */
-const HELD_RESOLVE_INTERVAL_MS = 5_000
-
-/**
- * The most held lanes one store keeps. Expired lanes stay through an identity outage so the first resolve after it
- * can place them, so this bound is what keeps the outage from growing memory; past it the earliest-held lane is shed.
- */
-export const HELD_LANES_LIMIT = 10_000
 
 // Past the limit the earliest op id is forgotten, and a retry of that op can then settle locally and leave an
 // open saga to the lifecycle sweeper.
@@ -290,8 +249,6 @@ export class PersonhogPersonsStore implements PersonsStore {
      * batch released must not record for a batch nothing can release again.
      */
     private prefetchingBatches: Set<number> = new Set()
-    /** Keys of the held lanes still waiting for an owner, earliest hold first. */
-    private heldLaneOrder: Set<string> = new Set()
     /** Prefetches still resolving, by distinct key. */
     private pendingPrefetches: Map<string, Promise<void>> = new Map()
 
@@ -898,76 +855,6 @@ export class PersonhogPersonsStore implements PersonsStore {
     }
 
     /**
-     * Buffers ops for a distinct id this store cannot resolve yet, such as
-     * one another pod attached to a person whose shadow merge has not
-     * finished. Each flush resolves the id through identity and writes to
-     * its owner once there is one; an id nobody owns for the whole hold
-     * window drops its ops, counted, rather than wait on a person that may
-     * never come.
-     */
-    holdEventOps(teamId: number, distinctId: string, ops: EventOps, batchId: number): void {
-        if (ops.denied && ops.isIdentified === undefined && ops.lastSeenAtMs === undefined) {
-            return
-        }
-        const laneKey = heldLaneKey(teamId, distinctId)
-        this.referenceEntry(batchId, laneKey)
-        const existing = this.entries.get(laneKey)
-        if (!existing) {
-            this.entries.set(laneKey, {
-                teamId,
-                personId: '',
-                distinctId,
-                segments: [ops],
-                unresolved: true,
-                heldSince: Date.now(),
-            })
-            this.trackHeldLane(laneKey)
-            return
-        }
-        // Ops held into a lane a flush emptied are a new hold, resolved afresh: the owner a past flush found may
-        // have changed since. A lane mid-write keeps its owner for what follows its in-flight segments.
-        if (existing.segments.length === 0 && !existing.inFlight) {
-            existing.unresolved = true
-            existing.heldSince = Date.now()
-            existing.lastResolvedAt = undefined
-            this.trackHeldLane(laneKey)
-        }
-        this.appendSegment(existing, ops)
-    }
-
-    /** Records a new hold as the latest, then sheds the earliest-held lanes past the cap, counted. */
-    private trackHeldLane(laneKey: string): void {
-        this.heldLaneOrder.delete(laneKey)
-        this.heldLaneOrder.add(laneKey)
-        for (const oldest of this.heldLaneOrder) {
-            if (this.heldLaneOrder.size <= HELD_LANES_LIMIT) {
-                return
-            }
-            this.heldLaneOrder.delete(oldest)
-            const entry = this.entries.get(oldest)
-            // A key whose lane resolved or went since is only removed.
-            if (!entry?.unresolved || entry.segments.length === 0) {
-                continue
-            }
-            personhogStoreFlushCounter.inc({ outcome: 'held_dropped_limit' })
-            entry.segments.length = 0
-            if (!this.entryHeldByAnyBatch(oldest)) {
-                this.entries.delete(oldest)
-            }
-        }
-    }
-
-    /** Whether ops held for this distinct id are still unwritten; later ops for the id must queue behind them. */
-    hasHeldOps(teamId: number, distinctId: string): boolean {
-        return (this.entries.get(heldLaneKey(teamId, distinctId))?.segments.length ?? 0) > 0
-    }
-
-    /** A held lane still inside its window outlives the batch release and the shed. */
-    private heldLaneAlive(entry: OpsLaneEntry): boolean {
-        return entry.unresolved === true && Date.now() - (entry.heldSince ?? 0) < HELD_LANE_MAX_AGE_MS
-    }
-
-    /**
      * Runs the identity service's merge saga. Any verdict purges local
      * state for the merge's persons rather than repairing it; a call with
      * no verdict purges the same set and throws for the caller's bounded
@@ -1137,9 +1024,19 @@ export class PersonhogPersonsStore implements PersonsStore {
         }
         // A caller snapshot, never cached: the next touch re-reads.
         return {
-            survivor: this.snapshot(result.survivor),
+            survivor: this.snapshot(await this.survivorDocument(teamId, result.survivor)),
             results: result.results,
         }
+    }
+
+    /** Null when the leader has no document to give, which sends the event through the normal person lookup. */
+    private async survivorDocument(
+        teamId: number,
+        survivor: MergeSagaResult['survivor']
+    ): Promise<InternalPerson | null> {
+        return survivor === null || 'properties' in survivor
+            ? survivor
+            : await this.fetchSurvivorDocument(teamId, survivor.id)
     }
 
     private rememberNoVerdictMerge(opId: string): void {
@@ -1223,8 +1120,8 @@ export class PersonhogPersonsStore implements PersonsStore {
             return await this.repository.fetchPersonById(teamId, personId, CALLER_TAG)
         } catch (error) {
             // The merge service reads a transport error out of mergePersons as identity's refusal of the merge
-            // and acks the event with a warning. A failed read sends the merge to identity instead.
-            logger.warn('survivor read failed for a same-person merge; the merge goes to identity', {
+            // and acks the event with a warning, so a failed read is answered as no document.
+            logger.warn('survivor read failed for a merge', {
                 team_id: teamId,
                 person_id: personId,
                 error: String(error),
@@ -1635,17 +1532,10 @@ export class PersonhogPersonsStore implements PersonsStore {
     }
 
     private async writeEligibleLanes(pass: WritePass, retryBudget: TransientRetryBudget): Promise<void> {
-        // Before the claim, so a held lane that resolves writes in this pass.
-        await this.resolveHeldLanes()
         // No await in this block, so the claim snapshot is atomic.
         const captured: CapturedLane[] = []
         for (const [personKey, entry] of this.entries) {
             if (entry.segments.length === 0) {
-                continue
-            }
-            // A held lane still without an owner waits for a later flush;
-            // it is not a write the round loop should wait on.
-            if (entry.unresolved) {
                 continue
             }
             // Another writer holds the lane; the round loop waits it out.
@@ -1684,18 +1574,6 @@ export class PersonhogPersonsStore implements PersonsStore {
         entry.settleWrite = undefined
         entry.directWriteSettled = undefined
         if (entry.segments.length > 0) {
-            // The settle is the last hand holding an abandoned entry.
-            if (
-                entry.abandoned &&
-                !this.heldLaneAlive(entry) &&
-                !this.entryHeldByAnyBatch(personKey) &&
-                this.entries.get(personKey) === entry
-            ) {
-                personhogStoreShadowShedCounter.inc(entry.segments.length)
-                entry.segments.length = 0
-                this.entries.delete(personKey)
-                this.clearPersonCacheForPersonId(personKey, 'lane_retired')
-            }
             return
         }
         // Identity-guarded: a stale finalizer must not retire a recreated entry.
@@ -1728,10 +1606,6 @@ export class PersonhogPersonsStore implements PersonsStore {
                         if (await this.redirectToSurvivor(entry, progress, retryBudget)) {
                             personhogStoreFlushCounter.inc({ outcome: 'redirected' })
                         }
-                        break
-                    }
-                    if (entry.heldSince !== undefined) {
-                        await this.writeHeldSegments(entry, progress, retryBudget)
                         break
                     }
                     await this.writeSegments(entry, entry.personId, progress, retryBudget)
@@ -1952,91 +1826,6 @@ export class PersonhogPersonsStore implements PersonsStore {
         return true
     }
 
-    /**
-     * One identity call for every held lane due an answer, so a flush
-     * costs one request however many ids wait for an owner. A lane whose
-     * id has an owner becomes an ordinary lane for the write that follows;
-     * one nobody owns waits inside its window and drops after it, counted.
-     */
-    private async resolveHeldLanes(): Promise<void> {
-        const now = Date.now()
-        const due = [...this.entries.entries()].filter(
-            ([, entry]) =>
-                entry.unresolved === true &&
-                entry.segments.length > 0 &&
-                !entry.inFlight &&
-                (entry.lastResolvedAt === undefined ||
-                    now - entry.lastResolvedAt >= HELD_RESOLVE_INTERVAL_MS ||
-                    !this.heldLaneAlive(entry))
-        )
-        if (due.length === 0) {
-            return
-        }
-        let answers: Awaited<ReturnType<PersonHogPersonWriteRepository['resolvePersonsByDistinctIds']>>
-        try {
-            answers = await this.resolveDistinctIds(
-                'held_lanes',
-                due.map(([, entry]) => ({ teamId: entry.teamId, distinctId: entry.distinctId }))
-            )
-        } catch (error) {
-            // The held lanes stay unresolved and ask again at the next flush; the lanes with an owner still write.
-            personhogStoreFlushCounter.inc({ outcome: 'held_resolve_failed' })
-            logger.warn('held lanes could not be resolved; they wait for the next flush', {
-                lanes: due.length,
-                error: String(error),
-            })
-            return
-        }
-        const ownerByKey = new Map(answers.map((answer) => [`${answer.teamId}:${answer.distinctId}`, answer.person]))
-        for (const [laneKey, entry] of due) {
-            entry.lastResolvedAt = now
-            const distinctKey = `${entry.teamId}:${entry.distinctId}`
-            const owner = ownerByKey.get(distinctKey)
-            if (owner == null) {
-                if (this.heldLaneAlive(entry)) {
-                    personhogStoreFlushCounter.inc({ outcome: 'held_deferred' })
-                    continue
-                }
-                personhogStoreFlushCounter.inc({ outcome: 'held_unowned' })
-                logger.warn('held ops dropped: the distinct id resolved to nobody for the whole hold window', {
-                    team_id: entry.teamId,
-                    distinct_id: entry.distinctId,
-                })
-                entry.segments.length = 0
-                this.heldLaneOrder.delete(laneKey)
-                if (!this.entryHeldByAnyBatch(laneKey)) {
-                    this.entries.delete(laneKey)
-                }
-                continue
-            }
-            // A cached absence the resolve contradicts; the next read re-resolves.
-            if (this.resolutions.get(distinctKey) === null) {
-                this.resolutions.delete(distinctKey)
-            }
-            entry.personId = owner.id
-            entry.unresolved = false
-            this.heldLaneOrder.delete(laneKey)
-        }
-    }
-
-    /**
-     * The owner's projection cannot know a held lane's ops, so it is
-     * dropped after the write either way; an owner merged away since the
-     * resolve takes the redirect like any other lane.
-     */
-    private async writeHeldSegments(
-        entry: OpsLaneEntry,
-        progress: { remaining: number },
-        retryBudget?: TransientRetryBudget
-    ): Promise<void> {
-        try {
-            await this.writeSegments(entry, entry.personId, progress, retryBudget)
-            personhogStoreFlushCounter.inc({ outcome: 'held_written' })
-        } finally {
-            this.clearPersonCacheForPersonId(`${entry.teamId}:${entry.personId}`, 'held_write')
-        }
-    }
-
     /** An entry still holding unwritten ops outlives its last reference. */
     releaseBatch(batchId: number): void {
         // Any prefetch still on the wire answers into nothing from here on.
@@ -2053,41 +1842,6 @@ export class PersonhogPersonsStore implements PersonsStore {
                 continue
             }
             this.entries.delete(personKey)
-        }
-        this.releaseBatchId(batchId)
-    }
-
-    /**
-     * The shadow valve: a shadow flush failure cannot fail the batch, so
-     * unwritten segments only this batch was keeping are shed and counted
-     * rather than growing without bound through an outage.
-     */
-    abandonBatch(batchId: number): void {
-        this.prefetchingBatches.delete(batchId)
-        const keys = this.batchEntryKeys.get(batchId)
-        this.batchEntryKeys.delete(batchId)
-        for (const personKey of keys ?? []) {
-            if (this.entryHeldByAnyBatch(personKey)) {
-                continue
-            }
-            const entry = this.entries.get(personKey)
-            // A held lane waits out its window for an owner; the flush that
-            // outlives the window drops it.
-            if (entry && entry.segments.length > 0 && this.heldLaneAlive(entry)) {
-                continue
-            }
-            if (entry?.inFlight) {
-                // The flag hands the shed to the write's settle instead of
-                // zeroing segments under it.
-                entry.abandoned = true
-                continue
-            }
-            if (entry && entry.segments.length > 0) {
-                personhogStoreShadowShedCounter.inc(entry.segments.length)
-                entry.segments.length = 0
-            }
-            this.entries.delete(personKey)
-            this.heldLaneOrder.delete(personKey)
         }
         this.releaseBatchId(batchId)
     }

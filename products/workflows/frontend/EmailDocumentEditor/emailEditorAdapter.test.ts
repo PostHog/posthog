@@ -19,6 +19,11 @@ describe('emailEditorAdapter', () => {
             { type: 'emailSection', content: [{ type: 'paragraph' }] },
             2,
         ],
+        [
+            'with social icons is not read by an editor from before them, which would drop the block',
+            { type: 'emailSection', content: [{ type: 'emailSocial', attrs: { icons: [] } }] },
+            3,
+        ],
     ])('a document %s', (_, block, version) => {
         const doc = { type: 'doc', content: [{ type: 'horizontalRule' }, block] }
         const design = designForDocument(doc, '<p>a</p>')
