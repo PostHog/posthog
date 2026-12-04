@@ -29,7 +29,8 @@ from products.access_control.backend.facade.testing import create_property_acces
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.sql import GET_COHORTPEOPLE_BY_COHORT_ID, GET_STATIC_COHORTPEOPLE_BY_COHORT_ID
-from products.event_definitions.backend.models import PropertyDefinition
+from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
+from products.event_definitions.backend.facade.testing import create_property_definition
 
 
 def get_person_ids_by_cohort_id(team_id: int, cohort_id: int) -> list[str]:
@@ -197,8 +198,8 @@ class TestCohort(ClickhouseTestMixin, BaseTest):
             {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
         ]
         self.organization.save()
-        email = PropertyDefinition.objects.create(
-            team=self.team, name="email", property_type="String", type=PropertyDefinition.Type.PERSON
+        email = create_property_definition(
+            team_id=self.team.pk, name="email", type=PropertyDefinitionType.PERSON, property_type=PropertyType.String
         )
         create_property_access_control(
             team_id=self.team.pk, property_definition_id=email.id, access_level=PropertyAccessLevel.NONE.value
