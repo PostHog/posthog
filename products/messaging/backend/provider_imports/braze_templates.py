@@ -20,8 +20,10 @@ _MAX_NOTED = 5
 # Liquid can't parse a longer template.
 _MAX_OUTPUT_CHARS = 5_000_000
 MAX_BLOCK_DEPTH = 3
-# A `${...}` ends in a brace, so it's read whole, or `{{${name}}}` would end one brace early.
-_SPAN = re.compile(r"\{\{(?:\$\{[^{}]{0,200}\}|.){0,2000}?\}\}|\{%(?:\$\{[^{}]{0,200}\}|.){0,2000}?%\}", re.DOTALL)
+# A `${...}` ends in a brace, so it's read whole, or `{{${name}}}` would end one brace early. A `$` that starts one
+# matches only as part of it, so a long run of them can't be split in many ways.
+_SPAN_PART = r"(?:\$\{[^{}]{0,200}\}|[^$]|\$(?!\{))"
+_SPAN = re.compile(rf"\{{\{{{_SPAN_PART}{{0,2000}}?\}}\}}|\{{%{_SPAN_PART}{{0,2000}}?%\}}", re.DOTALL)
 _TAG_NAME = re.compile(r"\{%-?\s*(\w+)")
 _BLOCK_INCLUDE = re.compile(r"\{\{-?\s*content_blocks\.\$\{([^}]{1,200})\}\s*-?\}\}")
 _PREFIXED = re.compile(r"(\b[a-z_]+)\.\$\{([^}]{1,200})\}")
@@ -80,6 +82,20 @@ class ConvertedTemplate:
     has_content: bool = True
 
 
+class _TooLarge(Exception):
+    pass
+
+
+class _Conversion:
+    """What one conversion found, and how many characters its included Content Blocks have added so far."""
+
+    def __init__(self) -> None:
+        self.unsupported: list[str] = []
+        self.missing: list[str] = []
+        self.app_values: list[str] = []
+        self.included_chars = 0
+
+
 class LiquidConverter:
     """Converts Braze Liquid, putting each included Content Block's own converted content where the block was."""
 
@@ -90,59 +106,51 @@ class LiquidConverter:
     def convert(self, source: str | None) -> ConvertedText:
         if not source:
             return ConvertedText(text="")
-        unsupported: list[str] = []
-        missing: list[str] = []
-        app_values: list[str] = []
-        text = self._convert(source.replace("\x00", ""), unsupported, missing, app_values, ())
-        if len(text) > _MAX_OUTPUT_CHARS:
+        conversion = _Conversion()
+        try:
+            text: str | None = self._convert(source.replace("\x00", ""), conversion, ())
+        except _TooLarge:
+            text = None
+        if text is None or len(text) > _MAX_OUTPUT_CHARS:
             return ConvertedText(text=literal_liquid(source[: _MAX_OUTPUT_CHARS // 2]), too_large=True)
         return ConvertedText(
             text=text,
-            unsupported=tuple(dict.fromkeys(unsupported)),
-            missing_blocks=tuple(dict.fromkeys(missing)),
-            app_values=tuple(dict.fromkeys(app_values)),
+            unsupported=tuple(dict.fromkeys(conversion.unsupported)),
+            missing_blocks=tuple(dict.fromkeys(conversion.missing)),
+            app_values=tuple(dict.fromkeys(conversion.app_values)),
         )
 
-    def _convert(
-        self,
-        source: str,
-        unsupported: list[str],
-        missing: list[str],
-        app_values: list[str],
-        including: tuple[str, ...],
-    ) -> str:
+    def _convert(self, source: str, conversion: _Conversion, including: tuple[str, ...]) -> str:
         def replace(match: re.Match[str]) -> str:
             span = match.group(0)
             if include := _BLOCK_INCLUDE.fullmatch(span):
-                return self._include(include.group(1).strip(), span, unsupported, missing, app_values, including)
+                return self._include(include.group(1).strip(), span, conversion, including)
             if (tag := _TAG_NAME.match(span)) and tag.group(1) in _BRAZE_TAGS:
-                unsupported.append(f"{{% {tag.group(1)} %}}")
+                conversion.unsupported.append(f"{{% {tag.group(1)} %}}")
                 return literal_liquid(span)
-            converted = _convert_references(span, app_values)
+            converted = _convert_references(span, conversion.app_values)
             if converted is None:
-                unsupported.append(_shown_span(span))
+                conversion.unsupported.append(_shown_span(span))
                 return literal_liquid(span)
             return converted
 
         return _SPAN.sub(replace, source)
 
-    def _include(
-        self,
-        name: str,
-        span: str,
-        unsupported: list[str],
-        missing: list[str],
-        app_values: list[str],
-        including: tuple[str, ...],
-    ) -> str:
+    def _include(self, name: str, span: str, conversion: _Conversion, including: tuple[str, ...]) -> str:
         content = self._blocks(name) if name not in including and len(including) < MAX_BLOCK_DEPTH else None
         if content is None:
             if name in including or len(including) >= MAX_BLOCK_DEPTH:
-                unsupported.append(span)
+                conversion.unsupported.append(span)
             else:
-                missing.append(name)
+                conversion.missing.append(name)
             return literal_liquid(span)
-        return self._convert(content, unsupported, missing, app_values, (*including, name))
+        converted = self._convert(content, conversion, (*including, name))
+        # A block included many times, or inside other blocks, would otherwise grow the email without bound before the
+        # length check at the end.
+        conversion.included_chars += len(converted)
+        if conversion.included_chars > _MAX_OUTPUT_CHARS:
+            raise _TooLarge
+        return converted
 
 
 def _convert_references(span: str, app_values: list[str]) -> str | None:

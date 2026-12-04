@@ -144,6 +144,8 @@ def example_workspace(users: int = 12) -> Workspace:
         unsubscribes=[
             {"email": "gone@example.com", "unsubscribed_at": "2024-05-01T10:00:00Z"},
             {"email": "Left@Example.com", "unsubscribed_at": "2024-06-01T10:00:00Z"},
+            # Braze reads `end_date` as midnight UTC, so a range that ends today leaves this one out.
+            {"email": "today@example.com", "unsubscribed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
         ],
         templates=[
             {
@@ -264,7 +266,9 @@ class FakeBraze:
         if limit > 500:
             return _json(400, {"message": "limit must be 500 or less"})
         offset = int(_one(query, "offset", "0"))
-        return _json(200, {"emails": rows[offset : offset + limit], "message": "success"})
+        end = query["end_date"][0]
+        inside = [row for row in rows if str(row.get("unsubscribed_at") or row.get("hard_bounced_at"))[:10] < end]
+        return _json(200, {"emails": inside[offset : offset + limit], "message": "success"})
 
     def _segments_list(self, query: dict[str, list[str]], _body: Any) -> tuple[int, dict[str, str], bytes]:
         page = int(_one(query, "page", "0"))

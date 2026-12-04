@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -46,7 +46,11 @@ from products.messaging.backend.provider_imports.braze_push_devices import (
     EXTERNAL_ID_PROPERTY,
     read_braze_devices,
 )
-from products.messaging.backend.provider_imports.braze_templates import LiquidConverter, convert_template
+from products.messaging.backend.provider_imports.braze_templates import (
+    ConvertedTemplate,
+    LiquidConverter,
+    convert_template,
+)
 from products.messaging.backend.provider_imports.contacts import (
     CONTACT_COUNT_LABELS,
     ContactCollector,
@@ -83,7 +87,6 @@ CREDENTIAL_CHECK_TIMEOUT_SECONDS = 10
 INSTANCE_SETTING = "instance"
 MISSING_KEY_MESSAGE = "Enter your Braze REST API key. PostHog doesn't keep it between imports."
 EXPIRED_KEY_MESSAGE = "PostHog deleted the Braze REST API key when this import ended. Start a new import."
-UNKNOWN_INSTANCE_MESSAGE = "Choose the Braze instance your workspace is on."
 INVALID_KEY_MESSAGE = (
     "Braze doesn't know this REST API key on {instance}. Check that you copied all of it, that it hasn't been deleted, "
     "and that {instance} is the instance on your Braze API Keys page."
@@ -154,10 +157,12 @@ class _Probe:
     body: Mapping[str, Any] | None = None
 
 
-def _probes(today: str) -> Mapping[str, tuple[_Probe, ...]]:
+def _probes(today: date) -> Mapping[str, tuple[_Probe, ...]]:
     """Small requests that show whether the key has each permission a step needs. A request for an ID that doesn't
-    exist reads nothing, and Braze refuses it with a 403 only when the permission is missing."""
-    one_day = {"start_date": today, "end_date": today, "limit": 1}
+    exist reads nothing. Braze documents a 403 for a missing permission, and the check assumes Braze answers it before
+    it looks at the ID, which no real workspace has confirmed yet."""
+    # Braze wants the start before the end.
+    one_day = {"start_date": (today - timedelta(days=1)).isoformat(), "end_date": today.isoformat(), "limit": 1}
     return {
         "suppressions": (
             _Probe(permission="email.hard_bounces", method="GET", path="/email/hard_bounces", params=one_day),
@@ -205,18 +210,34 @@ def _probes(today: str) -> Mapping[str, tuple[_Probe, ...]]:
     }
 
 
+# The labels of the steps that need permissions, for the key's help text and the refusal.
+_STEP_LABELS = {
+    "suppressions": "Hard bounces",
+    "opt_outs": "Email unsubscribes",
+    "contacts": "Contacts",
+    "push_devices": "Push devices",
+    "templates": "Email templates",
+}
+
+
+def _key_help() -> str:
+    needs = ". ".join(
+        f"{_STEP_LABELS[step]}: {', '.join(probe.permission for probe in probes)}"
+        for step, probes in _probes(date.today()).items()
+    )
+    return (
+        "Create a REST API key in Braze under Settings, APIs and Identifiers. It needs the permissions of the steps "
+        f"you pick. {needs}. PostHog only reads from your workspace, deletes the key as soon as the import ends, and "
+        "asks for it again next time."
+    )
+
+
 class BrazeImportProvider(ImportProvider):
     key = ImportProviderKey.BRAZE.value
     label = ImportProviderKey.BRAZE.label
     retains_credentials = False
     api_key_label = "Braze REST API key"
-    api_key_help = (
-        "Create a REST API key in Braze under Settings, APIs and Identifiers, with the permissions the steps you "
-        "picked need: email.hard_bounces, email.unsubscribe, segments.list, users.export.segment, "
-        "subscription.groups.get, users.export.ids, templates.email.list, templates.email.info, content_blocks.list "
-        "and content_blocks.info. PostHog only reads from your workspace, deletes the key as soon as the import ends, "
-        "and asks for it again next time."
-    )
+    api_key_help = _key_help()
     not_imported = (
         "Canvases, campaigns, segment filters, SMS, in-app messages, Content Cards, catalogs, event history and "
         "templates built in the drag-and-drop editor stay in Braze, because its API doesn't share them. Spam reports "
@@ -248,7 +269,7 @@ class BrazeImportProvider(ImportProvider):
     steps = (
         ImportStepSpec(
             key="suppressions",
-            label="Hard bounces",
+            label=_STEP_LABELS["suppressions"],
             description="Adds the addresses Braze recorded a hard bounce for to your PostHog suppression list.",
             count_labels=(
                 ("bounced", "Hard bounces, which block all email"),
@@ -258,7 +279,7 @@ class BrazeImportProvider(ImportProvider):
         ),
         ImportStepSpec(
             key="opt_outs",
-            label="Email unsubscribes",
+            label=_STEP_LABELS["opt_outs"],
             description="Opts the addresses that unsubscribed from email in Braze out of all marketing email.",
             count_labels=(
                 ("opted_out", "Newly opted out"),
@@ -270,7 +291,7 @@ class BrazeImportProvider(ImportProvider):
         # that bounced in Braze.
         ImportStepSpec(
             key="contacts",
-            label="Contacts",
+            label=_STEP_LABELS["contacts"],
             description=(
                 "Exports each Braze segment and matches its users to people in PostHog by email, filling in the "
                 "attributes and custom attributes PostHog doesn't have. Fills a cohort with everyone who hasn't "
@@ -295,7 +316,7 @@ class BrazeImportProvider(ImportProvider):
         push_devices_step("Braze"),
         ImportStepSpec(
             key="templates",
-            label="Email templates",
+            label=_STEP_LABELS["templates"],
             description=(
                 "Copies each email template into your PostHog library, converted to PostHog's Liquid, with the "
                 "content of each Content Block it includes put in its place. Notes anything to review, such as "
@@ -315,23 +336,22 @@ class BrazeImportProvider(ImportProvider):
     ) -> ImportCredentials:
         if not api_key:
             raise ImportCredentialsMissing(MISSING_KEY_MESSAGE)
-        instance = settings.get(INSTANCE_SETTING, "")
-        if instance not in BRAZE_INSTANCES:
-            raise ImportCredentialsMissing(UNKNOWN_INSTANCE_MESSAGE)
+        # The run checked the setting against the instance choices before this.
+        instance = settings[INSTANCE_SETTING]
         if not api_key.isascii() or not api_key.strip():
             raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE.format(instance=instance))
         client = BrazeClient(
             instance, api_key, timeout=CREDENTIAL_CHECK_TIMEOUT_SECONDS, max_rate_limit_waits=0, max_transient_retries=0
         )
-        probes = _probes(datetime.now(UTC).date().isoformat())
+        probes = _probes(datetime.now(UTC).date())
         missing: dict[str, list[str]] = {}
-        for step in steps:
-            for probe in probes.get(step, ()):
-                if not _allowed(client, probe, instance):
-                    missing.setdefault(probe.permission, []).append(step)
+        with _translated_errors(instance):
+            for step in steps:
+                for probe in probes.get(step, ()):
+                    if not _allowed(client, probe):
+                        missing.setdefault(probe.permission, []).append(step)
         if missing:
-            labels = {spec.key: spec.label for spec in self.steps}
-            blocked = dict.fromkeys(labels[step] for permissions in missing.values() for step in permissions)
+            blocked = dict.fromkeys(_STEP_LABELS[step] for permissions in missing.values() for step in permissions)
             raise ImportCredentialsInvalid(
                 MISSING_PERMISSIONS_MESSAGE.format(permissions=", ".join(missing), steps=_joined(list(blocked)))
             )
@@ -340,9 +360,7 @@ class BrazeImportProvider(ImportProvider):
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
         if not context.api_key:
             raise ImportCredentialsMissing(EXPIRED_KEY_MESSAGE)
-        instance = context.settings.get(INSTANCE_SETTING, "")
-        if instance not in BRAZE_INSTANCES:
-            raise ImportCredentialsMissing(UNKNOWN_INSTANCE_MESSAGE)
+        instance = context.settings[INSTANCE_SETTING]
         client = BrazeClient(instance, context.api_key)
         with _translated_errors(instance):
             match step:
@@ -364,7 +382,7 @@ class BrazeImportProvider(ImportProvider):
                     raise UnknownImportStep(f"Braze has no import step named {step}.")
 
 
-def _allowed(client: BrazeClient, probe: _Probe, instance: str) -> bool:
+def _allowed(client: BrazeClient, probe: _Probe) -> bool:
     try:
         if probe.method == "POST":
             client.post(probe.path, probe.body or {})
@@ -372,14 +390,10 @@ def _allowed(client: BrazeClient, probe: _Probe, instance: str) -> bool:
             client.get(probe.path, probe.params)
     except BrazeAccessDenied:
         return False
-    except BrazeKeyRejected as e:
-        raise ImportCredentialsInvalid(INVALID_KEY_MESSAGE.format(instance=instance)) from e
-    except BrazeRateLimited as e:
-        raise ImportProviderUnavailable(RATE_LIMITED_MESSAGE) from e
     except BrazeAPIError as e:
         # The probes ask for IDs that don't exist, which Braze answers with a 400 or 404 once the key may read.
         if e.status_code not in (400, 404):
-            raise ImportProviderUnavailable(str(e)) from e
+            raise
     return True
 
 
@@ -409,7 +423,9 @@ def _email_pages(
     client: BrazeClient, path: str, checkpoint: StepCheckpoint | None, extra: Mapping[str, str] | None = None
 ) -> Iterator[tuple[list[dict[str, Any]], StepCheckpoint | None]]:
     # The end date stays the same for the whole step, so a retried page reads the same list.
-    end = str(checkpoint["end"]) if checkpoint and checkpoint.get("end") else datetime.now(UTC).date().isoformat()
+    # Braze reads the end date as midnight UTC, so today's bounces and unsubscribes need tomorrow's date.
+    tomorrow = (datetime.now(UTC).date() + timedelta(days=1)).isoformat()
+    end = str(checkpoint["end"]) if checkpoint and checkpoint.get("end") else tomorrow
     offset = int(checkpoint.get("offset", 0)) if checkpoint else 0
     params = {"start_date": FIRST_DATE, "end_date": end, **(extra or {})}
     for page in client.offset_pages(path, "emails", params, limit=EMAIL_PAGE_SIZE, offset=offset):
@@ -457,12 +473,10 @@ def _bounce_time(value: Any) -> datetime | None:
     # Braze writes it as "2024-03-01 18:22:05 +0000".
     if not isinstance(value, str):
         return None
-    for pattern in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"):
-        try:
-            return datetime.strptime(value.strip(), pattern)
-        except ValueError:
-            continue
-    return None
+    try:
+        return datetime.strptime(value.strip(), "%Y-%m-%d %H:%M:%S %z")
+    except ValueError:
+        return None
 
 
 def _fetch_unsubscribes(
@@ -510,7 +524,7 @@ def _fetch_contacts(client: BrazeClient, context: ImportContext, instance: str) 
     non_members: set[str] = set()
     addresses: dict[str, str] = {}
     # Each user's row by Braze ID, or None for a user that was skipped. A user in several segments is read once per
-    # segment, and only the first read counts toward the totals and the skip reasons.
+    # segment, and only the first read counts toward the skip reasons and the contact totals.
     seen: dict[str, dict[str, str] | None] = {}
     read = no_email = 0
     for start in range(0, len(segments), EXPORTS_AT_ONCE):
@@ -574,7 +588,7 @@ def _fetch_contacts(client: BrazeClient, context: ImportContext, instance: str) 
             everyone,
             lists,
             collector.other_spellings,
-            {address: lowered for lowered, address in addresses.items() if lowered in non_members},
+            tuple(address for lowered, address in addresses.items() if lowered in non_members),
             groups,
             _ContactCounts(no_email=no_email, unsubscribed=len(non_members), segments_left_out=len(left_out)),
             tuple(segment.name for segment in left_out),
@@ -629,7 +643,7 @@ def _save_contacts(
     everyone: ContactList,
     lists: list[ContactList],
     other_spellings: tuple[str, ...],
-    unsubscribed: Mapping[str, str],
+    unsubscribed: tuple[str, ...],
     groups: _Groups,
     counts: _ContactCounts,
     left_out: tuple[str, ...],
@@ -651,7 +665,7 @@ def _save_contacts(
         if category_ids:
             opt_outs.setdefault(address, set()).update(category_ids)
     group_opt_outs = len(opt_outs)
-    for address in unsubscribed.values():
+    for address in unsubscribed:
         opt_outs.setdefault(address, set()).add(ALL_MESSAGE_PREFERENCE_CATEGORY_ID)
     saved = save_contact_lists(context, everyone, lists, other_spellings, opt_outs)
     warnings = list(saved.warnings)
@@ -699,13 +713,16 @@ def _fetch_templates(
         listed = [row for row in page.items if row.get("email_template_id")]
         # A retried page reads only the templates it didn't save before.
         taken = taken_template_keys(context.team_id, [_template_key(row) for row in listed])
+        # Converting reads the Content Blocks a template includes from Braze, so it happens here rather than in the
+        # save, which runs in a transaction.
+        converter = LiquidConverter(blocks.content)
         templates = [
-            _Template(listed=row, info=None) if _template_key(row) in taken else _read_template(client, row)
+            _Template(listed=row, info=None) if _template_key(row) in taken else _read_template(client, row, converter)
             for row in listed
         ]
         yield ImportPage(
             processed=len(page.items),
-            save=partial(_save_templates, context, templates, LiquidConverter(blocks.content)),
+            save=partial(_save_templates, context, templates),
             checkpoint={"offset": page.next_offset} if page.next_offset is not None else None,
         )
 
@@ -750,10 +767,12 @@ class _Template:
     listed: dict[str, Any]
     # None when PostHog didn't read it: the key is taken, or Braze wouldn't share it, as `problem` says.
     info: dict[str, Any] | None
+    # Set along with `info`.
+    converted: ConvertedTemplate | None = None
     problem: str = ""
 
 
-def _read_template(client: BrazeClient, listed: dict[str, Any]) -> _Template:
+def _read_template(client: BrazeClient, listed: dict[str, Any], converter: LiquidConverter) -> _Template:
     try:
         info = client.get("/templates/email/info", {"email_template_id": str(listed["email_template_id"])})
     except BrazeAccessDenied:
@@ -767,14 +786,17 @@ def _read_template(client: BrazeClient, listed: dict[str, Any]) -> _Template:
                 "from Braze by hand.",
             )
         raise
-    return _Template(listed=listed, info=info)
+    converted = convert_template(
+        info.get("subject"), info.get("body"), info.get("plaintext_body"), info.get("preheader"), converter
+    )
+    return _Template(listed=listed, info=info, converted=converted)
 
 
 def _template_key(listed: Mapping[str, Any]) -> str:
     return f"{TEMPLATE_KEY_PREFIX}{listed.get('email_template_id')}"[:TEMPLATE_KEY_MAX_LENGTH]
 
 
-def _save_templates(context: ImportContext, templates: list[_Template], converter: LiquidConverter) -> SavedPage:
+def _save_templates(context: ImportContext, templates: list[_Template]) -> SavedPage:
     keys = [_template_key(template.listed) for template in templates]
     taken = taken_template_keys(context.team_id, keys)
     items: list[ImportItem] = []
@@ -794,14 +816,11 @@ def _save_templates(context: ImportContext, templates: list[_Template], converte
                 )
             )
             continue
-        if template.info is None:
+        if template.info is None or template.converted is None:
             counts["not_imported"] += 1
             items.append(ImportItem(label=name, status="failed", notes=(template.problem,)))
             continue
-        info = template.info
-        converted = convert_template(
-            info.get("subject"), info.get("body"), info.get("plaintext_body"), info.get("preheader"), converter
-        )
+        info, converted = template.info, template.converted
         if not converted.has_content:
             counts["not_imported"] += 1
             items.append(ImportItem(label=name, status="failed", notes=("This template has no content in Braze.",)))

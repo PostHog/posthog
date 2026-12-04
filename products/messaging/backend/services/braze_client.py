@@ -44,6 +44,8 @@ MAX_EXPORT_WAIT_SECONDS = 3 * 60 * 60
 DOWNLOAD_TIMEOUT_SECONDS = 60
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
+# Each read has its own timeout, so a server that trickles bytes needs a limit on the whole download too.
+MAX_DOWNLOAD_SECONDS = 30 * 60
 # What the files of one export may unpack to, so a file that unpacks far larger than it is can't fill the disk.
 MAX_UNPACKED_BYTES = 4 * MAX_DOWNLOAD_BYTES
 # A user Braze exports is far smaller, so a longer line isn't a user.
@@ -166,10 +168,10 @@ class BrazeClient:
             page += 1
 
     def users_by_external_ids(self, external_ids: Sequence[str], fields: Sequence[str]) -> list[dict[str, Any]]:
-        return self._users({"external_ids": list(external_ids[:MAX_IDS_PER_REQUEST]), "fields_to_export": fields})
+        return self._users({"external_ids": list(external_ids), "fields_to_export": list(fields)})
 
     def user_by_braze_id(self, braze_id: str, fields: Sequence[str]) -> list[dict[str, Any]]:
-        return self._users({"braze_id": braze_id, "fields_to_export": fields})
+        return self._users({"braze_id": braze_id, "fields_to_export": list(fields)})
 
     def _users(self, body: Mapping[str, Any]) -> list[dict[str, Any]]:
         users = self.post(EXPORT_IDS_PATH, body).get("users")
@@ -256,19 +258,10 @@ class BrazeClient:
 
 def _rate_limit_wait_seconds(response: requests.Response, waits: int) -> float:
     """Braze resets its limits on the hour and says when in `X-RateLimit-Reset`. Without it the wait doubles."""
-    headers = response.headers
-    seconds: float | None = None
-    for name in ("retry-after", "x-ratelimit-retry-after"):
-        try:
-            seconds = float(headers[name])
-            break
-        except (KeyError, ValueError):
-            continue
-    if seconds is None:
-        try:
-            seconds = float(headers["x-ratelimit-reset"]) - time.time()
-        except (KeyError, ValueError):
-            seconds = float(2**waits)
+    try:
+        seconds = float(response.headers["x-ratelimit-reset"]) - time.time()
+    except (KeyError, ValueError):
+        seconds = float(2**waits)
     return min(max(seconds, 1.0), MAX_RATE_LIMIT_WAIT_SECONDS)
 
 
@@ -303,16 +296,26 @@ def _download(instance: str, url: str, file: IO[bytes]) -> int:
     file.seek(0)
     file.truncate()
     size = 0
+    deadline = time.monotonic() + MAX_DOWNLOAD_SECONDS
     # The link itself grants access to everyone in the segment, so no message or chained exception holds it.
     try:
         with requests.Session() if local else pinned_session(url) as session:
-            with session.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS, allow_redirects=False, stream=True) as response:
+            # Identity encoding, so the size limit counts the bytes as they arrive.
+            with session.get(
+                url,
+                headers={"Accept-Encoding": "identity"},
+                timeout=DOWNLOAD_TIMEOUT_SECONDS,
+                allow_redirects=False,
+                stream=True,
+            ) as response:
                 if response.status_code != 200:
                     return response.status_code
                 for chunk in response.iter_content(DOWNLOAD_CHUNK_BYTES):
                     size += len(chunk)
                     if size > MAX_DOWNLOAD_BYTES:
                         raise BrazeExportTooLarge("Braze's segment export is larger than one import takes.")
+                    if time.monotonic() > deadline:
+                        raise BrazeAPIError("Braze's segment export took too long to download.")
                     file.write(chunk)
                 stated = response.headers.get("Content-Length", "")
     except SSRFBlockedError:

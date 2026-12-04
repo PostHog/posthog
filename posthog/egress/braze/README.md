@@ -34,7 +34,8 @@ The counter is `egress_api_requests_total` with `domain="braze"`.
 
 `Authorization: Bearer <REST API key>`, the customer's key, which PostHog keeps only for the length of one import.
 A key Braze doesn't know gets a 401. A key without the permission an endpoint needs gets a 403, `{"message": "Access Denied"}`, which doesn't name the permission.
-Braze has no endpoint that lists a key's permissions.
+Braze has no endpoint that lists a key's permissions, so the import's check asks each endpoint for an ID that doesn't exist and reads a 403 as a missing permission.
+That assumes Braze checks the permission before it validates the request, which the docs don't say and no real workspace has confirmed yet (unverified).
 
 ## Sources
 

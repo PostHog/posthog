@@ -126,6 +126,7 @@ class TestBrazeSuppressionsAndUnsubscribes(_BrazeTestCase):
         assert preferences == {
             "gone@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
             "Left@Example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
+            "today@example.com": {ALL_MESSAGE_PREFERENCE_CATEGORY_ID: "OPTED_OUT"},
         }
         pages = [r["query"].get("offset", ["0"])[0] for r in self.fake.requests if r["path"] == "/email/unsubscribes"]
         assert {"0", "1", "2"} <= set(pages)
@@ -260,9 +261,20 @@ class TestBrazeTemplates(_BrazeTestCase):
         template.refresh_from_db()
         assert template.content["email"]["subject"] == "Edited"
         info = [r["query"]["email_template_id"][0] for r in self.fake.requests if r["path"] == "/templates/email/info"]
-        # The check before the run asks for an ID that doesn't exist, and the run reads only the template it lacks.
-        assert set(info) == {"posthog-access-check", "tpl-dnd-0003"}
+        assert "tpl-dnd-0003" in info
+        assert {"tpl-welcome-0001", "tpl-receipt-0002"}.isdisjoint(info)
         assert run.progress["templates"]["counts"]["already_present"] == 2
+
+    def test_braze_refusing_a_content_block_mid_run_stops_the_step_with_the_reason(self) -> None:
+        run = self._start(["templates"])
+        self.fake.failures = [(r"GET /content_blocks/info", 403, {})]
+
+        with self.assertRaises(ImportCredentialsInvalid):
+            runs.run_step(self.team.id, run.id, "templates", attempt=1)
+
+        run.refresh_from_db()
+        assert "stopped accepting this REST API key" in run.progress["templates"]["last_error"]
+        assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
 
 class TestBrazeLiquid(SimpleTestCase):
@@ -286,6 +298,7 @@ class TestBrazeLiquid(SimpleTestCase):
             ("braze_tag_shows_as_text", "{% abort_message('no') %}", "{{ \"{%\" }} abort_message('no') %}"),
             ("plain_liquid_untouched", "{{ 'now' | date: '%Y' }}", "{{ 'now' | date: '%Y' }}"),
             ("block_including_itself", "{{content_blocks.${loop}}}", '{{ "{{" }}content_blocks.${loop}}}'),
+            ("unclosed_run_of_values", "{{" + "${a}" * 60, "{{" + "${a}" * 60),
         ]
     )
     def test_convert(self, _name: str, source: str, expected: str) -> None:
