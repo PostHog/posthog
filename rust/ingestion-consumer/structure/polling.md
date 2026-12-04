@@ -2,7 +2,7 @@
 id: polling
 kind: hierarchy
 title: Polling
-summary: "Decides the loop’s next step: collect a poll, submit it, commit, or stop."
+summary: "Decides the loop's next step: collect a poll, submit it, commit, or stop."
 parent: ingestion-consumer
 shape: layers
 uses:
@@ -26,7 +26,7 @@ Belongs: batch limits, the in-flight poll bookkeeping, redelivery filtering. Doe
 
 ## Dependencies
 
-Uses `settlement` to charge polls and to ask for commits. It must not use `consumer` (the loop calls it, not the reverse) nor the `batcher`.
+Uses `settlement` to settle completed runs and to take the commits that are due. The loop charges a poll when it submits it. It must not use `consumer` (the loop calls it, not the reverse) nor the `batcher`.
 
 ## Known violations and the plan
 

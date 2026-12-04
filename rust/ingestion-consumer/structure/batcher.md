@@ -22,7 +22,7 @@ The dispatch orchestration behind one boundary (`batcher/mod.rs` describes it): 
 
 ## Belongs here / does not belong here
 
-Everything under `src/batcher/`. Three units, top to bottom: the boundary and the task with effects (`batcher-api`), the state machine without effects (`batcher-machine`), the per-key queues (`batcher-queues`).
+Everything under `src/batcher/`. Three units, top to bottom: the boundary and the task with effects (`batcher-api`), the state machine, whose only side effect is recording metrics (`batcher-machine`), the per-key queues (`batcher-queues`).
 
 ## Dependencies
 

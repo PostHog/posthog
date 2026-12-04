@@ -1,3 +1,4 @@
+// @hierarchy batcher-api
 //! Runs the batcher state machine on one task and performs its effects.
 
 use std::collections::{HashMap, HashSet};

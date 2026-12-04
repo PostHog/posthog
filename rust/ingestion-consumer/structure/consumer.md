@@ -9,7 +9,7 @@ uses:
   - config
   - polling
   - settlement
-  - batcher
+  - batcher-api
   - transport
   - workers
 members:
@@ -29,12 +29,12 @@ status: proposed
 
 ## Belongs here / does not belong here
 
-Belongs: what must happen on the loop, in loop order; everything that calls the rdkafka consumer. Does not belong: when to poll or commit (`polling`), which offsets are safe (`settlement`), how messages reach a worker (`batcher`).
+Belongs: what must happen on the loop, in loop order; everything that calls the rdkafka consumer (one call is in `settlement` today, see below). Does not belong: when to poll or commit (`polling`), which offsets are safe (`settlement`), how messages reach a worker (`batcher`).
 
 ## Dependencies
 
-It is the only unit that drives `polling`, `settlement` and the `batcher` together. It reads `Config` in `IngestionConsumer::new` only; tests build it from parts. It uses `transport` for the worker readiness wait and the assignment epoch, and `workers` for `DiscoveryMode` alone.
+It is the only unit that drives `polling`, `settlement` and the `batcher` together. It uses the batcher through its boundary only (`batcher-api`: `Batcher`, `BatcherObserver`, the completion types). It reads `Config` in `IngestionConsumer::new` only; tests build it from parts. It uses `transport` for the worker readiness wait and the assignment epoch, and `workers` for `DiscoveryMode` alone.
 
 ## Known violations and the plan
 
-None between units. `rebalance/` needs `RevokeId`, which is part of the batcher's boundary.
+None of its own. `rebalance/` imports `RevokeId` from the batcher's boundary file; when `RevokeId` moves to `src/types.rs`, `rebalance/` does not use the batcher. `settlement` uses this unit: `committer.rs` implements the commit call for `StreamConsumer<RebalanceContext>` (see `settlement.md`).

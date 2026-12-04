@@ -30,8 +30,8 @@ Belongs: offset accounting, commit pacing, the commit call and its errors, budge
 
 ## Dependencies
 
-Uses only `vocabulary`. Used by `consumer` and `polling`, and by `config` for the two limit types.
+May use only `vocabulary`. Used by `consumer` and `polling`, and by `config` for the two limit types.
 
 ## Known violations and the plan
 
-None.
+`committer.rs` uses `consumer`: it imports `RebalanceContext` from `rebalance/` for `impl CommitClient for StreamConsumer<RebalanceContext>`, the rdkafka commit call. The check does not report it (the tool does not count a type argument in an `impl` header as a reference), so it is not in `baseline.toml`. The fix: the impl moves to the `consumer` unit, beside the client it adapts; `settlement` keeps the `CommitClient` port and the retry.

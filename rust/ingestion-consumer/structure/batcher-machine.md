@@ -2,7 +2,7 @@
 id: batcher-machine
 kind: hierarchy
 title: Batcher state machine
-summary: Decides what to send to which worker and when to retry; returns effects, performs none.
+summary: Decides what to send to which worker and when to retry; returns effects. Its only side effect is metrics.
 parent: batcher
 shape: layers
 uses:
@@ -29,7 +29,7 @@ status: proposed
 
 ## Belongs here / does not belong here
 
-Belongs: a decision that can be tested with a value in and a value out. Does not belong: I/O, channels, tasks.
+Belongs: a decision that can be tested with a value in and a value out. Does not belong: I/O, channels, tasks, clock reads (the time is an argument). It records metrics (`state_machine.rs`, `packer.rs`): its only side effect.
 
 ## Dependencies
 
@@ -37,4 +37,4 @@ Uses `batcher-queues`, and from `workers` the routing types (`Candidate`, `Route
 
 ## Known violations and the plan
 
-`drains.rs` and `state_machine.rs` import `RevokeId` from `batcher/mod.rs`, a file of `batcher-api` (baseline: two upward entries, one cycle). The boundary types move to `batcher/completion.rs`, which joins this unit (a `members` line here and its own tag); then the entries go.
+`drains.rs` and `state_machine.rs` import `RevokeId` from `batcher/mod.rs`, a file of `batcher-api` (baseline: two upward entries, one cycle). `RevokeId` moves to `src/types.rs` (`vocabulary`); then the entries go.

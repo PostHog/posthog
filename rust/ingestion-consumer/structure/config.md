@@ -7,7 +7,8 @@ parent: ingestion-consumer
 shape: layers
 uses:
   - settlement
-  - batcher
+  - batcher-machine
+  - batcher-queues
   - workers
 members:
   - src/config.rs
@@ -28,7 +29,7 @@ Belongs: a setting, its default, a rule between settings, a `From<&Config>` for 
 
 ## Dependencies
 
-It names the settings types of `batcher`, `settlement` and `workers`, so it sits above them. The rule that matters is the other direction: **no unit below `consumer` may import `Config`**. Settings arrive there as values, so those units can be tested without the environment.
+It names the settings types of `batcher-machine`, `batcher-queues`, `settlement` and `workers`, so it sits above them. It builds the state machine, not the `Batcher`, so it does not use `batcher-api`. The rule that matters is the other direction: **no unit below `consumer` may import `Config`**. Settings arrive there as values, so those units can be tested without the environment.
 
 ## Known violations and the plan
 

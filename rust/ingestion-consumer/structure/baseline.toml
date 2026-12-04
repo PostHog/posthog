@@ -1,5 +1,7 @@
 # Known violations of the declared structure: debt that may only shrink (the check warns on a stale entry).
 # Keys are the check's: [[upward]] from/to are repo-relative files; [[cycle]] units are the ids, sorted.
+# Not listed: committer.rs -> rebalance/ (settlement uses consumer). The check does not see it, so an entry
+# would be reported as stale-allow (settlement.md).
 
 # workers reads Config for one From impl (config.md). Goes when the impl moves to config.rs.
 [[upward]]
@@ -7,7 +9,7 @@ from = "rust/ingestion-consumer/src/worker_registry.rs"
 to = "rust/ingestion-consumer/src/config.rs"
 
 # The state machine's files import RevokeId from the facade file (batcher-machine.md).
-# Go when the boundary types move to batcher/completion.rs.
+# Go when RevokeId moves to src/types.rs (vocabulary).
 [[upward]]
 from = "rust/ingestion-consumer/src/batcher/drains.rs"
 to = "rust/ingestion-consumer/src/batcher/mod.rs"
@@ -16,7 +18,7 @@ to = "rust/ingestion-consumer/src/batcher/mod.rs"
 from = "rust/ingestion-consumer/src/batcher/state_machine.rs"
 to = "rust/ingestion-consumer/src/batcher/mod.rs"
 
-# The two edges above tie four units into one loop: config -> batcher-machine -> batcher-api -> workers -> config.
+# The two unit edges above (three file pairs) tie four units into one loop: config -> batcher-machine -> batcher-api -> workers -> config.
 # After the first fix the loop is batcher-api, batcher-machine (change `units`); after the second it is gone.
 [[cycle]]
 units = "batcher-api batcher-machine config workers"
