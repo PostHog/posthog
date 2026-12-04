@@ -29,7 +29,7 @@ def test_bootstrap_uses_only_the_configured_subject(
     subject_matches: bool,
 ) -> None:
     audience = "https://example-ci.snowflakecomputing.com"
-    subject = "repo:example/warehouse:environment:snowflake-ci"
+    subject = "repo:example/warehouse:environment:snowflake-ci%3Atests"
     claims = {
         "iss": "https://token.actions.githubusercontent.com",
         "aud": audience,
@@ -38,6 +38,7 @@ def test_bootstrap_uses_only_the_configured_subject(
         "repository": "PostHog/posthog",
         "environment": "warehouse-destinations-snowflake-ci",
         "event_name": event,
+        "unselected_claim": "fake-unselected-value",
     }
     payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
     token = f"header.{payload}.signature"
@@ -72,6 +73,24 @@ def test_bootstrap_uses_only_the_configured_subject(
     assert f"::add-mask::{token}\n" in output
     assert token not in output.replace(f"::add-mask::{token}\n", "")
     assert "fake-request-credential" not in output
+    notice_prefix = "::notice title=GitHub OIDC claims::"
+    if subject_matches:
+        assert notice_prefix not in output
+    else:
+        notice = next(
+            line.removeprefix(notice_prefix) for line in output.splitlines() if line.startswith(notice_prefix)
+        )
+        assert "%253A" in notice
+        assert json.loads(notice.replace("%25", "%")) == {
+            "iss": claims["iss"],
+            "sub": subject,
+            "event_name": event,
+            "workflow_ref": claims["workflow_ref"],
+            "job_workflow_ref": None,
+            "repository": claims["repository"],
+            "environment": claims["environment"],
+            "audience_matches": True,
+        }
 
 
 @pytest.mark.parametrize("mint_outcome", ["minted", "lost-create-response", "unconfirmed-expiry"])

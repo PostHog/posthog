@@ -47,12 +47,11 @@ def github_token(audience: str) -> str:
 def check_claims(token: str, audience: str, event: str, subject: str) -> None:
     payload = token.split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    keys = ("iss", "aud", "sub", "event_name", "workflow_ref", "job_workflow_ref", "repository", "environment")
-    report("GitHub OIDC claims " + json.dumps({key: claims.get(key) for key in keys}))
+    audience_matches = claims.get("aud") == audience
     workflow_ref = claims.get("workflow_ref")
     if (
         claims.get("iss") != ISSUER
-        or claims.get("aud") != audience
+        or not audience_matches
         or claims.get("repository") != "PostHog/posthog"
         or claims.get("environment") != ENVIRONMENT
         or claims.get("event_name") != event
@@ -61,6 +60,11 @@ def check_claims(token: str, audience: str, event: str, subject: str) -> None:
     ):
         raise ValueError("The GitHub OIDC claims do not match this job")
     if not subject or claims.get("sub") != subject:
+        keys = ("iss", "sub", "event_name", "workflow_ref", "job_workflow_ref", "repository", "environment")
+        selected_claims = {key: claims.get(key) for key in keys}
+        selected_claims["audience_matches"] = audience_matches
+        notice = json.dumps(selected_claims).replace("%", "%25")
+        report(f"::notice title=GitHub OIDC claims::{notice}")
         raise ValueError("Check the reported OIDC subject against the GitHub variable and Snowflake identity")
 
 

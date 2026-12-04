@@ -188,10 +188,13 @@ Create the `warehouse-destinations-snowflake-ci` GitHub environment and add thes
 | `WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_PR_SUBJECT`     | The exact `sub` from an eligible pull request job.                                      |
 | `WAREHOUSE_DESTINATIONS_SNOWFLAKE_OIDC_MANUAL_SUBJECT` | The exact `sub` from the manual job.                                                    |
 
+Set the account and warehouse variables first.
 Run the workflow for each event with its subject variable unset to read the claims.
 For the manual probe, select the branch with these changes in the workflow dispatch menu.
-The mint step reports only selected claims and stops before connecting to Snowflake when the subject is unset.
-Use the reported values to set the variables and configure Snowflake.
+The mint step adds a `GitHub OIDC claims` notice to the check annotations.
+The notice shows the subject and confirms that the audience matches, without showing the account URL.
+The mint step stops before connecting to Snowflake when the subject is unset.
+Use the reported subjects to set the variables and configure Snowflake.
 Keep the repository OIDC subject template in place because existing AWS roles depend on it.
 [GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc)
 
@@ -215,7 +218,7 @@ Keep the existing warehouse and its resource monitor.
 [Snowflake role-grant privileges](https://docs.snowflake.com/en/sql-reference/sql/grant-role)
 
 Create the bootstrap identity after you confirm the claims.
-Replace the subject and audience placeholders with the values from GitHub.
+Replace the subject placeholders with the values from the GitHub notices.
 The audience has the form `https://<lowercase-account-identifier>.snowflakecomputing.com`.
 
 ```sql
