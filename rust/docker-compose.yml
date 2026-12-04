@@ -53,12 +53,12 @@ services:
         # The bootstrap loop registers the canonical dev credentials plus an anonymous
         # identity — SeaweedFS's POST-policy handler rejects presigned POST uploads when
         # no identities exist. See docker-compose.base.yml `objectstorage` for full
-        # rationale (incl. the >= 4.05 Content-Encoding and >= 4.49 gRPC pins).
+        # rationale (incl. the >= 4.05 Content-Encoding and >= 4.49 gRPC pins, and why only
+        # S3 listens on the network).
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
         ports:
             - '127.0.0.1:19000:19000'
-            - '127.0.0.1:19001:19001'
         entrypoint:
             - /bin/sh
             - -c
@@ -92,6 +92,11 @@ services:
                 '-s3.port=19000',
                 '-dir=/data',
                 '-master.volumePreallocate=false',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
                 '-s3.autoCreateBucket=false',
             ]
         healthcheck:

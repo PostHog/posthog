@@ -316,10 +316,13 @@ services:
         # Pin >= 4.05: that's the first release that persists Content-Encoding metadata
         # (4.03/4.04 silently drop it, breaking gzipped objects that rely on the header
         # round-tripping). Pin >= 4.49: earlier releases accept identity changes over the S3
-        # gRPC port from any client on the network, and 4.49 accepts them only from local ones.
-        # SeaweedFS creates a missing bucket when an Admin key writes to it, which S3 never does.
-        # The flag in `command` turns that off, so a write to a bucket the bootstrap did not
-        # create fails as it would in production.
+        # gRPC port from any client on the network.
+        # The master, volume server and filer bind to loopback, because their HTTP and gRPC
+        # ports have no authentication: the filer's IAM gRPC service lets any client that
+        # reaches it register an Admin identity. Only the S3 gateway listens on the network.
+        # The Iceberg and Lance catalogs are off, because nothing in PostHog uses them.
+        # SeaweedFS creates a missing bucket when an Admin key writes to it, which S3 never
+        # does, so that is off too.
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
         entrypoint:
@@ -371,6 +374,11 @@ services:
                 '-dir=/data',
                 '-volume.max=1000',
                 '-master.volumePreallocate=false',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
                 '-s3.autoCreateBucket=false',
             ]
         # SeaweedFS creates buckets after startup via the background loop above, so without
@@ -1130,7 +1138,17 @@ services:
         # volume slots, which sustained recording ingestion exhausts long before the disk
         # is full — writes then fail ("no writable volumes") and the sessionreplay blob
         # flusher crash-loops on flush timeouts.
-        command: ['server', '-s3', '-s3.port=8333', '-dir=/data', '-volume.max=1000', '-s3.autoCreateBucket=false']
+        command:
+            [
+                'server',
+                '-s3',
+                '-s3.port=8333',
+                '-dir=/data',
+                '-volume.max=1000',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+                '-s3.autoCreateBucket=false',
+            ]
 
     duckgres:
         # DuckLake 0.4 + DuckDB 1.5.1, multi-arch (posthog/duckgres@5cfca88)
