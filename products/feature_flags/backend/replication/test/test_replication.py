@@ -16,6 +16,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.cohort import Cohort
+from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE, flag_payload_codec
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
 from products.feature_flags.backend.tasks import sync_feature_flag_replicas
@@ -98,6 +99,14 @@ class TestFlagReplication(APIBaseTest):
         assert replica.filters["groups"][0]["properties"][0]["key"] == "country"
         assert [target["replicated_parts"] for target in response.json()["replication"]] == [["conditions", "payloads"]]
         assert replica.filters["payloads"] == {"true": '"staging edited"'}
+
+    def test_no_replicated_parts_stay_none_after_a_save_that_leaves_them_out(self, _enabled: Any) -> None:
+        self._patch(self.source, {"replicate_to": [self.production.id], "replicated_parts": []})
+
+        response = self._patch(self.source, {"name": "Checkout v2"})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [target["replicated_parts"] for target in response.json()["replication"]] == [[]]
 
     def test_existing_flag_needs_confirmation_to_take_it_over(self, _enabled: Any) -> None:
         existing = FeatureFlag.objects.create(
@@ -213,9 +222,18 @@ class TestFlagReplication(APIBaseTest):
         assert not FeatureFlag.objects.filter(team=self.production).exists()
         assert preview.status_code == status.HTTP_404_NOT_FOUND
 
-    @parameterized.expand([("adding the project",), ("sync now",)])
-    def test_user_who_cannot_write_flags_in_the_target_is_refused(self, _enabled: Any, case: str) -> None:
-        if case == "sync now":
+    @parameterized.expand(
+        [
+            ("adding the project", "flag rule"),
+            ("adding the project", "private project"),
+            ("sync now", "flag rule"),
+            ("swapping condition IDs", "flag rule"),
+        ]
+    )
+    def test_user_who_cannot_write_flags_in_the_target_is_refused(self, _enabled: Any, case: str, rule: str) -> None:
+        if case != "adding the project":
+            self.source.filters = {"groups": [EMAIL, COUNTRY]}
+            self.source.save()
             self._patch(self.source, {"replicate_to": [self.production.id]})
             # The sync created the replica as this user, and a creator can always edit their own flag.
             FeatureFlag.objects.filter(team=self.production).update(created_by=None)
@@ -224,9 +242,14 @@ class TestFlagReplication(APIBaseTest):
             {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
         ]
         self.organization.save()
-        AccessControl.objects.create(
-            resource="feature_flag", resource_id=None, team=self.production, access_level="viewer"
-        )
+        if rule == "private project":
+            AccessControl.objects.create(
+                resource="project", resource_id=str(self.production.id), team=self.production, access_level="none"
+            )
+        else:
+            AccessControl.objects.create(
+                resource="feature_flag", resource_id=None, team=self.production, access_level="viewer"
+            )
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
@@ -236,13 +259,19 @@ class TestFlagReplication(APIBaseTest):
                     f"/api/projects/{self.team.id}/feature_flags/{self.source.id}/sync_replicas/"
                 )
             assert FeatureFlagReplica.objects.unscoped().get().status == "synced"
+        elif case == "swapping condition IDs":
+            # Each replica keeps its rollouts by condition ID, so new IDs alone change who gets the flag there.
+            condition_ids = FeatureFlag.objects.get(pk=self.source.pk).condition_ids
+            assert condition_ids is not None
+            response = self._patch(self.source, {"condition_ids": condition_ids[::-1]})
+            assert FeatureFlag.objects.get(pk=self.source.pk).condition_ids == condition_ids
         else:
             response = self._patch(self.source, {"replicate_to": [self.production.id]})
             assert not FeatureFlag.objects.filter(team=self.production).exists()
 
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
 
-    def test_a_retried_sync_keeps_the_flag_and_the_acting_user(self, _enabled: Any) -> None:
+    def test_a_retried_sync_keeps_the_flag_and_leaves_the_acting_user(self, _enabled: Any) -> None:
         with (
             patch("products.feature_flags.backend.tasks.sync_replicas", return_value=[7]),
             pytest.raises(Retry) as retry,
@@ -253,7 +282,7 @@ class TestFlagReplication(APIBaseTest):
         with patch("products.feature_flags.backend.tasks.sync_replicas", return_value=[]) as sync:
             sync_feature_flag_replicas.apply(args=retry.value.sig.args, kwargs=retry.value.sig.kwargs).get()
 
-        sync.assert_called_once_with(self.source.pk, acting_user_id=self.user.pk, replica_ids=[7], final_attempt=False)
+        sync.assert_called_once_with(self.source.pk, acting_user_id=None, replica_ids=[7], final_attempt=False)
 
     def test_preview_needs_a_link_to_the_project(self, _enabled: Any) -> None:
         unlinked = Team.objects.create(organization=self.organization, name="EU")
@@ -265,6 +294,20 @@ class TestFlagReplication(APIBaseTest):
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert "filters" not in str(response.json())
+
+    def test_preview_redacts_encrypted_payloads_outside_a_personal_api_key(self, _enabled: Any) -> None:
+        secret = flag_payload_codec().encrypt(b'"secret"').decode()
+        self.source.filters = {**self.source.filters, "payloads": {"true": secret}}
+        self.source.has_encrypted_payloads = True
+        self.source.save()
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/feature_flags/{self.source.id}/replication_preview/"
+            f"?project_id={self.production.id}"
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["replicated"]["filters"]["payloads"] == {"true": REDACTED_PAYLOAD_VALUE}
 
     def test_reordering_a_replica_keeps_each_rollout_on_its_condition(self, _enabled: Any) -> None:
         self.source.filters = {"groups": [EMAIL, COUNTRY]}

@@ -69,9 +69,8 @@ def sync_replicas_on_source_change(
     if raw or created or before is None or instance.deleted or not _is_source(instance):
         return
     after = {field: getattr(instance, field) for field in before}
-    if set(before) >= {"key", "name", "bucketing_identifier", "filters", "condition_ids"} and _definition(
-        before
-    ) == _definition(after):
+    # A save of only some of the fields can't be compared, so it syncs.
+    if set(before) >= _DEFINITION_FIELDS - {"deleted"} and _definition(before) == _definition(after):
         return
 
     from products.feature_flags.backend.tasks import (

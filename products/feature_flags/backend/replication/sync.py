@@ -71,7 +71,8 @@ def _check_target(row: FeatureFlagReplica, user: User | None) -> FeatureFlag | N
     if replica is None:
         if FeatureFlag.objects.filter(team=target, key=source.key).exists():
             raise ReplicationError(
-                f"A flag with this key already exists in {target.name}. Add the project again to take it over."
+                f"A flag with this key already exists in {target.name}. Remove the project, save, and add it "
+                "again to take that flag over."
             )
         if not can_create_flags(team=target, user=user):
             raise ReplicationError(f"You can't create flags in {target.name}.")
@@ -135,10 +136,14 @@ def _write_replica(row: FeatureFlagReplica, user: User | None) -> FeatureFlag:
 def sync_replica(replica_id: int) -> FeatureFlagReplicaStatus | None:
     """Sync one target. Returns its status, or None when there was nothing to sync."""
     with transaction.atomic():
+        # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
+        if not list(FeatureFlagReplica.objects.unscoped().select_for_update().filter(pk=replica_id).values("pk")):
+            return None
+        # Loaded after the lock: a locking query that waited returns the joined rows as they were before the wait,
+        # so a replica that another sync just created would read as missing.
         row = (
             # nosemgrep: idor-lookup-without-team (the sync task reads the row it was given, across projects)
             FeatureFlagReplica.objects.unscoped()
-            .select_for_update(of=("self",))
             .select_related("source_flag", "target_team__organization", "replica_flag", "acting_user")
             .filter(pk=replica_id)
             .first()

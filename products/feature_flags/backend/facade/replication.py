@@ -90,9 +90,13 @@ def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids
     _service.enqueue_sync(flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids)
 
 
-def replication_preview(flag_id: int, *, team_id: int, target: Team, user: User) -> ReplicationPreview:
+def replication_preview(
+    flag_id: int, *, team_id: int, target: Team, user: User, reveal_encrypted_payloads: bool
+) -> ReplicationPreview:
     """What replicating the flag to a linked project writes there, next to the flag with the same key there now.
 
     Raises NotFound when ``target`` doesn't receive flags from the flag's project, and PermissionDenied when ``user``
-    can't edit the flag there."""
-    return _service.replication_preview(flag_id, team_id=team_id, target=target, user=user)
+    can't edit the flag there. Encrypted payloads show as redacted unless ``reveal_encrypted_payloads``."""
+    return _service.replication_preview(
+        flag_id, team_id=team_id, target=target, user=user, reveal_encrypted_payloads=reveal_encrypted_payloads
+    )

@@ -13,7 +13,7 @@
             "type": "array"
         },
         "replicated_parts": {
-            "description": "The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part.",
+            "description": "The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that.",
             "items": {
                 "description": "* `conditions` - Release conditions\n* `payloads` - Payloads",
                 "enum": ["conditions", "payloads"],

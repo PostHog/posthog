@@ -1775,7 +1775,8 @@ REPLICATE_TO_HELP = (
 REPLICATED_PARTS_HELP = (
     "The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. "
     "A part left out arrives only when the sync creates a replica, and after that each project keeps its own. "
-    "A variant that is new to a replica still brings its payload. Defaults to every part."
+    "A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts "
+    "replicating, and to the parts it keeps in sync after that."
 )
 TAKE_OVER_EXISTING_FLAGS_HELP = (
     "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its "
@@ -5709,7 +5710,13 @@ class FeatureFlagViewSet(
         ).first()
         if target is None or not credential_admits_team(request, target.pk, target.organization_id):
             raise exceptions.NotFound("Project not found in this organization.")
-        preview = replication_preview(flag.pk, team_id=flag.team_id, target=target, user=cast(User, request.user))
+        preview = replication_preview(
+            flag.pk,
+            team_id=flag.team_id,
+            target=target,
+            user=cast(User, request.user),
+            reveal_encrypted_payloads=isinstance(request.successful_authenticator, PersonalAPIKeyAuthentication),
+        )
         return Response(FeatureFlagReplicationPreviewSerializer(preview).data)
 
     @action(
