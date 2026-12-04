@@ -19,11 +19,16 @@ import { QuillLastRefreshText } from './QuillLastRefreshText'
 
 const INSIGHT_REFRESH_LIMIT = `every ${DASHBOARD_MIN_REFRESH_INTERVAL_MINUTES} minutes`
 
-const METRICS_AUTO_REFRESH_INTERVAL_OPTIONS = [
-    ...autoRefreshIntervalOptions(
-        [15, 60],
-        `Metrics panels refresh at this interval. Analytics insights only auto refresh ${INSIGHT_REFRESH_LIMIT}.`
-    ),
+const METRICS_AUTO_REFRESH_SECONDS = [15, 60]
+const METRICS_INTERVAL_OPTIONS = [
+    ...autoRefreshIntervalOptions(METRICS_AUTO_REFRESH_SECONDS),
+    ...AUTO_REFRESH_INTERVAL_OPTIONS,
+]
+const MIXED_INTERVAL_OPTIONS = [
+    ...autoRefreshIntervalOptions(METRICS_AUTO_REFRESH_SECONDS, {
+        tag: 'Metrics only',
+        tooltip: `Metrics panels refresh at this interval. Analytics insights only auto refresh ${INSIGHT_REFRESH_LIMIT}.`,
+    }),
     ...AUTO_REFRESH_INTERVAL_OPTIONS,
 ]
 
@@ -73,6 +78,7 @@ export function DashboardReloadAction(): JSX.Element {
         nextAllowedDashboardRefresh,
         effectiveLastRefresh,
         openMetricsTileIds,
+        hasAnalyticsInsights,
     } = useValues(dashboardLogic)
     const { triggerDashboardRefresh, setAutoRefresh, setPageVisibility, cancelDashboardRefresh } =
         useActions(dashboardLogic)
@@ -91,7 +97,7 @@ export function DashboardReloadAction(): JSX.Element {
             ? `Next bulk refresh possible ${dayjs(nextAllowedDashboardRefresh).fromNow()}`
             : undefined
     const metricsOnlyTooltip =
-        insightsUpToDate && hasMetricsPanels
+        insightsUpToDate && hasMetricsPanels && hasAnalyticsInsights
             ? `Refreshes metrics panels. Analytics insights are only bulk refreshed ${INSIGHT_REFRESH_LIMIT}.`
             : undefined
     const refreshButton = (
@@ -104,7 +110,11 @@ export function DashboardReloadAction(): JSX.Element {
             autoRefresh={{
                 ...autoRefresh,
                 onChange: setAutoRefresh,
-                intervalOptions: hasMetricsPanels ? METRICS_AUTO_REFRESH_INTERVAL_OPTIONS : undefined,
+                intervalOptions: !hasMetricsPanels
+                    ? undefined
+                    : hasAnalyticsInsights
+                      ? MIXED_INTERVAL_OPTIONS
+                      : METRICS_INTERVAL_OPTIONS,
             }}
             lastRefresh={effectiveLastRefresh}
             // pinned: data-attr values feed autocapture dashboards

@@ -932,6 +932,7 @@ export interface dashboardLogicValues {
     filtersDirty: boolean
     filtersOverrideForLoad: DashboardFilter
     filtersOverrideForRequests: DashboardFilter
+    hasAnalyticsInsights: boolean
     hasInvalidDashboardId: boolean
     hasUnsavedColorChanges: boolean
     hasUnsavedLayoutChanges: boolean
@@ -2091,6 +2092,7 @@ export interface dashboardLogicMeta {
         ) => string[]
         collapsedTileIds: (tileGroupKeys: Map<number, string>, collapsedTileGroupKeys: string[]) => Set<number>
         insightTiles: (tiles: DashboardTile[]) => DashboardTile[]
+        hasAnalyticsInsights: (insightTiles: DashboardTile[]) => boolean
         openMetricsTileIds: (insightTiles: DashboardTile[], collapsedTileIds: Set<number>) => number[]
         textTiles: (tiles: DashboardTile[]) => DashboardTile[]
         dashboardControlScopes: (insightTiles: DashboardTile[]) => Record<DashboardControl, DashboardControlScope>
@@ -4510,6 +4512,11 @@ export const dashboardLogic = kea<dashboardLogicType>([
         insightTiles: [
             (s) => [s.tiles],
             (tiles: DashboardTile[]) => tiles.filter((t) => !!t.insight).filter((i) => !i.insight?.deleted),
+        ],
+        hasAnalyticsInsights: [
+            (s) => [s.insightTiles],
+            (insightTiles: DashboardTile[]): boolean =>
+                insightTiles.some((tile) => !isMetricsQuery(tile.insight?.query)),
         ],
         openMetricsTileIds: [
             (s) => [s.insightTiles, s.collapsedTileIds],

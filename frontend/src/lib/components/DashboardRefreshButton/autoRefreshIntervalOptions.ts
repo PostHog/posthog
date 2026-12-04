@@ -4,10 +4,14 @@ export interface AutoRefreshIntervalOption {
     label: string
     value: number
     tooltip?: string
+    tag?: string
 }
 
-export function autoRefreshIntervalOptions(seconds: number[], tooltip?: string): AutoRefreshIntervalOption[] {
-    return seconds.map((value) => ({ label: humanFriendlyDuration(value), value, tooltip }))
+export function autoRefreshIntervalOptions(
+    seconds: number[],
+    extra?: Pick<AutoRefreshIntervalOption, 'tooltip' | 'tag'>
+): AutoRefreshIntervalOption[] {
+    return seconds.map((value) => ({ label: humanFriendlyDuration(value), value, ...extra }))
 }
 
 const AUTO_REFRESH_INTERVAL_SECONDS = [900, 1800, 3600]

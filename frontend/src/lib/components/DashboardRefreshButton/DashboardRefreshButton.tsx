@@ -1,6 +1,7 @@
 import { IconCheck, IconChevronDown, IconRefresh, IconX } from '@posthog/icons'
-import { LemonBadge, LemonButton, LemonSwitch } from '@posthog/lemon-ui'
+import { LemonBadge, LemonButton, LemonSwitch, LemonTag } from '@posthog/lemon-ui'
 import {
+    Badge,
     Button,
     ButtonGroup,
     DropdownMenu,
@@ -145,8 +146,10 @@ export function DashboardRefreshButton({
                                                 key={option.value}
                                                 value={String(option.value)}
                                                 tooltip={option.tooltip}
+                                                className="gap-2"
                                             >
                                                 {option.label}
+                                                {option.tag && <Badge>{option.tag}</Badge>}
                                             </DropdownMenuRadioItem>
                                         ))}
                                     </DropdownMenuRadioGroup>
@@ -203,7 +206,21 @@ export function DashboardRefreshButton({
                                                                         label: () => (
                                                                             <LemonRadio
                                                                                 value={autoRefresh.interval}
-                                                                                options={intervalOptions}
+                                                                                options={intervalOptions.map(
+                                                                                    ({ tag, label, ...option }) => ({
+                                                                                        ...option,
+                                                                                        label: tag ? (
+                                                                                            <span className="flex items-center gap-2">
+                                                                                                {label}
+                                                                                                <LemonTag>
+                                                                                                    {tag}
+                                                                                                </LemonTag>
+                                                                                            </span>
+                                                                                        ) : (
+                                                                                            label
+                                                                                        ),
+                                                                                    })
+                                                                                )}
                                                                                 onChange={(value: number) =>
                                                                                     autoRefresh.onChange(true, value)
                                                                                 }
