@@ -2924,6 +2924,16 @@ class TestPrinter(BaseTest):
                 "ORDER BY cutoff ASC",
             ),
             (
+                "hidden_alias_before_visible_alias",
+                "SELECT timestamp, created_at AS timestamp FROM events ORDER BY timestamp",
+                "ORDER BY events.created_at ASC",
+            ),
+            (
+                "array_join_alias",
+                "SELECT events.timestamp FROM events ARRAY JOIN [1, 2] AS timestamp ORDER BY timestamp",
+                "ORDER BY timestamp ASC",
+            ),
+            (
                 "other_table",
                 "SELECT key FROM groups ORDER BY created_at DESC",
                 "ORDER BY groups.created_at DESC",

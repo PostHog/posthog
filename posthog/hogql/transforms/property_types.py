@@ -273,7 +273,10 @@ class PropertySwapper(CloningVisitor):
         group_by = [self.visit(expr) for expr in node.group_by] if node.group_by else None
         order_by = [self.visit(expr) for expr in node.order_by] if node.order_by else None
         if order_by and self._can_sort_by_stored_datetime(node):
-            order_by = [self._sort_by_stored_datetime(node, expr) for expr in order_by]
+            visible_aliases = {
+                item.alias: item for item in node.select if isinstance(item, ast.Alias) and not item.hidden
+            }
+            order_by = [self._sort_by_stored_datetime(expr, visible_aliases) for expr in order_by]
         interpolate = [self.visit(expr) for expr in node.interpolate] if node.interpolate is not None else None
 
         self._inside_where_depth = saved_where_depth  # restore parent scope
@@ -773,28 +776,24 @@ class PropertySwapper(CloningVisitor):
             and not any(order.with_fill is not None for order in query.order_by or [])
         )
 
-    def _sort_by_stored_datetime(self, query: ast.SelectQuery, node: ast.OrderExpr) -> ast.OrderExpr:
+    def _sort_by_stored_datetime(self, node: ast.OrderExpr, visible_aliases: dict[str, ast.Alias]) -> ast.OrderExpr:
         """Sort by the stored DateTime column instead of its toTimeZone() wrapper.
 
         toTimeZone() changes how an instant is displayed, not the instant, so both sort the rows in the same order.
         With the stored column as the key, ClickHouse can skip data for `ORDER BY timestamp LIMIT n`, which it does
         not do through the wrapper.
-        An alias is replaced only when this query's own SELECT list defines it as a column. Any other alias, such as
-        a scalar subquery in WITH, can name a column of a table that this query does not read.
+        An alias is replaced only when the key reads a visible alias of this query's own SELECT list, and that alias is
+        a column. The key must hold the resolved type object of that alias, because a hidden alias, an ARRAY JOIN alias
+        or a WITH alias can have the same name and read a different expression.
         """
         expr = _without_hidden_aliases(node.expr)
         if isinstance(expr, ast.Call) and expr.name == "toTimeZone" and len(expr.args) == 2:
             field = expr.args[0]
         elif isinstance(expr, ast.Field) and isinstance(expr.type, ast.FieldAliasType):
-            alias = expr.type.alias
-            selected = next(
-                (
-                    _without_hidden_aliases(item.expr)
-                    for item in query.select
-                    if isinstance(item, ast.Alias) and item.alias == alias
-                ),
-                None,
-            )
+            alias = visible_aliases.get(expr.type.alias)
+            if alias is None or alias.type is not expr.type:
+                return node
+            selected = _without_hidden_aliases(alias.expr)
             if not (isinstance(selected, ast.Field) and isinstance(selected.type, ast.FieldType)):
                 return node
             field = ast.Field(chain=[selected.type.name], type=selected.type)
