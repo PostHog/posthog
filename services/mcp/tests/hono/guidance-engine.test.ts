@@ -335,6 +335,33 @@ describe('GuidanceEngine', () => {
         expect(notice?.text).toContain(expected)
     })
 
+    it.each([
+        ['shows the notice after', 'InsightActorsQuery', 'sql-aggregate-to-typed-runner:shown'],
+        ['stays silent after', 'TrendsQuery', 'sql-aggregate-to-typed-runner:suppressed'],
+    ])('the sql-aggregate-to-typed-runner rule %s a combined tool runs a %s', async (_label, kind, expected) => {
+        const typedRunnerRule = GUIDANCE_RULES.find((r) => r.id === 'sql-aggregate-to-typed-runner')!
+        const combined = createCombinedQueryWrapper({
+            name: 'query-analytics',
+            combines: [
+                GENERATED_TOOLS['query-trends']!,
+                GENERATED_TOOLS['query-funnel']!,
+                GENERATED_TOOLS['query-trends-actors']!,
+            ],
+        })
+        const state = makeToolExecutorState([{ name: 'execute-sql' }, { name: 'read-data-schema' }, combined()], {
+            toolFeatureFlags: { [typedRunnerRule.flag]: true },
+            suppressAnalytics: false,
+        })
+        const engine = new GuidanceEngine(makeGuidanceRedis(), [typedRunnerRule])
+        await engine.evaluate(state, { toolName: 'query-analytics', args: { query: { kind } }, isError: false })
+        const notice = await engine.evaluate(state, {
+            toolName: 'execute-sql',
+            args: { query: 'SELECT count() FROM events' },
+            isError: false,
+        })
+        expect(notice && `${notice.ruleId}:${notice.outcome}`).toBe(expected)
+    })
+
     it('shows the notice to a scout when the rule lists the scout preset', async () => {
         const scoutRule: GuidanceRule = { ...rule, trigger: { ...rule.trigger, presets: ['user', 'scout'] } }
         const engine = new GuidanceEngine(makeGuidanceRedis(), [scoutRule])

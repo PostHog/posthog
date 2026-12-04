@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { resolveScopePreset } from '@/lib/scope-preset'
 
 import { placementState } from 'products/workflows/mcp/messagingPlacements'
-import { queryToolFor, runsQueryKind } from '@/tools/query-tools'
+import { calledQueryKind, queryToolFor } from '@/tools/query-tools'
 
 import type { RedisLike } from '../cache/RedisCache'
 import { resolveSessionKey } from '../mcp-context'
@@ -131,8 +131,11 @@ function isSuppressingCall(rule: GuidanceRule, state: ResolvedState, call: Guida
     if (rule.suppressIfCalled.some((pattern) => matchesToolPattern(pattern, call.toolName))) {
         return true
     }
-    const tool = state.allTools.find(({ name }) => name === call.toolName)
-    return (rule.suppressIfQueryKindCalled ?? []).some((kind) => runsQueryKind(tool, kind))
+    const kind = calledQueryKind(
+        state.allTools.find(({ name }) => name === call.toolName),
+        call.args
+    )
+    return kind !== undefined && (rule.suppressIfQueryKindCalled ?? []).includes(kind)
 }
 
 // One script per rule, so a concurrent batch cannot reserve the same notice twice. The shown

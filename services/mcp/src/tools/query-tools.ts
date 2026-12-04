@@ -5,7 +5,7 @@ interface RosterTool {
     _meta?: ToolMeta | undefined
 }
 
-export function runsQueryKind(tool: RosterTool | undefined, kind: string): boolean {
+function runsQueryKind(tool: RosterTool | undefined, kind: string): boolean {
     return tool?._meta?.[POSTHOG_META_KEY]?.queryKinds?.includes(kind) === true
 }
 
@@ -18,4 +18,15 @@ export function queryToolFor<T extends RosterTool>(tools: readonly T[], kind: st
 export function queryToolArgs(tool: RosterTool, kind: string, query: Record<string, unknown>): Record<string, unknown> {
     const argument = tool._meta?.[POSTHOG_META_KEY]?.queryArgument
     return argument ? { [argument]: { ...query, kind } } : query
+}
+
+export function calledQueryKind(
+    tool: RosterTool | undefined,
+    args: Record<string, unknown> | undefined
+): string | undefined {
+    const meta = tool?._meta?.[POSTHOG_META_KEY]
+    const kind = meta?.queryArgument
+        ? (args?.[meta.queryArgument] as { kind?: unknown } | undefined)?.kind
+        : meta?.queryKinds?.[0]
+    return typeof kind === 'string' ? kind : undefined
 }
