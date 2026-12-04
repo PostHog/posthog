@@ -7,8 +7,11 @@ each message to maildev over SMTP, so a test-sender email lands in the local mai
 
 The worker also refuses to send unless a Celery task has read the sender's SES tenant as
 `ENABLED` in the last five minutes. That task calls `GetTenant`; with
-`AWS_ENDPOINT_URL_SESV2` pointing here, this server answers it with an enabled tenant.
+`AWS_ENDPOINT_URL_SESV2` pointing here, this server answers it with an enabled tenant, and
+counts only a read of the configured `--tenant` as the sync that launch and doctor wait for.
 
+`POST /_standin/mode` switches between the modes, and only with this run's token in
+`X-Standin-Token`, which `control launch` passes in `VERIFY_WORKFLOWS_STANDIN_TOKEN`.
 `drop` mode accepts the call and returns a message id, as SES does, but relays nothing.
 That is the failure a verification run must catch: the submission succeeds and the mail
 never arrives.
@@ -18,7 +21,9 @@ Every accepted call is appended to `<evidence-dir>/ses-standin.jsonl`.
 
 from __future__ import annotations
 
+import os
 import sys
+import hmac
 import json
 import time
 import uuid
@@ -36,6 +41,8 @@ from typing import Any
 SEND_EMAIL_PATH = "/v2/email/outbound-emails"
 GET_TENANT_PATH = "/v2/email/tenants/get"
 MODES = ("relay", "drop")
+MAX_BODY_BYTES = 10 * 1024 * 1024
+REQUEST_TIMEOUT_S = 30
 
 
 @dataclass(frozen=True)
@@ -51,11 +58,13 @@ class Accepted:
 
 
 class StandIn:
-    def __init__(self, smtp_host: str, smtp_port: int, evidence_dir: Path, mode: str) -> None:
+    def __init__(self, smtp_host: str, smtp_port: int, evidence_dir: Path, mode: str, tenant: str, token: str) -> None:
         self.smtp_host = smtp_host
         self.smtp_port = smtp_port
         self.log_path = evidence_dir / "ses-standin.jsonl"
         self.mode = mode
+        self.tenant = tenant
+        self.token = token
         self.accepted = 0
         self.tenant_read_at: float | None = None
         self.lock = threading.Lock()
@@ -104,6 +113,8 @@ class StandIn:
 
 def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT_S
+
         def do_GET(self) -> None:
             if self.path == "/_standin/health":
                 read_at = standin.tenant_read_at
@@ -115,8 +126,18 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
             self._reply(404, {"message": f"No such operation: GET {self.path}"}, "UnknownOperationException")
 
         def do_POST(self) -> None:
-            body = self.rfile.read(int(self.headers.get("Content-Length", "0") or 0))
+            try:
+                length = int(self.headers.get("Content-Length", "0") or 0)
+            except ValueError:
+                length = -1
+            if not 0 <= length <= MAX_BODY_BYTES:
+                self._reply(413, {"message": f"Content-Length must be 0 to {MAX_BODY_BYTES}"}, "BadRequestException")
+                return
+            body = self.rfile.read(length)
             if self.path == "/_standin/mode":
+                if not hmac.compare_digest(self.headers.get("X-Standin-Token", ""), standin.token):
+                    self._reply(403, {"message": "mode changes need this run's stand-in token"})
+                    return
                 mode = json.loads(body or b"{}").get("mode")
                 if mode not in MODES:
                     self._reply(400, {"message": f"mode must be one of {', '.join(MODES)}"})
@@ -127,7 +148,8 @@ def make_handler(standin: StandIn) -> type[BaseHTTPRequestHandler]:
                 return
             if self.path == GET_TENANT_PATH:
                 tenant_name = json.loads(body or b"{}").get("TenantName", "")
-                standin.tenant_read_at = time.monotonic()
+                if tenant_name == standin.tenant:
+                    standin.tenant_read_at = time.monotonic()
                 self._reply(200, {"Tenant": {"TenantName": tenant_name, "SendingStatus": "ENABLED"}})
                 return
             if self.path != SEND_EMAIL_PATH:
@@ -167,8 +189,12 @@ def main() -> None:
     parser.add_argument("--smtp-port", type=int, default=1025)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--mode", choices=MODES, default="relay")
+    parser.add_argument("--tenant", required=True)
     args = parser.parse_args()
-    standin = StandIn(args.smtp_host, args.smtp_port, args.evidence_dir, args.mode)
+    token = os.environ.get("VERIFY_WORKFLOWS_STANDIN_TOKEN", "")
+    if not token:
+        parser.error("VERIFY_WORKFLOWS_STANDIN_TOKEN is not set: start the stand-in through `control launch`")
+    standin = StandIn(args.smtp_host, args.smtp_port, args.evidence_dir, args.mode, args.tenant, token)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(standin))
     sys.stderr.write(f"ses-standin listening on 127.0.0.1:{args.port}, mode {args.mode}\n")
     server.serve_forever()

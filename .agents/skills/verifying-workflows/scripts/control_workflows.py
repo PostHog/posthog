@@ -18,6 +18,7 @@ import fcntl
 import shlex
 import shutil
 import hashlib
+import secrets
 import argparse
 import subprocess
 from collections.abc import Iterator
@@ -25,6 +26,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 import requests
@@ -58,9 +60,12 @@ SANDBOX_ENV = {
     "WORKFLOWS_SANDBOX_DAILY_RECIPIENT_CAP": "50",
     "WORKFLOWS_SANDBOX_CAPS_VALKEY_HOST": "127.0.0.1",
     "WORKFLOWS_SANDBOX_EMAIL_TEST_URL": SANDBOX_WORKER,
-    "WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET": "local-only-test-sender-jwt-secret",
     "UV_THREADPOOL_SIZE": "64",
 }
+LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db"}
+DATABASE_ENV = ("DATABASE_URL", "CYCLOTRON_NODE_DATABASE_URL", "PGHOST")
+HTTP = requests.Session()
+HTTP.trust_env = False
 
 
 class ControlError(Exception):
@@ -73,6 +78,12 @@ def now() -> str:
 
 def stamp() -> str:
     return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
+def private_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.chmod(0o700)
+    return path
 
 
 def run_dir() -> Path:
@@ -116,7 +127,7 @@ def http(method: str, url: str, body: Any = None, token: str | None = None, time
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        response = requests.request(method, url, data=data, headers=headers, timeout=timeout)
+        response = HTTP.request(method, url, data=data, headers=headers, timeout=timeout, allow_redirects=False)
     except requests.RequestException as connection_error:
         return 0, {"error": str(connection_error)}
     raw, status = response.content, response.status_code
@@ -128,7 +139,7 @@ def http(method: str, url: str, body: Any = None, token: str | None = None, time
 
 def http_raw(url: str, timeout: float = 30) -> tuple[int, bytes]:
     try:
-        response = requests.get(url, timeout=timeout)
+        response = HTTP.get(url, timeout=timeout, allow_redirects=False)
     except requests.RequestException:
         return 0, b""
     return response.status_code, response.content
@@ -155,7 +166,7 @@ def checkout_fingerprint() -> dict[str, str]:
 
 @contextmanager
 def run_lock() -> Iterator[None]:
-    STATE_HOME.mkdir(parents=True, exist_ok=True)
+    private_dir(STATE_HOME)
     with open(STATE_HOME / "control.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
@@ -182,7 +193,8 @@ def extra_procs() -> dict[str, Any]:
     )
     return {
         "ses-standin": {
-            "shell": f'python3 {standin} --port {SES_STANDIN_PORT} --evidence-dir "$VERIFY_WORKFLOWS_EVIDENCE"',
+            "shell": f"python3 {standin} --port {SES_STANDIN_PORT} --tenant {SANDBOX_ENV['SES_SANDBOX_TENANT_NAME']} "
+            '--evidence-dir "$VERIFY_WORKFLOWS_EVIDENCE"',
             "autorestart": True,
             "ready_pattern": "ses-standin listening",
             "groups": {"layer": "Tools", "tech": "Python"},
@@ -196,7 +208,25 @@ def extra_procs() -> dict[str, Any]:
     }
 
 
+def shared_databases() -> list[str]:
+    shared = []
+    for name in DATABASE_ENV:
+        value = os.environ.get(name)
+        if not value:
+            continue
+        host = value if name == "PGHOST" else urlsplit(value).hostname
+        if host not in LOCAL_DATABASE_HOSTS:
+            shared.append(f"{name} points at {host}")
+    return shared
+
+
 def cmd_launch(args: argparse.Namespace) -> int:
+    shared = shared_databases()
+    if shared:
+        raise ControlError(
+            f"{'; '.join(shared)}. The run's email-sandbox worker consumes every job in its queue, so launch only "
+            "against the local dev databases: unset these and launch again."
+        )
     for port in (8000, 6738, SANDBOX_WORKER_PORT, SES_STANDIN_PORT):
         if listening(port):
             raise ControlError(
@@ -204,8 +234,9 @@ def cmd_launch(args: argparse.Namespace) -> int:
                 "only if this skill started it (`control doctor`)."
             )
     run_id = now()
-    directory = STATE_HOME / "runs" / run_id
-    (directory / "evidence").mkdir(parents=True)
+    private_dir(STATE_HOME / "runs")
+    directory = private_dir(STATE_HOME / "runs" / run_id)
+    (directory / "evidence").mkdir()
     if CURRENT.is_symlink() or CURRENT.exists():
         CURRENT.unlink()
     CURRENT.symlink_to(directory)
@@ -217,12 +248,14 @@ def cmd_launch(args: argparse.Namespace) -> int:
     config["procs"].update(extra_procs())
     config_path.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True))
 
+    standin_token = secrets.token_urlsafe(32)
     save_state(
         {
             "run_id": run_id,
             "launched_at": now(),
             "repo_root": str(REPO_ROOT),
             "checkout": checkout_fingerprint(),
+            "standin_token": standin_token,
             "sends": [],
         }
     )
@@ -232,6 +265,8 @@ def cmd_launch(args: argparse.Namespace) -> int:
         **SANDBOX_ENV,
         "PERSISTED_FEATURE_FLAGS": ",".join(dict.fromkeys([*flags, SANDBOX_SENDER_FLAG])),
         "VERIFY_WORKFLOWS_EVIDENCE": str(directory / "evidence"),
+        "VERIFY_WORKFLOWS_STANDIN_TOKEN": standin_token,
+        "WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET": secrets.token_urlsafe(48),
     }
     log = (directory / "launch.log").open("w")
     print(f"run {run_id}: starting the stack, log in {directory / 'launch.log'}")
@@ -464,6 +499,7 @@ def cmd_seed(args: argparse.Namespace) -> int:
     state.update(
         team_id=workspace["team_id"],
         organization_id=workspace["organization_id"],
+        user_id=workspace["user_id"],
         user_email=workspace["user_email"],
         api_key=workspace["personal_api_key"],
     )
@@ -472,7 +508,8 @@ def cmd_seed(args: argparse.Namespace) -> int:
 
     updated = django_shell(
         "from posthog.models import User; "
-        f"print(User.objects.filter(email={state['user_email']!r}).update(is_email_verified=True))"
+        f"print(User.objects.filter(id={int(state['user_id'])}, email={state['user_email']!r}, "
+        f"organization_membership__organization_id={state['organization_id']!r}).update(is_email_verified=True))"
     )
     if updated.splitlines()[-1] != "1":
         raise ControlError(f"could not mark {state['user_email']} verified: {updated}")
@@ -633,10 +670,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     subject = send["subject"] if send else args.subject
     message_id = send.get("message_id") if send else None
     since = send.get("sent_at") if send else None
+    submitted = send is None or send.get("status") == 200
 
     deadline = time.monotonic() + args.wait
     while True:
-        accepted = acceptances_for(message_id, subject, since)
+        accepted = acceptances_for(message_id, subject, since) if submitted else []
         message_ids = {record["message_id"] for record in accepted}
         delivered = [message for message in maildev_messages() if ses_message_id(message) in message_ids]
         if delivered or time.monotonic() >= deadline:
@@ -695,9 +733,35 @@ def cmd_check(args: argparse.Namespace) -> int:
     return code
 
 
+def standin_mode(mode: str, token: str) -> tuple[int, Any]:
+    try:
+        response = HTTP.post(
+            f"{SES_STANDIN}/_standin/mode",
+            json={"mode": mode},
+            headers={"X-Standin-Token": token},
+            timeout=30,
+            allow_redirects=False,
+        )
+    except requests.RequestException as connection_error:
+        return 0, {"error": str(connection_error)}
+    try:
+        return response.status_code, response.json()
+    except ValueError:
+        return response.status_code, response.text[:2000]
+
+
+def revoke_api_keys(state: dict[str, Any]) -> None:
+    revoked = django_shell(
+        "from posthog.models import PersonalAPIKey; "
+        f"print(PersonalAPIKey.objects.filter(user_id={int(state['user_id'])}, "
+        f"user__email={state['user_email']!r}).delete()[0])"
+    )
+    print(f"API keys of the seeded user revoked: {revoked.splitlines()[-1]}")
+
+
 def cmd_delivery(args: argparse.Namespace) -> int:
     mode = {"break": "drop", "restore": "relay"}[args.action]
-    status, body = http("POST", f"{SES_STANDIN}/_standin/mode", {"mode": mode})
+    status, body = standin_mode(mode, load_state().get("standin_token", ""))
     write_evidence(f"delivery-{args.action}-{stamp()}.json", {"status": status, "body": body})
     print(f"SES stand-in mode: {body.get('mode') if isinstance(body, dict) else body} (HTTP {status})")
     return 0 if status == 200 else 1
@@ -724,6 +788,12 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             else:
                 failures.append(f"archiving the workflow answered HTTP {status} without an archived workflow")
     archive_failed = bool(failures) and bool(state.get("api_key"))
+    if not archive_failed and state.get("user_id") and not state.get("api_keys_revoked"):
+        try:
+            revoke_api_keys(state)
+            state["api_keys_revoked"] = True
+        except ControlError as revoke_error:
+            failures.append(f"revoking the seeded user's API keys failed: {revoke_error}")
     phrocs = subprocess.run(["pgrep", "-af", "phrocs"], capture_output=True, text=True).stdout
     if archive_failed:
         print("stack left running, since the archive needs Django")
