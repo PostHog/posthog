@@ -1,11 +1,9 @@
-import { router } from 'kea-router'
-
 import { IconEllipsis, IconGraph, IconLlmAnalytics, IconPlus, IconWarning } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
 
 import { RecordingPlayerType, useRecordingButton } from 'lib/components/ViewRecordingButton/ViewRecordingButton'
 import { IconLink, IconPlayCircle } from 'lib/lemon-ui/icons'
-import { newInternalTab } from 'lib/utils/newInternalTab'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { QuillArchiveSurveyMenuItem } from 'scenes/surveys/components/QuillArchiveSurveyMenuItem'
 
 import { EventRowActionKey, useEventRowActions } from '~/queries/nodes/DataTable/EventRowActions'
@@ -90,15 +88,8 @@ function QuillEventRowActionsMenuItems({ event }: { event: EventType }): JSX.Ele
                 ) : (
                     <DropdownMenuItem
                         key={action.key}
-                        onClick={() => {
-                            if (action.onClick) {
-                                action.onClick()
-                            } else if (action.to && action.targetBlank) {
-                                newInternalTab(action.to)
-                            } else if (action.to) {
-                                router.actions.push(action.to)
-                            }
-                        }}
+                        onClick={action.onClick}
+                        {...(action.to ? { render: menuItemLink(action.to, action.targetBlank) } : {})}
                         disabledReason={action.disabledReason}
                         data-attr={action.dataAttr}
                     >
@@ -108,5 +99,20 @@ function QuillEventRowActionsMenuItems({ event }: { event: EventType }): JSX.Ele
                 )
             )}
         </>
+    )
+}
+
+/**
+ * A real link, so cmd-click, middle-click and "Open in new tab" work as in the Lemon menu.
+ * It keeps the row `Button` that `DropdownMenuItem` renders by default, which a bare `render` would replace.
+ */
+function menuItemLink(to: string, targetBlank: boolean | undefined): JSX.Element {
+    return (
+        <Button
+            size="row"
+            left
+            nativeButton={false}
+            render={<LinkPrimitive to={to} target={targetBlank ? '_blank' : undefined} />}
+        />
     )
 }

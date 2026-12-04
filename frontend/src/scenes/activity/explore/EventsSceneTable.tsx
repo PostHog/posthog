@@ -1,10 +1,12 @@
 import { useActions, useValues } from 'kea'
-import { Suspense } from 'react'
+import { Suspense, useMemo } from 'react'
 
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { lazyWithRetry } from 'lib/utils/retryImport'
+import { ChunkLoadErrorBoundary } from 'scenes/ChunkLoadErrorBoundary'
 
+import { ErrorBoundary } from '~/layout/ErrorBoundary'
 import { QueryFeature } from '~/queries/nodes/DataTable/queryFeatures'
 import { Query } from '~/queries/Query/Query'
 import { isDataTableNode } from '~/queries/schema/node-guards'
@@ -27,37 +29,46 @@ export function EventsSceneTable(): JSX.Element {
     const { setQuery } = useActions(eventsSceneLogic())
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const eventsTableQuery = asEventsTableQuery(query)
-    const widened = eventsTableQuery ? widenedEventsQuery(eventsTableQuery) : null
+    const widened = useMemo(() => (eventsTableQuery ? widenedEventsQuery(eventsTableQuery) : null), [eventsTableQuery])
 
-    const queryContext: QueryContext<DataTableNode> = {
-        showOpenEditorButton: true,
-        extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
-        dataTableMaxPaginationLimit: 200,
-        // A live-data explorer over captured events, so it keeps the hidden ones selectable.
-        includeHiddenEvents: true,
-        dataTableSampleRows: SAMPLE_EVENTS_SOURCE,
-        // The scene defaults to the last hour, so an empty list is often a narrow window,
-        // not missing data. Offer the next wider range in one click.
-        emptyStateDetail: widened ? (
-            <EventsWidenRangeDetail
-                label={widened.label}
-                onWiden={() => setQuery(widened.query)}
-                quill={todayRailNav}
-            />
-        ) : undefined,
-    }
+    // Stable across renders, so the quill table keeps its columns and memoized rows while it loads.
+    const queryContext = useMemo<QueryContext<DataTableNode>>(
+        () => ({
+            showOpenEditorButton: true,
+            extraDataTableQueryFeatures: [QueryFeature.highlightExceptionEventRows],
+            dataTableMaxPaginationLimit: 200,
+            // A live-data explorer over captured events, so it keeps the hidden ones selectable.
+            includeHiddenEvents: true,
+            dataTableSampleRows: SAMPLE_EVENTS_SOURCE,
+            // The scene defaults to the last hour, so an empty list is often a narrow window,
+            // not missing data. Offer the next wider range in one click.
+            emptyStateDetail: widened ? (
+                <EventsWidenRangeDetail
+                    label={widened.label}
+                    onWiden={() => setQuery(widened.query)}
+                    quill={todayRailNav}
+                />
+            ) : undefined,
+        }),
+        [widened, setQuery, todayRailNav]
+    )
 
     if (todayRailNav && eventsTableQuery) {
+        // The same boundaries `Query` puts around its table, so a failure replaces the table, not the scene.
         return (
-            <Suspense fallback={<QuillTableSkeleton label="Loading events" />}>
-                <QuillEventsTable
-                    attachTo={eventsSceneLogic()}
-                    uniqueKey="events-scene"
-                    query={eventsTableQuery}
-                    setQuery={setQuery}
-                    context={queryContext}
-                />
-            </Suspense>
+            <ErrorBoundary>
+                <ChunkLoadErrorBoundary>
+                    <Suspense fallback={<QuillTableSkeleton label="Loading events" />}>
+                        <QuillEventsTable
+                            attachTo={eventsSceneLogic()}
+                            uniqueKey="events-scene"
+                            query={eventsTableQuery}
+                            setQuery={setQuery}
+                            context={queryContext}
+                        />
+                    </Suspense>
+                </ChunkLoadErrorBoundary>
+            </ErrorBoundary>
         )
     }
     return (

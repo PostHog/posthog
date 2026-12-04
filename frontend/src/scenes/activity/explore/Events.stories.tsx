@@ -63,7 +63,8 @@ export const QuillEventExplorerLoading: Story = {
         featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
         testOptions: {
             waitForLoadersToDisappear: false,
-            waitForSelector: '[aria-label="Loading events"]',
+            // Inside the section, so the lazy chunk's own fallback does not satisfy it.
+            waitForSelector: 'section[aria-label="Events"] [aria-label="Loading events"]',
             snapshotBrowsers: [],
         },
     },

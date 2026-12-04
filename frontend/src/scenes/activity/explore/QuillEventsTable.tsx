@@ -34,10 +34,9 @@ export function QuillEventsTable({
     context,
     attachTo,
 }: QuillEventsTableProps): JSX.Element {
-    const { insightProps, dataNodeLogicProps, dataTableLogicProps } = quillEventsTableLogicProps(
-        uniqueKey,
-        query,
-        context
+    const { insightProps, dataNodeLogicProps, dataTableLogicProps } = useMemo(
+        () => quillEventsTableLogicProps(uniqueKey, query, context),
+        [uniqueKey, query, context]
     )
     const { responseLoading, nextDataLoading, newDataLoading } = useValues(dataNodeLogic(dataNodeLogicProps))
     const { dataTableRows, columnsInResponse, columnsInQuery, queryWithDefaults, sourceFeatures } = useValues(
@@ -63,6 +62,11 @@ export function QuillEventsTable({
         (row: DataTableRow) => eventsRowClassName(row, exceptionEventIndex),
         [exceptionEventIndex]
     )
+    // quill's table body skips re-rendering its rows only while `columns`, `rowClassName` and `empty` keep their identity.
+    const empty = useMemo(
+        () => <QuillEventsTableEmpty loading={loading} query={query} context={context} insightProps={insightProps} />,
+        [loading, query, context, insightProps]
+    )
 
     return (
         <BindLogic logic={dataTableLogic} props={dataTableLogicProps}>
@@ -84,14 +88,7 @@ export function QuillEventsTable({
                                 fullWidth
                                 size="sm"
                                 rowClassName={getRowClassName}
-                                empty={
-                                    <QuillEventsTableEmpty
-                                        loading={loading}
-                                        query={query}
-                                        context={context}
-                                        insightProps={insightProps}
-                                    />
-                                }
+                                empty={empty}
                             />
                         </div>
                         {rows.length > 0 && <QuillEventsTableFooter />}
