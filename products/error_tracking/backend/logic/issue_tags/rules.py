@@ -191,7 +191,9 @@ def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) ->
     visibility = _rule_visibility(team_id, user)
     rules = ErrorTrackingIssueTagRule.objects.for_team(team_id)
     visible_ids = {
-        str(rule.id) for rule in rules.filter(id__in=canonical_orders).only("id", "filters") if visibility.shows(rule)
+        str(rule.id)
+        for rule in rules.filter(id__in=canonical_orders).only("id", "kind", "filters")
+        if visibility.shows(rule)
     }
     _reorder_rules(rules, {rule_id: order for rule_id, order in canonical_orders.items() if rule_id in visible_ids})
 
