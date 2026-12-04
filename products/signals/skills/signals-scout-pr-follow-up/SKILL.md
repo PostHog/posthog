@@ -47,12 +47,12 @@ The deploy ladder below says how to establish that; when nothing in the project 
 
 Two cheap reads decide whether this run does work:
 
-- The state entries, each read with `scout-scratchpad-search` `key=<the key>` (an exact match that returns one entry or nothing): the repositories you watch, the deploy signal this project has, and the `cursor:`, `deferred:`, and `recheck:` entries per repository.
+- The state entries, each read with `scout-scratchpad-search` `key=<the key>` (an exact match that returns one entry or nothing): the repositories you watch, the paths you watch in them, the deploy signal this project has, and the `cursor:`, `deferred:`, `recheck:`, and `out-of-scope:` entries per repository.
   The verdicts do not fit one read, so look each enumerated PR up the same way before you judge it (`key=pr:pr_follow_up:<owner/repo>#<n>`), never with `text`, which is a substring match on key and content where `#12` also returns `#120` and every entry that mentions the PR.
 - One merged-PR listing per watched repository (source ladder below), merged since the **window start**: the earlier of 14 days ago and this scout's previous run, capped at 45 days ago (so a scout on a 30-day schedule lists the whole month), newest first; every listing recipe in `references/sources.md` takes that same boundary.
 
 If no repository is reachable by any source, first take the due `recheck:` entries, which rehydrate from their `pr:` records without a listing, then write `not-in-use:pr_follow_up:team{team_id}` ("checked at {timestamp}: no connected repository, no GitHub source, no PRs linked from the inbox") and close out empty.
-If every merged PR in the window already carries a `pr:pr_follow_up:` entry with a terminal verdict, or is younger than its soak, and neither `deferred:` nor `recheck:` holds anything due, there is nothing due: write nothing new and close out empty.
+If every merged PR in the window already carries a `pr:pr_follow_up:` entry with a terminal verdict, is listed in `out-of-scope:`, or is younger than its soak, and neither `deferred:` nor `recheck:` holds anything due, there is nothing due: write nothing new and close out empty.
 Don't sweep cold history: a PR merged before that listing window opened is backlog, not a follow-up.
 A PR you already listed and deferred, or judged and marked `recheck`, is not cold, however old its merge is now: it stays yours until it has a terminal verdict, and the `deferred:` and `recheck:` entries are what carry it once its merge has left the listing window.
 The exception is a repository whose merge rate outruns the cap (see the cap rule below): there a deferred PR expires with the window and is counted, not carried.
@@ -61,7 +61,7 @@ The exception is a repository whose merge rate outruns the cap (see the cap rule
 
 ### Get oriented
 
-- The state keys, each read with `key=` (`key=config:pr_follow_up:repos` and so on), never through the broad scan, which is newest-first and can push a stable human-authored entry off the page: `config:` (a human-curated repository list, which outranks discovery), `roster:` (the whole discovered repository list and its rotation pointer, sharded when large; see `references/sources.md`), `pattern:pr_follow_up:deploy-signal` (how this project tells you a commit is live), and `cursor:`, `deferred:`, and `recheck:` per repository.
+- The state keys, each read with `key=` (`key=config:pr_follow_up:repos` and so on), never through the broad scan, which is newest-first and can push a stable human-authored entry off the page: `config:` (a human-curated repository list, which outranks discovery, and an optional list of paths that limits a shared repository to the code this project owns), `roster:` (the whole discovered repository list and its rotation pointer, sharded when large; see `references/sources.md`), `pattern:pr_follow_up:deploy-signal` (how this project tells you a commit is live), and `cursor:`, `deferred:`, `recheck:`, and `out-of-scope:` per repository.
 - `scout-scratchpad-search` (`text=pr_follow_up`, `keys_only=true`, `limit=1000`): the `noise:` exclusions and `reviewer:` routes by key, then `key=` reads for the few you need; the substring matches every category and a mature project's bodies run to megabytes, so never pull them in the scan.
 - `scout-scratchpad-search` (`text=pr:pr_follow_up:<owner/repo>`, `keys_only=true`, `limit=1000`) per repository, then the `key=` lookup for each PR you are about to judge: a verdict the scan missed would be a PR judged twice, its report edited or filed twice.
 - `scout-runs-list` (`skill_name=signals-scout-pr-follow-up`, last 7d): what prior runs covered and deferred.
@@ -82,6 +82,12 @@ The mechanics of each rung (commands, paging, table naming, the detail fetch) ar
 Every bounded listing is paged to the 14-day boundary under the paging rule in that reference, and a run that stops early records where in `cursor:` rather than closing out as covered.
 Filter on listing metadata first and hydrate only the bounded pool the reference describes (due rechecks, then deferred PRs, then the top candidates up to about twice the cap): a per-PR detail fetch for every merge in the window would spend the rate-limited token before any telemetry is read.
 A PR whose body and file paths no source can supply is judged **title-only** and its `pr:` entry says so; when its title names no concrete entity either, nothing can be swept, so it stays in `deferred:` marked `no-scope` rather than taking a terminal verdict (the reference says how it leaves).
+
+When `config:pr_follow_up:paths` names the repository, screen every row the metadata filters leave, bots included, on its changed paths before you rank or hydrate anything: keep a PR that touches at least one file under a listed prefix, and list the rest in `out-of-scope:pr_follow_up:<owner/repo>`.
+An out-of-scope PR never takes a slot of the cap, never enters `deferred:`, and is never a member of a batch you sweep, because its code belongs to another project that shares the repository.
+A due recheck is not screened again, and a deferred PR that the current entry puts out of scope leaves `deferred:`.
+A PR that matches no prefix and whose paths no source can complete has unknown scope: it takes the `no-scope` handling above, never a slot.
+The entry format and the screen are in `references/sources.md`.
 
 Then split the list before you spend anything on it.
 First record the **deploy batches**, bots included, because a new error after a deploy can belong to a dependency bump, and the side-effect sweep needs the whole batch to attribute it.
@@ -105,8 +111,8 @@ Record which posture the repository is on in `pattern:pr_follow_up:deploy-signal
 Within what remains, most valuable first: a PR whose title or body states a measurable claim (`fix`, `resolves #`, `should reduce`, `speeds up`, `stop`, `no longer`) before a feature PR, a feature PR that adds an event or flag before a refactor, a large production diff before a small one.
 A deferred PR is never judged claim-only to beat a clock: it is not cold, it waits its turn, and it gets the full probe and side-effect sweep when it is taken, because a terminal verdict without the sweep is the miss this scout exists to catch.
 Every claim candidate you listed and did not judge goes into `deferred:` as a compact rewritten list (`#n@<merge date>`, one entry per repository), capped at about 200 PRs; when the list is full, stop advancing the `cursor:` so the rest are relisted next run instead of overflowing one entry.
-Permanent exclusions (bots, dependency bumps, `noise:` entries, docs-only PRs) never enter it: they would be filtered out again every run and fill the cap for nothing.
-The `cursor:` is the oldest merge you have not yet listed, so it only advances past PRs that are judged, in `deferred:`, in `recheck:`, named by a `noise:` entry, covered by a `batch:` entry, or excluded by a rule you re-apply from listing metadata alone (a bot author), except that a bot row whose batch has not been swept yet holds the cursor until its `batch:` entry exists, or a dependency-only batch listed before its onset would be skipped for good.
+Permanent exclusions (bots, dependency bumps, `noise:` entries, docs-only PRs, out-of-scope PRs) never enter it: they would be filtered out again every run and fill the cap for nothing.
+The `cursor:` is the oldest merge you have not yet listed, so it only advances past PRs that are judged, in `deferred:`, in `recheck:`, named by a `noise:` entry, listed in `out-of-scope:`, covered by a `batch:` entry, or excluded by a rule you re-apply from listing metadata alone (a bot author), except that a bot row whose batch has not been swept yet holds the cursor until its `batch:` entry exists, or a dependency-only batch listed before its onset would be skipped for good.
 Every batch you sweep gets a `batch:` entry naming all its members, whether the sweep ran for a judged claim candidate or for a batch with none, so the bot rows in a mixed batch are covered by the same entry and release the cursor.
 Say how many you deferred and how many rechecks you took in the close-out.
 
@@ -155,10 +161,12 @@ Memory is how each PR gets looked at exactly once and how the project's deploy s
 Encode the category in the key prefix; rewrite a key to update in place:
 
 - key `config:pr_follow_up:repos` — _"Human-curated: acme/web-app, acme/api. Outranks discovery; never written by a run."_
+- key `config:pr_follow_up:paths` — _"Human-curated: acme/mono: apps/web, packages/ui. Only PRs that touch these paths are ours; a repository not named here is not screened. Never written by a run."_
 - key `roster:pr_follow_up:repos` — _"Discovered 2026-06-03 via integrations-github-repos-retrieve: 14 repositories (full list). Rotation: next run starts at acme/mobile."_ The whole discovered roster, never the slice one run had budget for, so no repository silently drops out; a roster too large for one entry is sharded as `references/sources.md` describes.
 - key `pattern:pr_follow_up:deploy-signal` — _"acme/api: github_deployments synced, env `production`; acme/web-app: GIT deploy annotations (content carries the SHA); mobile repo: none, 72h soak."_
 - key `cursor:pr_follow_up:acme/api` — _"Every merged PR up to merged_at 2026-06-10T14:02Z (#4812) is judged or in deferred:. Listed through 2026-06-11T09:30Z."_
 - key `deferred:pr_follow_up:acme/api` — _"Listed, not yet judged, oldest first: #4815@06-10 #4816@06-10 #4820@06-11(soak until 06-12). Take these before new arrivals."_
+- key `out-of-scope:pr_follow_up:acme/mono` — _"Screened against apps/web, packages/ui. Touch none of them: #5120@06-10 #5123@06-11."_ One compact entry per repository, rewritten whole, never a `noise:` key per PR; `references/sources.md` says when it is pruned and when it is screened again.
 - key `recheck:pr_follow_up:acme/api` — _"Judged, not terminal, by due date: #4790@06-14 #4811@06-16. Take the due ones before deferred:, whatever their merge date."_
 - key `batch:pr_follow_up:acme/api@a1b2c3d` — _"Deploy 88140 (onset 2026-06-11 08:15Z) carried only #4821, #4822 (dependabot). Sweep clean through the next onset 06-12 09:00Z."_ One entry covers every member of a batch that had no claim candidate.
 - key `pr:pr_follow_up:acme/api#4809` — _"Fix claim: TypeError in checkout/pay.ts. Onset 2026-06-09 11:40Z (deployment 88123). Baseline 240 occ/day 31 users; post 2 occ/day 2 users over 48h. Held. Sweep clean. Done."_ A terminal verdict, like every per-PR `noise:` row and every `batch:` row, gets `expires_at` about 21 days past the merge or deploy, so the prune below happens on its own.
@@ -210,7 +218,7 @@ A team that wants a positive digest can flip that in their own copy of this scou
 
 ### Close out
 
-One paragraph: repositories read and by which source, PRs judged with their verdicts, reports authored or edited, PRs deferred and why, and which deploy rung this project supports.
+One paragraph: repositories read and by which source, PRs judged with their verdicts, reports authored or edited, PRs deferred and why, PRs screened out of scope and PRs whose scope was unknown, and which deploy rung this project supports.
 The harness saves it as the run summary.
 Don't write a separate "run metadata" scratchpad entry.
 "Six PRs deployed and judged, all held" is a great outcome; say it plainly.
