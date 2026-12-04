@@ -446,7 +446,9 @@ class TestToolAllowlist(SimpleTestCase):
         class Catalog:
             async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
                 schema = {"type": "object", "properties": {"name": {"properties": {"api_token": {}}}}}
-                return ListToolsResult(tools=[Tool(name="exec-read", inputSchema=schema)])
+                # The second name is what the first one redacts to, so only a per-name comparison catches it.
+                names = ("exec-read", "exec-[redacted]")
+                return ListToolsResult(tools=[Tool(name=name, inputSchema=schema) for name in names])
 
         @asynccontextmanager
         async def session(config: RunConfig) -> AsyncIterator[tuple[Catalog, None]]:

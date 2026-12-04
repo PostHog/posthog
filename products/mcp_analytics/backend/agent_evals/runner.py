@@ -102,7 +102,7 @@ async def run_agent_evals(config: RunConfig, client: anthropic.AsyncAnthropic) -
     # The agent has to send a tool's name and its argument names back as the server spelled them,
     # so neither can be redacted.
     spelled = {name for tool in tools for name in (tool.name, *_keys(tool.inputSchema))}
-    quoting = sorted({_redact(name, config) for name in spelled} - spelled)
+    quoting = sorted(redacted for name in spelled if (redacted := _redact(name, config)) != name)
     if quoting:
         raise UnusableTools(f"tool or argument names quote a header value or the endpoint path: {', '.join(quoting)}")
     # MCP clients pass the server's instructions to the model, so the eval agent gets them too.
