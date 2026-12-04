@@ -40,7 +40,7 @@ class SCIMTokenVerificationCache:
     def get(self) -> str | None:
         try:
             proof = caches[_CACHE_ALIAS].get(self._cache_key)
-        except (*_CACHE_ERRORS, ValueError):
+        except (*_CACHE_ERRORS, ValueError, RecursionError):
             return None
         return proof if isinstance(proof, str) else None
 

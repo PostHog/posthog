@@ -306,14 +306,17 @@ class TestSCIMAPI(APILicensedTest):
         assert self.client.get(slugged_url).status_code == status.HTTP_403_FORBIDDEN
         assert self.client.get("/scim/v2/Groups").status_code == status.HTTP_403_FORBIDDEN
 
+    @parameterized.expand([("non_ascii", "proof:timestamp:\ud800", None), ("decoder_recursion", None, RecursionError)])
     @override_settings(SCIM_TOKEN_CACHE_SIGNING_KEYS=["test-scim-cache-key"])
-    def test_malformed_cached_proof_falls_back_to_password_check(self) -> None:
+    def test_malformed_cached_proof_falls_back_to_password_check(
+        self, _case: str, proof: str | None, error: type[Exception] | None
+    ) -> None:
         self._set_scim_token_digest(self.plain_token)
         self.client.credentials(**self.scim_headers)
         url = f"/scim/v2/{self.config.scim_slug}/Groups"
         token_cache = caches["scim_token_verification"]
         with (
-            patch.object(token_cache, "get", return_value="proof:timestamp:\ud800"),
+            patch.object(token_cache, "get", return_value=proof, side_effect=error),
             patch("posthog.api.scim.auth.check_password", wraps=check_password) as verify,
         ):
             assert self.client.get(url).status_code == status.HTTP_200_OK
