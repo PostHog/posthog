@@ -65,10 +65,9 @@ export const billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneMonthlyR
 export const billingAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax = 2000
 
 export const BillingAiCreditsCheckoutPartialUpdateBody = /* @__PURE__ */ zod.object({
-    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
     amount_usd: zod
         .stringFormat('decimal', billingAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp)
-        .optional()
         .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
     total_usd: zod
         .stringFormat('decimal', billingAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp)
@@ -130,7 +129,7 @@ export const billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyMonthlyRelo
 export const billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax = 2000
 
 export const BillingAiCreditsSettingsAutomaticReloadPartialUpdateBody = /* @__PURE__ */ zod.object({
-    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
     enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
     low_balance_threshold_usd: zod
         .stringFormat('decimal', billingAiCreditsSettingsAutomaticReloadPartialUpdateBodyLowBalanceThresholdUsdRegExp)
@@ -295,10 +294,9 @@ export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloa
 export const billingOrganizationAiCreditsCheckoutPartialUpdateBodyAutomaticReloadOneConsentTextMax = 2000
 
 export const BillingOrganizationAiCreditsCheckoutPartialUpdateBody = /* @__PURE__ */ zod.object({
-    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
     amount_usd: zod
         .stringFormat('decimal', billingOrganizationAiCreditsCheckoutPartialUpdateBodyAmountUsdRegExp)
-        .optional()
         .describe('The AI credit to buy, in USD, such as \"50.00\". At least $20.00 and at most $25,000.00.'),
     total_usd: zod
         .stringFormat('decimal', billingOrganizationAiCreditsCheckoutPartialUpdateBodyTotalUsdRegExp)
@@ -368,7 +366,7 @@ export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBod
 export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBodyConsentTextMax = 2000
 
 export const BillingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdateBody = /* @__PURE__ */ zod.object({
-    organization_id: zod.uuid().optional().describe('Organization selected when this payment flow started.'),
+    organization_id: zod.uuid().describe('Organization selected when this payment flow started.'),
     enabled: zod.boolean().optional().describe('Turn automatic reload on or off.'),
     low_balance_threshold_usd: zod
         .stringFormat(

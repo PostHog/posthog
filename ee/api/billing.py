@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
-from typing import Any, Literal, NoReturn, Optional, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, Optional, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -18,6 +18,7 @@ from django.utils.cache import patch_vary_headers
 import requests
 import structlog
 import posthoganalytics
+from drf_spectacular.extensions import OpenApiSerializerExtension
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_serializer
 from rest_framework import permissions, serializers, status, viewsets
@@ -73,6 +74,10 @@ from ee.billing.grants import (
 )
 from ee.models import License
 from ee.settings import BILLING_SERVICE_URL
+
+if TYPE_CHECKING:
+    from drf_spectacular.openapi import AutoSchema
+    from drf_spectacular.utils import Direction
 
 logger = structlog.get_logger(__name__)
 
@@ -666,6 +671,18 @@ class BillingPaymentOrganizationSerializer(serializers.Serializer):
         if not isinstance(self.initial_data.get("organization_id"), str):
             raise serializers.ValidationError("A UUID string is required.")
         return value
+
+
+class BillingPaymentRequestSchema(OpenApiSerializerExtension):
+    # drf-spectacular removes the required list from the body of a PATCH request. A PATCH with one of these bodies
+    # still needs every field that the serializer requires, so the schema keeps the list.
+    target_class = BillingPaymentOrganizationSerializer
+    match_subclasses = True
+
+    def map_serializer(self, auto_schema: "AutoSchema", direction: "Direction") -> dict[str, object]:
+        schema = auto_schema._map_serializer(self.target, direction, bypass_extensions=True)
+        schema["required"] = sorted(name for name, field in self.target.fields.items() if field.required)
+        return schema
 
 
 class BillingOverviewRequestSerializer(serializers.Serializer):

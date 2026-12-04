@@ -266,7 +266,7 @@ export const getBillingAiCreditsCheckoutPartialUpdateUrl = (paymentIntentId: str
  */
 export const billingAiCreditsCheckoutPartialUpdate = async (
     paymentIntentId: string,
-    patchedAICreditCheckoutUpdateRequestApi?: PatchedAICreditCheckoutUpdateRequestApi,
+    patchedAICreditCheckoutUpdateRequestApi: PatchedAICreditCheckoutUpdateRequestApi,
     options?: RequestInit
 ): Promise<AICreditCheckoutApi> => {
     return apiMutator<AICreditCheckoutApi>(getBillingAiCreditsCheckoutPartialUpdateUrl(paymentIntentId), {
@@ -319,7 +319,7 @@ export const getBillingAiCreditsSettingsAutomaticReloadPartialUpdateUrl = () => 
 }
 
 export const billingAiCreditsSettingsAutomaticReloadPartialUpdate = async (
-    patchedAIAutomaticReloadRequestApi?: PatchedAIAutomaticReloadRequestApi,
+    patchedAIAutomaticReloadRequestApi: PatchedAIAutomaticReloadRequestApi,
     options?: RequestInit
 ): Promise<AICreditSettingsResponseApi> => {
     return apiMutator<AICreditSettingsResponseApi>(getBillingAiCreditsSettingsAutomaticReloadPartialUpdateUrl(), {
@@ -886,7 +886,7 @@ export const getBillingOrganizationAiCreditsCheckoutPartialUpdateUrl = (
 export const billingOrganizationAiCreditsCheckoutPartialUpdate = async (
     organizationId: string,
     paymentIntentId: string,
-    patchedAICreditCheckoutUpdateRequestApi?: PatchedAICreditCheckoutUpdateRequestApi,
+    patchedAICreditCheckoutUpdateRequestApi: PatchedAICreditCheckoutUpdateRequestApi,
     options?: RequestInit
 ): Promise<AICreditCheckoutApi> => {
     return apiMutator<AICreditCheckoutApi>(
@@ -974,7 +974,7 @@ export const getBillingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdate
  */
 export const billingOrganizationAiCreditsSettingsAutomaticReloadPartialUpdate = async (
     organizationId: string,
-    patchedAIAutomaticReloadRequestApi?: PatchedAIAutomaticReloadRequestApi,
+    patchedAIAutomaticReloadRequestApi: PatchedAIAutomaticReloadRequestApi,
     options?: RequestInit
 ): Promise<AICreditSettingsResponseApi> => {
     return apiMutator<AICreditSettingsResponseApi>(

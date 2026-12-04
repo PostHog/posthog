@@ -265,12 +265,12 @@ export interface AIAutomaticReloadChangesApi {
 
 export interface PatchedAICreditCheckoutUpdateRequestApi {
     /** Organization selected when this payment flow started. */
-    organization_id?: string
+    organization_id: string
     /**
      * The AI credit to buy, in USD, such as "50.00". At least $20.00 and at most $25,000.00.
      * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
      */
-    amount_usd?: string
+    amount_usd: string
     /**
      * The total, tax included, that the page shows. Send it right before you confirm the payment. When billing works out another total, it changes the checkout and answers 409 with the new total. Leave it out while the person changes the amount.
      * @nullable
@@ -447,7 +447,7 @@ export interface AICreditSettingsResponseApi {
 
 export interface PatchedAIAutomaticReloadRequestApi {
     /** Organization selected when this payment flow started. */
-    organization_id?: string
+    organization_id: string
     /** Turn automatic reload on or off. */
     enabled?: boolean
     /**
