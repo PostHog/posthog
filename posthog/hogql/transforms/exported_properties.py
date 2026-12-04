@@ -90,7 +90,7 @@ def _key_json_text(source: ast.Field, key: str, context: HogQLContext) -> ast.Ex
 def _column_name(expr: ast.Expr) -> str | None:
     if isinstance(expr, ast.Alias):
         return expr.alias
-    if isinstance(expr, ast.Field) and expr.chain:
+    if isinstance(expr, ast.Field) and expr.chain and not isinstance(expr.type, ast.PropertyType):
         return str(expr.chain[-1])
     return None
 
@@ -375,7 +375,6 @@ class _ExportedPropertiesNarrower:
         new_expr = document_key_extract(lookup, list(property_type.chain[1:]))
         if isinstance(holder, ast.SelectQuery):
             position = next(index for index, column in enumerate(holder.select) if column is field_node)
-            # The cached names and positions keep the replaced field, as the column groups were decided with it.
             holder.select[position] = new_expr
             return
         holder.expr = new_expr

@@ -429,6 +429,15 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 f"SELECT count() FROM {STAR_EVENTS} WHERE properties.$feature_flags IS NULL",
             ),
             (
+                "bracket_key_as_a_select_column",
+                "WITH e AS (SELECT * FROM events) SELECT properties['email'] FROM e ORDER BY 1",
+            ),
+            (
+                "bracket_key_named_like_the_column_beside_a_star",
+                "WITH e AS (SELECT * FROM events), b AS (SELECT properties['properties'], * FROM e) "
+                "SELECT properties.email FROM b ORDER BY 1",
+            ),
+            (
                 "enclosing_query_over_the_narrowed_one",
                 f"SELECT src, count() FROM (SELECT properties.utm_source AS src FROM {STAR_EVENTS} WHERE event = '$pageview') "
                 "WHERE src != '' GROUP BY src ORDER BY src",

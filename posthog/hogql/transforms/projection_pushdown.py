@@ -599,8 +599,12 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
                 node.type.columns = {k: v for k, v in node.type.columns.items() if k not in dropped_names}
 
     def _get_column_name(self, expr: ast.Expr) -> str | None:
-        """Extract column name from expression"""
+        """The name the resolver gave the select column, or None for a column it left unnamed"""
         if isinstance(expr, ast.Field):
+            if isinstance(expr.type, ast.PropertyType):
+                # A bare key read is an unnamed column. Named by its last key, `properties['event']` would stand in
+                # for the `event` column of the same select.
+                return None
             return str(expr.chain[-1]) if expr.chain else None
         elif isinstance(expr, ast.Alias):
             return expr.alias
