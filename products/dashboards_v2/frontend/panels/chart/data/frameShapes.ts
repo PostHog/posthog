@@ -297,3 +297,42 @@ export function flameFromFrames(frames: DataFrame[]): FlameNode {
     }
     return root
 }
+
+const COUNTRY_CODE = /^[A-Z]{2}$/
+
+// A trends query with a list of breakdowns sends each value as a JSON array, such as `["US"]`.
+function countryCodeOf(label: string): string | null {
+    let text = label.trim()
+    if (text.startsWith('[')) {
+        try {
+            const parsed: unknown = JSON.parse(text)
+            text = Array.isArray(parsed) && parsed.length === 1 && typeof parsed[0] === 'string' ? parsed[0] : ''
+        } catch {
+            return null
+        }
+    }
+    const code = text.trim().toUpperCase()
+    return COUNTRY_CODE.test(code) ? code : null
+}
+
+export type CountryValue = { value: number; labels?: Record<string, string> }
+
+/**
+ * The value of each ISO 3166-1 alpha-2 country, from a trends frame's `breakdown_value` label or else a category label,
+ * such as a SQL row. Previous-period frames are left out, so a comparison does not count a country twice.
+ */
+export function countryValuesFromFrames(frames: DataFrame[]): Map<string, CountryValue> {
+    const countries = new Map<string, CountryValue>()
+    const current = frames.filter((frame) => !frame.meta?.previous)
+    for (const category of categoriesFromFrames(current, Infinity)) {
+        const meta = category.meta as Record<string, string> | undefined
+        const code = countryCodeOf(meta?.breakdown_value ?? category.label)
+        if (!code) {
+            continue
+        }
+        const seen = countries.get(code)
+        const labels = seen ? seen.labels : meta
+        countries.set(code, { value: (seen?.value ?? 0) + category.data[0], ...(labels ? { labels } : {}) })
+    }
+    return countries
+}
