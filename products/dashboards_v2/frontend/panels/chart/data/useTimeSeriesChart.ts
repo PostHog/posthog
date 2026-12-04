@@ -104,7 +104,7 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
             xAxis: { allDays: data.labels, timezone },
             yAxis: yAxisFor(data.axes, data.series),
             legend: { show: !isPreview && data.series.length > 1, position: 'bottom' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
+            tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: true },
         }),
         [data, timezone, isPreview]
     )

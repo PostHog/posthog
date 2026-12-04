@@ -86,6 +86,25 @@ describe('hover-sync', () => {
         expect([chart('source'), chart('synced'), chart('base')].map((c) => c.syncedIndex())).toEqual([null, 1, null])
     })
 
+    it('shows a synced chart its own tooltip only when it sets showWhenSynced', async () => {
+        const series = [{ key: 'a', label: 'A', data: [1, 2, 3] }]
+        const { container } = renderChart(
+            <ChartHoverSync>
+                {[true, false].map((showWhenSynced) => (
+                    <div key={String(showWhenSynced)} data-chart={String(showWhenSynced)}>
+                        <TimeSeriesLineChart series={series} labels={DAYS} config={{ tooltip: { showWhenSynced } }} />
+                    </div>
+                ))}
+                <div data-chart="source">
+                    <TimeSeriesLineChart series={series} labels={DAYS} />
+                </div>
+            </ChartHoverSync>
+        )
+        const root = (id: string): HTMLElement => container.querySelector<HTMLElement>(`[data-chart="${id}"]`)!
+        await getChart(root('source')).hoverTooltip(1)
+        expect(document.querySelectorAll('[data-hog-charts-tooltip]')).toHaveLength(2)
+    })
+
     it('leaves a chart with sync turned off out of the provider', () => {
         function Off({ hovered }: { hovered: string | null }): JSX.Element {
             return <span data-attr="off">{useHoverSync(DAYS, hovered, false)}</span>
