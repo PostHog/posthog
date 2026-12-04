@@ -2,7 +2,7 @@
 
 `scrub_url` redacts auth-bearing query parameters before a URL is logged
 or written into a captured sample: query values for matching keys are
-replaced with `REDACTED`. The path is otherwise preserved verbatim, except
+replaced with `[REDACTED]`. The path is otherwise preserved verbatim, except
 for segments that look like an email address, which become `{email}` —
 some APIs take an address as a lookup key, and it is personal data.
 
@@ -18,7 +18,9 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from typing import Final
-from urllib.parse import parse_qsl, quote, quote_plus, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, quote, quote_plus, urlsplit, urlunsplit
+
+from posthog.helpers.url_scrubbing import REDACTED
 
 _REDACT_PARAM_NAMES: Final[frozenset[str]] = frozenset(
     {
@@ -52,7 +54,6 @@ _REDACT_PARAM_NAMES: Final[frozenset[str]] = frozenset(
     }
 )
 
-_REDACTED: Final[str] = "REDACTED"
 
 # Below this length a credential is too short to redact by value without risking
 # mangling unrelated log text; real API keys/tokens are far longer.
@@ -60,7 +61,7 @@ _MIN_REDACT_VALUE_LEN: Final[int] = 4
 
 
 def redact_literal_values(text: str, values: Iterable[str]) -> str:
-    """Replace known secret values (and their URL-encoded forms) with REDACTED.
+    """Replace known secret values (and their URL-encoded forms) with [REDACTED].
 
     Complements the name-based `scrub_url`/header denylists: when a manifest puts
     a credential in a query param, header, or cookie whose name we can't predict,
@@ -73,7 +74,7 @@ def redact_literal_values(text: str, values: Iterable[str]) -> str:
         if not value or len(value) < _MIN_REDACT_VALUE_LEN:
             continue
         for variant in {value, quote(value, safe=""), quote_plus(value)}:
-            text = text.replace(variant, _REDACTED)
+            text = text.replace(variant, REDACTED)
     return text
 
 
@@ -102,7 +103,7 @@ def scrub_url(url: str) -> str:
     """Return `url` with auth-bearing query-param values and email path segments masked.
 
     Param names are matched case-insensitively against `_REDACT_PARAM_NAMES`, their values
-    replaced by REDACTED. Order, encoding, and unrelated params are preserved. Path segments
+    replaced by [REDACTED]. Order, encoding, and unrelated params are preserved. Path segments
     that look like an email address become `{email}` — see `_EMAIL_SEGMENT`.
     """
     try:
@@ -119,8 +120,12 @@ def scrub_url(url: str) -> str:
         return urlunsplit((parts.scheme, parts.netloc, path, "", parts.fragment))
 
     pairs = parse_qsl(parts.query, keep_blank_values=True)
-    scrubbed = [(name, _REDACTED if name.lower() in _REDACT_PARAM_NAMES else value) for name, value in pairs]
-    new_query = urlencode(scrubbed, doseq=False)
+    # The marker is the one the shared log scrubber writes, and it stays unencoded, so that scrubber finds a value
+    # it has already redacted and leaves the logged URL as it is.
+    new_query = "&".join(
+        f"{quote_plus(name)}={REDACTED if name.lower() in _REDACT_PARAM_NAMES else quote_plus(value)}"
+        for name, value in pairs
+    )
     return urlunsplit((parts.scheme, parts.netloc, path, new_query, parts.fragment))
 
 

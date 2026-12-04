@@ -142,7 +142,9 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
         "v3_pipeline_lock_acquire_result",
         schema_id=str(inputs.schema_id),
         acquired=acquired,
-        token=token,
+        # The lock token is this run's id. A field named `token` is a credential name, so the log scrubber would
+        # redact it.
+        lock_run_id=token,
     )
 
     return AcquireV3LockActivityOutputs(acquired=acquired, token=token)
@@ -260,7 +262,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
         logger.warning(
             "v3_pipeline_lock_takeover_ambiguous",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="temporal_describe_failed",
             holder_age_seconds=holder_age_seconds,
             meta_found=meta_found,
@@ -274,7 +276,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
             logger.info(
                 "v3_pipeline_lock_takeover_skipped",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="holder_running_no_job_row",
                 holder_age_seconds=holder_age_seconds,
                 meta_found=meta_found,
@@ -291,7 +293,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
             logger.warning(
                 "v3_pipeline_lock_takeover_ambiguous",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="no_job_row_holder_too_young",
                 holder_age_seconds=holder_age_seconds,
                 meta_found=meta_found,
@@ -303,7 +305,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
         logger.warning(
             "v3_pipeline_lock_taking_over",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="no_job_row",
             holder_age_seconds=holder_age_seconds,
             meta_found=meta_found,
@@ -315,7 +317,7 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
         logger.warning(
             "v3_pipeline_lock_taking_over",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="job_terminal",
             holder_job_status=description.job.status,
             holder_age_seconds=holder_age_seconds,
@@ -403,7 +405,7 @@ def _take_over_stale_running_job(
         logger.warning(
             "v3_pipeline_lock_takeover_ambiguous",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             reason="queue_db_connect_failed",
             error=str(e),
         )
@@ -422,7 +424,7 @@ def _take_over_stale_running_job(
             logger.warning(
                 "v3_pipeline_lock_takeover_ambiguous",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="queue_db_query_failed",
                 error=str(e),
             )
@@ -441,7 +443,7 @@ def _take_over_stale_running_job(
             log(
                 "v3_pipeline_lock_takeover_skipped",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="max_hold_exceeded_live_holder" if max_hold_exceeded else "active_consumer",
                 holder_job_id=str(holder_job.id),
                 last_status_write_age_seconds=summary.last_status_write_age_seconds,
@@ -463,7 +465,7 @@ def _take_over_stale_running_job(
             logger.warning(
                 "v3_pipeline_lock_takeover_ambiguous",
                 schema_id=str(inputs.schema_id),
-                holder_token=holder,
+                holder_run_id=holder,
                 reason="queue_batch_fail_failed",
                 error=str(e),
             )
@@ -488,7 +490,7 @@ def _take_over_stale_running_job(
         logger.warning(
             "v3_pipeline_lock_takeover_job_fail_error",
             schema_id=str(inputs.schema_id),
-            holder_token=holder,
+            holder_run_id=holder,
             error=str(e),
         )
         if not is_transient_db_error(e):
@@ -498,7 +500,7 @@ def _take_over_stale_running_job(
     logger.warning(
         "v3_pipeline_lock_taking_over",
         schema_id=str(inputs.schema_id),
-        holder_token=holder,
+        holder_run_id=holder,
         reason="stale_running_job",
         holder_job_id=str(holder_job.id),
         has_batches=summary.has_batches,
