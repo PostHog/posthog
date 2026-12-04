@@ -11,7 +11,9 @@ export function TodayPulseName({ name, icon }: { name: string; icon?: ReactNode 
                 {icon}
                 <span>{name}</span>
             </TooltipTrigger>
-            <TooltipContent side="top">{name}</TooltipContent>
+            <TooltipContent side="top">
+                <span>{name}</span>
+            </TooltipContent>
         </Tooltip>
     )
 }
