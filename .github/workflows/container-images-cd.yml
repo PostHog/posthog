@@ -999,23 +999,36 @@ jobs:
             actions: write
             contents: read
         steps:
-            - name: Check the branch still points at this commit
+            - name: Pick the commit to release
               id: branch-head
               env:
                   GH_TOKEN: ${{ github.token }}
                   REF: ${{ github.ref_name }}
+                  PATHS_THAT_SKIP_THE_IMAGE_BUILD: '^(rust|livestream|products/desktop)/'
               run: |
                   set -euo pipefail
                   head=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${REF}" --jq .object.sha)
-                  if [ "$head" != "$GITHUB_SHA" ]; then
-                      echo "::notice::${REF} moved to ${head}; its own push run releases it, so ${GITHUB_SHA} fans out nothing."
-                      echo "current=false" >> "$GITHUB_OUTPUT"
+                  if [ "$head" = "$GITHUB_SHA" ]; then
+                      echo "release-sha=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
                       exit 0
                   fi
-                  echo "current=true" >> "$GITHUB_OUTPUT"
+
+                  comparison=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...${head}?per_page=1" \
+                      --jq '[.status, ([.files[].filename | select(test(env.PATHS_THAT_SKIP_THE_IMAGE_BUILD) | not)] | length)] | @tsv')
+                  read -r status image_files <<< "$comparison"
+                  if [ "$status" != "ahead" ]; then
+                      echo "::notice::${REF} is at ${head}, which is ${status} of ${GITHUB_SHA}, so ${GITHUB_SHA} releases nothing."
+                      exit 0
+                  fi
+                  if [ "$image_files" -gt 0 ]; then
+                      echo "::notice::${REF} moved to ${head}, which changes the image; its own push run releases it, so ${GITHUB_SHA} fans out nothing."
+                      exit 0
+                  fi
+                  echo "::notice::${REF} moved to ${head}, but nothing since ${GITHUB_SHA} builds an image, so ${GITHUB_SHA} releases at ${head}."
+                  echo "release-sha=${head}" >> "$GITHUB_OUTPUT"
 
             - name: Check out
-              if: steps.branch-head.outputs.current == 'true'
+              if: steps.branch-head.outputs.release-sha != ''
               uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
@@ -1024,10 +1037,11 @@ jobs:
 
             - name: Dispatch every fleet's release
               id: dispatch-releases
-              if: steps.branch-head.outputs.current == 'true'
+              if: steps.branch-head.outputs.release-sha != ''
               env:
                   GH_TOKEN: ${{ github.token }}
                   REF: ${{ github.ref_name }}
+                  RELEASE_SHA: ${{ steps.branch-head.outputs.release-sha }}
               run: |
                   set -uo pipefail
                   failed=()
@@ -1035,7 +1049,7 @@ jobs:
                       local workflow="$1"
                       shift
                       for attempt in 1 2 3; do
-                          if gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$REF" -f expected-sha="$GITHUB_SHA" "$@"; then
+                          if gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$REF" -f expected-sha="$RELEASE_SHA" "$@"; then
                               echo "Dispatched ${workflow}."
                               return 0
                           fi
@@ -1053,13 +1067,13 @@ jobs:
                   fi
 
                   for workflow in cd-llm-analytics-image.yml cd-aeo-image.yml; do
-                      if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$GITHUB_SHA" --json status,conclusion \
+                      if ! runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$RELEASE_SHA" --json status,conclusion \
                           --jq '[.[] | select(.status != "completed" or .conclusion == "success")] | length'); then
                           failed+=("$workflow (run lookup)")
                           continue
                       fi
                       if [ "$runs" -gt 0 ]; then
-                          echo "${workflow} already has a live or successful run for ${GITHUB_SHA}."
+                          echo "${workflow} already has a live or successful run for ${RELEASE_SHA}."
                           continue
                       fi
                       dispatch "$workflow"

@@ -1400,9 +1400,9 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
     ),
     ...['dispatch-releases'].flatMap((step) =>
         [
-            { name: 'branch still at the built commit', current: 'true', runs: true },
-            { name: 'branch moved past the built commit', current: 'false', runs: false },
-        ].map(({ name, current, runs }) => ({
+            { name: 'a commit to release', releaseSha: 'a'.repeat(40), runs: true },
+            { name: 'no commit to release', releaseSha: '', runs: false },
+        ].map(({ name, releaseSha, runs }) => ({
             file: 'container-images-cd.yml',
             job: 'paused_release_fanout',
             step,
@@ -1410,7 +1410,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 name,
                 github: push(),
                 vars: PUBLIC_IMAGES_PAUSED,
-                steps: { paused_release_fanout: { 'branch-head': { outputs: { current } } } },
+                steps: { paused_release_fanout: { 'branch-head': { outputs: { 'release-sha': releaseSha } } } },
             },
             runs,
         }))
@@ -2891,6 +2891,40 @@ ${script}
             expect({ id: planned?.id, runs: planned?.runs }).toEqual({ id: step, runs })
         }
     )
+})
+
+describe('paused release hand-off', () => {
+    const images = workflow('container-images-cd.yml')
+    const skipPattern = new RegExp(
+        String(
+            images.jobs.paused_release_fanout?.steps?.find((step) => step.id === 'branch-head')?.env
+                ?.PATHS_THAT_SKIP_THE_IMAGE_BUILD
+        )
+    )
+    const ignoredByTrigger = (images.on as { push: { 'paths-ignore': string[] } }).push['paths-ignore']
+    const ignoredByChanges = String(images.jobs.changes?.steps?.find((step) => step.id === 'filter')?.with?.filters)
+        .split('\n')
+        .map((line) => line.trim().match(/^- '!(.+)'$/)?.[1])
+        .filter((glob): glob is string => glob !== undefined)
+
+    it.each([...ignoredByTrigger, ...ignoredByChanges])(
+        'treats a push that only touches %s as one that builds no image',
+        (glob) => {
+            expect(skipPattern.test(glob.replace('**', 'any/file.txt'))).toBe(true)
+        }
+    )
+
+    it.each(['posthog/api/__init__.py', 'frontend/src/index.tsx', 'rust-tools/x', 'products/desktop-ish/x'])(
+        'treats a push touching %s as one that builds an image',
+        (file) => {
+            expect(skipPattern.test(file)).toBe(false)
+        }
+    )
+
+    it('reads both lists of image-skipping paths', () => {
+        expect(ignoredByTrigger.length).toBeGreaterThan(0)
+        expect(ignoredByChanges.length).toBeGreaterThan(0)
+    })
 })
 
 describe('run-ci label removal', () => {
