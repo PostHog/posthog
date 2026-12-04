@@ -525,6 +525,47 @@ class _Segment:
     name: str
 
 
+class _ExportedUsers:
+    """The users of every segment export, each kept once by email, and the segments each one is in."""
+
+    def __init__(self, segments: Sequence[_Segment]) -> None:
+        self.collector = ContactCollector()
+        self.members: dict[str, dict[int, dict[str, str]]] = {segment.id: {} for segment in segments}
+        self.non_members: set[str] = set()
+        # The address each user was first seen with, by lowercased address.
+        self.addresses: dict[str, str] = {}
+        # Each user's row by Braze ID, or None for a user that was skipped. A user in several segments is read once
+        # per segment, and only the first read counts toward the skip reasons and the contact totals.
+        self._seen: dict[str, dict[str, str] | None] = {}
+        self.read = 0
+        self.no_email = 0
+
+    def add(self, segment_id: str, user: Mapping[str, Any]) -> None:
+        self.read += 1
+        user_key = str(user.get("braze_id") or "")
+        if user_key in self._seen:
+            if (known := self._seen[user_key]) is not None:
+                self.members[segment_id][id(known)] = known
+            return
+        row = self._first_read(user)
+        if user_key:
+            self._seen[user_key] = row
+        if row is not None:
+            self.members[segment_id][id(row)] = row
+
+    def _first_read(self, user: Mapping[str, Any]) -> dict[str, str] | None:
+        if not str(user.get("email") or "").strip():
+            self.no_email += 1
+            return None
+        row = self.collector.add(user.get("email"), _properties(user))
+        if row is None:
+            return None
+        self.addresses.setdefault(row["email"].lower(), exact_email(user.get("email")) or row["email"])
+        if str(user.get("email_subscribe") or "").lower() == "unsubscribed":
+            self.non_members.add(row["email"].lower())
+        return row
+
+
 def _fetch_contacts(client: BrazeClient, context: ImportContext, instance: str) -> Iterator[ImportPage]:
     # Each segment's cohort fills in one go, so the step reads every segment before it saves, and a retry reads them
     # again.
@@ -534,14 +575,7 @@ def _fetch_contacts(client: BrazeClient, context: ImportContext, instance: str) 
     ]
     left_out = segments[MAX_SEGMENTS:]
     segments = segments[:MAX_SEGMENTS]
-    collector = ContactCollector()
-    members: dict[str, dict[int, dict[str, str]]] = {segment.id: {} for segment in segments}
-    non_members: set[str] = set()
-    addresses: dict[str, str] = {}
-    # Each user's row by Braze ID, or None for a user that was skipped. A user in several segments is read once per
-    # segment, and only the first read counts toward the skip reasons and the contact totals.
-    seen: dict[str, dict[str, str] | None] = {}
-    read = no_email = 0
+    users = _ExportedUsers(segments)
     for start in range(0, len(segments), EXPORTS_AT_ONCE):
         batch = segments[start : start + EXPORTS_AT_ONCE]
         # Braze prepares the exports of a batch side by side, and the step downloads them in turn.
@@ -551,27 +585,11 @@ def _fetch_contacts(client: BrazeClient, context: ImportContext, instance: str) 
             raise ImportStepBlocked(NO_DOWNLOAD_MESSAGE)
         for segment, url in zip(batch, urls):
             assert url is not None
-            with client.exported_users(url) as users:
-                for user in users:
-                    read += 1
-                    user_key = str(user.get("braze_id") or "")
-                    if user_key in seen:
-                        if (known := seen[user_key]) is not None:
-                            members[segment.id][id(known)] = known
-                        continue
-                    row = None
-                    if not str(user.get("email") or "").strip():
-                        no_email += 1
-                    else:
-                        row = collector.add(user.get("email"), _properties(user))
-                    if user_key:
-                        seen[user_key] = row
-                    if row is None:
-                        continue
-                    members[segment.id][id(row)] = row
-                    addresses.setdefault(row["email"].lower(), exact_email(user.get("email")) or row["email"])
-                    if str(user.get("email_subscribe") or "").lower() == "unsubscribed":
-                        non_members.add(row["email"].lower())
+            with client.exported_users(url) as exported:
+                for user in exported:
+                    users.add(segment.id, user)
+    collector, members, non_members, addresses = users.collector, users.members, users.non_members, users.addresses
+    read, no_email = users.read, users.no_email
     groups = _subscription_groups(client, list(addresses.values()))
     frozen_non_members = frozenset(non_members)
     everyone = ContactList(
