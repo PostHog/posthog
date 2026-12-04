@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -2259,6 +2259,7 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             assert saved_query is not None
             self.assertIn("2026-04-20", saved_query.query["query"])
 
+        edited_at = saved_query.query_updated_at
         with time_machine.travel("2026-04-30T12:00:00Z", tick=False):
             prepare_executable_query(saved_query)
 
@@ -2266,8 +2267,9 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             hogql = saved_query.query["query"]
             self.assertIn("2026-04-30", hogql)
             self.assertNotIn("2026-04-20", hogql)
-            # The access gate treats the old copy as stale until a build with this definition completes.
-            self.assertEqual(saved_query.query_updated_at, datetime(2026, 4, 30, 12, tzinfo=UTC))
+            # The build's job row predates this rewrite, so marking the query as edited here would gate
+            # the copy this same build writes.
+            self.assertEqual(saved_query.query_updated_at, edited_at)
 
     def test_prepare_executable_query_raises_when_no_linked_version(self):
         saved_query = DataWarehouseSavedQuery.objects.create(
