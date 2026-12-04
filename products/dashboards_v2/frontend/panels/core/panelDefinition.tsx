@@ -16,6 +16,7 @@ export type PanelMenuContext<Config> = {
     /** Saves a new config for this panel, as one undo step. */
     setConfig: (config: Config) => void
     disabledReason: string | null
+    /** Left out when the host shows no annotations, so the chart offers no annotation settings. */
     annotationDefaults?: AnnotationSettings
 }
 

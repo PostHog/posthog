@@ -26,7 +26,24 @@ type Bucket = { index: number; annotations: ChartAnnotation[] }
 
 /** A label's instant. A date-only label is a day in the project's timezone, not UTC midnight. */
 function labelTime(label: string, timezone: string): number {
-    return label.includes('T') ? Date.parse(label) : dayjs.tz(label, timezone).valueOf()
+    if (label.includes('T')) {
+        return Date.parse(label)
+    }
+    try {
+        return dayjs.tz(label, timezone).valueOf()
+    } catch {
+        return NaN
+    }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Where the last bucket ends: one calendar month or week after its start when the labels step that way. */
+function bucketEnd(starts: number[], timezone: string): number {
+    const last = starts[starts.length - 1]
+    const step = starts.length > 1 ? last - starts[starts.length - 2] : DAY_MS
+    const unit = step >= 28 * DAY_MS ? 'month' : step >= 7 * DAY_MS ? 'week' : null
+    return unit ? dayjs(last).tz(timezone).add(1, unit).valueOf() : last + step
 }
 
 /** Groups annotations by the bucket each falls in. Each label is a bucket's start, so the last ends one step later. */
@@ -35,8 +52,7 @@ export function clusterByBucket(labels: string[], annotations: ChartAnnotation[]
     if (starts.length === 0 || starts.some(Number.isNaN)) {
         return []
     }
-    const lastStep = starts.length > 1 ? starts[starts.length - 1] - starts[starts.length - 2] : 24 * 60 * 60 * 1000
-    const end = starts[starts.length - 1] + lastStep
+    const end = bucketEnd(starts, timezone)
     const byIndex = new Map<number, ChartAnnotation[]>()
     for (const annotation of annotations) {
         const time = Date.parse(annotation.date)
@@ -368,11 +384,11 @@ function AnnotationRow({
     const contentRef = useRef<HTMLSpanElement>(null)
     useLayoutEffect(() => {
         const el = contentRef.current
-        if (el && !open) {
+        if (el && !open && !collapsing) {
             setClamped(el.scrollHeight > el.clientHeight)
             setFullHeight(el.scrollHeight)
         }
-    }, [annotation.content, open])
+    }, [annotation.content, open, collapsing])
     const byline = annotation.author && !annotation.system ? annotation.author : null
     return (
         <div

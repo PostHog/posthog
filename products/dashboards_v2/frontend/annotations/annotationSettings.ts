@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-export const annotationSettingsSchema = z.strictObject({
+export const annotationSettingsSchema = z.looseObject({
     show: z.boolean().optional(),
     /** `all`, or left out, shows every scope; a chart saves `all` to undo a dashboard's narrower scope. */
     scope: z.enum(['all', 'project', 'organization']).optional(),

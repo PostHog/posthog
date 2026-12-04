@@ -11,6 +11,8 @@ export type AnnotationActions = {
 export type ChartAnnotations = AnnotationActions & {
     annotations: ChartAnnotation[]
     settings: AnnotationSettings
+    /** The project the annotations belong to. A chart that reads another project shows none. */
+    projectId?: number
 }
 
 export const AnnotationsContext = createContext<ChartAnnotations | null>(null)

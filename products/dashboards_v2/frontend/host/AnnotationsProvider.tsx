@@ -1,20 +1,25 @@
 import { useActions, useValues } from 'kea'
-import { type ReactNode, useMemo } from 'react'
+import { type ReactNode, Suspense, lazy, useEffect, useMemo, useRef } from 'react'
 
 import { isSystemAnnotation } from 'lib/components/AnnotationsOverlay/AnnotationsOverlay'
 import { dayjs } from 'lib/dayjs'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { fullName } from 'lib/utils/strings'
+import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { annotationsModel } from '~/models/annotationsModel'
 import { AnnotationScope, type AnnotationType } from '~/types'
 
-import { QuillAnnotationModal } from 'products/annotations/frontend/components/QuillAnnotationModal'
 import { annotationModalLogic } from 'products/annotations/frontend/logics/annotationModalLogic'
 
 import { type AnnotationActions, AnnotationsContext, type ChartAnnotations } from '../annotations/annotationsContext'
 import type { ChartAnnotation } from '../annotations/annotationSettings'
+
+// The modal pulls in the markdown editor, so it loads only once someone opens it.
+const QuillAnnotationModal = lazy(async () => ({
+    default: (await import('products/annotations/frontend/components/QuillAnnotationModal')).QuillAnnotationModal,
+}))
 
 // Insight and dashboard annotations belong to v1 objects a board doesn't show.
 const SHOWN_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
@@ -27,9 +32,19 @@ const SHOWN_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
  * the annotation modal. PostHog wiring for a host, like `createQueryBatchRunner`; no primitive imports it.
  */
 export function AnnotationsProvider({ timezone, children }: { timezone: string; children: ReactNode }): JSX.Element {
-    const { annotations: saved } = useValues(annotationsModel)
-    const { deleteAnnotation } = useActions(annotationsModel)
+    const { annotations: saved, next, annotationsLoading } = useValues(annotationsModel)
+    const { deleteAnnotation, loadAnnotationsNext } = useActions(annotationsModel)
     const { openModalToCreateAnnotation, openModalToEditAnnotation } = useActions(annotationModalLogic)
+    const { isModalOpen } = useValues(annotationModalLogic)
+    const { currentTeamId } = useValues(teamLogic)
+    const modalOpened = useRef(false)
+    modalOpened.current ||= isModalOpen
+    // The model loads one page; older markers are on the next ones.
+    useEffect(() => {
+        if (next && !annotationsLoading) {
+            loadAnnotationsNext()
+        }
+    }, [next, annotationsLoading, loadAnnotationsNext])
     const { user: currentUser } = useValues(userLogic)
     const byId = useMemo(() => new Map(saved.map((annotation) => [annotation.id, annotation])), [saved])
     const annotations = useMemo(
@@ -82,13 +97,17 @@ export function AnnotationsProvider({ timezone, children }: { timezone: string; 
         }
     }, [byId, timezone, openModalToCreateAnnotation, openModalToEditAnnotation, deleteAnnotation])
     const value = useMemo(
-        (): ChartAnnotations => ({ ...annotationActions, annotations, settings: {} }),
-        [annotationActions, annotations]
+        (): ChartAnnotations => ({ ...annotationActions, annotations, settings: {}, projectId: currentTeamId ?? undefined }),
+        [annotationActions, annotations, currentTeamId]
     )
     return (
         <AnnotationsContext.Provider value={value}>
             {children}
-            <QuillAnnotationModal />
+            {modalOpened.current && (
+                <Suspense fallback={null}>
+                    <QuillAnnotationModal />
+                </Suspense>
+            )}
         </AnnotationsContext.Provider>
     )
 }

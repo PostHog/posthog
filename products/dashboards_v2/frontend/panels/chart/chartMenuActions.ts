@@ -123,7 +123,7 @@ export function chartMenuActions(
     }
     // Horizontal bars have no time axis to mark.
     const horizontal = (panel.config.viz.options as { orientation?: string } | undefined)?.orientation === 'horizontal'
-    if (current?.drawsAnnotations && !horizontal) {
+    if (current?.drawsAnnotations && !horizontal && context.annotationDefaults) {
         actions.push(
             annotationMenuAction({
                 dataAttr: 'dashboard-v2-chart-annotations',
