@@ -82,7 +82,7 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.growth.backend.models import ProductPushCampaign
-from products.session_replay.backend.api.session_recording_playlist_api import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
@@ -1082,8 +1082,8 @@ def test_generate_usage_trends_lookup_waits_out_a_busy_clickhouse(team, redis_se
 def test_generate_recording_lookup_waits_out_a_busy_clickhouse(team, redis_servers, common_input, digest):
     with (
         patch(
-            "posthog.temporal.weekly_digest.activities.sync_execute",
-            side_effect=[ClickHouseAtCapacity(), [(team.id, 2)]],
+            "products.session_replay.backend.facade.api.soon_to_expire_session_counts",
+            side_effect=[ClickHouseAtCapacity(), {team.id: 2}],
         ),
         patch("posthog.temporal.common.utils.time.sleep"),
     ):

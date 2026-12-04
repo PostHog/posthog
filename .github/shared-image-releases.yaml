@@ -54,6 +54,7 @@ filters:
         - posthog/caching/organization_serializer_cache.py
         - posthog/admin/__init__.py
         - posthog/api/file_system/registrations.py
+        - products/session_replay/backend/file_system.py
         - products/cdp/backend/tasks/__init__.py
         - products/cdp/backend/tasks/hog_functions.py
         - posthog/security/url_validation.py
@@ -698,7 +699,7 @@ filters:
         - posthog/taxonomy/dynamic_properties.py
         - posthog/session_recordings/__init__.py
         - products/session_replay/backend/utils.py
-        - products/session_replay/backend/constants.py
+        - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/queries/**'
         - 'products/session_replay/backend/models/**'
         - products/session_replay/backend/__init__.py
@@ -2276,6 +2277,12 @@ filters:
     weeklyDigestWorker:
         - *sharedWorkerBase
         - 'posthog/temporal/weekly_digest/**'
+        - products/session_replay/backend/facade/api.py
+        - products/session_replay/backend/facade/contracts.py
+        - 'products/session_replay/backend/logic/**'
+        - products/session_replay/backend/data_retention.py
+        - 'products/session_replay/backend/queries/**'
+        - '!products/session_replay/backend/queries/test/**'
         - products/data_catalog/backend/temporal/__init__.py
         - 'products/data_catalog/backend/temporal/effectiveness/**'
         - 'products/data_catalog/backend/temporal/usage_scan/**'
