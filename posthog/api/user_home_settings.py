@@ -3,6 +3,7 @@ from typing import Any, Optional, cast
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import exceptions, serializers
+from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.user_settings_viewset import UserSettingsViewSet
@@ -132,11 +133,11 @@ class PinnedSceneTabsSerializer(serializers.Serializer):
 class UserHomeSettingsViewSet(UserSettingsViewSet):
     serializer_class = PinnedSceneTabsSerializer
 
-    def retrieve(self, request, *args, **kwargs):
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
         return self._get_response(instance)
 
-    def partial_update(self, request, *args, **kwargs):
+    def partial_update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         instance = self.get_object()
 
         serializer = self.get_serializer(data=request.data)
