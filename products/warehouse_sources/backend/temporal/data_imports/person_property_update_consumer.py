@@ -1,8 +1,8 @@
-"""Throttling consumer for warehouse -> person-property $set intents.
+"""Throttling consumer for warehouse -> person-property update intents.
 
-Drains ``KAFKA_WAREHOUSE_PERSON_PROPERTY_UPDATES`` and sends each as a ``$set`` through
+Drains ``KAFKA_WAREHOUSE_PERSON_PROPERTY_UPDATES`` and sends each as a ``$set`` or ``$unset`` through
 capture-internal, at a global rate (a constance setting ops can retune live). The rate is enforced
-by the shared, Redis-backed outbound egress limiter, so the budget holds across every replica at
+by a shared, Redis-backed rate budget (``posthog/rate_budgets/``), so the budget holds across every replica at
 once — the consumer can run many pods without multiplying the send rate. Kafka lag is the
 backpressure: when the budget is spent the send blocks (the message stays on the topic) until a
 slot frees. Offsets commit only after a successful send; permanently-rejected (poison) messages go
@@ -25,8 +25,6 @@ from django.db import close_old_connections
 import structlog
 from prometheus_client import Counter
 
-from posthog.egress.limiter.outbound import OutboundRateLimiter
-from posthog.egress.limiter.policies import RatePolicy, register_policy
 from posthog.kafka_client import helper
 from posthog.kafka_client.client import _KafkaSecurityProtocol
 from posthog.kafka_client.routing import get_producer, get_profile_settings
@@ -36,6 +34,8 @@ from posthog.kafka_client.topics import (
 )
 from posthog.models.instance_setting import get_instance_setting
 from posthog.models.team import Team
+from posthog.rate_budgets.limiter import RateBudgetLimiter
+from posthog.rate_budgets.policies import BudgetPolicy, register_policy
 from posthog.settings import CONSTANCE_CONFIG
 
 logger = structlog.get_logger(__name__)
@@ -55,8 +55,8 @@ _IN_MEMORY_DIVIDER = 6
 
 SENT_TOTAL = Counter(
     "warehouse_person_property_sent_total",
-    "person-property update events sent to capture ($set for persons, $groupidentify for groups)",
-    labelnames=["kind"],
+    "person-property update events sent to capture ($set/$unset for persons, $groupidentify for groups)",
+    labelnames=["kind", "operation"],
 )
 DLQ_TOTAL = Counter(
     "warehouse_person_property_dlq_total",
@@ -69,6 +69,11 @@ DLQ_FAILED_TOTAL = Counter(
 RETRY_TOTAL = Counter("warehouse_person_property_retry_total", "person-property update messages left for redelivery")
 THROTTLED_TOTAL = Counter(
     "warehouse_person_property_throttled_total", "person-property sends that had to wait on the rate limiter"
+)
+ADMISSION_ATTEMPTS_TOTAL = Counter(
+    "warehouse_person_property_admission_attempts_total",
+    "person-property rate budget checks, one per poll, by whether the budget admitted the send",
+    labelnames=["granted"],
 )
 
 # Fall back to the configured default (and never below this floor) when the live rate setting is
@@ -112,27 +117,33 @@ def _current_rate() -> float:
     return max(_MIN_RATE_PER_SEC, rate)
 
 
-def _rate_policy(_key: str) -> RatePolicy:
+def _rate_policy(_key: str) -> BudgetPolicy:
     """Resolve the live global budget. Registered as a provider so a constance change to the rate
     takes effect without a restart (read on each acquire, not frozen at import)."""
-    # Flat: this consumer is the budget's only caller, so no higher lane needs reserved headroom.
-    return RatePolicy(limits=((max(1, int(_current_rate())), 1.0),), in_memory_divider=_IN_MEMORY_DIVIDER, reserve={})
+    return BudgetPolicy(limits=((max(1, int(_current_rate())), 1.0),), in_memory_divider=_IN_MEMORY_DIVIDER)
 
 
 register_policy(_RATE_DOMAIN, _rate_policy)
 
 
 def build_capture_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
-    """Map a topic message to capture_internal kwargs. Person messages become a `$set`; group messages
+    """Map a topic message to capture_internal kwargs. Person messages become a `$set`/`$unset`; group messages
     (``kind == "group"``) become a `$groupidentify` carrying `$group_type`/`$group_key`/`$group_set`.
     Raises InvalidPersonPropertyMessage for a shape that can never succeed."""
     token = payload.get("token")
     distinct_id = payload.get("distinct_id")
     properties = payload.get("properties")
+    unset_properties = payload.get("unset_properties", [])
     if not token or not distinct_id:
         raise InvalidPersonPropertyMessage("message missing token or distinct_id")
-    if not isinstance(properties, dict) or not properties:
-        raise InvalidPersonPropertyMessage("message has no properties to set")
+    if not isinstance(properties, dict):
+        raise InvalidPersonPropertyMessage("message properties must be an object")
+    if not isinstance(unset_properties, list) or any(
+        not isinstance(property_name, str) or not property_name for property_name in unset_properties
+    ):
+        raise InvalidPersonPropertyMessage("message unset_properties must be a list of property names")
+    if not properties and not unset_properties:
+        raise InvalidPersonPropertyMessage("message has no properties to update")
     # Non-finite floats (NaN/Infinity) survive json.loads but serialize to non-compliant JSON that
     # the capture transport rejects as an unaccounted (non-terminal) failure, which would otherwise
     # retry forever and wedge the partition. They can never succeed, so treat them as poison -> DLQ.
@@ -143,6 +154,8 @@ def build_capture_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
 
     event_source = payload.get("event_source") or EVENT_SOURCE
     if payload.get("kind") == "group":
+        if unset_properties:
+            raise InvalidPersonPropertyMessage("group messages cannot unset properties")
         group_type = payload.get("group_type")
         group_key = payload.get("group_key")
         if not group_type or not group_key:
@@ -165,12 +178,17 @@ def build_capture_kwargs(payload: dict[str, Any]) -> dict[str, Any]:
             },
             "process_person_profile": True,
         }
+    person_properties: dict[str, Any] = {"$geoip_disable": True}
+    if properties:
+        person_properties["$set"] = properties
+    if unset_properties:
+        person_properties["$unset"] = unset_properties
     return {
         "token": token,
         "event_name": "$set",
         "event_source": event_source,
         "distinct_id": str(distinct_id),
-        "properties": {"$set": properties, "$geoip_disable": True},
+        "properties": person_properties,
         "process_person_profile": True,
     }
 
@@ -257,8 +275,8 @@ class PersonPropertyUpdateConsumer:
         # The distributed limiter's non-blocking check: True if this send fits the shared budget.
         # Built per process (lazy Redis backend), reused for every message.
         if grant_fn is None:
-            limiter = OutboundRateLimiter()
-            grant_fn = lambda: limiter.consume_sync(_RATE_KEY, source=EVENT_SOURCE)  # noqa: E731
+            limiter = RateBudgetLimiter()
+            grant_fn = lambda: limiter.consume_sync(_RATE_KEY)  # noqa: E731
         self._grant = grant_fn
         self._dlq_producer = dlq_producer
         self._sleep = sleep
@@ -322,6 +340,7 @@ class PersonPropertyUpdateConsumer:
                 self._health_reporter()
                 self._sleep(_RETRY_BACKOFF_SECONDS)
                 continue
+            ADMISSION_ATTEMPTS_TOTAL.labels(granted=str(granted).lower()).inc()
             if granted:
                 return True
             if not throttled:
@@ -368,7 +387,9 @@ class PersonPropertyUpdateConsumer:
             logger.exception("person_property_update.capture_error")
             return RETRY
         if result.succeeded():
-            SENT_TOTAL.labels(kind="group" if kwargs["event_name"] == "$groupidentify" else "person").inc()
+            kind = "group" if kwargs["event_name"] == "$groupidentify" else "person"
+            operation = "unset" if "$unset" in kwargs["properties"] else "set"
+            SENT_TOTAL.labels(kind=kind, operation=operation).inc()
             return SENT
         # A drop is terminal: capture rejected the event permanently (e.g. invalid/stale token,
         # validation failure), so it's poison. DLQ it rather than redelivering forever.

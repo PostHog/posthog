@@ -53,7 +53,7 @@ _MODELS_NOT_IN_ENTITY_MAP: dict[str, _ResourceDisplayModel] = {
         app_label="warehouse_sources", model_name="externaldatasource", name_field="source_type"
     ),
     "session_recording": _ResourceDisplayModel(
-        app_label="posthog", model_name="sessionrecording", name_field="session_id"
+        app_label="replay", model_name="sessionrecording", name_field="session_id"
     ),
     "ticket": _ResourceDisplayModel(app_label="conversations", model_name="ticket", name_field="ticket_number"),
 }
@@ -70,6 +70,11 @@ _OBJECT_VISIBILITY_FILTERS: dict[str, ObjectVisibilityFilter] = {}
 
 def register_object_visibility_filter(resource: str, filter_fn: ObjectVisibilityFilter) -> None:
     _OBJECT_VISIBILITY_FILTERS[resource] = filter_fn
+
+
+def has_own_object_visibility(resource: str) -> bool:
+    """Whether the product hides some `resource` objects from members that access rules alone would let in."""
+    return resource in _OBJECT_VISIBILITY_FILTERS
 
 
 def visible_object_ids(resource: str, *, team_id: int, user_id: int | None, sandboxed: bool) -> Collection[str] | None:

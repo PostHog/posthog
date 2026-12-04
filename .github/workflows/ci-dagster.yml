@@ -29,6 +29,8 @@ permissions:
 env:
     # Keep SCHEMA_CACHE_EPOCH in sync with .depot/workflows/ci-backend.yml so schema cache keys match.
     SCHEMA_CACHE_EPOCH: v2
+    # Bump to abandon every cached ClickHouse schema snapshot (see .github/scripts/clickhouse_schema_cache.py).
+    CH_SCHEMA_CACHE_EPOCH: v1
     SECRET_KEY: '6b01eee4f945ca25045b5aab440b953461faf08693a9abbf1166dc7c6b9772da' # unsafe - for testing only
     DATABASE_URL: 'postgres://posthog:posthog@localhost:5432/posthog'
     REDIS_URL: 'redis://localhost'
@@ -66,7 +68,7 @@ jobs:
         steps:
             - name: Ask Trunk which jobs this diff needs
               continue-on-error: true
-              uses: trunk-io/dynamic-ci@5bfe63e878e3ec8bf14c0fa3b7e250685e668d75 # v0.1.6
+              uses: trunk-io/dynamic-ci@09739668b8d766d05e3dbf6f3eb0159da6597aaf # v0.1.12
               with:
                   token: ${{ secrets.TRUNK_API_TOKEN }}
 
@@ -81,7 +83,7 @@ jobs:
         timeout-minutes: 5
         name: Validate dagster path filter coverage
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
                   sparse-checkout: |
@@ -133,7 +135,7 @@ jobs:
             # reads it at the merge base. Checking it out puts the blob on disk, so that
             # `git show` resolves locally rather than through a lazy fetch that could fail
             # quietly and leave the migration cache key wrong.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 1000
                   filter: blob:none
@@ -144,7 +146,7 @@ jobs:
                       docker-compose.base.yml
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -181,6 +183,7 @@ jobs:
                         - 'posthog/settings/**'
                         - 'posthog/kafka_client/**'
                         - 'posthog/session/**'
+                        - 'posthog/session_recordings/sql/**'
                         - 'posthog/schema.py'
                         - 'posthog/schema_enums.py' # enum-only schema changes touch only this file
                         - 'posthog/data_deletion.py'
@@ -215,6 +218,8 @@ jobs:
                         # Test infrastructure used by dagster tests
                         - conftest.py
                         - 'posthog/conftest.py'
+                        # Its pytest_configure adds the --ignore entries that decide what products/*/dags collects.
+                        - 'products/conftest.py'
                         - 'posthog/test/**'
                         # --- ee modules that DAGs import ---
                         - 'ee/billing/**'
@@ -230,8 +235,7 @@ jobs:
                         # globs: DAGs import only backend.types and the facade, and the product
                         # holds 850+ source connector dirs no DAG can reach — a whole-backend
                         # glob would run this suite on every new-source PR. models/** is kept
-                        # because facade.models re-exports flow through it. Mirrors the
-                        # product's turbo.json backend:contract-check surface.
+                        # because facade.models re-exports flow through it.
                         - 'products/warehouse_sources/backend/types.py'
                         - 'products/warehouse_sources/backend/facade/**/*.py'
                         - 'products/warehouse_sources/backend/models/**/*.py'
@@ -249,6 +253,10 @@ jobs:
                         # The AI visibility favicon asset reads brand and cited domains through the facade.
                         - 'products/aeo/backend/facade/api.py'
                         - 'products/aeo/backend/models.py'
+                        # The account favicon asset reads logo domains through this one logic module.
+                        - 'products/customer_analytics/backend/logic/account_logo.py'
+                        - 'products/customer_analytics/backend/domain.py'
+                        - 'products/customer_analytics/backend/models/**/*.py'
                         - 'products/marketing_analytics/backend/**/*.py'
                         - 'products/ai_observability/backend/**/*.py'
                         - 'products/posthog_ai/backend/**/*.py'
@@ -257,6 +265,8 @@ jobs:
                         # Make sure we run if someone is explicitly change the workflow
                         - .github/workflows/ci-dagster.yml
                         - .github/actions/setup-uv/**
+                        - .github/scripts/clickhouse_schema_cache.py
+                        - '.github/clickhouse-schema-cache/**'
                         # The test selector guards itself: selector changes run the
                         # suite (full mode), which executes its unit tests first
                         - tools/dagster_test_selection.py
@@ -299,6 +309,8 @@ jobs:
                         - 'posthog/temporal/health_checks/rollups/**' # daily rollup fills run in Dagster
                         - .github/workflows/ci-dagster.yml
                         - .github/actions/setup-uv/**
+                        - .github/scripts/clickhouse_schema_cache.py
+                        - '.github/clickhouse-schema-cache/**'
                         - tools/dagster_test_selection.py
                         - tools/test_dagster_test_selection.py
 
@@ -313,7 +325,7 @@ jobs:
                     echo "::error::No oldest_supported version found in .github/clickhouse-versions.json"
                     exit 1
                   fi
-                  echo "oldest_supported=[\"$oldest_supported\"]" >> $GITHUB_OUTPUT
+                  echo "oldest_supported=[\"$oldest_supported\"]" >> "$GITHUB_OUTPUT"
 
             - name: Build sharded test matrix
               id: build-matrix
@@ -362,8 +374,8 @@ jobs:
                       MERGE_BASE=$(git merge-base HEAD^2 "origin/${BASE_REF}" 2>/dev/null || echo "")
                   fi
                   if [ -z "$MERGE_BASE" ]; then
-                      echo "key=" >> $GITHUB_OUTPUT
-                      echo "migrations_key=" >> $GITHUB_OUTPUT
+                      echo "key=" >> "$GITHUB_OUTPUT"
+                      echo "migrations_key=" >> "$GITHUB_OUTPUT"
                       echo "::notice::merge-base not found (branch too stale?) — schema cache will be skipped"
                       exit 0
                   fi
@@ -374,12 +386,12 @@ jobs:
                   DB_ROUTING=$(git ls-tree -r --format='%(objectname) %(path)' "$MERGE_BASE" -- products/db_routing.yaml posthog/product_db_config.py posthog/product_db_router.py)
                   DB_ROUTING_HEAD=$(git ls-tree -r --format='%(objectname) %(path)' HEAD -- products/db_routing.yaml posthog/product_db_config.py posthog/product_db_router.py)
                   if [ "$DB_ROUTING" != "$DB_ROUTING_HEAD" ]; then
-                      echo "key=" >> $GITHUB_OUTPUT
-                      echo "migrations_key=" >> $GITHUB_OUTPUT
+                      echo "key=" >> "$GITHUB_OUTPUT"
+                      echo "migrations_key=" >> "$GITHUB_OUTPUT"
                       echo "::notice::db routing config or router differs from the merge base, so the schema cache is skipped"
                       exit 0
                   fi
-                  echo "key=posthog-schema-master-${MERGE_BASE}" >> $GITHUB_OUTPUT
+                  echo "key=posthog-schema-master-${MERGE_BASE}" >> "$GITHUB_OUTPUT"
                   # Last-resort restore prefix: matches the newest saved dump of any
                   # migration set, for the window where both exact keys miss. Gated on
                   # checkout age (a day) because a re-run of an old run keeps its original
@@ -389,7 +401,7 @@ jobs:
                   HEAD_AGE_SECONDS=$(( $(date +%s) - $(git show -s --format=%ct HEAD) ))
                   # Scheduled reruns require matching inputs even when the checkout is recent.
                   if [ "$EVENT_NAME" = pull_request ] && [ "$HEAD_AGE_SECONDS" -lt 86400 ]; then
-                      echo "prefix_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-" >> $GITHUB_OUTPUT
+                      echo "prefix_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-" >> "$GITHUB_OUTPUT"
                   fi
                   # Match the inputs and hashing in .depot/workflows/ci-backend.yml to find its schema dump.
                   MIG_FILES=$(git ls-tree -r --format='%(objectname) %(path)' "$MERGE_BASE" \
@@ -399,11 +411,11 @@ jobs:
                   PG_IMAGE=$(git show "${MERGE_BASE}:docker-compose.base.yml" 2>/dev/null \
                       | grep -m1 -E '^[[:space:]]*image:[[:space:]]*postgres:' | tr -d '[:space:]')
                   if [ -z "$MIG_FILES" ]; then
-                      echo "migrations_key=" >> $GITHUB_OUTPUT
+                      echo "migrations_key=" >> "$GITHUB_OUTPUT"
                       echo "::notice::no migration files matched — restore will fall back to the SHA schema key"
                   else
                       MIG_HASH=$(printf '%s\n%s\n%s' "$MIG_FILES" "$PG_IMAGE" "$DB_ROUTING" | sha256sum | cut -c1-40)
-                      echo "migrations_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-${MIG_HASH}" >> $GITHUB_OUTPUT
+                      echo "migrations_key=posthog-schema-mig-${SCHEMA_CACHE_EPOCH}-${MIG_HASH}" >> "$GITHUB_OUTPUT"
                   fi
 
     # Narrow ordinary PR runs to the dag tests the diff can affect (snob import
@@ -429,7 +441,7 @@ jobs:
         steps:
             # Fetch the working tree at depth 1 to avoid a second request for all its blobs.
             # The selector adds blobless history after checkout, as backend discovery does.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Fetch history without file contents
               shell: bash
@@ -545,33 +557,36 @@ jobs:
             && (needs.changes.outputs.dagster_direct == 'true'
                 || (needs.changes.outputs.merge_queue == 'true'
                     && needs.changes.outputs.dagster == 'true')) }}
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         env:
             DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
             DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         steps:
             - name: 'Checkout repo'
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 1
                   clean: false
             - name: Clean up data directories with container permissions
               run: |
                   # Use docker to clean up files created by containers
-                  [ -d "data" ] && docker run --rm -v "$(pwd)/data:/data" alpine sh -c "rm -rf /data/seaweedfs /data/minio" || true
+                  if [ -d "data" ]; then
+                      docker run --rm -v "$(pwd)/data:/data" alpine sh -c "rm -rf /data/seaweedfs /data/minio"
+                  fi
               continue-on-error: true
 
             - name: Log in to Docker Hub
               continue-on-error: true
               if: ${{ env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_TOKEN != '' }}
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
 
             - name: Start stack with Docker Compose
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  # The last file adds the backup disk that the ClickHouse schema snapshot uses.
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   CLICKHOUSE_SERVER_IMAGE: ${{ matrix.clickhouse-server-image }}
                   WAIT_FOR_DOCKER_LAUNCH_RETRY_DELAY: 5
               run: |
@@ -579,7 +594,7 @@ jobs:
 
             - name: Wait for Docker services
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   CLICKHOUSE_SERVER_IMAGE: ${{ matrix.clickhouse-server-image }}
               run: bin/ci-wait-for-docker wait
 
@@ -587,14 +602,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version-file: 'pyproject.toml'
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -642,7 +657,7 @@ jobs:
               if: ${{ (github.event_name == 'pull_request' || github.event_name == 'schedule') && needs.changes.outputs.schema_cache_key != '' }}
               timeout-minutes: 4
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               id: schema-cache
               with:
                   path: schema.sql.gz
@@ -704,22 +719,136 @@ jobs:
                   DATABASE_URL="postgres://posthog:posthog@localhost:5432/posthog_persons" \
                     sqlx migrate run --source rust/persons_migrations/
 
+            # ClickHouse schema snapshot: restore the schema a full migrate built for the same
+            # migrations, and let migrate_clickhouse apply only what it lacks. The first shard of a
+            # run that migrated from scratch builds the snapshot, after proving a restore of it
+            # reproduces the migrated schema. Any miss or error falls back to the full migrate.
+            - name: Fingerprint ClickHouse migrations
+              id: ch-fingerprint
+              if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+              continue-on-error: true
+              env:
+                  DATABASE_URL: postgres://posthog:posthog@localhost:5432/test_posthog
+                  CLICKHOUSE_SERVER_IMAGE: ${{ matrix.clickhouse-server-image }}
+              run: |
+                  mkdir -p .ci-clickhouse-schema
+                  # Django setup can print, so the digest is the last line.
+                  digest=$(python .github/scripts/clickhouse_schema_cache.py fingerprint \
+                      --epoch "$CH_SCHEMA_CACHE_EPOCH" --image "$CLICKHOUSE_SERVER_IMAGE" \
+                      --out .ci-clickhouse-schema/checkout.json | tail -n 1)
+                  if [[ ! "$digest" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::warning::Could not fingerprint the ClickHouse migrations; migrating from scratch"
+                      exit 1
+                  fi
+                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  image_key=$(printf '%s' "$CLICKHOUSE_SERVER_IMAGE" | sha1sum | cut -d ' ' -f 1)
+                  echo "artifact=clickhouse-schema-$CH_SCHEMA_CACHE_EPOCH-$image_key" >> "$GITHUB_OUTPUT"
+
+            - name: Restore ClickHouse schema snapshot
+              id: ch-cache
+              # A scheduled master run supplies the artifact; PR runs cannot publish into that run.
+              # Shard 1 of each scheduled run migrates from scratch to refresh the snapshot.
+              if: >-
+                  steps.ch-fingerprint.outputs.digest != ''
+                  && !(github.event_name == 'schedule' && matrix.group == 1)
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  ARTIFACT: ${{ steps.ch-fingerprint.outputs.artifact }}
+              run: |
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-dagster.yml \
+                      --branch master --event schedule --status success --limit 1 \
+                      --json databaseId --jq '.[0].databaseId // empty')
+                  if [ -z "$run_id" ]; then
+                      echo "::notice::No successful scheduled master run; migrating from scratch"
+                      exit 0
+                  fi
+                  if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+                      --name "$ARTIFACT" --dir clickhouse-schema-snapshot; then
+                      rm -rf clickhouse-schema-snapshot
+                      echo "::notice::Snapshot artifact unavailable; migrating from scratch"
+                  fi
+
+            - name: Load ClickHouse schema snapshot
+              id: ch-load
+              if: steps.ch-fingerprint.outputs.digest != ''
+              run: |
+                  echo "restored=false" >> "$GITHUB_OUTPUT"
+                  if [ ! -f clickhouse-schema-snapshot/fingerprint.json ]; then
+                      echo "::notice::ClickHouse schema cache miss; migrate_clickhouse will build the schema from scratch"
+                      exit 0
+                  fi
+                  status=0
+                  python .github/scripts/clickhouse_schema_cache.py load \
+                      --snapshot clickhouse-schema-snapshot --checkout .ci-clickhouse-schema/checkout.json || status=$?
+                  rm -rf clickhouse-schema-snapshot
+                  if [ "$status" = 0 ]; then
+                      echo "restored=true" >> "$GITHUB_OUTPUT"
+                  elif [ "$status" != 1 ]; then
+                      # Exit 1 is a plain miss. Anything else left ClickHouse in an unknown state.
+                      echo "::error::Could not reset ClickHouse after a failed schema restore"
+                      exit 1
+                  fi
+
+            - name: Snapshot ClickHouse before migrations
+              id: ch-before
+              if: >-
+                  steps.ch-fingerprint.outputs.digest != '' && matrix.group == 1
+                  && github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+              continue-on-error: true
+              run: python .github/scripts/clickhouse_schema_cache.py snapshot --out .ci-clickhouse-schema/before.tsv
+
             - name: Run clickhouse migrations
               # Reads posthog_instancesetting through Django, so it needs a migrated
               # Postgres db. test_posthog is the only one this job maintains, which is
               # what ci-mcp.yml and ci-e2e-playwright.yml do with their own single db.
+              # After a snapshot restore this applies only the migrations the snapshot lacks.
               # --skip-checks: the Django system checks (~20s) are left to ci-backend's
               # check-migrations job, as in ci-e2e-playwright.yml.
               env:
                   DATABASE_URL: postgres://posthog:posthog@localhost:5432/test_posthog
-              run: python manage.py migrate_clickhouse --skip-checks
+                  RESTORED: ${{ steps.ch-load.outputs.restored }}
+              run: |
+                  if python manage.py migrate_clickhouse --skip-checks; then
+                      exit 0
+                  fi
+                  if [ "$RESTORED" != true ]; then
+                      exit 1
+                  fi
+                  echo "::warning::migrate_clickhouse failed on the restored snapshot; migrating from scratch"
+                  python .github/scripts/clickhouse_schema_cache.py reset
+                  python manage.py migrate_clickhouse --skip-checks
+
+            - name: Build ClickHouse schema snapshot
+              # Fails only when the schema had to be rebuilt and that rebuild failed.
+              # Runs exactly when the before-snapshot ran and succeeded; that step carries the conditions.
+              if: steps.ch-before.outcome == 'success'
+              env:
+                  DATABASE_URL: postgres://posthog:posthog@localhost:5432/test_posthog
+              run: |
+                  python .github/scripts/clickhouse_schema_cache.py save --checkout .ci-clickhouse-schema/checkout.json \
+                      --before .ci-clickhouse-schema/before.tsv --out clickhouse-schema-snapshot
+
+            - name: Publish ClickHouse schema snapshot
+              if: >-
+                  github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+                  && matrix.group == 1 && hashFiles('clickhouse-schema-snapshot/fingerprint.json') != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: ${{ steps.ch-fingerprint.outputs.artifact }}
+                  path: clickhouse-schema-snapshot
+                  retention-days: 2
+                  if-no-files-found: error
+                  include-hidden-files: true
 
             - name: Restore test durations from cache
               # pytest-split distributes Dagster tests across shards using .test_durations.
               # Restore the newest cache (refreshed by ci-backend-update-test-timing.yml,
               # which merges all segments into one file); the fallback step below covers
               # a miss.
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: .test_durations
                   # run_id never matches — forces the prefix restore-key to the newest entry.
@@ -804,7 +933,7 @@ jobs:
     dagster_tests:
         needs: [changes, dagster]
         name: Dagster Tests Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

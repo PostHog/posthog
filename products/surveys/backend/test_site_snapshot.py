@@ -12,7 +12,6 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -21,6 +20,7 @@ from products.access_control.backend.property_access_control import PropertyAcce
 from products.event_definitions.backend.models import PropertyDefinition
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.session_replay.backend.models.session_recording import SessionRecording
 from products.surveys.backend.models import Survey, SurveyMatchType
 from products.surveys.backend.site_snapshot import (
     FAILED_RENDER_RETRY_AFTER,
@@ -132,6 +132,9 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             ("icontains", {"url": "DOCS", "urlMatchType": "icontains"}, DOCS),
             ("not_icontains", {"url": "docs", "urlMatchType": "not_icontains"}, PRICING),
             ("missing_match_type_means_icontains", {"url": "DOCS"}, DOCS),
+            ("legacy_contains_means_icontains", {"url": "DOCS", "urlMatchType": "contains"}, DOCS),
+            ("unknown_match_type_means_icontains", {"url": "DOCS", "urlMatchType": "CONTAINS"}, DOCS),
+            ("non_string_match_type_means_icontains", {"url": "DOCS", "urlMatchType": {"op": "contains"}}, DOCS),
             ("missing_url_means_any_page", {}, DOCS),
             ("no_conditions_means_any_page", None, DOCS),
             ("older_than_the_window", {"url": "legacy"}, None),
@@ -281,6 +284,7 @@ class TestSiteSnapshot(ClickhouseTestMixin, APIBaseTest):
             ("saved_targeting", "", PRICING),
             ("unsaved_targeting", "&url=docs", DOCS),
             ("unsaved_targeting_with_match_type", "&url=/docs/.%2B&url_match_type=regex", DOCS),
+            ("unsaved_targeting_with_legacy_contains", "&url=DOCS&url_match_type=contains", DOCS),
             ("unsaved_targeting_of_every_page", "&url=", DOCS),
         ]
     )

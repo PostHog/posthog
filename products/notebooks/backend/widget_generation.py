@@ -19,7 +19,7 @@ MAX_DIAGNOSTIC_MESSAGE_CHARS = 1_000
 MAX_SECURITY_FINDINGS = 20
 MAX_SECURITY_REVIEW_TEXT_CHARS = 2_000
 WIDGET_SECURITY_REVIEW_MODEL = "claude-haiku-4-5"
-WIDGET_SECURITY_REVIEW_VERSION = "2"
+WIDGET_SECURITY_REVIEW_VERSION = "3"
 WIDGET_SECURITY_REVIEW_TIMEOUT_SECONDS = 60.0
 WIDGET_SECURITY_REVIEW_MAX_TOKENS = 2_048
 
@@ -249,7 +249,8 @@ The source must:
 - Default-export one React component that takes no props. Do not import `react-dom` or call `createRoot`.
 - Use only static imports from `react`, `@posthog/quill`, `recharts`, `lucide-react`, `dayjs`, `d3`, `three`, or `framer-motion`. Do not import package subpaths.
 - Do not import `usePostHog` or any other analytics hook from `@posthog/quill`. Use React state and the provided `ph` bridge only.
-- Read notebook data only with `await ph.readFrame("literal_name", {{ offset, limit }})`, using one of {json.dumps(input_names)}.
+- For live data use React's useEffect(() => ph.watchFrame("literal_name", setFrame, onError), []). Return the unsubscribe function from the effect. Each update contains the same frame shape as readFrame. Pass {{ onLoadingChange: setLoading }} as the fourth argument to show an updating indicator inside the widget while the affected query runs. Keep previous data visible. For a requested notebook variable control, use ph.watchInput(name, listener) and ph.setInput(name, typedValue). Only variables enabled by the editor are available. An undefined value means the input is unavailable; hide the control. Request a change when the user commits an edit (for a slider, on release). The notebook shows the proposed value for the editor to apply. Await the save and handle rejection.
+- For a one-time or paginated read, use `await ph.readFrame("literal_name", {{ offset, limit }})`, using one of {json.dumps(input_names)}.
 - Read only the available frames that help answer the request. Do not read every frame by default, and use none when the request does not need notebook data.
 - Treat `ph.readFrame` as returning {json.dumps(read_frame_contract, separators=(",", ":"))}.
 - A frame response is bounded. Follow `nextOffset` only while the visible interaction needs more rows; each dataframe stops after 5,000 rows.
@@ -335,7 +336,7 @@ def _parse_generation(content: str) -> GeneratedWidgetSource:
 def _security_review_prompt(*, source: str, input_names: list[str]) -> str:
     return f"""Review this generated notebook widget for concrete browser security risks.
 
-The widget runs as arbitrary JavaScript in a sandboxed cross-origin iframe. The trusted runtime removes `ph.state` and enforces {json.dumps(input_names)} as the exact `ph.readFrame` allow-list. Static validation rejects imports outside the approved package set, direct network APIs, dynamic imports, CommonJS require, and inline scripts.
+The widget runs as arbitrary JavaScript in a sandboxed cross-origin iframe. The trusted runtime removes `ph.state` and enforces {json.dumps(input_names)} as the exact `ph.readFrame` allow-list. The widget can observe granted notebook variables with `ph.watchInput` and propose shared notebook variable writes with `ph.setInput`. The host asks the editor to apply each proposed change before it can save the value and rerun dependent cells. Flag unsolicited writes, attempts to copy dataframe values into shared variables, and misleading or repeated prompts for confirmation. Static validation rejects imports outside the approved package set, direct network APIs, dynamic imports, CommonJS require, and inline scripts.
 
 Runtime navigation interception is defense in depth, not proof that navigation is safe. The Navigation API guard works only in Chromium. Click, submit, and `window.open` guards cover common paths elsewhere, but programmatic self-navigation can remain possible in other browsers.
 
@@ -423,7 +424,6 @@ def review_widget_source(
     is_cancelled: Callable[[], bool] = lambda: False,
 ) -> WidgetSecurityReview:
     resolved_client = client or build_anthropic_client(
-        "posthog_ai",
         ai_product="posthog_ai",
         trace_id=trace_id,
         properties={"source_product": "notebook_widget_security_review"},
@@ -527,7 +527,6 @@ def generate_widget_source(
         raise WidgetSourceGenerationError("The selected widget model is not supported.")
 
     resolved_client = client or build_anthropic_client(
-        "posthog_ai",
         ai_product="posthog_ai",
         trace_id=trace_id,
         properties={"source_product": "notebook_widget"},

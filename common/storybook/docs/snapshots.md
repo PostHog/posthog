@@ -86,13 +86,13 @@ That gives `my-story-viewports--medium--light` and so on. `frontend/src/scenes/d
 You don't need to add waits for any of this. Knowing the order helps when a story times out or flakes.
 
 1. Before the story renders, it sets the `storybook-test-runner` body class and the class for the story's layout. The body class turns off transitions and animations, pins the end state of a few animations, and hides scrollbars and decorative overlays. It also sets `content-visibility: visible` on every element, so offscreen content renders. A component opts in to more with `.storybook-test-runner &` in its styles. The story renders without scrollbars from the start, because Chromium can keep a scroll container's old height when scrollbars are hidden after layout.
-2. It renders the story and waits for `load`. In CI it also waits for network idle.
+2. It tracks iframe loads from document startup, so a frame that loads during render or play counts as ready. It renders the story and waits for `load`. In CI it also waits for network idle.
 3. It fires a resize and waits 300 ms for resize observers.
 4. It runs the loader wait and `waitForSelector`.
 5. For each theme, it sets `body[theme]` and the color scheme, then:
    - runs the loader wait again;
    - makes lazy images eager, waits until every image has loaded and decoded, and hides GIFs;
-   - waits up to 8 seconds for iframes, plus 1 second;
+   - if the story has iframes, waits up to 8 seconds for pending loads, then allows 1 second for their content to paint;
    - scrolls the window and the scroll containers back to the top;
    - waits until the body size stops changing, for up to 3 seconds;
    - waits for scene readiness, or 1 more second for stories that explicitly disable it;
@@ -103,6 +103,8 @@ You don't need to add waits for any of this. Knowing the order helps when a stor
 Chromium runs with `--disable-partial-raster`. Without it, Chromium paints a partly changed tile again in place, and the anti-aliased edges in that tile can differ by a color level from run to run.
 
 An iframe that loads `/embedded/` or `/shared/` gets a fixed placeholder page, so a shared dashboard or embed never loads the real app inside the story.
+A change to `srcdoc`, or to `src` when the frame has no `srcdoc`, starts a new iframe wait.
+A fragment-only URL change can reach the timeout because the browser keeps the current document.
 
 ### Errors you may see
 
@@ -117,7 +119,7 @@ An iframe that loads `/embedded/` or `/shared/` gets a fixed placeholder page, s
 
 - Baselines are hashes in `frontend/snapshots.yml`, one entry per `<story-id>[--<width>]--<theme>`, signed by visual review. The PNGs under `frontend/__snapshots__/` are not the baseline, and CI deletes them before each run.
 - On a PR, CI runs only the stories that the diff can affect, in Chromium. Master and the merge queue run every story in Chromium. A nightly run on master renders every story in WebKit and Firefox, which take no snapshots and only catch stories that fail to render.
-- The `run-ci-frontend` label runs every story on a PR. Use it to bring back a baseline for a story that the diff doesn't touch. The label takes effect on the next push or ready-for-review, not when you add it.
+- The `run-ci-frontend` label runs every story on the next push or ready-for-review that renders stories, not when you add it. Use it to bring back a baseline for a story that the diff doesn't touch. The first push or ready-for-review that runs the frontend Jest matrix removes the label, so add it again if that event rendered no stories.
 - Each changed snapshot shows up in the visual review run for the PR. A person approves it there, and finalizing the run commits the new hashes to the PR branch.
 - A finalized run pushes a commit to the branch. In a stack, that forces a restack of every layer above it, so put the stories that change in the top layer.
 - New and changed story files run up to three more times. A story that renders two different pictures across those runs fails as flaky before anyone approves it.

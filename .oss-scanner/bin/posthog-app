@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# Runs PostHog from /src with the settings of the hobby deploy (.env.services and docker-compose.hobby.yml).
+# The web server listens on http://localhost:8000. Logs are in /var/log/posthog.
+# The first start applies every database migration, which takes about 30 minutes.
+set -uo pipefail
+cd /src
+mkdir -p /var/log/posthog /var/run/posthog
+SERVICES="kafka personhog flags capture plugins ingestion worker web"
+PERSONHOG_LEADER_PROCESSES="etcd personhog-identity personhog-leader personhog-router-leader personhog-writer \
+  personhog-publisher personhog-changelog-relay"
+INGESTION_PROCESSES="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor \
+  ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer \
+  ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer"
+
+load_env() {
+  unset DEBUG TEST
+  set -a
+  # .env.services names each service by its docker compose host name.
+  source <(sed -E "s#(@|//|=)(db|redis7|clickhouse|kafka|objectstorage)\b#\1localhost#g" /src/.env.services)
+  source /etc/posthog-app.env
+  set +a
+  export DEPLOYMENT=hobby SITE_URL=http://localhost:8000 OTEL_SDK_DISABLED=true OPT_OUT_CAPTURE=true
+  export MMDB_FILE_LOCATION=/src/share/GeoLite2-City.mmdb
+  export TEMPORAL_SECRET_KEY="$SECRET_KEY"
+  export PERSONS_DB_WRITER_URL="$DATABASE_URL" PERSONS_DB_READER_URL="$DATABASE_URL"
+  export PERSONS_DATABASE_URL="$DATABASE_URL" BEHAVIORAL_COHORTS_DATABASE_URL="$DATABASE_URL"
+  export CLICKHOUSE_LOGS_CLUSTER_HOST=localhost CLICKHOUSE_LOGS_CLUSTER_SECURE=false
+  export GRANIAN_WORKERS="${GRANIAN_WORKERS:-1}" POSTHOG_GRANIAN_PRELOAD=true WEB_CONCURRENCY="${WEB_CONCURRENCY:-1}"
+  export FEATURE_FLAGS_SERVICE_URL=http://localhost:3001 CDP_API_URL=http://localhost:6738
+  export PERSONHOG_ENABLED=true PERSONHOG_ADDR=localhost:50052
+  # Ingestion writes persons through the PersonHog leader, so every Django process deletes persons through it.
+  export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
+  export CYCLOTRON_NODE_DATABASE_URL=postgres://posthog:posthog@localhost:5432/cyclotron_node
+  # The Node services. Redis takes the place of Valkey.
+  export CDP_REDIS_HOST=localhost CDP_VALKEY_HOST=localhost CDP_VALKEY_PORT=6379
+  export LOGS_REDIS_HOST=localhost LOGS_REDIS_TLS=false TRACES_REDIS_HOST=localhost TRACES_REDIS_TLS=false
+  export COOKIELESS_REDIS_HOST=localhost COOKIELESS_REDIS_PORT=6379 KAFKA_CONSUMER_FETCH_WAIT_MAX_MS=1000
+  # The Node services default each Kafka client to the compose host name kafka:9092.
+  local slot
+  for slot in KAFKA_CONSUMER CDP_INTERNAL_EVENTS_CONSUMER KAFKA_INGESTION_UPSTREAM_PRODUCER \
+      KAFKA_INGESTION_DOWNSTREAM_PRODUCER KAFKA_INGESTION_SESSIONREPLAY_PRODUCER KAFKA_MSK_CDP_INTAKE_PRODUCER \
+      KAFKA_WAREHOUSE_PRODUCER KAFKA_WARPSTREAM_CYCLOTRON_PRODUCER KAFKA_WARPSTREAM_INGESTION_PRODUCER \
+      KAFKA_WARPSTREAM_LOGS_PRODUCER KAFKA_WARPSTREAM_METRICS_PRODUCER KAFKA_PRODUCER; do
+    export "${slot}_METADATA_BROKER_LIST=localhost:9092"
+  done
+  grep -q " kafka$" /etc/hosts 2>/dev/null || echo "127.0.0.1 kafka" >> /etc/hosts 2>/dev/null || true
+}
+running() { [ -s "/var/run/posthog/$1.pid" ] && kill -0 "$(cat "/var/run/posthog/$1.pid")" 2>/dev/null; }
+answers() { curl -fs -o /dev/null --max-time 5 "$1"; }
+wait_for() {
+  local name=$1 url=$2
+  for _ in $(seq 1 "${3:-90}"); do
+    answers "$url" && return 0
+    running "$name" || break
+    sleep 2
+  done
+  echo "$name did not start. See /var/log/posthog/$name.log" >&2
+  tail -n 20 "/var/log/posthog/$name.log" >&2
+  return 1
+}
+launch() {
+  local name=$1; shift
+  running "$name" && return 0
+  # The log keeps the output of earlier runs, so wait_for_log reads from where this run starts.
+  { stat -c %s "/var/log/posthog/$name.log" 2>/dev/null || echo 0; } > "/var/run/posthog/$name.logstart"
+  setsid "$@" >> "/var/log/posthog/$name.log" 2>&1 < /dev/null &
+  echo $! > "/var/run/posthog/$name.pid"
+}
+
+start_kafka() {
+  mkdir -p /var/lib/redpanda/data /etc/redpanda
+  launch kafka /opt/redpanda/bin/rpk redpanda start --mode dev-container --smp 1 --memory 1G --reserve-memory 0M \
+      --overprovisioned --kafka-addr 127.0.0.1:9092 --advertise-kafka-addr 127.0.0.1:9092 \
+      --rpc-addr 127.0.0.1:33145 --advertise-rpc-addr 127.0.0.1:33145 --set redpanda.auto_create_topics_enabled=true
+  wait_for kafka http://127.0.0.1:9644/v1/status/ready || return 1
+  # The Node services verify their topics at start, as kafka-init does in the hobby deploy.
+  grep -vE "^[[:space:]]*(#|$)" docker/kafka/topics.txt \
+      | xargs /opt/redpanda/bin/rpk topic create --brokers 127.0.0.1:9092 -p 1 -r 1 >> /var/log/posthog/kafka.log 2>&1
+  return 0
+}
+start_personhog() {
+  launch personhog-replica env GRPC_ADDRESS=0.0.0.0:50051 PRIMARY_DATABASE_URL="$DATABASE_URL" METRICS_PORT=9100 \
+      RUST_LOG=info rust/target/debug/personhog-replica
+  launch personhog env GRPC_ADDRESS=0.0.0.0:50052 REPLICA_URL=http://localhost:50051 BACKEND_TIMEOUT_MS=5000 \
+      METRICS_PORT=9101 RUST_LOG=info rust/target/debug/personhog-router
+  wait_for personhog http://localhost:9101/_readiness || return 1
+  start_personhog_leader_path && PERSONHOG_READY=1
+}
+start_flags() {
+  launch flags env ADDRESS=0.0.0.0:3001 RUST_LOG=info MAXMIND_DB_PATH=/src/share/GeoLite2-City.mmdb \
+      WRITE_DATABASE_URL="$DATABASE_URL" READ_DATABASE_URL="$DATABASE_URL" \
+      PERSONS_WRITE_DATABASE_URL="$DATABASE_URL" PERSONS_READ_DATABASE_URL="$DATABASE_URL" \
+      rust/target/debug/feature-flags
+  wait_for flags http://localhost:3001/_readiness
+}
+start_capture() {
+  launch capture env ADDRESS=0.0.0.0:3000 CAPTURE_MODE=events RUST_LOG=info,rdkafka=warn \
+      KAFKA_TOPIC=events_plugin_ingestion CAPTURE_OUTPUT_ANALYTICS_MAIN_TOPIC=events_plugin_ingestion \
+      KAFKA_ERROR_TRACKING_TOPIC=ingestion-errortracking-main \
+      CAPTURE_OUTPUT_ERROR_TRACKING_TOPIC=ingestion-errortracking-main \
+      KAFKA_INGESTION_PRODUCER_METADATA_BROKER_LIST=localhost:9092 \
+      rust/target/debug/capture
+  wait_for capture http://localhost:3000/_readiness
+}
+start_plugins() {
+  # bin/migrate skips this database in a hobby deploy, and the CDP job queue needs it.
+  ./rust/bin/migrate-cyclotron-node >> /var/log/posthog/plugins.log 2>&1 || return 1
+  launch plugins node nodejs/dist/index.js
+  wait_for plugins http://localhost:6738/_health
+}
+wait_for_log() {
+  local name=$1 pattern=$2 start
+  start=$(cat "/var/run/posthog/$name.logstart" 2>/dev/null || echo 0)
+  for _ in $(seq 1 "${3:-90}"); do
+    tail -c "+$((start + 1))" "/var/log/posthog/$name.log" 2>/dev/null | grep -q -- "$pattern" && return 0
+    running "$name" || break
+    sleep 2
+  done
+  echo "$name did not log '$pattern'. See /var/log/posthog/$name.log" >&2
+  tail -n 20 "/var/log/posthog/$name.log" >&2
+  return 1
+}
+# The PersonHog services that persons are written and deleted through, as in docker-compose.hobby.yml.
+start_personhog_leader_path() {
+  local tables=(PERSON_TABLE=posthog_person PERSON_DISTINCT_ID_TABLE=posthog_persondistinctid
+      FF_HASH_KEY_OVERRIDE_TABLE=posthog_featureflaghashkeyoverride LIFECYCLE_OP_TABLE=lifecycle_op
+      LIFECYCLE_OP_PERSON_TABLE=lifecycle_op_person PERSON_PUBLISH_OUTBOX_TABLE=person_publish_outbox)
+  local etcd=(ETCD_ENDPOINTS=http://localhost:2379 ETCD_PREFIX=/personhog/)
+  mkdir -p /var/lib/etcd
+  launch etcd etcd --data-dir /var/lib/etcd --listen-client-urls http://127.0.0.1:2379 \
+      --advertise-client-urls http://127.0.0.1:2379
+  wait_for etcd http://127.0.0.1:2379/health || return 1
+  # One partition matches the personhog_updates topic that start_kafka creates.
+  etcdctl --endpoints=http://127.0.0.1:2379 put /personhog/config/changelog \
+      '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}' \
+      >> /var/log/posthog/etcd.log 2>&1 || return 1
+  launch personhog-identity env "${tables[@]}" "${etcd[@]}" GRPC_ADDRESS=0.0.0.0:50055 \
+      PRIMARY_DATABASE_URL="$DATABASE_URL" ROUTER_URL=http://localhost:50054 LIFECYCLE_OUTBOX_ENABLED=true \
+      METRICS_PORT=9108 RUST_LOG=info rust/target/debug/personhog-identity
+  # The leader advertises the address it binds, so it cannot bind the wildcard.
+  launch personhog-leader env "${etcd[@]}" GRPC_ADDRESS=127.0.0.1:50053 CACHE_MEMORY_CAPACITY=100000 \
+      POD_NAME=127.0.0.1 KAFKA_HOSTS=localhost:9092 FALLBACK_DATABASE_URL="$DATABASE_URL" \
+      FALLBACK_TABLE=posthog_person METRICS_PORT=9102 RUST_LOG=info rust/target/debug/personhog-leader
+  launch personhog-router-leader env "${etcd[@]}" GRPC_ADDRESS=0.0.0.0:50054 REPLICA_URL=http://localhost:50051 \
+      ROUTER_MODE=leader IDENTITY_ENABLED=true IDENTITY_URL=http://localhost:50055 BACKEND_TIMEOUT_MS=5000 \
+      METRICS_PORT=9104 RUST_LOG=info rust/target/debug/personhog-router
+  launch personhog-writer env "${etcd[@]}" DATABASE_URL="$DATABASE_URL" KAFKA_HOSTS=localhost:9092 \
+      KAFKA_CONSUMER_GROUP=personhog-writer PG_TARGET_TABLE=posthog_person FLUSH_INTERVAL_MS=5000 \
+      FLUSH_BUFFER_SIZE=1000 BUFFER_CAPACITY=50000 METRICS_PORT=9103 RUST_LOG=info rust/target/debug/personhog-writer
+  launch personhog-publisher env "${tables[@]}" PRIMARY_DATABASE_URL="$DATABASE_URL" KAFKA_HOSTS=localhost:9092 \
+      PERSON_DISTINCT_ID_TOPIC=clickhouse_person_distinct_id METRICS_PORT=9109 RUST_LOG=info \
+      rust/target/debug/personhog-publisher
+  launch personhog-changelog-relay env "${etcd[@]}" KAFKA_HOSTS=localhost:9092 OUTPUT_KAFKA_HOSTS=localhost:9092 \
+      METRICS_PORT=9111 RUST_LOG=info rust/target/debug/personhog-changelog-relay
+  wait_for personhog-router-leader http://localhost:9104/_readiness || return 1
+  wait_for_log personhog-leader "partition warmed"
+}
+# One Rust consumer per topic feeds one Node processor per pipeline, as in docker-compose.hobby.yml.
+launch_consumer() {
+  local name=$1 topic=$2 group=$3 processor_port=$4 port=$5
+  launch "$name" env KAFKA_HOSTS=localhost:9092 KAFKA_CONSUMER_AUTO_OFFSET_RESET=earliest RUST_LOG=info \
+      INGESTION_CONSUMER_CONSUME_TOPIC="$topic" INGESTION_CONSUMER_GROUP_ID="$group" \
+      WORKER_ADDRESSES="http://127.0.0.1:$processor_port" INGESTION_WORKER_GRPC_PORT_OFFSET=100 BIND_PORT="$port" \
+      CONSUMER_PARTITION_BUDGET_EVENTS=10000 CONSUMER_PARTITION_BUDGET_BYTES=33554432 \
+      CONSUMER_IN_FLIGHT_EVENTS=100000 CONSUMER_IN_FLIGHT_BYTES=67108864 rust/target/debug/ingestion-consumer
+  wait_for "$name" "http://localhost:$port/_readiness"
+}
+start_ingestion() {
+  # A processor that handles a batch before the leader owns its partition exits, and nothing here restarts it.
+  if [ "${PERSONHOG_READY:-}" != 1 ]; then
+    echo "ingestion was not started, because personhog did not start." >&2
+    return 1
+  fi
+  launch ingestion-analytics-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=analytics \
+      HTTP_SERVER_PORT=6739 INGESTION_API_GRPC_PORT=6839 \
+      PERSONHOG_ADDR=localhost:50054 PERSONHOG_IDENTITY_ADDR=localhost:50054 node nodejs/dist/index.js
+  launch ingestion-heatmaps-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=heatmaps \
+      HTTP_SERVER_PORT=6747 INGESTION_API_GRPC_PORT=6847 node nodejs/dist/index.js
+  launch ingestion-clientwarnings-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=clientwarnings \
+      HTTP_SERVER_PORT=6748 INGESTION_API_GRPC_PORT=6848 node nodejs/dist/index.js
+  launch ingestion-ai env PLUGIN_SERVER_MODE=ingestion-v2 INGESTION_PIPELINE=ai HTTP_SERVER_PORT=6749 \
+      INGESTION_CONSUMER_CONSUME_TOPIC=events_plugin_ingestion_ai INGESTION_CONSUMER_GROUP_ID=clickhouse-ingestion-ai \
+      node nodejs/dist/index.js
+  wait_for ingestion-analytics-processor http://localhost:6739/_health || return 1
+  wait_for ingestion-heatmaps-processor http://localhost:6747/_health || return 1
+  wait_for ingestion-clientwarnings-processor http://localhost:6748/_health || return 1
+  wait_for ingestion-ai http://localhost:6749/_health || return 1
+  launch_consumer ingestion-analytics-main-consumer events_plugin_ingestion clickhouse-ingestion 6739 3321 \
+      || return 1
+  launch_consumer ingestion-analytics-historical-consumer events_plugin_ingestion_historical \
+      clickhouse-ingestion-historical 6739 3322 || return 1
+  launch_consumer ingestion-analytics-overflow-consumer events_plugin_ingestion_overflow \
+      clickhouse-ingestion-overflow 6739 3323 || return 1
+  launch_consumer ingestion-heatmaps-consumer heatmaps_ingestion heatmaps_ingestion 6747 3324 || return 1
+  launch_consumer ingestion-clientwarnings-consumer ingestion-clientwarnings-main-1 ingestion-clientwarnings-main \
+      6748 3325
+}
+start_worker() {
+  launch worker ./bin/docker-worker-celery --with-embedded-scheduler
+  # Celery has no health port. A worker that fails on an import exits in its first seconds.
+  for _ in $(seq 1 15); do
+    if ! running worker; then
+      echo "worker did not start. See /var/log/posthog/worker.log" >&2
+      tail -n 20 /var/log/posthog/worker.log >&2
+      return 1
+    fi
+    sleep 1
+  done
+}
+start_web() {
+  launch web ./bin/docker-server
+  wait_for web http://localhost:8000/_health 180 && echo "PostHog is ready at http://localhost:8000"
+}
+
+migrate() { posthog-test-services start && load_env && ./bin/migrate; }
+start() {
+  # The PersonHog leader writes its changelog to Kafka, so Kafka always starts.
+  local wanted=" kafka personhog web $* "
+  [ "${1:-}" = "--all" ] && wanted=" $SERVICES "
+  for name in $wanted; do
+    case " $SERVICES " in *" $name "*) ;; *) echo "unknown service: $name (services: $SERVICES)" >&2; return 2 ;; esac
+  done
+  posthog-test-services start || return 1
+  load_env
+  if ! ./bin/migrate-check > /dev/null 2>&1; then
+    echo "Applying the database migrations. Log: /var/log/posthog/migrate.log"
+    ./bin/migrate > /var/log/posthog/migrate.log 2>&1 || { tail -n 20 /var/log/posthog/migrate.log >&2; return 1; }
+  fi
+  local failed=0
+  for name in $SERVICES; do
+    case "$wanted" in *" $name "*) "start_$name" || failed=1 ;; esac
+  done
+  return "$failed"
+}
+stop() {
+  local names="web worker $INGESTION_PROCESSES plugins capture flags $PERSONHOG_LEADER_PROCESSES personhog \
+      personhog-replica kafka" name pid
+  for name in $names; do
+    running "$name" && kill -TERM -- "-$(cat "/var/run/posthog/$name.pid")" 2>/dev/null
+  done
+  # A PID file that goes away before its process group exits lets the next start launch a second copy.
+  for name in $names; do
+    [ -s "/var/run/posthog/$name.pid" ] || continue
+    pid=$(cat "/var/run/posthog/$name.pid")
+    for _ in $(seq 1 30); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 1; done
+    kill -KILL -- "-$pid" 2>/dev/null
+    rm -f "/var/run/posthog/$name.pid" "/var/run/posthog/$name.logstart"
+  done
+  return 0
+}
+status() {
+  for name in $SERVICES $PERSONHOG_LEADER_PROCESSES $INGESTION_PROCESSES; do
+    [ "$name" = ingestion ] && continue
+    if running "$name"; then echo "$name: up"; else echo "$name: down"; fi
+  done
+}
+# Creates a user, an organization, a project and a personal API key with bin/hobby-ci-setup-user.py.
+user() { load_env && PYTHONPATH=/src python bin/hobby-ci-setup-user.py; }
+# Runs any command with the settings of the app, for example: posthog-app run python manage.py shell
+run() { load_env && "$@"; }
+
+command=${1:-start}
+case "$command" in
+  start|stop|status|migrate|user|run) shift || true; "$command" "$@" ;;
+  *) echo "usage: posthog-app [start [--all|service...]|stop|status|migrate|user|run <command>]" >&2; exit 2 ;;
+esac

@@ -4,15 +4,22 @@ import {
     buildResponseFilter,
     composeToolSchema,
     extractPathParams,
+    generateBarrelCode,
     generateCategoryFile,
     generateDefinitionsJson,
     generateQueryWrapperDefinitionsJson,
     generateQueryWrapperFile,
     generateToolCode,
+    resolveCombinedWrapper,
 } from '../../scripts/generate-tools'
 import type { OpenApiSpec, ResolvedOperation } from '../../scripts/generate-tools'
 import { QueryWrapperToolConfigSchema, ToolConfigSchema } from '../../scripts/yaml-config-schema'
-import type { EnabledQueryWrapperToolConfig, EnabledToolConfig, ToolConfig } from '../../scripts/yaml-config-schema'
+import type {
+    EnabledCombinedQueryWrapperConfig,
+    EnabledQueryWrapperToolConfig,
+    EnabledToolConfig,
+    ToolConfig,
+} from '../../scripts/yaml-config-schema'
 
 function makeSpec(overrides: Partial<OpenApiSpec> = {}): OpenApiSpec {
     return {
@@ -1732,6 +1739,19 @@ describe('buildResponseFilter', () => {
         expect(result.helperImports).toEqual(['omitResponseFields'])
     })
 
+    it('maps over the rows of a list endpoint that returns a bare array', () => {
+        const config: ToolConfig = {
+            operation: 'things_list',
+            enabled: true,
+            list: true,
+            response: { include: ['id'] },
+        }
+        const result = buildResponseFilter(config, 'Schemas.Thing[]')
+        expect(result.code).toContain(
+            "Array.isArray(result) ? result.map((item: any) => pickResponseFields(item, ['id']))"
+        )
+    })
+
     it('wraps the exclude expression in stripNullFields for response.strip_nulls', () => {
         const config: ToolConfig = {
             operation: 'things_retrieve',
@@ -2890,5 +2910,110 @@ describe('hooks', () => {
         })
 
         expect(result.success).toBe(false)
+    })
+})
+
+describe('combined query wrappers', () => {
+    const annotations = { readOnly: true, destructive: false, idempotent: true }
+    const combined = (
+        combines: string[],
+        overrides: Partial<EnabledCombinedQueryWrapperConfig> = {}
+    ): EnabledCombinedQueryWrapperConfig => ({
+        combines,
+        enabled: true,
+        scopes: ['query:read'],
+        annotations,
+        description: 'Run a trends, recordings or web overview query.',
+        ...overrides,
+    })
+    const wrapper = (
+        schema_ref: string,
+        kind: string,
+        gates: Partial<EnabledQueryWrapperToolConfig> = {}
+    ): { config: EnabledQueryWrapperToolConfig; kind: string } => ({
+        config: { schema_ref, enabled: true, scopes: ['query:read'], annotations, ...gates },
+        kind,
+    })
+    const wrappers = new Map([
+        ['query-trends', wrapper('AssistantTrendsQuery', 'TrendsQuery')],
+        ['query-trends-actors', wrapper('InsightActorsQuery', 'InsightActorsQuery')],
+        ['query-lifecycle-actors', wrapper('InsightActorsQuery', 'InsightActorsQuery')],
+        [
+            'query-session-recordings-list',
+            wrapper('RecordingsQuery', 'RecordingsQuery', { scopes: ['query:read', 'session_recording:read'] }),
+        ],
+        [
+            'query-marketing-recommendations',
+            wrapper('MarketingQuery', 'MarketingQuery', { feature_flag: 'marketing-recommendations' }),
+        ],
+        ['query-paid', wrapper('PaidQuery', 'PaidQuery', { feature_entitlement: 'paid_analytics' })],
+        ['query-web-overview', wrapper('WebOverviewQuery', 'WebOverviewQuery', { hidden_when_flag_on: 'one-tool' })],
+    ])
+
+    it('builds a combined wrapper in the barrel from wrappers in other modules', () => {
+        const code = generateBarrelCode(
+            ['query-wrappers', 'web_analytics'],
+            [['query-analytics', combined(['query-trends', 'query-web-overview'])]]
+        )
+
+        expect(code).toContain(
+            "'query-analytics': createCombinedQueryWrapper({ name: 'query-analytics', combines: [TOOLS['query-trends']!, TOOLS['query-web-overview']!] }),"
+        )
+    })
+
+    it('requires every scope of the wrappers it combines', () => {
+        const resolved = resolveCombinedWrapper(
+            'query-analytics',
+            combined(['query-trends', 'query-session-recordings-list']),
+            wrappers
+        )
+
+        expect(resolved.scopes).toEqual(['query:read', 'session_recording:read'])
+    })
+
+    it.each([
+        [
+            'a tool without a description',
+            combined(['query-trends', 'query-web-overview'], { description: undefined }),
+            'set `description` or `description_file`',
+        ],
+        ['a missing wrapper', combined(['query-trends', 'query-gone']), '"query-gone" is not an enabled query wrapper'],
+        [
+            'two wrappers of one kind',
+            combined(['query-trends-actors', 'query-lifecycle-actors']),
+            'both run InsightActorsQuery',
+        ],
+        [
+            'a flag-gated wrapper without its flag',
+            combined(['query-trends', 'query-marketing-recommendations']),
+            'needs the same feature_flag',
+        ],
+        [
+            'a flag-gated wrapper with another flag variant',
+            combined(['query-trends', 'query-marketing-recommendations'], {
+                feature_flag: 'marketing-recommendations',
+                feature_flag_variant: 'test',
+            }),
+            'needs the same feature_flag',
+        ],
+        [
+            'an entitled wrapper without its entitlement',
+            combined(['query-trends', 'query-paid']),
+            'needs the same feature_entitlement',
+        ],
+    ])('rejects %s', (_description, config, message) => {
+        expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).toThrow(message)
+    })
+
+    it.each([
+        [
+            'the same flag gate',
+            combined(['query-trends', 'query-marketing-recommendations'], {
+                feature_flag: 'marketing-recommendations',
+            }),
+        ],
+        ['a wrapper hidden when the comparison flag is on', combined(['query-trends', 'query-web-overview'])],
+    ])('accepts %s', (_description, config) => {
+        expect(() => resolveCombinedWrapper('query-analytics', config, wrappers)).not.toThrow()
     })
 })

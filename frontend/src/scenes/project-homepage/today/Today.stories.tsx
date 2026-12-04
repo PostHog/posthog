@@ -1135,6 +1135,30 @@ export const HomeWithKeptNumbers: Story = {
     ],
 }
 
+const LONG_NUMBER_NAMES = [
+    'Weekly file uploads on paid plans across every region',
+    'Sign-ups',
+    'Successful card payments this week',
+    'Active users',
+]
+
+export const HomeWithLongNumberNames: Story = {
+    decorators: [
+        keepNumbers([]),
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/today/highlights/': withReadySlots({
+                    ...HIGHLIGHTS,
+                    pulse: HIGHLIGHTS.pulse.map((metric, index) => ({
+                        ...metric,
+                        name: LONG_NUMBER_NAMES[index] ?? metric.name,
+                    })),
+                }),
+            },
+        }),
+    ],
+}
+
 export const HomeWithIgnoredNumbers: Story = {
     decorators: [
         keepNumbers(
@@ -1889,6 +1913,21 @@ export const HomeWhileSelfDrivingReviews: Story = {
                 '/api/projects/:team_id/signals/reports/': { results: [], count: 0 },
                 '/api/projects/:team_id/today/highlights/': { ...HIGHLIGHTS, items: [] },
                 '/api/projects/:team_id/signals/source_configs/': mockSourceConfigs,
+                '/api/projects/:team_id/signals/scout/configs/': [],
+            },
+        }),
+    ],
+}
+
+export const HomeWithSelfDrivingNotSetUp: Story = {
+    parameters: {
+        featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.PRODUCT_AUTONOMY],
+        testOptions: { snapshotBrowsers: [] },
+    },
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/signals/source_configs/': { results: [], count: 0 },
                 '/api/projects/:team_id/signals/scout/configs/': [],
             },
         }),

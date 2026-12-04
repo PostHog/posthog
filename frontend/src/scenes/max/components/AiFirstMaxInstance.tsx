@@ -26,7 +26,6 @@ import { Intro } from '../Intro'
 import { maxGlobalLogic } from '../maxGlobalLogic'
 import { maxLogic } from '../maxLogic'
 import { MaxThreadLogicProps, maxThreadLogic } from '../maxThreadLogic'
-import { phaiAiComposerSeedLogic } from '../phaiAiComposerSeedLogic'
 import { Thread } from '../Thread'
 import { MaxNotConfigured } from './MaxNotConfigured'
 import { PhaiQuillOverflowMenu } from './PhaiQuillOverflowMenu'
@@ -178,13 +177,11 @@ export function AiFirstMaxInstance({ tabId, taskId, chatId }: AiFirstMaxInstance
                     </div>
                 )}
                 <div className="flex flex-col flex-1 min-h-0">
-                    <BindLogic logic={phaiAiComposerSeedLogic} props={{ tabId }}>
-                        {/* The quill task header carries the debug logs switch in its own overflow menu. */}
-                        <EmbeddedRunner
-                            taskId={taskId}
-                            titleActions={skin === 'lemon' ? <DebugLogsMenu variant="lemon" /> : undefined}
-                        />
-                    </BindLogic>
+                    {/* The quill task header carries the debug logs switch in its own overflow menu. */}
+                    <EmbeddedRunner
+                        taskId={taskId}
+                        titleActions={skin === 'lemon' ? <DebugLogsMenu variant="lemon" /> : undefined}
+                    />
                 </div>
             </div>
         )

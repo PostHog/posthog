@@ -1,6 +1,7 @@
 import gzip
 import json
 import base64
+import itertools
 import dataclasses
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
@@ -54,6 +55,7 @@ from posthog.models.usage_ingestion.billing_usage_records import SHARDED_BILLING
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.tasks.usage_report import (
     MCP_ANALYTICS_EVENT_METRICS,
+    MCP_TOOL_CALL_QUALITY_METRICS,
     USAGE_REPORT_QUEUE_MAX_DEPTH,
     OrgReport,
     UsageReportCounters,
@@ -107,7 +109,7 @@ from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.signals.backend.facade.billing import TeamSignalsCredits
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
@@ -355,22 +357,14 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                 deleted=True,
             )
 
-            ReplayScanner.objects.create(
-                team=self.org_1_team_1,
-                name="Enabled scanner",
-                scanner_type=ScannerType.MONITOR,
-                model=ScannerModel.GEMINI_3_8_FLASH,
-                enabled=True,
-                estimated_monthly_observations=100,
-            )
-            ReplayScanner.objects.create(
-                team=self.org_1_team_1,
-                name="Disabled scanner",
-                scanner_type=ScannerType.MONITOR,
-                model=ScannerModel.GEMINI_3_8_FLASH,
-                enabled=False,
-                estimated_monthly_observations=100,
-            )
+            for name, enabled in [("Enabled scanner", True), ("Disabled scanner", False)]:
+                replay_vision_testing.create_scanner(
+                    team=self.org_1_team_1,
+                    name=name,
+                    scanner_config={},
+                    enabled=enabled,
+                    estimated_monthly_observations=100,
+                )
 
             ErrorTrackingIssue.objects.create(team=self.org_1_team_1)
 
@@ -789,6 +783,17 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                     "mcp_resources_list_events_count_in_period": 0,
                     "mcp_prompt_get_events_count_in_period": 0,
                     "mcp_prompts_list_events_count_in_period": 0,
+                    "mcp_tool_calls_with_intent_count_in_period": 0,
+                    "mcp_tool_calls_with_session_count_in_period": 0,
+                    "mcp_identified_tool_calls_count_in_period": 0,
+                    "mcp_tool_calls_with_conversation_count_in_period": 0,
+                    "mcp_tool_calls_with_client_count_in_period": 0,
+                    "mcp_tool_calls_with_parameters_count_in_period": 0,
+                    "mcp_errored_tool_calls_count_in_period": 0,
+                    "mcp_distinct_tools_count_in_period": 0,
+                    "mcp_distinct_servers_count_in_period": 0,
+                    "mcp_distinct_tool_callers_count_in_period": 0,
+                    "mcp_distinct_sessions_count_in_period": 0,
                     "openclaw_events_count_in_period": 1,
                     "opencode_events_count_in_period": 1,
                     "posthog_pi_events_count_in_period": 1,
@@ -899,6 +904,17 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                             "mcp_resources_list_events_count_in_period": 0,
                             "mcp_prompt_get_events_count_in_period": 0,
                             "mcp_prompts_list_events_count_in_period": 0,
+                            "mcp_tool_calls_with_intent_count_in_period": 0,
+                            "mcp_tool_calls_with_session_count_in_period": 0,
+                            "mcp_identified_tool_calls_count_in_period": 0,
+                            "mcp_tool_calls_with_conversation_count_in_period": 0,
+                            "mcp_tool_calls_with_client_count_in_period": 0,
+                            "mcp_tool_calls_with_parameters_count_in_period": 0,
+                            "mcp_errored_tool_calls_count_in_period": 0,
+                            "mcp_distinct_tools_count_in_period": 0,
+                            "mcp_distinct_servers_count_in_period": 0,
+                            "mcp_distinct_tool_callers_count_in_period": 0,
+                            "mcp_distinct_sessions_count_in_period": 0,
                             "openclaw_events_count_in_period": 1,
                             "opencode_events_count_in_period": 1,
                             "posthog_pi_events_count_in_period": 1,
@@ -1003,6 +1019,17 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                             "mcp_resources_list_events_count_in_period": 0,
                             "mcp_prompt_get_events_count_in_period": 0,
                             "mcp_prompts_list_events_count_in_period": 0,
+                            "mcp_tool_calls_with_intent_count_in_period": 0,
+                            "mcp_tool_calls_with_session_count_in_period": 0,
+                            "mcp_identified_tool_calls_count_in_period": 0,
+                            "mcp_tool_calls_with_conversation_count_in_period": 0,
+                            "mcp_tool_calls_with_client_count_in_period": 0,
+                            "mcp_tool_calls_with_parameters_count_in_period": 0,
+                            "mcp_errored_tool_calls_count_in_period": 0,
+                            "mcp_distinct_tools_count_in_period": 0,
+                            "mcp_distinct_servers_count_in_period": 0,
+                            "mcp_distinct_tool_callers_count_in_period": 0,
+                            "mcp_distinct_sessions_count_in_period": 0,
                             "openclaw_events_count_in_period": 0,
                             "opencode_events_count_in_period": 0,
                             "posthog_pi_events_count_in_period": 0,
@@ -1130,6 +1157,17 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                     "mcp_resources_list_events_count_in_period": 0,
                     "mcp_prompt_get_events_count_in_period": 0,
                     "mcp_prompts_list_events_count_in_period": 0,
+                    "mcp_tool_calls_with_intent_count_in_period": 0,
+                    "mcp_tool_calls_with_session_count_in_period": 0,
+                    "mcp_identified_tool_calls_count_in_period": 0,
+                    "mcp_tool_calls_with_conversation_count_in_period": 0,
+                    "mcp_tool_calls_with_client_count_in_period": 0,
+                    "mcp_tool_calls_with_parameters_count_in_period": 0,
+                    "mcp_errored_tool_calls_count_in_period": 0,
+                    "mcp_distinct_tools_count_in_period": 0,
+                    "mcp_distinct_servers_count_in_period": 0,
+                    "mcp_distinct_tool_callers_count_in_period": 0,
+                    "mcp_distinct_sessions_count_in_period": 0,
                     "openclaw_events_count_in_period": 0,
                     "opencode_events_count_in_period": 0,
                     "posthog_pi_events_count_in_period": 0,
@@ -1240,6 +1278,17 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
                             "mcp_resources_list_events_count_in_period": 0,
                             "mcp_prompt_get_events_count_in_period": 0,
                             "mcp_prompts_list_events_count_in_period": 0,
+                            "mcp_tool_calls_with_intent_count_in_period": 0,
+                            "mcp_tool_calls_with_session_count_in_period": 0,
+                            "mcp_identified_tool_calls_count_in_period": 0,
+                            "mcp_tool_calls_with_conversation_count_in_period": 0,
+                            "mcp_tool_calls_with_client_count_in_period": 0,
+                            "mcp_tool_calls_with_parameters_count_in_period": 0,
+                            "mcp_errored_tool_calls_count_in_period": 0,
+                            "mcp_distinct_tools_count_in_period": 0,
+                            "mcp_distinct_servers_count_in_period": 0,
+                            "mcp_distinct_tool_callers_count_in_period": 0,
+                            "mcp_distinct_sessions_count_in_period": 0,
                             "openclaw_events_count_in_period": 0,
                             "opencode_events_count_in_period": 0,
                             "posthog_pi_events_count_in_period": 0,
@@ -1856,16 +1905,15 @@ class TestQueryUsageReportSQL:
         mock_execute_split_query: MagicMock,
         _mock_use_new_events_schema: MagicMock,
     ) -> None:
-        mock_get_property_string_expr.side_effect = [
-            ("lib_expr", True),
-            ("ai_lib_expr", True),
-            ("interface_expr", True),
-            ("mcp_lib_expr", True),
-        ]
+        mock_get_property_string_expr.side_effect = itertools.chain(
+            [("lib_expr", True), ("ai_lib_expr", True), ("interface_expr", True), ("mcp_lib_expr", True)],
+            itertools.repeat(("mcp_property_expr", True)),
+        )
         # 1st _execute_split_query call is the main per-$lib scan; 2nd is the AI sub-SDK rows
         # (team_id, $lib, $ai_lib, count) used to remove sub-SDK events from each parent metric.
         mock_execute_split_query.side_effect = [
             {
+                "web_events": [(1, 5)],
                 "node_events": [(1, 10)],
                 "python_events": [(1, 7)],
                 "node_mcp_events": [(1, 9)],
@@ -1889,7 +1937,7 @@ class TestQueryUsageReportSQL:
                 (1, "posthog-aspnetcore", "posthog-ai", 2),
             ],
         ]
-        mock_sync_execute.return_value = [(1, 4, 6, 7, 0, 0, 0, 0, 0, 2)]
+        mock_sync_execute.return_value = [(1, 4, 6, 7, 0, 0, 0, 0, 0, 2, 3, *(0,) * len(MCP_TOOL_CALL_QUALITY_METRICS))]
         begin = datetime(2026, 6, 15, tzinfo=tzutc())
         end = begin + timedelta(days=1)
 
@@ -1966,6 +2014,8 @@ class TestQueryUsageReportSQL:
         assert result["kmp_events"] == [(1, 8)]
         assert result["ruby_events"] == [(1, 2)]
         assert result["dotnet_events"] == [(1, 2)]
+        assert result["web_events"] == [(1, 2)]
+        assert "web_mcp_raw_event_rows" not in result
 
         # New MCP Analytics metrics are merged straight into the returned dict.
         assert result["mcp_missing_capability_events"] == [(1, 6)]
@@ -5662,6 +5712,39 @@ class TestPostHogCodeComputeUsageReport(SimpleTestCase):
 
         assert combine_posthog_code_credits(123, 45) == 168
 
+    def test_ai_compute_credits_add_to_ai_credits_and_not_to_posthog_code(self) -> None:
+        from collections import defaultdict
+
+        from posthog.tasks.usage_report import _get_team_report
+
+        team = Team(id=7)
+        all_data: dict[str, dict[int, int]] = defaultdict(dict)
+        all_data["teams_with_ai_credits_used_in_period"] = {team.id: 120}
+        all_data["teams_with_ai_compute_credits_used_in_period"] = {team.id: 45}
+        all_data["teams_with_posthog_code_credits_used_in_period"] = {team.id: 10}
+        all_data["teams_with_sandbox_compute_credits_used_in_period"] = {team.id: 3}
+
+        report = _get_team_report(all_data, team)
+
+        assert report.ai_credits_used_in_period == 165
+        assert report.ai_compute_credits_used_in_period == 45
+        assert report.posthog_code_credits_used_in_period == 13
+        assert report.sandbox_compute_credits_used_in_period == 3
+
+    def test_ai_credits_are_unchanged_without_an_ai_compute_key(self) -> None:
+        from collections import defaultdict
+
+        from posthog.tasks.usage_report import _get_team_report
+
+        team = Team(id=7)
+        all_data: dict[str, dict[int, int]] = defaultdict(dict)
+        all_data["teams_with_ai_credits_used_in_period"] = {team.id: 120}
+
+        report = _get_team_report(all_data, team)
+
+        assert report.ai_credits_used_in_period == 120
+        assert report.ai_compute_credits_used_in_period == 0
+
     @patch("posthog.tasks.usage_report.capture_exception")
     @patch("posthog.tasks.usage_report.get_billable_sandbox_compute_usage_by_team")
     def test_invalid_compute_configuration_is_observed_without_breaking_report(
@@ -6392,10 +6475,15 @@ class TestCalendarAlignedQuerySplitting(SimpleTestCase):
     ) -> None:
         # A period spanning 3 days splits 3 ways, so a team's count for one event arrives in
         # pieces that must be added, not overwritten, and kept separate per team and per event.
+        quality = (0,) * len(MCP_TOOL_CALL_QUALITY_METRICS)
         mock_sync_execute.side_effect = [
-            [(1, 0, 0, 2, 0, 0, 0, 0, 0, 1), (2, 0, 0, 5, 0, 0, 0, 0, 0, 0)],
-            [(1, 0, 0, 3, 7, 0, 0, 0, 0, 2)],
-            [(1, 0, 0, 4, 0, 0, 0, 0, 0, 0), (4, 0, 0, 0, 0, 0, 0, 0, 0, 0), (3, 0, 0, 0, 0, 0, 0, 0, 0, 4)],
+            [(1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 2, *quality), (2, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, *quality)],
+            [(1, 0, 0, 3, 7, 0, 0, 0, 0, 2, 2, *quality)],
+            [
+                (1, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, *quality),
+                (4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, *quality),
+                (3, 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, *quality),
+            ],
         ]
 
         result = _get_mcp_analytics_event_metric_counts(
@@ -6408,7 +6496,16 @@ class TestCalendarAlignedQuerySplitting(SimpleTestCase):
         # never KeyErrors on a quiet event.
         self.assertEqual(result["mcp_prompts_list_events"], [])
         self.assertEqual(sorted(result["web_mcp_events"]), [(1, 3), (3, 4)])
-        self.assertEqual(set(result), {*MCP_ANALYTICS_EVENT_METRICS.values(), "web_mcp_events"})
+        self.assertEqual(sorted(result["web_mcp_raw_event_rows"]), [(1, 4), (3, 5)])
+        self.assertEqual(
+            set(result),
+            {
+                *MCP_ANALYTICS_EVENT_METRICS.values(),
+                "web_mcp_events",
+                "web_mcp_raw_event_rows",
+                *MCP_TOOL_CALL_QUALITY_METRICS,
+            },
+        )
 
 
 class TestQuerySplitting(ClickhouseDestroyTablesMixin, ClickhouseTestMixin, TestCase):
@@ -6671,6 +6768,7 @@ class TestQuerySplitting(ClickhouseDestroyTablesMixin, ClickhouseTestMixin, Test
         sync_execute("SYSTEM STOP MERGES")
         self.addCleanup(sync_execute, "SYSTEM START MERGES")
 
+        duplicate_web_events: list[tuple[str, str]] = []
         for lib, event in [
             ("web", "$mcp_tool_call"),
             ("web", "$mcp_tools_list"),
@@ -6685,14 +6783,18 @@ class TestQuerySplitting(ClickhouseDestroyTablesMixin, ClickhouseTestMixin, Test
                 properties={"$lib": lib, "$mcp_interface": "webmcp"},
             )
             if lib == "web":
-                _create_event(
-                    event=event,
-                    team=self.team,
-                    distinct_id="webmcp_user",
-                    event_uuid=event_uuid,
-                    timestamp=self.begin + relativedelta(hours=5),
-                    properties={"$lib": lib, "$mcp_interface": "webmcp"},
-                )
+                duplicate_web_events.append((event, event_uuid))
+        # One insert collapses rows that share a sorting key, so the copies go in a second insert.
+        flush_persons_and_events()
+        for event, event_uuid in duplicate_web_events:
+            _create_event(
+                event=event,
+                team=self.team,
+                distinct_id="webmcp_user",
+                event_uuid=event_uuid,
+                timestamp=self.begin + relativedelta(hours=5),
+                properties={"$lib": "web", "$mcp_interface": "webmcp"},
+            )
 
         for event, interface, hours in [
             ("$pageview", "webmcp", 2),
@@ -6720,7 +6822,8 @@ class TestQuerySplitting(ClickhouseDestroyTablesMixin, ClickhouseTestMixin, Test
 
         metrics = get_all_event_metrics_in_period(self.begin, self.end)
         assert dict(metrics["web_mcp_events"]) == {self.team.id: 2, self.analytics_team.id: 1}
-        assert dict(metrics["web_events"])[self.analytics_team.id] == 1
+        # 5 web events from setUp plus 4 in-period web events that are not WebMCP.
+        assert dict(metrics["web_events"]) == {self.team.id: 9, self.analytics_team.id: 0}
         assert dict(metrics["web_lite_events"]) == {self.team.id: 1}
         assert dict(metrics["mcp_tool_call_events"]) == {self.team.id: 5, self.analytics_team.id: 1}
         assert dict(metrics["mcp_tools_list_events"]) == {self.team.id: 1}
@@ -6883,6 +6986,76 @@ class TestQuerySplitting(ClickhouseDestroyTablesMixin, ClickhouseTestMixin, Test
         self.assertEqual(dict(event_metrics[metric_name]).get(self.team.id), 1)
         # `$mcp_tool_call` stays untouched by every other MCP Analytics event.
         self.assertIsNone(dict(event_metrics["mcp_tool_call_events"]).get(self.team.id))
+
+    def test_mcp_tool_call_quality_counts(self) -> None:
+        calls = [
+            (
+                "user-1",
+                {
+                    "$mcp_tool_name": "search",
+                    "$mcp_intent": "find the docs page",
+                    "$session_id": "s1",
+                    "$mcp_conversation_id": "c1",
+                    "$mcp_client_name": "claude-code",
+                    "$mcp_parameters": {"q": "docs"},
+                    "$mcp_server_name": "docs",
+                },
+            ),
+            # distinct_id falls back to $session_id, then $mcp_session_id, then 'anonymous': none is identified.
+            (
+                "s2",
+                {
+                    "$mcp_tool_name": "fetch",
+                    "$mcp_intent": "read a page",
+                    "$session_id": "s2",
+                    "$mcp_client_name": "cursor",
+                    "$mcp_is_error": True,
+                    "$mcp_server_name": "docs",
+                },
+            ),
+            ("m1", {"$mcp_tool_name": "search", "$mcp_session_id": "m1", "$mcp_server_name": "ops"}),
+            (
+                "anonymous",
+                {
+                    "$mcp_tool_name": "exec",
+                    "$mcp_exec_tool_call_name": "search",
+                    "$mcp_is_error": True,
+                    "$mcp_server_name": "docs",
+                },
+            ),
+        ]
+        for distinct_id, properties in calls:
+            _create_event(
+                event="$mcp_tool_call",
+                team=self.team,
+                distinct_id=distinct_id,
+                timestamp=self.begin + relativedelta(hours=1),
+                properties=properties,
+            )
+        _create_event(
+            event="$mcp_tools_list",
+            team=self.team,
+            distinct_id="user-2",
+            timestamp=self.begin + relativedelta(hours=1),
+            properties={"$session_id": "s9", "$mcp_intent": "list tools", "$mcp_server_name": "billing"},
+        )
+        flush_persons_and_events()
+
+        counts = _get_mcp_analytics_event_metric_counts(self.begin, self.end)
+
+        assert {metric: dict(counts[metric]).get(self.team.id, 0) for metric in MCP_TOOL_CALL_QUALITY_METRICS} == {
+            "mcp_tool_calls_with_intent": 2,
+            "mcp_tool_calls_with_session": 2,
+            "mcp_identified_tool_calls": 1,
+            "mcp_tool_calls_with_conversation": 1,
+            "mcp_tool_calls_with_client": 2,
+            "mcp_tool_calls_with_parameters": 1,
+            "mcp_errored_tool_calls": 2,
+            "mcp_distinct_tools": 2,
+            "mcp_distinct_servers": 2,
+            "mcp_distinct_tool_callers": 4,
+            "mcp_distinct_sessions": 2,
+        }
 
     def test_get_teams_with_billable_enhanced_persons_event_count_in_period(
         self,

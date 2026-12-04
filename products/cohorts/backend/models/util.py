@@ -24,6 +24,7 @@ from posthog.hogql.constants import (
     MAX_SELECT_RETURNED_ROWS,
     HogQLGlobalSettings,
     LimitContext,
+    cap_flag_call_memory_settings,
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
@@ -62,7 +63,7 @@ from products.cohorts.backend.models.calculation_history import CohortCalculatio
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.dependencies import get_cohort_dependents
 from products.cohorts.backend.models.leaf_shape import walk_filter_leaves
-from products.cohorts.backend.models.sql import GET_COHORT_SIZE_SQL, RECALCULATE_COHORT_BY_ID
+from products.cohorts.backend.models.sql import RECALCULATE_COHORT_BY_ID
 
 if TYPE_CHECKING:
     from celery import Task
@@ -914,9 +915,7 @@ def get_static_cohort_size(
     return count_cohort_members(team_id=team_id, cohort_id=cohort_id, consistency=consistency)
 
 
-def recalculate_cohortpeople(
-    cohort: Cohort, pending_version: int, *, initiating_user_id: Optional[int]
-) -> Optional[int]:
+def recalculate_cohortpeople(cohort: Cohort, pending_version: int, *, initiating_user_id: Optional[int]) -> int:
     """
     Recalculate cohort people for all environments of the project.
     NOTE: Currently, this only returns the count for the team where the cohort was created. Instead, it should return for all teams.
@@ -928,13 +927,12 @@ def recalculate_cohortpeople(
         tag_queries(user_id=initiating_user_id)
     for team in relevant_teams:
         tag_queries(team_id=team.id)
-        _recalculate_cohortpeople_for_team(cohort, pending_version, team)
-        count: Optional[int]
+        # The count of a dynamic cohort is the number of rows its insert wrote. A second query that counts the
+        # rows can reach a replica that has not received them yet, and the cohort then publishes a count of 0.
+        count = _recalculate_cohortpeople_for_team(cohort, pending_version, team)
         if cohort.is_static:
             count = get_static_cohort_size(cohort_id=cohort.id, team_id=team.id)
-        else:
-            count = get_cohort_size(cohort, override_version=pending_version, team_id=team.id)
-        count_by_team_id[team.id] = count if count is not None else 0
+        count_by_team_id[team.id] = count
 
     return count_by_team_id[cohort.team_id]
 
@@ -1003,7 +1001,11 @@ def _recalculate_cohortpeople_for_team_hogql(
         cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
         cohort_params = hogql_context.values
 
-    recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(cohort_filter=cohort_query)
+    # Group the member IDs so that the number of rows the insert writes is the number of distinct people.
+    # A static cohort's count comes from personhog, so its insert is not grouped.
+    recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(
+        cohort_filter=cohort_query, group_by="" if cohort.is_static else "GROUP BY id"
+    )
 
     def execute_query():
         tag_queries(
@@ -1027,6 +1029,8 @@ def _recalculate_cohortpeople_for_team_hogql(
         )
         if hogql_context is not None:
             settings.update(events_read_settings(hogql_context.uses_new_events_schema()))
+            if hogql_context.cap_flag_call_memory:
+                cap_flag_call_memory_settings(settings)
 
         return sync_execute(
             recalculate_cohortpeople_sql,
@@ -1049,37 +1053,12 @@ def _recalculate_cohortpeople_for_team_hogql(
         query=recalculate_cohortpeople_sql,
     )
 
-    if history:
-        history.finished_at = query_end_time
-        if isinstance(result, list) and len(result) == 0:
-            history.count = 0
-        else:
-            history.count = result
-
-        history.save(update_fields=["finished_at", "count"])
-
-    return result
-
-
-def get_cohort_size(cohort: Cohort, override_version: Optional[int] = None, *, team_id: int) -> Optional[int]:
-    tag_queries(
-        product=ProductKey.COHORTS, name="get_cohort_size", feature=Feature.COHORT, cohort_id=cohort.pk, team_id=team_id
-    )
-    count_result = sync_execute(
-        GET_COHORT_SIZE_SQL,
-        {
-            "cohort_id": cohort.pk,
-            "version": override_version if override_version is not None else cohort.version,
-            "team_id": team_id,
-        },
-        workload=Workload.OFFLINE,
-        ch_user=ClickHouseUser.COHORTS,
-    )
-
-    if count_result and len(count_result) and len(count_result[0]):
-        return count_result[0][0]
-    else:
-        return None
+    # sync_execute returns the number of rows an insert wrote, or an empty list when it wrote none.
+    count = 0 if result == [] else result
+    history.finished_at = query_end_time
+    history.count = count
+    history.save(update_fields=["finished_at", "count"])
+    return count
 
 
 def simplified_cohort_filter_properties(cohort: Cohort, team: Team, is_negated=False) -> PropertyGroup:
@@ -1324,15 +1303,20 @@ def sort_cohorts_topologically(cohort_ids: set[int], seen_cohorts_cache: dict[in
     seen = set()
 
     # build graph (adjacency list)
-    def traverse(cohort):
+    def traverse(cohort: Cohort) -> None:
         # add parent
         dependency_graph[cohort.id] = []
         for prop in cohort.properties.flat:
             if prop.type == "cohort" and not isinstance(prop.value, list):
+                # Legacy and malformed filters can hold non-numeric values like "all"; skip them so one bad cohort can't fail the sort.
+                try:
+                    child_id = int(prop.value)
+                except (ValueError, TypeError):
+                    continue
                 # add child
-                dependency_graph[cohort.id].append(int(prop.value))
+                dependency_graph[cohort.id].append(child_id)
 
-                neighbor_cohort = seen_cohorts_cache.get(int(prop.value))
+                neighbor_cohort = seen_cohorts_cache.get(child_id)
                 if not neighbor_cohort:
                     continue
 
@@ -1383,6 +1367,15 @@ def insert_actors_into_cohort_by_query(
 ) -> int:
     """Return how many rows the insert wrote."""
     tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT)
+    settings: dict[str, Any] = {
+        **COHORT_QUERY_TIMEOUT_SETTINGS,
+        **COHORT_QUERY_SPILL_SETTINGS,
+        # A SELECT compiled from cohort filters arrives without its SETTINGS clause (hogql_cohort_subquery_sql
+        # trims it so the query can be embedded), so the native read settings travel on the INSERT.
+        **events_read_settings(context.uses_new_events_schema()),
+    }
+    if context.cap_flag_call_memory:
+        cap_flag_call_memory_settings(settings)
     written = sync_execute(
         INSERT_COHORT_ALL_PEOPLE_THROUGH_PERSON_ID.format(cohort_table=PERSON_STATIC_COHORT_TABLE, query=query),
         {
@@ -1392,13 +1385,7 @@ def insert_actors_into_cohort_by_query(
             **context.values,
             **params,
         },
-        settings={
-            **COHORT_QUERY_TIMEOUT_SETTINGS,
-            **COHORT_QUERY_SPILL_SETTINGS,
-            # A SELECT compiled from cohort filters arrives without its SETTINGS clause (hogql_cohort_subquery_sql
-            # trims it so the query can be embedded), so the native read settings travel on the INSERT.
-            **events_read_settings(context.uses_new_events_schema()),
-        },
+        settings=settings,
         workload=Workload.OFFLINE,
         ch_user=ClickHouseUser.COHORTS,
         team_id=team_id,

@@ -1,4 +1,8 @@
-import { type ExperimentExposureQueryResponse, NodeKind } from '~/queries/schema/schema-general'
+import {
+    type ExperimentExposureHealthFinding,
+    type ExperimentExposureQueryResponse,
+    NodeKind,
+} from '~/queries/schema/schema-general'
 
 import type { ExperimentHealthApi, ExperimentHealthCheckResultApi } from '../generated/api.schemas'
 import {
@@ -7,8 +11,9 @@ import {
     exposureChecksState,
     healthChipState,
     healthPanelChecks,
+    isHealthCheckOutOfDate,
 } from './healthPanelChecks'
-import type { HealthPanelFinding } from './healthPanelFindings'
+import { type HealthPanelFinding, RESULTS_QUESTIONED_REASON } from './healthPanelFindings'
 
 const check = (
     key: ExperimentHealthCheckResultApi['key'],
@@ -22,6 +27,7 @@ const check = (
     values: {},
     rule: null,
     rows: [],
+    as_of: '2026-11-03T10:00:00Z',
 })
 
 const finding = (severity: HealthPanelFinding['severity']): HealthPanelFinding => ({
@@ -49,6 +55,18 @@ const EXPOSURES = {
 
 const EXPOSURES_WITHOUT_CHECKS = { ...EXPOSURES, health_checks: undefined }
 
+const SRM_FINDING: ExperimentExposureHealthFinding = {
+    code: 'srm',
+    subcode: null,
+    reason: null,
+    severity: 'warning',
+    title: 'Users are not split across variants as configured',
+    detail: '',
+    evidence: {},
+    actions: [],
+    diagnostic_ref: null,
+}
+
 describe('healthPanelChecks', () => {
     test.each<{ name: string; isExperimentDraft: boolean; expected: string[] }>([
         {
@@ -74,6 +92,38 @@ describe('healthPanelChecks', () => {
         expect(
             healthPanelChecks(health, EXPOSURES, isExperimentDraft)?.map(({ key, status }) => `${key}:${status}`)
         ).toEqual(expected)
+    })
+
+    test.each<{
+        name: string
+        key: 'result_ready' | 'secondary_significance'
+        exposureFinding: ExperimentExposureHealthFinding
+        expected: string
+    }>([
+        {
+            name: 'the result check steps aside for a bias warning of the exposure answer',
+            key: 'result_ready',
+            exposureFinding: { ...SRM_FINDING, severity: 'warning' },
+            expected: `not_applicable:${RESULTS_QUESTIONED_REASON}`,
+        },
+        {
+            name: 'the secondary significance check steps aside for a bias warning of the exposure answer',
+            key: 'secondary_significance',
+            exposureFinding: { ...SRM_FINDING, severity: 'warning' },
+            expected: `not_applicable:${RESULTS_QUESTIONED_REASON}`,
+        },
+        {
+            name: 'the result check keeps its finding next to a small sample ratio mismatch',
+            key: 'result_ready',
+            exposureFinding: { ...SRM_FINDING, severity: 'info' },
+            expected: 'finding:null',
+        },
+    ])('$name', ({ key, exposureFinding, expected }) => {
+        const health = { findings: [], checks: [check(key, 'finding')] }
+        const exposures = { ...EXPOSURES, health_findings: [exposureFinding] }
+
+        const resultCheck = healthPanelChecks(health, exposures, false)?.find((panelCheck) => panelCheck.key === key)
+        expect(`${resultCheck?.status}:${resultCheck?.reason}`).toEqual(expected)
     })
 
     it('lists the exposure checks when the health response has no checks', () => {
@@ -139,5 +189,22 @@ describe('healthPanelChecks', () => {
         { name: 'no chip for notes alone', findings: [finding('info')], expected: { kind: 'hidden' } },
     ])('$name', ({ findings, expected }) => {
         expect(healthChipState(findings)).toEqual(expected)
+    })
+
+    test.each<{ name: string; asOf: string; staleBefore: string; expected: boolean }>([
+        {
+            name: 'data that ends before the cutoff is out of date',
+            asOf: '2026-11-02T16:00:00Z',
+            staleBefore: '2026-11-03T00:00:00Z',
+            expected: true,
+        },
+        {
+            name: 'data that ends at the cutoff is not',
+            asOf: '2026-11-03T00:00:00Z',
+            staleBefore: '2026-11-03T00:00:00Z',
+            expected: false,
+        },
+    ])('$name', ({ asOf, staleBefore, expected }) => {
+        expect(isHealthCheckOutOfDate({ ...check('srm', 'passed'), as_of: asOf }, staleBefore)).toBe(expected)
     })
 })

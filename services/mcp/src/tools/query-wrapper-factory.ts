@@ -1,7 +1,10 @@
 import { z } from 'zod'
 
+import { PostHogValidationError } from '@/lib/errors'
 import { type TraceDetail, compactTraceResponse } from '@/lib/trace-compaction'
 import { redactTraceResults } from '@/lib/trace-redaction'
+import { casingAliasMap } from '@/tools/casing-aliases'
+import { normalizeParamAliases } from '@/tools/cast-helpers'
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_META_KEY,
@@ -16,6 +19,8 @@ import {
 // a response carries neither a credential nor enough volume to blow the caller's
 // context window.
 const TRACE_QUERY_KINDS = new Set(['TraceQuery', 'TracesQuery'])
+
+const TRACE_EVENTS_LIMIT = 1_000
 
 const TRACE_DETAIL_FIELD = 'detail'
 const DEFAULT_TRACE_DETAIL: TraceDetail = 'full'
@@ -60,6 +65,36 @@ interface QueryWrapperConfig<T extends ZodObjectAny> {
 }
 
 const TEST_ACCOUNT_FILTER_FIELD = 'filterTestAccounts'
+
+// A rolling hour window such as `-48h` has no complete day to keep, so clipping would shrink it.
+const HOUR_RANGE = /^-?\d+h/i
+const COMPLETE_PERIOD_COMPARE_KINDS = new Set(['WebOverviewQuery', 'WebStatsTableQuery'])
+
+/**
+ * An open-ended `-7d` holds a partial day, so a comparison sets ~7.5 days against a different
+ * weekday mix and overstates the change several times over. Clip to complete days unless the
+ * caller chose a `date_to`.
+ */
+export function applyCompletePeriodCompare(kind: string, query: Record<string, unknown>): void {
+    if (!COMPLETE_PERIOD_COMPARE_KINDS.has(kind)) {
+        return
+    }
+    const compareFilter = query.compareFilter as { compare?: boolean } | undefined
+    if (!compareFilter?.compare) {
+        return
+    }
+    const dateRange = (query.dateRange ?? {}) as Record<string, unknown>
+    if (dateRange.date_to !== undefined && dateRange.date_to !== null) {
+        return
+    }
+    if (dateRange.excludeIncompletePeriods !== undefined) {
+        return
+    }
+    if (typeof dateRange.date_from === 'string' && HOUR_RANGE.test(dateRange.date_from)) {
+        return
+    }
+    query.dateRange = { ...dateRange, excludeIncompletePeriods: true }
+}
 
 function hasTestAccountFilterField(schema: ZodObjectAny): schema is z.ZodObject<z.ZodRawShape> {
     return schema instanceof z.ZodObject && TEST_ACCOUNT_FILTER_FIELD in schema.shape
@@ -195,10 +230,12 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
             const query: Record<string, unknown> = {
                 ...queryParams,
                 kind: config.kind,
+                ...(config.kind === 'TraceQuery' ? { eventsLimit: TRACE_EVENTS_LIMIT } : {}),
             }
             if (hasTestAccountFilterField(schema)) {
                 await applyProjectTestAccountDefault(context, query)
             }
+            applyCompletePeriodCompare(config.kind, query)
             const baseUrl = context.api.getProjectBaseUrl(projectId)
             const effectiveOutputFormat = callerOutputFormat ?? config.outputFormat
 
@@ -234,7 +271,21 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
                 }
             }
 
-            const data = await context.api.query({ projectId }).runQuery({ query })
+            const runQuery = (): ReturnType<ReturnType<Context['api']['query']>['runQuery']> =>
+                context.api.query({ projectId }).runQuery({ query })
+            const data = await runQuery().catch((error: unknown) => {
+                // A PostHog server that predates `eventsLimit`, such as an older self-hosted instance,
+                // rejects the field, so read the trace uncapped there.
+                if (
+                    !('eventsLimit' in query) ||
+                    !(error instanceof PostHogValidationError) ||
+                    !error.detail.includes('eventsLimit')
+                ) {
+                    throw error
+                }
+                delete query.eventsLimit
+                return runQuery()
+            })
             // The backend renders `formatted_results` from the unredacted results, and
             // some clients read that string in preference to the structured payload, so
             // a trace response never carries it.
@@ -256,6 +307,14 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
                 ...(typeof data.has_next === 'boolean'
                     ? { has_next: data.has_next, next_cursor: data.next_cursor ?? null }
                     : {}),
+                ...(config.kind === 'TraceQuery' && data.hasMore === true
+                    ? {
+                          _eventsLimit: {
+                              limit: TRACE_EVENTS_LIMIT,
+                              note: `The trace has more than ${TRACE_EVENTS_LIMIT} matching events, so only the earliest ${TRACE_EVENTS_LIMIT} were read and \`_truncated.totalEvents\` counts only those. totalCost, totalLatency, and the token totals cover every matching event. To read later events, run execute-sql on posthog.ai_events filtered by trace_id with LIMIT 1 BY uuid, or on events filtered by properties.$ai_trace_id when ai_events has no rows for the trace.`,
+                          },
+                      }
+                    : {}),
             }
             if (isTraceQuery) {
                 return compactTraceResponse(response, traceDetail, effectiveOutputFormat)
@@ -268,6 +327,88 @@ export function createQueryWrapper<T extends ZodObjectAny>(config: QueryWrapperC
         _meta: {
             ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
             ...(config.outputFormat ? { [POSTHOG_META_KEY]: { outputFormat: config.outputFormat } } : {}),
+        },
+    })
+}
+
+const OUTPUT_FORMAT_FIELD = 'output_format'
+
+interface CombinedQueryWrapperConfig {
+    name: string
+    combines: (() => ToolBase<ZodObjectAny>)[]
+    uiResourceUri?: string
+}
+
+function literalKind(tool: ToolBase<ZodObjectAny>): string {
+    let field: unknown = tool.schema instanceof z.ZodObject ? tool.schema.shape.kind : undefined
+    if (field instanceof z.ZodDefault) {
+        field = field.unwrap()
+    }
+    if (!(field instanceof z.ZodLiteral) || typeof field.value !== 'string') {
+        throw new Error(`Query wrapper "${tool.name}" has no literal \`kind\` to combine on`)
+    }
+    return field.value
+}
+
+/**
+ * One tool that hands each `query` to the wrapper that owns its `kind`. `output_format` stays at the
+ * top level, where the tool result builder reads it.
+ */
+export function createCombinedQueryWrapper(config: CombinedQueryWrapperConfig): () => ToolBase<ZodObjectAny> {
+    const toolsByKind = new Map<string, ToolBase<ZodObjectAny>>()
+    const kindSchemas: z.ZodObject<z.ZodRawShape>[] = []
+    const aliasMaps = new Map<string, Record<string, readonly string[]>>()
+    const outputFormatByKind: Record<string, 'optimized' | 'json'> = {}
+    for (const tool of config.combines.map((make) => make())) {
+        const kind = literalKind(tool)
+        toolsByKind.set(kind, tool)
+        const schema = tool.schema as z.ZodObject<z.ZodRawShape>
+        // A wrapper defaults its own `kind`; here `kind` picks the wrapper, so the caller must send it.
+        const kindSchema = (
+            OUTPUT_FORMAT_FIELD in schema.shape ? schema.omit({ [OUTPUT_FORMAT_FIELD]: true }) : schema
+        ).extend({ kind: z.literal(kind) })
+        kindSchemas.push(kindSchema)
+        const aliasMap = casingAliasMap(kindSchema)
+        if (aliasMap) {
+            aliasMaps.set(kind, aliasMap)
+        }
+        const outputFormat = tool._meta?.[POSTHOG_META_KEY]?.outputFormat
+        if (outputFormat) {
+            outputFormatByKind[kind] = outputFormat
+        }
+    }
+    // Direct calls accept either casing for each param (see `withCasingAliases`), which only reaches top-level params.
+    const normalizeQueryCasing = (input: unknown): unknown => {
+        const kind = (input as { kind?: unknown } | null)?.kind
+        const aliasMap = typeof kind === 'string' ? aliasMaps.get(kind) : undefined
+        return aliasMap ? normalizeParamAliases(aliasMap)(input) : input
+    }
+    const schema = z.object({
+        query: z.preprocess(
+            normalizeQueryCasing,
+            z.discriminatedUnion('kind', kindSchemas as [z.ZodObject<z.ZodRawShape>, ...z.ZodObject<z.ZodRawShape>[]])
+        ),
+        [OUTPUT_FORMAT_FIELD]: z
+            .enum(['optimized', 'json'])
+            .optional()
+            .describe(
+                'Output format. "optimized" returns a human-readable summary when the query kind has one. "json" returns the raw query results as JSON.'
+            ),
+    })
+    return () => ({
+        name: config.name,
+        schema,
+        handler: async (context: Context, rawParams: unknown) => {
+            const { query, output_format } = schema.parse(rawParams) as {
+                query: Record<string, unknown> & { kind: string }
+                output_format?: 'optimized' | 'json'
+            }
+            const tool = toolsByKind.get(query.kind)!
+            return tool.handler(context, { ...query, ...(output_format ? { output_format } : {}) })
+        },
+        _meta: {
+            ...(config.uiResourceUri ? { ui: { resourceUri: config.uiResourceUri } } : {}),
+            ...(Object.keys(outputFormatByKind).length > 0 ? { [POSTHOG_META_KEY]: { outputFormatByKind } } : {}),
         },
     })
 }

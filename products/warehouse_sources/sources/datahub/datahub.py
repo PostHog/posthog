@@ -36,9 +36,10 @@ MAX_PAGE_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_ERROR_SNIPPET_BYTES = 64 * 1024
 # The instance URL is customer-controlled, so a hostile server can hand back a fresh non-empty
 # page and a new scroll cursor forever, pinning a worker and writing junk rows until the activity
-# times out. Bound a single sweep to this many pages and abort past it. At PAGE_SIZE this is 10M
-# entities — far above any real DataHub instance's metadata volume, so a legitimate sync never
-# reaches it, while an otherwise-unbounded loop is stopped.
+# times out. Bound a single sweep to this many pages of PAGE_SIZE and abort past it. The budget is
+# counted in requested rows (MAX_PAGES_PER_SWEEP * PAGE_SIZE, 10M entities), so an endpoint with a
+# smaller page keeps the same ceiling — far above any real DataHub instance's metadata volume, so a
+# legitimate sync never reaches it, while an otherwise-unbounded loop is stopped.
 MAX_PAGES_PER_SWEEP = 100_000
 # Cheap probe used to confirm the token is genuine: dataPlatform is a small built-in collection
 # (~60 rows) present on every DataHub instance.
@@ -52,6 +53,13 @@ HOST_NOT_ALLOWED_ERROR = "DataHub instance URL is not allowed"
 # exact signature of the old server. This string is matched by `get_non_retryable_errors`.
 MIN_TIMESERIES_SCROLL_VERSION = "v1.4.0"
 TIMESERIES_SCROLL_UNSUPPORTED_ERROR = "returned a full page of timeseries events with no scroll cursor"
+# A page over MAX_PAGE_RESPONSE_BYTES is asked for again with half the rows. A single row that is
+# still over the cap cannot be read at all. This string is matched by `get_non_retryable_errors`.
+ROW_TOO_LARGE_ERROR = "returned a single row larger than the response size cap"
+# The first page of an entity sweep has fixed parameters, so a 400 there means the instance's entity
+# registry does not have the entity type: it was added in a newer DataHub version. This string is
+# matched by `get_non_retryable_errors`.
+ENTITY_TYPE_NOT_SUPPORTED_ERROR = "DataHub instance does not have this entity type"
 
 
 class DatahubRetryableError(Exception):
@@ -71,6 +79,10 @@ class DatahubTooManyPagesError(Exception):
 
 
 class DatahubTimeseriesScrollUnsupportedError(Exception):
+    pass
+
+
+class DatahubEntityTypeNotSupportedError(Exception):
     pass
 
 
@@ -328,12 +340,25 @@ def get_rows(
     if resuming:
         logger.debug(f"DataHub: resuming {endpoint} from saved scroll cursor")
 
-    pages_fetched = 0
+    page_size = config.page_size or PAGE_SIZE
+    max_requested_rows = MAX_PAGES_PER_SWEEP * PAGE_SIZE
+    requested_rows = 0
     while True:
-        page = _page_request(config, base_url, scroll_id, start_time_millis, count=PAGE_SIZE)
+        page = _page_request(config, base_url, scroll_id, start_time_millis, count=page_size)
         url = page.url
         try:
             data = _fetch(session, url, page.params, logger)
+        except DatahubResponseTooLargeError as exc:
+            if page_size == 1:
+                raise DatahubResponseTooLargeError(
+                    f"DataHub {ROW_TOO_LARGE_ERROR} for {endpoint} ({MAX_PAGE_RESPONSE_BYTES // (1024 * 1024)} MiB)"
+                ) from exc
+            # Ask for the same cursor again with fewer rows, and keep the smaller page for the rest
+            # of the sweep. Every yielded row is behind the staged cursor, so a hand-off is safe here.
+            page_size = max(1, page_size // 2)
+            logger.warning(f"DataHub: page for {endpoint} was over the size cap, retrying with {page_size} rows")
+            resumable_source_manager.safe_point()
+            continue
         except requests.HTTPError as exc:
             # A saved scroll cursor can go stale between attempts (scroll contexts are
             # server-side and expire). If the resumed first request is rejected, restart the
@@ -345,15 +370,19 @@ def get_rows(
                 scroll_id = None
                 resuming = False
                 continue
+            if scroll_id is None and status == 400 and not config.timeseries_aspect:
+                raise DatahubEntityTypeNotSupportedError(
+                    f"{ENTITY_TYPE_NOT_SUPPORTED_ERROR} ({config.entity_type})"
+                ) from exc
             raise
         resuming = False
-        pages_fetched += 1
+        requested_rows += page_size
 
         rows, next_scroll_id = _extract_page(data, url, page.items_key)
 
         # Raise before yielding, so a sync against an instance too old to paginate fails instead of
         # writing a table silently truncated to one page.
-        if config.timeseries_aspect and not next_scroll_id and len(rows) >= PAGE_SIZE:
+        if config.timeseries_aspect and not next_scroll_id and len(rows) >= page_size:
             raise DatahubTimeseriesScrollUnsupportedError(
                 f"DataHub {TIMESERIES_SCROLL_UNSUPPORTED_ERROR} for {endpoint}. The timeseries API "
                 f"paginates from DataHub {MIN_TIMESERIES_SCROLL_VERSION} onwards."
@@ -368,12 +397,12 @@ def get_rows(
             break
 
         # A hostile instance can echo a fresh non-empty page and cursor indefinitely. Abort past
-        # the page budget rather than let one sweep write rows until the activity times out; don't
+        # the sweep budget rather than let one sweep write rows until the activity times out; don't
         # persist the next cursor first, so a resume restarts from the last good page rather than
         # walking further into the runaway stream.
-        if pages_fetched >= MAX_PAGES_PER_SWEEP:
+        if requested_rows >= max_requested_rows:
             raise DatahubTooManyPagesError(
-                f"DataHub sweep for {endpoint} exceeded {MAX_PAGES_PER_SWEEP} pages; aborting a likely runaway paginated response"
+                f"DataHub sweep for {endpoint} exceeded {max_requested_rows} requested rows; aborting a likely runaway paginated response"
             )
 
         # Save AFTER yielding so a crash re-fetches from the next page (already-yielded pages
@@ -500,8 +529,9 @@ def check_endpoint_permissions(
     """Probe each entity endpoint and report which ones the token cannot read.
 
     Returns ``{endpoint: None}`` when reachable and ``{endpoint: reason}`` on a real denial
-    (401/403). Transient failures (throttles, 5xx, network blips) are not permission problems,
-    so they report as reachable rather than blocking the schema picker.
+    (401/403), or when the instance's DataHub version does not have the entity type (400).
+    Transient failures (throttles, 5xx, network blips) are not permission problems, so they
+    report as reachable rather than blocking the schema picker.
     """
     base_url = normalize_instance_url(instance_url)
     hostname = _validated_hostname(base_url)
@@ -531,6 +561,10 @@ def check_endpoint_permissions(
         elif response.status_code == 403:
             results[endpoint] = (
                 _error_message(response) or "Your DataHub access token lacks the view privilege for this entity type"
+            )
+        elif response.status_code == 400 and not config.timeseries_aspect:
+            results[endpoint] = (
+                "Your DataHub version does not have this entity type. Upgrade DataHub to sync this table."
             )
         else:
             results[endpoint] = None

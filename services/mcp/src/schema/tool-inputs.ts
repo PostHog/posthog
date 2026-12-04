@@ -11,11 +11,162 @@ import {
     IntegrationsDomainConnectApplyUrlCreateBody,
     IntegrationsEmailPartialUpdateBody,
 } from '../generated/integrations/api'
+import { platformAlertsCreateBodyOneSourceConfigOneFiltersPropertiesMax as MAX_ERROR_TRACKING_ALERT_FILTERS } from '../generated/platform_alerts/api'
 import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/api'
 // Relative (not `@/`) imports: this module is loaded by the tsx schema-generation
 // script, and both modules are pure constants/functions — no `.md` imports to choke on.
 import { castStringToInt, normalizeParamAliases } from '../tools/cast-helpers'
 import { HogQLFilters } from './query'
+
+const MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES = 32 * 1024
+
+export const ErrorTrackingPlatformAlertSourceKindSchema = z.literal('error_tracking').default('error_tracking')
+const ErrorTrackingPlatformAlertSourceConfigSchema = z
+    .strictObject({
+        condition: z.strictObject({
+            triggers: z
+                .array(z.enum(['issue_created', 'issue_reopened', 'issue_assigned']))
+                .min(1)
+                .max(3)
+                .describe('Issue changes to notify about. Spiking and resolution notifications are not supported.'),
+        }),
+        filters: z
+            .strictObject({
+                properties: z
+                    .array(z.record(z.string(), z.unknown()))
+                    .max(MAX_ERROR_TRACKING_ALERT_FILTERS)
+                    .default([])
+                    .describe(
+                        'Exception-event and supported issue-snapshot property filters. Every filter must match. Issue description and fingerprint filters are not supported.'
+                    ),
+            })
+            .optional(),
+    })
+    .refine(
+        (config) =>
+            new TextEncoder().encode(JSON.stringify(config)).byteLength <= MAX_ERROR_TRACKING_ALERT_SOURCE_CONFIG_BYTES,
+        'Alert configuration must be at most 32768 bytes. Use fewer filters or shorter values.'
+    )
+    .describe(
+        'Issue changes and filters to watch, with at most 20 property filters and 32768 UTF-8 bytes. On update this replaces the whole source_config, so retain every setting you need.'
+    )
+const ErrorTrackingPlatformAlertSettings = {
+    source_kind: ErrorTrackingPlatformAlertSourceKindSchema,
+    name: z.string().trim().min(1).max(255).describe('A descriptive name for this Error tracking alert.'),
+    enabled: z
+        .boolean()
+        .optional()
+        .describe('Set true to enable the alert, or false to pause it. New alerts default to enabled.'),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema,
+    cooldown_minutes: z
+        .number()
+        .int()
+        .min(0)
+        .max(2147483647)
+        .optional()
+        .describe('Minimum minutes between notifications for the same issue. 0 means no cooldown.'),
+}
+const ErrorTrackingPlatformAlertIdSchema = z
+    .string()
+    .uuid()
+    .describe(
+        'Configuration ID from error-tracking-platform-alerts-list or error-tracking-platform-alerts-create. Not a legacy HogFunction alert ID.'
+    )
+
+export const ErrorTrackingPlatformAlertCreateInputSchema = z.object({
+    ...ErrorTrackingPlatformAlertSettings,
+    grouping: z
+        .object({
+            mode: z.literal('by_result_labels'),
+            keys: z.array(z.literal('issue_id')).length(1),
+        })
+        .default({ mode: 'by_result_labels', keys: ['issue_id'] })
+        .describe('Always group by issue_id so each issue has its own notification state.'),
+})
+
+export const ErrorTrackingPlatformAlertUpdateInputSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    ...ErrorTrackingPlatformAlertSettings,
+    name: ErrorTrackingPlatformAlertSettings.name.optional(),
+    source_config: ErrorTrackingPlatformAlertSourceConfigSchema.optional(),
+})
+
+export const ErrorTrackingPlatformAlertIdInputSchema = z.object({ id: ErrorTrackingPlatformAlertIdSchema })
+
+export const ErrorTrackingPlatformAlertDestinationCreateSchema = z
+    .object({
+        id: ErrorTrackingPlatformAlertIdSchema,
+        type: z
+            .enum(['slack', 'teams', 'discord', 'webhook'])
+            .describe(
+                'Notification destination. Email, in-app, PagerDuty, and incident.io are not supported by this tool.'
+            ),
+        slack_workspace_id: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe('For Slack: the integration ID from integrations-list.'),
+        slack_channel_id: z
+            .string()
+            .min(1)
+            .optional()
+            .describe('For Slack: the channel ID from integrations-channels-retrieve.'),
+        slack_channel_name: z.string().optional().describe('Optional Slack channel name, without the # prefix.'),
+        webhook_url: z
+            .url()
+            .refine((value) => {
+                try {
+                    const url = new URL(value)
+                    return url.protocol === 'https:' && !url.username && !url.password
+                } catch {
+                    return false
+                }
+            }, 'Use an https URL without a username or password.')
+            .optional()
+            .describe(
+                'For Teams, Discord, or webhook: the URL supplied by the user. It can contain credentials; do not echo it in summaries.'
+            ),
+    })
+    .superRefine((data, ctx) => {
+        if (data.type === 'slack') {
+            if (!data.slack_workspace_id || !data.slack_channel_id) {
+                ctx.addIssue({
+                    code: 'custom',
+                    message: 'A Slack destination needs slack_workspace_id and slack_channel_id.',
+                })
+            }
+            if (data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'Slack uses a workspace and channel, not a webhook URL.',
+                })
+            }
+        } else {
+            if (!data.webhook_url) {
+                ctx.addIssue({
+                    code: 'custom',
+                    path: ['webhook_url'],
+                    message: 'This destination needs a webhook URL.',
+                })
+            }
+            if (data.slack_workspace_id || data.slack_channel_id || data.slack_channel_name) {
+                ctx.addIssue({ code: 'custom', message: 'Slack fields apply only to Slack destinations.' })
+            }
+        }
+    })
+
+export const ErrorTrackingPlatformAlertDestinationDeleteSchema = z.object({
+    id: ErrorTrackingPlatformAlertIdSchema,
+    destination_ids: z
+        .array(z.string().uuid())
+        .min(1)
+        .max(100)
+        .describe(
+            'Destination IDs from error-tracking-platform-alerts-destinations-list. These are not configuration IDs.'
+        ),
+})
 
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)
 export const CanvasStateKeysOnlySchema = z.boolean().default(true)
@@ -168,10 +319,17 @@ export const BillingTeamIdsSchema = z
         'Project IDs to filter by, e.g. `[1,2]`. Omit for every project this request can see: all organization projects for full billing access, or the member-visible and token-scoped projects for member read-only access.'
     )
 
+const billingUsageTypesDescription = BillingUsageRetrieveQueryParams().shape.usage_types.description!
+// The Django help text is the only source of the valid values, so read the enum from it.
+const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1]!.split(', ') as [
+    string,
+    ...string[],
+]
+
 export const BillingUsageTypesSchema = z
-    .array(z.string().min(1))
+    .array(z.enum(BILLING_USAGE_TYPES))
     .nullish()
-    .describe(BillingUsageRetrieveQueryParams().shape.usage_types.description!.replace('JSON-encoded array', 'Array'))
+    .describe(billingUsageTypesDescription.replace('JSON-encoded array', 'Array'))
 
 const EmailSenderConfigFields = IntegrationsEmailPartialUpdateBody().shape.config.unwrap()
 
@@ -896,12 +1054,14 @@ export const PropertyDefinitionUpdateSchema = z.object({
 
 const PathCleaningAliasField = z
     .string()
+    .max(1000)
     .describe(
         'The replacement for the matched path, e.g. "/users/<id>/profile". Default to angle-bracket placeholders (<id>, <uuid>, <slug>) by convention. An empty string is valid: it deletes the matched text (e.g. to strip a "?page=N" fragment). The alias can also reference a regex capture group with ClickHouse replaceRegexpAll syntax ("\\1" to "\\9" for a group, "\\0" for the whole match), but a rule with capture groups is roughly 3x more expensive per row, so only use one when it collapses several near-identical rules into one.'
     )
 const PathCleaningRegexField = z
     .string()
     .min(1)
+    .max(1000)
     .describe(
         'A re2 pattern matched against the path, e.g. "/users/\\\\d+/profile". No need to escape "/". Anchor with ^ / $ when you mean it.'
     )
@@ -965,15 +1125,14 @@ export const PathCleaningRulesUpdateSchema = z.object({
             ])
         )
         .min(1)
+        .max(50)
         .describe('Ordered list of edits to apply to the current path cleaning rules, in sequence.'),
     sample_paths: z
-        // Bounded (count + length) so a pathological user-supplied regex can't burn unbounded
-        // CPU backtracking over the preview. A handful of representative paths is the point.
         .array(z.string().max(2048))
         .max(25)
         .optional()
         .describe(
-            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the resulting rule set rewrites each one. Approximate (JS regex, not re2) — use execute-sql with replaceRegexpAll to confirm edge cases.'
+            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the current and resulting rule sets rewrite each one, computed in ClickHouse with replaceRegexpAll exactly as path cleaning runs. The preview needs the query:read scope.'
         ),
     confirm: z
         .boolean()
@@ -1255,7 +1414,7 @@ export const ExecuteSQLSchema = z.object({
         .optional()
         .default(true)
         .describe(
-            'Whether to truncate large blob/JSON values in results. Defaults to true. Set to false when you need full untruncated results (e.g., for dumping to a file).'
+            'Whether to shorten long values and cap the result at a preview. Defaults to true. Set to false when you need every row and full values (e.g., for dumping to a file).'
         ),
     connectionId: z
         .string()
@@ -1732,7 +1891,9 @@ export const UpdateFeatureFlagFiltersSchema = FeatureFlagUpdateFilters.extend({
         .describe(FeatureFlagUpdateFilters.shape.groups.description!),
 }).describe(
     'Full release-condition object. It replaces the stored filters, so read the flag first and send every ' +
-        'condition you want to keep. The tool description covers condition_id and group targeting.'
+        'condition you want to keep. The tool description covers condition_id and group targeting. If a save ' +
+        "is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow " +
+        '`cohorts-set-realtime`.'
 )
 
 // Rules stay opaque: the server's v2 validator is the only schema, and its field errors name the path to fix.

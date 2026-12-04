@@ -10,6 +10,11 @@ ui_apps:
         type: custom
         app_name: MCP Apps Debug
         description: Debug app for testing MCP Apps SDK integration
+    get-started:
+        type: custom
+        app_name: PostHog Get Started
+        description: Ways to install PostHog in a project with no events, and a live check for its first event
+        clipboard_write: true
     query-results:
         type: custom
         app_name: Query Results
@@ -370,6 +375,12 @@ tools:
                 - live_events_token
                 - heatmaps_screenshot_secret
                 - default_modifiers
+                - available_setup_task_ids
+                - onboarding_tasks
+                - live_events_columns
+                - product_intents.*.created_at
+                - product_intents.*.updated_at
+            strip_nulls: true
     project-settings-update:
         operation: organizations_projects_partial_update
         enabled: true

@@ -54,7 +54,7 @@ import {
     parseRef,
 } from './validation'
 
-const DECRYPT_CONCURRENCY = 16
+export const DECRYPT_CONCURRENCY = 16
 const OWNER_DELETE_BATCH = 500
 // See `listChangedIntegrations`: the longest write transaction the change feed can wait out.
 const DEFAULT_CHANGES_SETTLE_SECONDS = 30
@@ -78,6 +78,8 @@ export interface IntegrationsDeps {
 export interface Caller {
     auth: IntegrationAuth
     actor: AuditActor
+    /** The access time on every audit row of the request, so the rows of one request share it. */
+    requestedAt: Date
 }
 
 export interface RecordPage {
@@ -149,7 +151,7 @@ function listKinds(
     return requested ?? auth.kinds
 }
 
-function owner(caller: Caller): IntegrationOwner {
+export function owner(caller: Caller): IntegrationOwner {
     const tokenOwner = caller.auth.owner
     if (tokenOwner === null) {
         // The auth middleware rejects an ownerless token for every owner-scoped operation.
@@ -158,7 +160,7 @@ function owner(caller: Caller): IntegrationOwner {
     return tokenOwner
 }
 
-function writeDeadline(): () => void {
+export function writeDeadline(): () => void {
     const deadline = Date.now() + WRITE_DEADLINE_MS
     return () => {
         if (Date.now() > deadline) {
@@ -167,7 +169,7 @@ function writeDeadline(): () => void {
     }
 }
 
-function isEmpty(value: object): boolean {
+export function isEmpty(value: object): boolean {
     return Object.keys(value).length === 0
 }
 
@@ -226,18 +228,30 @@ function decodeChangeCursor(value: string | null): ChangeCursor | null {
 }
 
 /** Runs `fn` on every item, with at most `limit` calls in flight. */
-async function forEachLimit<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+export async function forEachLimit<T>(
+    items: readonly T[],
+    limit: number,
+    fn: (item: T) => Promise<void>
+): Promise<void> {
     let next = 0
+    let failed = false
     async function worker(): Promise<void> {
-        while (next < items.length) {
+        while (!failed && next < items.length) {
             const item = items[next++] as T
-            await fn(item)
+            try {
+                await fn(item)
+            } catch (error) {
+                failed = true
+                throw error
+            }
         }
     }
-    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+    const settled = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker))
+    const failure = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failure) throw failure.reason
 }
 
-function encryptionContext(row: { id: string; ownerId: number; kind: string }): {
+export function encryptionContext(row: { id: string; ownerId: number; kind: string }): {
     integrationId: string
     ownerId: string
     kind: string
@@ -245,8 +259,44 @@ function encryptionContext(row: { id: string; ownerId: number; kind: string }): 
     return { integrationId: row.id, ownerId: String(row.ownerId), kind: row.kind }
 }
 
-function kmsUnavailable(): IntegrationApiError {
+export function kmsUnavailable(): IntegrationApiError {
     return new IntegrationApiError('kms_unavailable', 'the key service is not available, retry later')
+}
+
+/** Seals a secret blob for one row. A KMS failure becomes `kms_unavailable`. */
+export async function sealSecret(
+    envelope: Envelope,
+    row: { id: string; ownerId: number; kind: string },
+    blob: JsonObject
+): Promise<SealedSecret> {
+    try {
+        return await envelope.seal(blob, encryptionContext(row))
+    } catch (err) {
+        if (err instanceof KmsError) {
+            logger.error('integrations:seal_failed', { integrationId: row.id, reason: err.reason })
+            throw kmsUnavailable()
+        }
+        throw err
+    }
+}
+
+/**
+ * Opens the sealed blob of a row. A KMS outage becomes `kms_unavailable`, and a blob that does
+ * not decrypt becomes `unreadable_secret`.
+ */
+export async function openSecret(envelope: Envelope, row: IntegrationRow, stored: StoredSecret): Promise<JsonObject> {
+    try {
+        return await envelope.open(stored.sealed, encryptionContext(row))
+    } catch (err) {
+        if (err instanceof KmsError && err.reason === 'unavailable') {
+            throw kmsUnavailable()
+        }
+        if (err instanceof KmsError || err instanceof EnvelopeError) {
+            logger.error('integrations:unreadable_secret', { integrationId: row.id, reason: err.reason })
+            throw unreadableSecret()
+        }
+        throw err
+    }
 }
 
 function unreadableSecret(details: Record<string, unknown> = {}): IntegrationApiError {
@@ -942,31 +992,12 @@ export class IntegrationsService {
         return { found, missing }
     }
 
-    private async seal(row: { id: string; ownerId: number; kind: string }, blob: JsonObject): Promise<SealedSecret> {
-        try {
-            return await this.deps.envelope.seal(blob, encryptionContext(row))
-        } catch (err) {
-            if (err instanceof KmsError) {
-                logger.error('integrations:seal_failed', { integrationId: row.id, reason: err.reason })
-                throw kmsUnavailable()
-            }
-            throw err
-        }
+    private seal(row: { id: string; ownerId: number; kind: string }, blob: JsonObject): Promise<SealedSecret> {
+        return sealSecret(this.deps.envelope, row, blob)
     }
 
-    private async open(row: IntegrationRow, stored: StoredSecret): Promise<JsonObject> {
-        try {
-            return await this.deps.envelope.open(stored.sealed, encryptionContext(row))
-        } catch (err) {
-            if (err instanceof KmsError && err.reason === 'unavailable') {
-                throw kmsUnavailable()
-            }
-            if (err instanceof KmsError || err instanceof EnvelopeError) {
-                logger.error('integrations:unreadable_secret', { integrationId: row.id, reason: err.reason })
-                throw unreadableSecret()
-            }
-            throw err
-        }
+    private open(row: IntegrationRow, stored: StoredSecret): Promise<JsonObject> {
+        return openSecret(this.deps.envelope, row, stored)
     }
 
     private auditEntry(
@@ -979,7 +1010,7 @@ export class IntegrationsService {
     ): AuditEntry {
         return {
             actor: caller.actor,
-            occurredAt: new Date(),
+            occurredAt: caller.requestedAt,
             operation,
             outcome,
             ownerType: row.ownerType,

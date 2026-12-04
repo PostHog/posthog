@@ -410,6 +410,7 @@ class PgOutputDecoder:
                 operation="I",
                 table_name=relation.qualified_name,
                 position_serialized=lsn,
+                change_position_serialized=lsn,
                 timestamp=self._tx_timestamp or datetime.now(tz=UTC),
                 columns=columns,
                 column_types=relation.column_arrow_types,
@@ -471,6 +472,7 @@ class PgOutputDecoder:
                 operation="U",
                 table_name=relation.qualified_name,
                 position_serialized=lsn,
+                change_position_serialized=lsn,
                 timestamp=self._tx_timestamp or datetime.now(tz=UTC),
                 columns=columns,
                 column_types=relation.column_arrow_types,
@@ -504,6 +506,7 @@ class PgOutputDecoder:
                 operation="D",
                 table_name=relation.qualified_name,
                 position_serialized=lsn,
+                change_position_serialized=lsn,
                 timestamp=self._tx_timestamp or datetime.now(tz=UTC),
                 columns=columns,
                 column_types=relation.column_arrow_types,
@@ -609,6 +612,7 @@ class PgOutputDecoder:
                         sorted(event.omitted_columns),
                         type_index[key],
                         event.previous_values,
+                        event.change_position_serialized,
                     ],
                     ensure_ascii=False,
                     separators=(",", ":"),
@@ -633,7 +637,9 @@ def _replay_spilled_transaction(
     try:
         spill.file.seek(0)
         for line in spill.file:
-            operation, table_name, timestamp, columns, omitted, type_index, previous_values = json.loads(line)
+            operation, table_name, timestamp, columns, omitted, type_index, previous_values, change_position = (
+                json.loads(line)
+            )
             yield ChangeEvent(
                 operation=operation,
                 table_name=table_name,
@@ -643,6 +649,7 @@ def _replay_spilled_transaction(
                 column_types=types[type_index],
                 omitted_columns=frozenset(omitted),
                 previous_values=previous_values,
+                change_position_serialized=change_position,
             )
         for event in tail:
             yield dataclass_replace(event, position_serialized=end_lsn)

@@ -1,13 +1,15 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { resolveScopePreset } from '@/lib/scope-preset'
+
+import { placementState } from 'products/workflows/mcp/messagingPlacements'
 
 import type { RedisLike } from '../cache/RedisCache'
 import { resolveSessionKey } from '../mcp-context'
 import { guidanceEvaluationErrorsTotal, guidanceNoticesTotal } from '../metrics'
 import type { ResolvedState } from '../request-state-resolver'
 import { GuidanceProductState } from './product-state'
-import type { GuidanceRule } from './rule-schema'
+import type { ExperimentGuidanceRule, GuidanceRule } from './rule-schema'
 import { GUIDANCE_RULES } from './rules'
 import { selfDrivingActivationGuidance } from './self-driving-activation'
 
@@ -32,13 +34,14 @@ export interface GuidanceCall {
     resultEmpty?: boolean | undefined
 }
 
-export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent'
+export type GuidanceOutcome = 'shown' | 'flag_off' | 'suppressed' | 'no_consent' | 'holdout' | 'already_shown'
 
 export interface GuidanceNotice {
     ruleId: string
     outcome: GuidanceOutcome
     /** Only present when the notice is shown to the agent. */
     text?: string
+    attemptId?: string
 }
 
 export function matchesToolPattern(pattern: string, toolName: string): boolean {
@@ -210,14 +213,7 @@ export class GuidanceEngine {
             for (const rule of rules) {
                 const result = await this.touchRule(rule, scopes, call, winner === undefined, productState)
                 if (result === RuleResult.Fired) {
-                    const outcome = firedOutcome(rule, state)
-                    winner = {
-                        ruleId: rule.id,
-                        outcome,
-                        ...(outcome === 'shown'
-                            ? { text: typeof rule.text === 'string' ? rule.text : rule.text(call) }
-                            : {}),
-                    }
+                    winner = await this.firedNotice(rule, state, call)
                 } else if (result === RuleResult.Suppressed && !winner) {
                     winner = { ruleId: rule.id, outcome: 'suppressed' }
                 }
@@ -233,6 +229,21 @@ export class GuidanceEngine {
         }
     }
 
+    private async firedNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): Promise<GuidanceNotice> {
+        const notice = ruleNotice(rule, state, call)
+        if (notice.outcome !== 'shown' || rule.oncePerUserDays === undefined) {
+            return notice
+        }
+        const reserved = await this.redis.set(
+            userShownKey(state, rule),
+            '1',
+            'EX',
+            rule.oncePerUserDays * 24 * 60 * 60,
+            'NX'
+        )
+        return reserved === 'OK' ? notice : { ruleId: rule.id, outcome: 'already_shown' }
+    }
+
     private async touchRule(
         rule: GuidanceRule,
         scopes: CountingScopes,
@@ -244,16 +255,19 @@ export class GuidanceEngine {
         if (!suppressing && !triggerMatches(rule, call)) {
             return RuleResult.None
         }
-        const { condition } = rule
-        if (suppressing || !condition) {
-            const mode = suppressing ? 'suppress' : 'match'
-            const result = await this.runRuleScript(rule, scopes.primary, scopes.ttl, mode, canFire)
-            const mirrored = await this.mirrorRule(
-                rule,
-                scopes,
-                suppressing ? 'suppress' : 'mirror',
-                result !== RuleResult.None
+        if (suppressing) {
+            await productState.withinBudget('rule_suppress', () =>
+                Promise.all([
+                    this.runRuleScript(rule, scopes.primary, scopes.ttl, 'suppress', canFire),
+                    this.mirrorRule(rule, scopes, 'suppress', false),
+                ])
             )
+            return RuleResult.None
+        }
+        const { condition } = rule
+        if (!condition) {
+            const result = await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'match', canFire)
+            const mirrored = await this.mirrorRule(rule, scopes, 'mirror', result !== RuleResult.None)
             return keepUnlessMirrorTaken(result, mirrored)
         }
         // `touch` keeps a capped rule's counters alive without the `match` count, so a rejected call
@@ -350,11 +364,52 @@ function scopeKey(distinctId: string, handle: string | undefined): string {
     return `mcp:guidance:{${hashKey(`${distinctId}|${handle ?? ''}`)}}`
 }
 
-function firedOutcome(rule: GuidanceRule, state: ResolvedState): GuidanceOutcome {
+function ruleNotice(rule: GuidanceRule, state: ResolvedState, call: GuidanceCall): GuidanceNotice {
     if (rule.requiresAiConsent && state.aiConsentGiven !== true) {
-        return 'no_consent'
+        return { ruleId: rule.id, outcome: 'no_consent' }
     }
-    return state.toolFeatureFlags?.[rule.flag] === true ? 'shown' : 'flag_off'
+    if ('experiment' in rule) {
+        return experimentNotice(rule, state)
+    }
+    if (state.toolFeatureFlags?.[rule.flag] !== true) {
+        return { ruleId: rule.id, outcome: 'flag_off' }
+    }
+    return { ruleId: rule.id, outcome: 'shown', text: typeof rule.text === 'string' ? rule.text : rule.text(call) }
+}
+
+function experimentNotice(rule: ExperimentGuidanceRule, state: ResolvedState): GuidanceNotice {
+    const placement = placementState(rule.experiment.placement, {
+        value: (flag) => state.toolFeatureFlags?.[flag],
+        payload: (flag) => state.guidanceFlagPayloads?.[flag],
+    })
+    if (!placement.active) {
+        if (typeof state.toolFeatureFlags?.[rule.flag] === 'string') {
+            reportExposure(rule.flag, state)
+        }
+        return { ruleId: rule.id, outcome: placement.reason === 'holdout' ? 'holdout' : 'flag_off' }
+    }
+    reportExposure(rule.flag, state)
+    const attemptId = randomUUID()
+    const text = rule.experiment.text({ copy: placement.copy, attemptId })
+    if (!text.trim()) {
+        return { ruleId: rule.id, outcome: 'flag_off' }
+    }
+    return { ruleId: rule.id, outcome: 'shown', text, attemptId }
+}
+
+function reportExposure(flag: string, state: ResolvedState): void {
+    try {
+        state.reportFlagExposure?.(flag)
+    } catch (error) {
+        console.warn('[Guidance] exposure report failed:', error instanceof Error ? error.message : String(error))
+    }
+}
+
+function userShownKey(state: ResolvedState, rule: GuidanceRule): string {
+    const identity = createHash('sha256')
+        .update(JSON.stringify([state.context.api.config.baseUrl, state.distinctId]))
+        .digest('base64url')
+    return `mcp:guidance:user-shown:{${identity}}:${rule.id}`
 }
 
 function hashKey(value: string): string {
@@ -385,5 +440,11 @@ export function attachGuidanceNotice(
 }
 
 export function guidanceAnalyticsProperties(notice: GuidanceNotice | undefined): Record<string, unknown> {
-    return notice ? { mcp_guidance_rule: notice.ruleId, mcp_guidance_outcome: notice.outcome } : {}
+    return notice
+        ? {
+              mcp_guidance_rule: notice.ruleId,
+              mcp_guidance_outcome: notice.outcome,
+              ...(notice.attemptId ? { mcp_guidance_attempt_id: notice.attemptId } : {}),
+          }
+        : {}
 }

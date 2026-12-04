@@ -246,7 +246,7 @@ See [Client Types](#client-types) section for detailed explanation.
 
 ## Domain Connect access
 
-The default-off `workflows-email-from-code` flag lets OAuth tokens and Personal API Keys check whether a domain supports Domain Connect with `integration:read`, and request an email Domain Connect apply URL with `integration:write`. Scoped credentials cannot request reverse proxy apply URLs, and their `redirect_uri` must point back to PostHog. Existing session calls for email and reverse proxy setup do not require this flag.
+OAuth tokens and Personal API Keys can check whether a domain supports Domain Connect with `integration:read`, and request an email Domain Connect apply URL with `integration:write`. Scoped credentials cannot request reverse proxy apply URLs, and their `redirect_uri` must point back to PostHog.
 
 ## Available Scopes
 
@@ -258,11 +258,11 @@ For a complete list of available scopes, see [frontend/src/lib/scopes.tsx](https
 
 ### Email sender management
 
-OAuth tokens and Personal API Keys with `integration:write` can verify an existing email sender with `POST /api/projects/{project_id}/integrations/{id}/email/verify/`. When the default-off `workflows-email-from-code` flag is enabled, they can also update it with `PATCH /api/projects/{project_id}/integrations/{id}/email/`. Both operations require admin access to the project. Read-only scopes cannot perform them, and project restrictions still apply. Existing session access remains available when the flag is off.
+OAuth tokens and Personal API Keys with `integration:write` can verify an existing email sender with `POST /api/projects/{project_id}/integrations/{id}/email/verify/`. They can also update it with `PATCH /api/projects/{project_id}/integrations/{id}/email/`. Both operations require admin access to the project. Read-only scopes cannot perform them, and project restrictions still apply.
 
 The update accepts a nested `config` with `email`, `name`, `provider`, and optional `mail_from_subdomain` and `reply_to`. Supply the existing email address and provider; only the display name, MAIL FROM subdomain and reply-to address change. The update calls the existing provider configuration operation and sends no email.
 
-The same flag exposes the MCP tools `integrations-email-partial-update`, `integrations-domain-connect-check-retrieve` and `integrations-domain-connect-apply-url-create`. The `integrations-email-create`, `integrations-email-status-retrieve` and `integrations-email-verify-create` tools need no flag. The create tool accepts only the `ses` provider. An organization's read-only MCP restriction still blocks the tools that write.
+The MCP tools `integrations-email-partial-update`, `integrations-domain-connect-check-retrieve`, `integrations-domain-connect-apply-url-create`, `integrations-email-create`, `integrations-email-status-retrieve` and `integrations-email-verify-create` cover the same operations. The create tool accepts only the `ses` provider. An organization's read-only MCP restriction still blocks the tools that write.
 
 ### OpenID Connect Scopes
 
@@ -281,6 +281,10 @@ When authorizing an application, users can scope access to:
 3. **Team**: Access limited to specific teams/projects
 
 This is configured during the authorization step, not in the application settings.
+
+For step-up authorization, the consent page labels the request as additional permissions and keeps previously granted access.
+The **Show previously granted scopes** button opens a read-only list of the scopes already granted for the selected projects or organizations.
+This list is collapsed by default.
 
 OAuth bearer requests, including provisioning requests, must satisfy the IP policy of the organization targeted by the request. Credential scopes still limit which organizations and projects a token can reach. OAuth consent, automatic approval, and first-party approval check every organization reachable by the grant before issuing an authorization code. Declining consent remains available. Device and CLI approvals check the selected project before issuing scoped credentials. Setup runs and account-linking actions check the resolved project or organization before starting work. Staff impersonation retains its existing exemption.
 
@@ -389,6 +393,18 @@ To try these screens locally, run `generate_demo_data`. It registers the Claude 
 
 Analytics: `/login` and `/signup` render the same page, which asks for the email first and then opens the login or the signup password under it. The frontend captures `auth step viewed` for every step, with `step` (`email`, `login`, `login_code`, `signup_credentials`, `signup_profile`, `signup_pending_invite`, or `verify_email`), `entry` (`login` or `signup`), and `oauth_client_name` and `oauth_client_id` while the cookie is present. `auth email submitted` records the routing decision with `routed_to` and `account_exists`. `user signed up` carries `signup_oauth_client_name` and `signup_oauth_client_id`, which are also set as person properties, so a signup can be traced back to the application that started it. When the signup creates a new organization, the project group also gets `created_via_oauth_client` and `created_via_oauth_client_id`.
 
+### Setup step after consent
+
+A person who signed up inside a connection to the PostHog MCP server can see one setup step after they select Authorize, before the redirect to the application.
+The step offers a prompt that points a coding agent at `https://posthog.com/install.sh`, a pull request from the setup agent through GitHub, and the website builder guides.
+On EU Cloud the prompt also says the account is on the EU cloud, because `hog setup` logs in to US Cloud unless the person asks for the EU.
+
+- Who sees it: the `oauth-connect-setup-step` flag, evaluated for the organization, returns `test`. The authorize view evaluates the flag only for a person who signed up through a connector in the last 24 hours, into the current organization, when no project in that organization has ingested an event and no member of it has connected a third-party application before. The pending connection cookie must name the application being authorized, so the step appears only for the connection the person signed up through. The request must connect the PostHog MCP server and redirect to an `https` web address, and the session must not be an impersonation. A command line client waits on a loopback redirect for a few minutes from the start of the login, so the step could make it time out. `posthog/api/oauth/connect_setup_step.py` holds the rule, and an error in it shows the consent screen without the step.
+- Flag targeting: the server evaluates the flag locally, with the person and group properties that `flag_identity` sends. Local evaluation cannot resolve a cohort, so a release condition on a cohort or on another property shows no step, with no warning.
+- When access is granted: the consent `POST` runs when the person leaves the step, not when they select Authorize. An authorization code expires a few minutes after it is issued, and connecting GitHub during the step can take longer. After five minutes on the step, the page continues to the application on its own, because the application's own authorization request can expire. If the step's code fails to load, the page continues at once.
+- GitHub: the step opens the GitHub connection in a new tab, which lands on the account-connected page with `connect_from=oauth_setup_step`. The step refetches the connection when the person comes back to its tab. GitHub and the setup agent use the one project the grant names: the single granted project, or the current project when the grant covers it. Without one, the step hides the GitHub option.
+- Analytics: the frontend captures `oauth_setup_step_*` events, and `oauth_setup_step_redirected` carries the option the person left from as `exit`, or `timeout`. The server-side `oauth_authorization_granted` event carries the organization group, so a guardrail can compare the arms.
+
 ### Signed-out device logins
 
 The device approval page `/device` follows the same path. A visitor without a session who opens `/device?code=<user code>` is redirected to `/login?next=<the device URL>`, so the code comes back with them after login, signup, and email verification. A visitor who opens `/device` without a code sees the code form first, and submitting it loads `/device?code=<user code>`, which redirects the same way.
@@ -397,6 +413,12 @@ The device approval page `/device` follows the same path. A visitor without a se
 - The redirect looks up the code without a session, so it is limited per IP address. Past the limit, the redirect still happens, without the cookie.
 - An account created while that cookie is present gets `onboarding_skipped_reason` set to `device_login` instead of `connector`. It skips onboarding and goes to `/welcome` the same way.
 - Approving or denying the device login clears the cookie.
+
+## Recent sign-in
+
+Approving OAuth consent, approving a device login, and authorizing the legacy CLI each create a credential that outlives the browser session. They need a session that signed in or re-authenticated within `SESSION_SENSITIVE_ACTIONS_AGE` (2 hours by default), and that a risk check has not flagged for a step-up. An older session gets the same `403 sensitive_action_required_reauth` that creating a personal API key returns. The app answers it with the re-authentication modal and sends the request again after the person signs in, so they do not start over. Declining consent, and looking up or denying a device code, need no recent sign-in.
+
+First-party apps, the toolbar among them, and automatic approval issue a code without a consent screen. On an older session, `/oauth/authorize/` renders the authorize page with `oauth_reauthentication_required` instead of redirecting with a code. The page opens the re-authentication modal and loads the same URL again after the person signs in, so every parameter of the request survives. A SAML re-authentication leaves the page and returns to the same URL through `next`. The CLI and device pages keep the typed code in their URL for the same reason. The toolbar's signed state expires after `TOOLBAR_OAUTH_STATE_TTL_SECONDS`, and a sign-in that takes longer ends on a page that says to open the toolbar again.
 
 ## Endpoints
 
@@ -532,6 +554,7 @@ print(f"Token active: {data.get('active')}")
 - Ensure redirect_uri in request matches one configured in application, make sure you included the path and not just the base url
 - Check for trailing slashes
 - Verify HTTP vs HTTPS
+- A redirect URI on the OAuth proxy host (`OAUTH_PROXY_CALLBACK_URLS`, `https://oauth.posthog.com/oauth/callback/` by default) must be exactly the callback, or the callback followed by the application's own `<client_id>/`. Any other URI on that host is refused at registration and at authorize.
 
 ### "Invalid code_verifier"
 

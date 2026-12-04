@@ -133,6 +133,28 @@ class TestQueryStatusManager(SimpleTestCase):
         self.assertEqual(execute.call_count, failures + 1)
         self.assertEqual([call.kwargs["countdown"] for call in retry.call_args_list], [error.wait] * failures)
 
+    def test_process_query_task_ignores_tags_from_a_newer_release(self):
+        from posthog.tasks.tasks import process_query_task
+
+        with (
+            patch("posthog.clickhouse.client.execute_process_query") as execute,
+            patch.dict(process_query_task.app.conf.changes, task_eager_propagates=False),
+        ):
+            result = process_query_task.apply(
+                args=(
+                    self.team_id,
+                    None,
+                    self.query_id,
+                    build_query("SELECT 1"),
+                    {"tag_from_a_newer_release": "x", "dashboard_id": 7},
+                    False,
+                ),
+                throw=False,
+            )
+
+        self.assertTrue(result.successful())
+        execute.assert_called_once()
+
     @parameterized.expand([False, True])
     def test_process_query_task_respects_team_concurrency_limit(self, keyword_args):
         from posthog.tasks.tasks import process_query_task
@@ -397,12 +419,17 @@ class TestExecuteProcessQuery(TestCase):
             sharing_configuration_id=sharing_configuration.id,
         )
 
-        user = mock_process_query_dict.call_args.kwargs["user"]
         if expect_viewer:
+            user = mock_process_query_dict.call_args.kwargs["user"]
             assert isinstance(user, SharedLinkUser)
             assert user.sharing_configuration.id == sharing_configuration.id
         else:
-            assert user is None
+            # A revoked share's run doesn't execute as anyone else; it ends as an error instead.
+            mock_process_query_dict.assert_not_called()
+            stored = json.loads(mock_redis.set.call_args.args[1])
+            assert stored["complete"] is True
+            assert stored["error"] is True
+            assert stored["results"] is None
 
     @parameterized.expand(
         [
@@ -462,6 +489,23 @@ class ClickhouseClientTestCase(TestCase, ClickhouseTestMixin):
         self.assertIsNotNone(result.end_time)
         assert result.results is not None
         self.assertEqual(result.results["results"], [[2]])
+
+    def test_enqueued_query_tags_carry_the_traceparent(self):
+        from posthog.clickhouse.query_tagging import tags_context
+
+        with (
+            patch("posthog.tasks.tasks.process_query_task.si") as signature,
+            patch("posthog.clickhouse.client.execute_async.add_task_to_on_commit"),
+            tags_context(
+                client_query_id="dashboard-v2-batch-1",
+                traceparent="00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            ),
+        ):
+            client.enqueue_process_query_task(self.team, self.user.id, build_query("SELECT 1"))
+
+        sent_tags = signature.call_args.args[4]
+        self.assertEqual(sent_tags["client_query_id"], "dashboard-v2-batch-1")
+        self.assertEqual(sent_tags["traceparent"], "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
 
     def test_async_query_posthog_ai_limit(self):
         query = build_query("SELECT arrayJoin(range(1, 100001))")
@@ -849,6 +893,45 @@ class ClickhouseClientTestCase(TestCase, ClickhouseTestMixin):
 
         # Only one execution should occur
         execute_process_query_mock.assert_called_once()
+
+    @patch("posthog.clickhouse.client.execute_process_query")
+    def test_share_link_does_not_join_another_principals_run(self, execute_process_query_mock):
+        query = build_query("SELECT count() FROM events WHERE event = 'test_event'")
+        cache_key = "shared_cache_key"
+        share_label = "shared-link:1"
+
+        member_run = client.enqueue_process_query_task(
+            self.team, self.user.id, query, cache_key=cache_key, query_id=cache_key, _test_only_bypass_celery=True
+        )
+        share_run = client.enqueue_process_query_task(
+            self.team,
+            None,
+            query,
+            cache_key=cache_key,
+            query_id=f"{cache_key}-{share_label}",
+            labels=[share_label],
+            join_requires_label=share_label,
+            _test_only_bypass_celery=True,
+        )
+        share_rerun = client.enqueue_process_query_task(
+            self.team,
+            None,
+            query,
+            cache_key=cache_key,
+            query_id=f"{cache_key}-{share_label}",
+            labels=[share_label],
+            join_requires_label=share_label,
+            _test_only_bypass_celery=True,
+        )
+        member_rerun = client.enqueue_process_query_task(
+            self.team, self.user.id, query, cache_key=cache_key, _test_only_bypass_celery=True
+        )
+
+        # The share gets its own run and keeps joining it; the member keeps joining theirs.
+        self.assertNotEqual(member_run.id, share_run.id)
+        self.assertEqual(share_run.id, share_rerun.id)
+        self.assertEqual(member_run.id, member_rerun.id)
+        self.assertEqual(execute_process_query_mock.call_count, 2)
 
     @patch("posthog.clickhouse.client.execute_process_query")
     def test_query_deduplication_different_cache_keys_not_deduplicated(self, execute_process_query_mock):

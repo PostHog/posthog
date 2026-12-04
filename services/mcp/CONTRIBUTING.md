@@ -184,6 +184,47 @@ This runs:
 1. `build:ui-apps` - Builds React components to single HTML
 2. `tsup` - Builds npm package (CJS + ESM)
 
+## Product instruction sections
+
+A product owns the text of its sections of the server instructions in `products/<name>/mcp/instructions/`.
+Its own team reviews edits there, and a merged edit deploys like any other MCP change.
+
+To change a section:
+
+1. Edit the `.md` file. Keep its `{placeholders}`, because `src/lib/instructions-formatter.ts` fills them per client.
+2. From `services/mcp`, run `pnpm test tests/unit/instructions-formatter-snapshot.test.ts -u` and commit the snapshot diff. It shows the exact text agents will read.
+3. If a budget test in that file or in `tests/unit/execute-sql-description.test.ts` fails, shorten the text. Clients drop or cut text past those limits, so do not raise the budget.
+4. Measure the effect with the evals that cover the behavior, for example `hogli evals eval_typed_runner_misses --trials 3` for query routing. The eval harness serves the MCP from your checkout.
+
+A new section, or a change to where or when a section appears, is a change to the formatter.
+Agree it in `#team-context-and-mcp` first, as `AGENTS.md` describes.
+
+## Combining query tools
+
+A query wrapper file, such as `products/product_analytics/mcp/query-wrappers.yaml`, can define a tool that runs several query kinds.
+Give it `combines` instead of `schema_ref`, and list enabled query wrappers from any product:
+
+```yaml
+query-analytics:
+  combines: [query-trends, query-funnel, query-web-overview]
+  enabled: true
+  scopes: [query:read]
+  annotations: { readOnly: true, destructive: false, idempotent: true }
+  description_file: ./prompts/query-analytics.md
+  ui_resource_uri: ui://posthog/query-results.html
+```
+
+The tool takes `query`, keyed on `kind`, and runs it the way the wrapper for that kind does.
+A call through it skips the gates of the wrappers it combines, so the generator holds it to theirs:
+
+- It needs every scope of those wrappers. The generator adds any you leave out.
+- A wrapper behind a `feature_flag` or `feature_entitlement` can only be combined by a tool with the same gate.
+- It needs a `description` or `description_file`, since that is all an agent reads to choose it.
+- Each kind can come from one wrapper only. The actors wrappers all run `InsightActorsQuery`, so combine at most one of them.
+
+The combined wrappers stay registered.
+To compare layouts, put the combined tool behind a boolean `feature_flag`, and set `hidden_when_flag_on` to that flag on each wrapper it replaces.
+
 ## Client support
 
 The server follows the MCP spec, and that spec is the contract for every client.

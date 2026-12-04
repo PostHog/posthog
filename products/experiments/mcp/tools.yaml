@@ -248,29 +248,33 @@ tools:
                the configuring-experiment-analytics skill for
                metric guidance.
 
-            4. If experiment-setup-context is available, call it
-               first and use its facts to choose bucketing,
-               exposure and metrics.
-
 
             Creates a new experiment in draft status (ignore the "type" param, since no-code/toolbar experiments must be
             created in the PostHog UI). Requires name and feature_flag_key. Feature flag is auto-created — do not create
             one separately, except for device-id bucketing, which this tool cannot set: create the flag first with
             `create-feature-flag`. Defaults: 50/50 control/test, 100% rollout, the team's default stats method. Launch
             the experiment with the launch tool when ready. The description accepts at most 3,000 characters and longer
-            text is rejected, so keep the hypothesis summary short.
+            text is rejected, so keep the hypothesis summary short. To run the experiment on an existing flag with
+            rules, pass its key and the feature_flag_rule_id of one of its experiment rules that no experiment runs on.
         include_params:
             - name
             - description
             - feature_flag_key
+            - feature_flag_rule_id
             - feature_flag
             - running_time_calculation
             - stats_config
             - holdout_id
             - allow_unknown_events
             - exposure_criteria
+            - only_count_matured_users
             - tags
         param_overrides:
+            only_count_matured_users:
+                description: >
+                    The "Require completed conversion or retention window" setting. When true, metrics leave out
+                    participants whose conversion or retention window hasn't elapsed yet. Metrics without a window are
+                    unaffected. Omit to use the project's default.
             feature_flag:
                 description: >
                     Variant split, rollout scope, payloads, and experience continuity for the auto-created feature flag,
@@ -317,6 +321,7 @@ tools:
                 - running_time_calculation
                 - parameters.variant_notes
                 - parameters.variant_screenshot_media_ids
+                - only_count_matured_users
                 - metrics
                 - metrics_secondary
                 - conclusion
@@ -1562,6 +1567,20 @@ tools:
                to a known event is the expected default; flipping
                the flag is the exception.
 
+            6. If changing only_count_matured_users ("Require
+               completed conversion or retention window") on a
+               launched (non-draft) experiment, you MUST warn the
+               user BEFORE making the change and get explicit
+               confirmation: every metric computes again, and the
+               results and chart history from before the change
+               stop showing. Recalculation can be refused for an
+               experiment that started more than 180 days ago, so
+               its results may stay hidden. Do NOT silently apply
+               the change — even if the user asked directly. After
+               the change, call
+               experiment-metrics-recalculation-create, as the
+               experiment page does.
+
 
             Update an experiment by ID. If you don't have the ID, load the finding-experiments skill to resolve the
             user's reference first. Metrics can be changed at any time including while running. Cannot add/remove
@@ -1587,6 +1606,7 @@ tools:
             - saved_metrics_ids
             - stats_config
             - exposure_criteria
+            - only_count_matured_users
             - holdout_id
             - conclusion
             - conclusion_comment
@@ -1600,22 +1620,16 @@ tools:
                 aliases:
                     - experimentId
                     - experiment_id
+            only_count_matured_users:
+                description: >
+                    When true, metrics leave out participants whose conversion or retention window hasn't elapsed yet.
+                    Stored as false with a warehouse-native exposure.
             feature_flag:
-                description: >
-                    Variant split, rollout scope, payloads, and experience continuity for the linked feature flag, in
-                    the flag's own filters shape. This is the canonical input for flag config. Set
-                    filters.multivariate.variants (each with key and rollout_percentage; percentages must sum to 100;
-                    the analysis baseline defaults to the variant keyed 'control' when present, else the first variant —
-                    except web experiments, which must keep a variant keyed 'control') to change the variant split. Set
-                    filters.groups to a single group [{"properties": [], "rollout_percentage": N}] (0-100) to change the
-                    overall rollout. Config this object omits is preserved from the flag's current state. On a running
-                    experiment this requires update_feature_flag_params=true (see rule 1: warn the user first).
+                description:
+                    Flag variants, rollout, and payloads. Omitted settings are preserved. Running experiments require
+                    confirmation and update_feature_flag_params=true.
             running_time_calculation:
-                description: >
-                    Persist a running-time / sample-size plan onto the experiment (the planning target shown in the
-                    experiment's running-time panel). Object with optional keys: minimum_detectable_effect (percentage,
-                    e.g. 20 for a 20% lift), recommended_sample_size (total across all variants),
-                    recommended_running_time (days), and exposure_estimate_config.
+                description: Persist the experiment's sample size, detectable effect, and planned running time.
             saved_metrics_ids:
                 input_schema: SavedMetricsAttachSchema
             variant_notes:
@@ -1640,6 +1654,7 @@ tools:
                 - parameters.variant_notes
                 - parameters.variant_screenshot_media_ids
                 - excluded_variants
+                - only_count_matured_users
                 - metrics
                 - metrics_secondary
                 - saved_metrics.*.id

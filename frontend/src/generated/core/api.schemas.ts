@@ -110,6 +110,17 @@ export interface DeviceGrantDetailsApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -153,6 +164,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -741,6 +757,8 @@ export interface OrganizationNotificationLockBulkUpdateApi {
  * * `not_a_partner` - Not a provisioning partner
  * * `in_review` - In review
  * * `waiting_for_staff` - Waiting for PostHog staff
+ * * `changes_requested` - Changes requested
+ * * `declined` - Declined
  * * `on` - On
  * * `off` - Off
  * * `blocked` - Blocked
@@ -752,6 +770,8 @@ export const PartnerProvisioningStatusEnumApi = {
     NotAPartner: 'not_a_partner',
     InReview: 'in_review',
     WaitingForStaff: 'waiting_for_staff',
+    ChangesRequested: 'changes_requested',
+    Declined: 'declined',
     On: 'on',
     Off: 'off',
     Blocked: 'blocked',
@@ -760,7 +780,9 @@ export const PartnerProvisioningStatusEnumApi = {
 /**
  * * `pending` - Pending
  * * `accepted` - Accepted
- * * `rejected` - Rejected
+ * * `declined` - Declined
+ * * `changes_requested` - Changes requested
+ * * `rejected` - Blocked
  * * `needs_human` - Needs staff review
  */
 export type ProvisioningReviewStatusEnumApi =
@@ -769,9 +791,55 @@ export type ProvisioningReviewStatusEnumApi =
 export const ProvisioningReviewStatusEnumApi = {
     Pending: 'pending',
     Accepted: 'accepted',
+    Declined: 'declined',
+    ChangesRequested: 'changes_requested',
     Rejected: 'rejected',
     NeedsHuman: 'needs_human',
 } as const
+
+/**
+ * * `registered` - Registered
+ * * `automated_review` - Automated review
+ * * `staff_decision` - PostHog staff decision
+ * * `staff_message` - Message from PostHog staff
+ * * `partner_note` - Note from the partner
+ */
+export type PartnerReviewEventKindEnumApi =
+    (typeof PartnerReviewEventKindEnumApi)[keyof typeof PartnerReviewEventKindEnumApi]
+
+export const PartnerReviewEventKindEnumApi = {
+    Registered: 'registered',
+    AutomatedReview: 'automated_review',
+    StaffDecision: 'staff_decision',
+    StaffMessage: 'staff_message',
+    PartnerNote: 'partner_note',
+} as const
+
+export interface PartnerReviewEventApi {
+    /** When it happened. */
+    readonly at: string
+    /** registered: the app registered for provisioning. automated_review: the automated review decided. staff_decision: PostHog staff decided. staff_message: PostHog staff changed their message. partner_note: an admin of the app's organization sent a note.
+     *
+     * * `registered` - Registered
+     * * `automated_review` - Automated review
+     * * `staff_decision` - PostHog staff decision
+     * * `staff_message` - Message from PostHog staff
+     * * `partner_note` - Note from the partner */
+    readonly kind: PartnerReviewEventKindEnumApi
+    /** The review status the event left. Null for registrations and notes.
+     *
+     * * `pending` - Pending
+     * * `accepted` - Accepted
+     * * `declined` - Declined
+     * * `changes_requested` - Changes requested
+     * * `rejected` - Blocked
+     * * `needs_human` - Needs staff review */
+    readonly status: ProvisioningReviewStatusEnumApi | null
+    /** What PostHog staff wrote to the app's owners, or the text of the note. Empty when there is none. */
+    readonly message: string
+    /** The email of the admin who sent a note. Empty for every other event. */
+    readonly author: string
+}
 
 /**
  * The review an app went through to become a provisioning partner, as its owners see it.
@@ -780,11 +848,13 @@ export const ProvisioningReviewStatusEnumApi = {
  * review checks, which would teach an abusive app what to fake.
  */
 export interface PartnerReviewApi {
-    /** pending: the automated review is running. needs_human: PostHog staff decide next. accepted: the app may provision. rejected: provisioning is blocked.
+    /** pending: the automated review is running. needs_human: PostHog staff decide next. accepted: the app may provision. changes_requested: PostHog staff asked for changes or more information, so send a review note. declined: not approved, and a review note asks for another review. rejected: provisioning is blocked, and only PostHog staff can lift it.
      *
      * * `pending` - Pending
      * * `accepted` - Accepted
-     * * `rejected` - Rejected
+     * * `declined` - Declined
+     * * `changes_requested` - Changes requested
+     * * `rejected` - Blocked
      * * `needs_human` - Needs staff review */
     readonly status: ProvisioningReviewStatusEnumApi
     /** When the app registered for provisioning. */
@@ -794,8 +864,10 @@ export interface PartnerReviewApi {
      * @nullable
      */
     readonly decided_at: string | null
-    /** What PostHog staff wrote to the app's owners about the decision. Empty when they wrote nothing. */
+    /** What PostHog staff wrote to the app's owners about the decision. Empty when they wrote nothing, or wrote it while the app was linked to another organization. */
     readonly partner_message: string
+    /** What happened on the review, oldest first: decisions, messages from PostHog staff, and notes. */
+    readonly timeline: readonly PartnerReviewEventApi[]
 }
 
 /**
@@ -817,6 +889,8 @@ export interface OrganizationOAuthApplicationApi {
      * * `not_a_partner` - Not a provisioning partner
      * * `in_review` - In review
      * * `waiting_for_staff` - Waiting for PostHog staff
+     * * `changes_requested` - Changes requested
+     * * `declined` - Declined
      * * `on` - On
      * * `off` - Off
      * * `blocked` - Blocked */
@@ -833,6 +907,116 @@ export interface PaginatedOrganizationOAuthApplicationListApi {
     /** @nullable */
     previous?: string | null
     results: OrganizationOAuthApplicationApi[]
+}
+
+/**
+ * * `none` - Public client, PKCE only
+ * * `client_secret_post` - Client secret
+ * * `private_key_jwt` - Signs with a private key
+ */
+export type PartnerAuthenticationEnumApi =
+    (typeof PartnerAuthenticationEnumApi)[keyof typeof PartnerAuthenticationEnumApi]
+
+export const PartnerAuthenticationEnumApi = {
+    None: 'none',
+    ClientSecretPost: 'client_secret_post',
+    PrivateKeyJwt: 'private_key_jwt',
+} as const
+
+/**
+ * * `this_organization` - Linked to this organization
+ * * `other_region` - Linked to an organization in another region
+ * * `not_linked` - Not linked
+ */
+export type OrganizationLinkStateEnumApi =
+    (typeof OrganizationLinkStateEnumApi)[keyof typeof OrganizationLinkStateEnumApi]
+
+export const OrganizationLinkStateEnumApi = {
+    ThisOrganization: 'this_organization',
+    OtherRegion: 'other_region',
+    NotLinked: 'not_linked',
+} as const
+
+export interface RegisteredPartnerDetailsApi {
+    /** The app's name, as of its last metadata refresh. */
+    readonly client_name: string
+    /** The homepage in the document saved when the review opened. Empty when it had none. */
+    readonly client_uri: string
+    /** The app's logo, as of its last metadata refresh. */
+    readonly logo_uri: string
+    /** The terms of service in the document saved when the review opened. Empty when it had none. */
+    readonly tos_uri: string
+    /** The privacy policy in the document saved when the review opened. Empty when it had none. */
+    readonly policy_uri: string
+    /** Contact emails in the document saved when the review opened. */
+    readonly contacts: readonly string[]
+    /** Where PostHog sends people after they sign in, as of the last metadata refresh. */
+    readonly redirect_uris: readonly string[]
+    /** Where the app publishes the public keys it signs with. Empty for a public client. */
+    readonly jwks_uri: string
+    /** How the app authenticates: none (public client), client_secret_post, or private_key_jwt.
+     *
+     * * `none` - Public client, PKCE only
+     * * `client_secret_post` - Client secret
+     * * `private_key_jwt` - Signs with a private key */
+    readonly authentication: PartnerAuthenticationEnumApi
+    /** Every scope the app can ask people to grant. */
+    readonly scopes: readonly string[]
+    /** Whether the scopes are PostHog's default set, because the app names no scopes or asks for @default. */
+    readonly uses_default_scopes: boolean
+    /** Whether PostHog refuses the app's provisioning requests because it has no private key to sign them with. */
+    readonly needs_signing_key: boolean
+    /** Whether the app can create PostHog accounts once provisioning is on. */
+    readonly can_create_accounts: boolean
+    /** Whether the app can create projects and resources once provisioning is on. */
+    readonly can_provision_resources: boolean
+    /** Whether a verification token links the app to this organization, to one in another region, or to none.
+     *
+     * * `this_organization` - Linked to this organization
+     * * `other_region` - Linked to an organization in another region
+     * * `not_linked` - Not linked */
+    readonly organization_link: OrganizationLinkStateEnumApi
+    /** The metadata document saved when the review opened, as formatted JSON. Empty when PostHog kept none. */
+    readonly metadata_document: string
+}
+
+/**
+ * One application, with what PostHog read from its metadata document.
+ */
+export interface OrganizationOAuthApplicationDetailApi {
+    readonly id: string
+    /** @maxLength 255 */
+    name?: string
+    /** @maxLength 2048 */
+    client_id?: string
+    readonly redirect_uris_list: readonly string[]
+    /** True if this application has been verified by PostHog */
+    is_verified?: boolean
+    /** True when the app registered itself from a client ID metadata document (CIMD). */
+    readonly is_cimd_client: boolean
+    /** Whether the app can create accounts and provision resources through the agentic provisioning API. in_review and waiting_for_staff mean its review has not finished.
+     *
+     * * `not_a_partner` - Not a provisioning partner
+     * * `in_review` - In review
+     * * `waiting_for_staff` - Waiting for PostHog staff
+     * * `changes_requested` - Changes requested
+     * * `declined` - Declined
+     * * `on` - On
+     * * `off` - Off
+     * * `blocked` - Blocked */
+    readonly provisioning_status: PartnerProvisioningStatusEnumApi
+    readonly provisioning_review: PartnerReviewApi | null
+    readonly created: string
+    readonly updated: string
+    readonly registration: RegisteredPartnerDetailsApi
+}
+
+export interface PartnerReviewNoteApi {
+    /**
+     * What PostHog staff should know about the application: what it does, why it provisions, and what changed since the last decision. Sending a note on a declined review, or one that asked for changes, asks for another review.
+     * @maxLength 4000
+     */
+    note: string
 }
 
 /**
@@ -880,6 +1064,7 @@ export type ProjectCreateRequestApiConversationsSettings = { [key: string]: unkn
 /**
  * * `30d` - 30 Days
  * * `90d` - 90 Days
+ * * `6m` - 6 Months
  * * `1y` - 1 Year
  * * `5y` - 5 Years
  */
@@ -889,6 +1074,7 @@ export type SessionRecordingRetentionPeriodEnumApi =
 export const SessionRecordingRetentionPeriodEnumApi = {
     '30d': '30d',
     '90d': '90d',
+    '6m': '6m',
     '1y': '1y',
     '5y': '5y',
 } as const
@@ -1664,6 +1850,8 @@ export interface MarketingAnalyticsEventConversionGoalApi {
         | null
     response?: MarketingAnalyticsEventConversionGoalApiResponse
     schema_map: MarketingAnalyticsEventConversionGoalApiSchemaMap
+    /** When true, Google Ads recommendations judge campaigns by this goal's conversions instead of the conversions Google Ads reports. Conversions from every marked goal are added together, so marking two goals the same person completes counts that person twice. Defaults to false. */
+    use_in_recommendations?: boolean | null
     /** version of the node, used for schema migrations */
     version?: number | null
 }
@@ -1715,6 +1903,8 @@ export interface MarketingAnalyticsActionConversionGoalApi {
         | null
     response?: MarketingAnalyticsActionConversionGoalApiResponse
     schema_map: MarketingAnalyticsActionConversionGoalApiSchemaMap
+    /** When true, Google Ads recommendations judge campaigns by this goal's conversions instead of the conversions Google Ads reports. Conversions from every marked goal are added together, so marking two goals the same person completes counts that person twice. Defaults to false. */
+    use_in_recommendations?: boolean | null
     /** version of the node, used for schema migrations */
     version?: number | null
 }
@@ -1771,6 +1961,8 @@ export interface MarketingAnalyticsWarehouseConversionGoalApi {
     schema_map: MarketingAnalyticsWarehouseConversionGoalApiSchemaMap
     table_name: string
     timestamp_field: string
+    /** When true, Google Ads recommendations judge campaigns by this goal's conversions instead of the conversions Google Ads reports. Conversions from every marked goal are added together, so marking two goals the same person completes counts that person twice. Defaults to false. */
+    use_in_recommendations?: boolean | null
     /** version of the node, used for schema migrations */
     version?: number | null
 }
@@ -2027,17 +2219,29 @@ export interface TeamFeatureFlagPolicyConfigApi {
     /** When enabled, a new feature flag needs at least one tag, and a tagged flag cannot lose its last one. A create that declares it comes from a survey, experiment, early access feature, product tour, or web experiment is exempt, because those forms have no tag input. The caller sets that declaration, so a flag can still be created without a tag. */
     require_tags?: boolean
     /**
-     * Domains to block from feature flag requests (/flags and /decide), up to 100. A domain also covers its subdomains. It is compared with the Origin header, or with the Referer header when Origin is missing. Entries are stored lowercase without duplicates. A pasted URL is reduced to its domain, and an internationalized domain is stored as punycode.
+     * Domains to block from /flags requests, up to 100. A domain also covers its subdomains. It is compared with Origin, or with Referer when Origin names no domain.
      * @maxItems 1000
      * @items.maxLength 2000
      */
     blocked_hosts?: string[]
     /**
-     * IPv4 or IPv6 addresses or CIDR ranges to block from feature flag requests (/flags and /decide), up to 100. Ranges can be /8 or narrower for IPv4 and /16 or narrower for IPv6. Entries are stored in canonical form without duplicates, and an IPv4-mapped IPv6 address is stored as IPv4.
+     * IP addresses or CIDR ranges to block from /flags requests, up to 100. The widest ranges are /8 for IPv4 and /16 for IPv6.
      * @maxItems 1000
      * @items.maxLength 2000
      */
     blocked_ips?: string[]
+    /**
+     * Domains allowed to make /flags requests, up to 100. When not empty, pages whose domain is not listed or is hidden get no flags. Requests without Origin or Referer, such as from server-side and mobile SDKs, are not checked. Same rules as blocked_hosts, but shared hosts such as vercel.app are rejected. A blocked domain wins.
+     * @maxItems 1000
+     * @items.maxLength 2000
+     */
+    allowed_hosts?: string[]
+    /**
+     * IP addresses or CIDR ranges allowed to make /flags requests, up to 100. When not empty, all other callers get no flags, even browsers on allowed domains. Add IPv6 addresses too, as callers may connect over IPv6. Behind a proxy, such as the managed reverse proxy, the proxy's address is checked. Same entry rules as blocked_ips. A blocked address wins.
+     * @maxItems 1000
+     * @items.maxLength 2000
+     */
+    allowed_ips?: string[]
 }
 
 /**
@@ -2759,10 +2963,11 @@ export interface ProjectCreateRequestApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -2832,6 +3037,7 @@ export interface ProjectCreateRequestApi {
     marketing_analytics_config?: TeamMarketingAnalyticsConfigApi
     customer_analytics_config?: TeamCustomerAnalyticsConfigApi
     workflows_config?: TeamWorkflowsConfigApi
+    /** A list sent replaces the saved one. Omitted fields are kept. */
     feature_flag_policy_config?: TeamFeatureFlagPolicyConfigApi
     base_currency?: BaseCurrencyEnumApi
     /**
@@ -3038,18 +3244,18 @@ export const RealtimeCohortsAccessEnumApi = {
 } as const
 
 export interface TeamRealtimeCohortsApi {
-    /** `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+    /** `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
      *
      * * `off` - Off
      * * `serving` - Serving */
     access: RealtimeCohortsAccessEnumApi
     /**
-     * How many cohorts in this project have realtime on. Null when `access` is `off`.
+     * How many cohorts in this project have real-time on. Null when `access` is `off`.
      * @nullable
      */
     cohorts_used: number | null
     /**
-     * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+     * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
      * @nullable
      */
     max_cohorts: number | null
@@ -3801,10 +4007,11 @@ export interface ProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -3902,11 +4109,11 @@ export interface ProjectBackwardCompatApi {
      */
     readonly user_access_level: string | null
     readonly managed_viewsets: ProjectBackwardCompatApiManagedViewsets
-    /** Realtime cohorts as the request's user sees them in this project. */
+    /** Real-time cohorts as the request's user sees them in this project. */
     readonly realtime_cohorts: TeamRealtimeCohortsApi
     /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
     readonly available_error_tracking_ai_features: readonly ErrorTrackingAIFeatureEnumApi[]
-    /** Which table this project's feature flag usage data is read from. PostHog sets it for the whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. */
+    /** Which table this project's feature flag usage data is read from. PostHog sets it for the whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. An organization whose every project reads the native JSON events table reads as 2. */
     readonly flag_evaluations_mode: FlagEvaluationsModeEnumApi
     /** Whether this project's events table holds none of its new $feature_flag_called events, so they can only be read from the flag_evaluations table. */
     readonly flag_calls_only_in_flag_evaluations: boolean
@@ -3916,6 +4123,7 @@ export interface ProjectBackwardCompatApi {
     marketing_analytics_config?: TeamMarketingAnalyticsConfigApi
     customer_analytics_config?: TeamCustomerAnalyticsConfigApi
     workflows_config?: TeamWorkflowsConfigApi
+    /** A list sent replaces the saved one. Omitted fields are kept. */
     feature_flag_policy_config?: TeamFeatureFlagPolicyConfigApi
     base_currency?: BaseCurrencyEnumApi
     /**
@@ -4699,10 +4907,11 @@ export interface PatchedProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan).
+    /** How long to keep new session recordings. Availability depends on plan.
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
+     * * `6m` - 6 Months
      * * `1y` - 1 Year
      * * `5y` - 5 Years */
     session_recording_retention_period?: SessionRecordingRetentionPeriodEnumApi
@@ -4800,11 +5009,11 @@ export interface PatchedProjectBackwardCompatApi {
      */
     readonly user_access_level?: string | null
     readonly managed_viewsets?: PatchedProjectBackwardCompatApiManagedViewsets
-    /** Realtime cohorts as the request's user sees them in this project. */
+    /** Real-time cohorts as the request's user sees them in this project. */
     readonly realtime_cohorts?: TeamRealtimeCohortsApi
     /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
     readonly available_error_tracking_ai_features?: readonly ErrorTrackingAIFeatureEnumApi[]
-    /** Which table this project's feature flag usage data is read from. PostHog sets it for the whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. */
+    /** Which table this project's feature flag usage data is read from. PostHog sets it for the whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. An organization whose every project reads the native JSON events table reads as 2. */
     readonly flag_evaluations_mode?: FlagEvaluationsModeEnumApi
     /** Whether this project's events table holds none of its new $feature_flag_called events, so they can only be read from the flag_evaluations table. */
     readonly flag_calls_only_in_flag_evaluations?: boolean
@@ -4814,6 +5023,7 @@ export interface PatchedProjectBackwardCompatApi {
     marketing_analytics_config?: TeamMarketingAnalyticsConfigApi
     customer_analytics_config?: TeamCustomerAnalyticsConfigApi
     workflows_config?: TeamWorkflowsConfigApi
+    /** A list sent replaces the saved one. Omitted fields are kept. */
     feature_flag_policy_config?: TeamFeatureFlagPolicyConfigApi
     base_currency?: BaseCurrencyEnumApi
     /**
@@ -4948,6 +5158,192 @@ export interface EventIngestionRestrictionApi {
     pipelines: IngestionPipelineEnumApi[]
 }
 
+export interface ServiceAccountApi {
+    /** Stable identifier of the service account. */
+    readonly id: string
+    /** Display name of the service account. */
+    readonly name: string
+    /** User identity used for permissions and object attribution. */
+    readonly user: UserBasicApi
+    /** Whether credentials can authenticate as this account. */
+    readonly is_active: boolean
+    /** When the service account was created. */
+    readonly created_at: string
+}
+
+export interface PaginatedServiceAccountListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: ServiceAccountApi[]
+}
+
+export interface ServiceAccountWriteApi {
+    /**
+     * Display name of the service account.
+     * @maxLength 150
+     */
+    name: string
+}
+
+export interface PatchedServiceAccountWriteApi {
+    /**
+     * Display name of the service account.
+     * @maxLength 150
+     */
+    name?: string
+}
+
+export interface ServiceAccountAPIKeyApi {
+    /** Identifier of the API key. */
+    readonly id: string
+    /** Name given to the API key. */
+    readonly label: string
+    /**
+     * Masked hint identifying the key, never its secret.
+     * @nullable
+     */
+    readonly mask_value: string | null
+    /**
+     * What the key is used for.
+     * @nullable
+     */
+    readonly description: string | null
+    /**
+     * When the key was last rotated.
+     * @nullable
+     */
+    readonly last_rolled_at: string | null
+    /** API scopes granted to the key. */
+    readonly scopes: readonly string[]
+    /**
+     * Project IDs the key is restricted to. Empty or null means no project restriction.
+     * @nullable
+     */
+    readonly scoped_teams: readonly number[] | null
+    /**
+     * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+     * @nullable
+     */
+    readonly scoped_organizations: readonly string[] | null
+    /** When the key was created. */
+    readonly created_at: string
+    /**
+     * When the key last authenticated a request.
+     * @nullable
+     */
+    readonly last_used_at: string | null
+    /**
+     * When the key expires. Null means it never expires.
+     * @nullable
+     */
+    readonly expires_at: string | null
+}
+
+export interface ServiceAccountAPIKeyCreateApi {
+    /**
+     * Name given to the API key.
+     * @maxLength 40
+     */
+    label: string
+    /**
+     * What the key is used for.
+     * @maxLength 1000
+     * @nullable
+     */
+    description?: string | null
+    /** API scopes granted to the key. Use '*' for all scopes. */
+    scopes: string[]
+    /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+    scoped_teams?: number[]
+    /**
+     * When the key stops working. Null means the key never expires.
+     * @nullable
+     */
+    expires_at?: string | null
+}
+
+export interface ServiceAccountAPIKeyCreatedApi {
+    /** Identifier of the API key. */
+    readonly id: string
+    /** Name given to the API key. */
+    readonly label: string
+    /**
+     * Masked hint identifying the key, never its secret.
+     * @nullable
+     */
+    readonly mask_value: string | null
+    /**
+     * What the key is used for.
+     * @nullable
+     */
+    readonly description: string | null
+    /**
+     * When the key was last rotated.
+     * @nullable
+     */
+    readonly last_rolled_at: string | null
+    /** API scopes granted to the key. */
+    readonly scopes: readonly string[]
+    /**
+     * Project IDs the key is restricted to. Empty or null means no project restriction.
+     * @nullable
+     */
+    readonly scoped_teams: readonly number[] | null
+    /**
+     * Organization IDs the key is restricted to. Empty or null means no organization restriction.
+     * @nullable
+     */
+    readonly scoped_organizations: readonly string[] | null
+    /** When the key was created. */
+    readonly created_at: string
+    /**
+     * When the key last authenticated a request.
+     * @nullable
+     */
+    readonly last_used_at: string | null
+    /**
+     * When the key expires. Null means it never expires.
+     * @nullable
+     */
+    readonly expires_at: string | null
+    /** Secret key value, returned only when the key is created or rolled. */
+    readonly value: string
+}
+
+export interface PatchedServiceAccountAPIKeyWriteApi {
+    /**
+     * Name given to the API key.
+     * @maxLength 40
+     */
+    label?: string
+    /**
+     * What the key is used for.
+     * @maxLength 1000
+     * @nullable
+     */
+    description?: string | null
+    /** API scopes granted to the key. Use '*' for all scopes. */
+    scopes?: string[]
+    /** Project IDs to restrict the key to within this organization. Empty means all projects the account can access. */
+    scoped_teams?: number[]
+    /**
+     * When the key stops working. Null means the key never expires.
+     * @nullable
+     */
+    expires_at?: string | null
+}
+
+export interface PersonalAPIKeyRollApi {
+    /**
+     * When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry.
+     * @nullable
+     */
+    expires_at?: string | null
+}
+
 export interface SharePasswordApi {
     readonly id: number
     readonly created_at: string
@@ -5036,11 +5432,6 @@ export interface DataDeletionRequestApi {
      */
     readonly submission_id: string | null
     /**
-     * Number of selected events, when calculated.
-     * @nullable
-     */
-    readonly count: number | null
-    /**
      * Identifier of the user who submitted the request.
      * @nullable
      */
@@ -5088,7 +5479,7 @@ export type DataDeletionRequestCreateApiVariables = {
 }
 
 export interface DataDeletionRequestCreateApi {
-    /** HogQL query that selects one event UUID column. */
+    /** HogQL query that selects one event UUID column. When some of the project's $feature_flag_called events are stored only in posthog.flag_evaluations, a query that reads events must also select uuid from posthog.flag_evaluations, for example with UNION ALL. */
     query: string
     /** Variables referenced by the HogQL query. */
     variables?: DataDeletionRequestCreateApiVariables
@@ -5114,7 +5505,7 @@ export type DataDeletionRequestInputApiVariables = {
 }
 
 export interface DataDeletionRequestInputApi {
-    /** HogQL query that selects one event UUID column. */
+    /** HogQL query that selects one event UUID column. When some of the project's $feature_flag_called events are stored only in posthog.flag_evaluations, a query that reads events must also select uuid from posthog.flag_evaluations, for example with UNION ALL. */
     query: string
     /** Variables referenced by the HogQL query. */
     variables?: DataDeletionRequestInputApiVariables
@@ -5353,6 +5744,8 @@ export interface PatchedFileSystemApi {
 export interface FileSystemMoveRequestApi {
     /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
     new_path: string
+    /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+    reject_merge?: boolean
 }
 
 export interface FileSystemHomeFolderApi {
@@ -5624,6 +6017,25 @@ export const PropertyDefinitionTypeNameEnumApi = {
     Session: 'session',
 } as const
 
+export interface QueryUsageDayApi {
+    /** Day in the project's timezone. */
+    date: string
+    /** Query executions on this day. */
+    count: number
+}
+
+export interface QueryUsageApi {
+    /** Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today. */
+    total: number
+    /**
+     * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+     * @nullable
+     */
+    previous_total: number | null
+    /** Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress. */
+    daily: QueryUsageDayApi[]
+}
+
 /**
  * Serializer mixin that handles tags for objects.
  */
@@ -5634,7 +6046,8 @@ export interface EnterprisePropertyDefinitionApi {
     description?: string | null
     tags?: unknown[]
     readonly is_numerical: boolean
-    readonly updated_at: string
+    /** @nullable */
+    readonly updated_at: string | null
     readonly updated_by: UserBasicApi
     /** @nullable */
     readonly is_seen_on_filtered_events: boolean | null
@@ -5654,6 +6067,13 @@ export interface EnterprisePropertyDefinitionApi {
      * @nullable
      */
     readonly group_type_index: number | null
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage: QueryUsageApi | null
+    /**
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+     * @nullable
+     */
+    readonly example_values: readonly string[] | null
 }
 
 export interface PaginatedEnterprisePropertyDefinitionListApi {
@@ -5675,7 +6095,8 @@ export interface PatchedEnterprisePropertyDefinitionApi {
     description?: string | null
     tags?: unknown[]
     readonly is_numerical?: boolean
-    readonly updated_at?: string
+    /** @nullable */
+    readonly updated_at?: string | null
     readonly updated_by?: UserBasicApi
     /** @nullable */
     readonly is_seen_on_filtered_events?: boolean | null
@@ -5695,6 +6116,13 @@ export interface PatchedEnterprisePropertyDefinitionApi {
      * @nullable
      */
     readonly group_type_index?: number | null
+    /** How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time. */
+    readonly query_usage?: QueryUsageApi | null
+    /**
+     * Up to three values recently seen for this event property, in sort order. Only computed on the list when the request passes `include=example_values`. Null when it doesn't, for other property types, for hidden or restricted properties, for users without access to query results, and when the values could not be loaded in time.
+     * @nullable
+     */
+    readonly example_values?: readonly string[] | null
 }
 
 /**
@@ -5794,6 +6222,75 @@ export interface PropertyUsageMetricsItemApi {
 export interface PropertyUsageMetricsResponseApi {
     /** One entry per requested property, in request order. */
     results: PropertyUsageMetricsItemApi[]
+}
+
+export interface TagDefinitionApi {
+    /** Unique identifier of this project's tag. */
+    readonly id: string
+    /** Normalized tag name. */
+    readonly name: string
+    /** Persisted assignments, including soft-deleted items. */
+    readonly usage_count: number
+}
+
+export interface PaginatedTagDefinitionListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: TagDefinitionApi[]
+}
+
+export interface TagManagementErrorApi {
+    /** Error category. */
+    type: string
+    /** Stable error code. */
+    code: string
+    /** Error message. */
+    detail: string
+    /**
+     * Invalid field, if applicable.
+     * @nullable
+     */
+    attr: string | null
+}
+
+export interface RenameTagRequestApi {
+    /**
+     * New tag name. Existing names must be merged instead.
+     * @maxLength 255
+     */
+    name: string
+}
+
+export interface TagMergeRequestApi {
+    /** Existing destination tag in the same project. */
+    target_id: string
+}
+
+export interface TagMergeResultApi {
+    /** Assignments moved to the destination by this merge. */
+    moved_count: number
+    /** Overlapping assignments deduplicated by this merge. */
+    overlap_count: number
+    /** Destination assignments after the completed merge. */
+    usage_count: number
+    /** The surviving destination tag. */
+    tag: TagDefinitionApi
+}
+
+export interface TagMergePreviewApi {
+    /** Assignments currently using the source tag. */
+    source_count: number
+    /** Assignments currently using the destination tag. */
+    target_count: number
+    /** Items currently using both tags. */
+    overlap_count: number
+    /** Destination assignments after deduplicating the current snapshot. */
+    result_count: number
+    /** The destination tag. */
+    tag: TagDefinitionApi
 }
 
 export interface SearchIntentRequestApi {
@@ -6367,34 +6864,30 @@ export interface LeakedKeyReportApi {
 }
 
 /**
- * * `personal_api_key` - personal_api_key
- * * `project_secret_api_key` - project_secret_api_key
- * * `team_secret_token` - team_secret_token
- * * `oauth_access_token` - oauth_access_token
- * * `oauth_refresh_token` - oauth_refresh_token
+ * * `personal_api_key` - Personal API key
+ * * `project_secret_api_key` - Project secret API key
+ * * `oauth_access_token` - OAuth access token
+ * * `oauth_refresh_token` - OAuth refresh token
  */
-export type LeakedKeyReportResponseTypeEnumApi =
-    (typeof LeakedKeyReportResponseTypeEnumApi)[keyof typeof LeakedKeyReportResponseTypeEnumApi]
+export type LeakedKeyTypeEnumApi = (typeof LeakedKeyTypeEnumApi)[keyof typeof LeakedKeyTypeEnumApi]
 
-export const LeakedKeyReportResponseTypeEnumApi = {
+export const LeakedKeyTypeEnumApi = {
     PersonalApiKey: 'personal_api_key',
     ProjectSecretApiKey: 'project_secret_api_key',
-    TeamSecretToken: 'team_secret_token',
     OauthAccessToken: 'oauth_access_token',
     OauthRefreshToken: 'oauth_refresh_token',
 } as const
 
 export interface LeakedKeyReportResponseApi {
-    /** Whether a matching PostHog key or token was found. It was revoked, or, for team_secret_token, its project admins were told to rotate it. */
+    /** Whether a matching PostHog key or token was found and revoked. */
     found: boolean
-    /** The type of key that was found and revoked, or null if no match was found. team_secret_token means the string is a legacy feature flags secure API key: its migrated project secret API key row was removed, but the legacy key itself cannot be auto-rotated, so project admins are emailed to rotate it.
+    /** The type of key that was found and revoked, or null if no match was found. A legacy feature flags secure API key matches as project_secret_api_key through its migrated row (#63111).
      *
-     * * `personal_api_key` - personal_api_key
-     * * `project_secret_api_key` - project_secret_api_key
-     * * `team_secret_token` - team_secret_token
-     * * `oauth_access_token` - oauth_access_token
-     * * `oauth_refresh_token` - oauth_refresh_token */
-    type: LeakedKeyReportResponseTypeEnumApi | null
+     * * `personal_api_key` - Personal API key
+     * * `project_secret_api_key` - Project secret API key
+     * * `oauth_access_token` - OAuth access token
+     * * `oauth_refresh_token` - OAuth refresh token */
+    type: LeakedKeyTypeEnumApi | null
 }
 
 /**
@@ -6757,6 +7250,11 @@ export interface UserApi {
     readonly uuid: string
     /** @nullable */
     readonly distinct_id: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -6875,6 +7373,11 @@ export interface PatchedUserApi {
     readonly uuid?: string
     /** @nullable */
     readonly distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type?: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -7639,6 +8142,17 @@ export type OrganizationsProjectsEventIngestionRestrictionsListParams = {
     search?: string
 }
 
+export type ServiceAccountsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+}
+
 export type DataDeletionRequestsListParams = {
     /**
      * Number of results to return per page.
@@ -7838,6 +8352,10 @@ export type PropertyDefinitionsListParams = {
      */
     group_type_index?: number
     /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. `example_values` adds up to three values seen recently, for event properties on the list. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsListIncludeItem[]
+    /**
      * Whether to return only (or excluding) feature flag properties ($feature/*). Flags are global, not per-event, so they can't be scoped by event_names/filter_by_event_names — pass is_feature_flag=true to list them all.
      * @nullable
      */
@@ -7857,6 +8375,14 @@ export type PropertyDefinitionsListParams = {
      */
     offset?: number
     /**
+     * Sort by query usage in the last 30 days. `-query_usage` puts the most queried properties first and `query_usage` puts unqueried ones first. Ties sort by name. Both also set `query_usage` on each result. Refused with a 400 when more than 250,000 properties have queries. Omit for the default order.
+     *
+     * * `-query_usage` - Most queried first
+     * * `query_usage` - Least queried first
+     * @minLength 1
+     */
+    ordering?: string
+    /**
      * Comma-separated list of properties to filter
      * @minLength 1
      */
@@ -7865,6 +8391,11 @@ export type PropertyDefinitionsListParams = {
      * Searches properties by name
      */
     search?: string
+    /**
+     * JSON-encoded list of tag names, at most 100 names of up to 255 characters each. Keeps properties that carry any of them.
+     * @minLength 1
+     */
+    tags?: string
     /**
      * What property definitions to return
      *
@@ -7882,6 +8413,14 @@ export type PropertyDefinitionsListParams = {
     verified?: boolean | null
 }
 
+export type PropertyDefinitionsListIncludeItem =
+    (typeof PropertyDefinitionsListIncludeItem)[keyof typeof PropertyDefinitionsListIncludeItem]
+
+export const PropertyDefinitionsListIncludeItem = {
+    ExampleValues: 'example_values',
+    QueryUsage: 'query_usage',
+} as const
+
 export type PropertyDefinitionsListType = (typeof PropertyDefinitionsListType)[keyof typeof PropertyDefinitionsListType]
 
 export const PropertyDefinitionsListType = {
@@ -7890,6 +8429,47 @@ export const PropertyDefinitionsListType = {
     Group: 'group',
     Session: 'session',
 } as const
+
+export type PropertyDefinitionsRetrieveParams = {
+    /**
+     * Extra data to compute for each definition. `query_usage` adds how often queries used the definition in the last 30 days. Pass values as repeated or comma-separated parameters.
+     */
+    include?: PropertyDefinitionsRetrieveIncludeItem[]
+}
+
+export type PropertyDefinitionsRetrieveIncludeItem =
+    (typeof PropertyDefinitionsRetrieveIncludeItem)[keyof typeof PropertyDefinitionsRetrieveIncludeItem]
+
+export const PropertyDefinitionsRetrieveIncludeItem = {
+    QueryUsage: 'query_usage',
+} as const
+
+export type TagDefinitionsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Which field to use when ordering the results.
+     */
+    ordering?: string
+    /**
+     * A search term.
+     */
+    search?: string
+}
+
+export type TagDefinitionsMergePreviewRetrieveParams = {
+    /**
+     * Existing destination tag in the same project.
+     */
+    target_id: string
+}
 
 export type TerminalNetplayMailboxRetrieveParams = {
     /**

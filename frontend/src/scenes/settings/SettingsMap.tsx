@@ -85,13 +85,21 @@ import { ExceptionAutocaptureToggle } from 'products/error_tracking/frontend/sce
 import { GeneralSettings } from 'products/error_tracking/frontend/scenes/ErrorTrackingConfigurationScene/general/GeneralSettings'
 import { SuppressionRules } from 'products/error_tracking/frontend/scenes/ErrorTrackingConfigurationScene/suppression_rules/SuppressionRules'
 import { MAX_LOOKBACK_DAYS, MIN_LOOKBACK_DAYS } from 'products/experiments/frontend/constants'
+import { FeatureFlagRequestAllowlist } from 'products/feature_flags/frontend/FeatureFlagRequestAllowlist'
 import { FeatureFlagRequestBlocklist } from 'products/feature_flags/frontend/FeatureFlagRequestBlocklist'
+import { isRequestAllowlistVisible } from 'products/feature_flags/frontend/isRequestAllowlistVisible'
 import { LogsAlertingSection } from 'products/logs/frontend/components/LogsAlerting/LogsAlertingSection'
 import { LogsMetricRulesSection } from 'products/logs/frontend/components/LogsMetricRules/LogsMetricRulesSection'
 import { LogsSamplingSection } from 'products/logs/frontend/components/LogsSampling/LogsSamplingSection'
 import { OrganizationEventsRetentionSetting } from 'products/product_analytics/frontend/settings/OrganizationEventsRetentionSetting'
 import { ProjectEventsRetentionSetting } from 'products/product_analytics/frontend/settings/ProjectEventsRetentionSetting'
 import { ProjectEventsTableSetting } from 'products/product_analytics/frontend/settings/ProjectEventsTableSetting'
+import { AgentSteeringSection } from 'products/signals/frontend/inbox/components/config/AgentSteeringSection'
+import { SelfDrivingSection } from 'products/signals/frontend/inbox/components/config/SelfDrivingSection'
+import { SlackNotificationsSection } from 'products/signals/frontend/inbox/components/config/SlackNotificationsSection'
+import { SelfDrivingCodeAccessSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingCodeAccessSetting'
+import { SelfDrivingUsageSetting } from 'products/signals/frontend/inbox/components/settings/SelfDrivingUsageSetting'
+import { SlackAppSettings } from 'products/slack_app/frontend/settings/SlackAppSettings'
 import { TracingRetentionSettingsBlock } from 'products/tracing/frontend/components/TracingRetention/TracingRetentionSettings'
 import { HeatmapCaptureSettings } from 'products/web_analytics/frontend/heatmaps/components/HeatmapCaptureSettings'
 import { HeatmapScreenshotCookieSettings } from 'products/web_analytics/frontend/heatmaps/components/HeatmapScreenshotCookieSettings'
@@ -202,6 +210,7 @@ import { OrganizationDesktopBetaTerms } from './organization/OrgDesktopBetaTerms
 import { OrganizationDisplayName } from './organization/OrgDisplayName'
 import { OrgIPAnonymizationDefault } from './organization/OrgIPAnonymizationDefault'
 import { OrganizationVariables } from './organization/OrgVariables'
+import { ServiceAccounts } from './organization/serviceAccounts/ServiceAccounts'
 import { SSFSetting } from './organization/SSFSetting'
 import { EnforceVerifiedDomains } from './organization/VerifiedDomains/EnforceVerifiedDomains'
 import { VerifiedDomains } from './organization/VerifiedDomains/VerifiedDomains'
@@ -229,6 +238,7 @@ import { Reminders } from './user/Reminders'
 import { TaskCommentSlackNotifications } from './user/TaskCommentSlackNotifications'
 import { ThemeSwitcher } from './user/ThemeSwitcher'
 import { TwoFactorSettings } from './user/TwoFactorSettings'
+import { UiSoundsSetting } from './user/UiSoundsSetting'
 import { UpdateEmailPreferences } from './user/UpdateEmailPreferences'
 import { UserDangerZone } from './user/UserDangerZone'
 import { UserDetails } from './user/UserDetails'
@@ -240,6 +250,21 @@ const EvalSuggestionsSettings = lazy(() =>
         import('@posthog/products-ai-observability/frontend/settings/EvalSuggestionsSettings').then((m) => ({
             default: m.EvalSuggestionsSettings,
         }))
+    )
+)
+const FeatureFlagReplicationSettings = lazy(() =>
+    retryImport(() =>
+        import('products/feature_flags/frontend/replication/FeatureFlagReplicationSettings').then((m) => ({
+            default: m.FeatureFlagReplicationSettings,
+        }))
+    )
+)
+
+const ErrorTrackingPlatformAlerts = lazy(() =>
+    retryImport(() =>
+        import('@posthog/products-error-tracking/frontend/scenes/ErrorTrackingConfigurationScene/platform_alerts/ErrorTrackingPlatformAlerts').then(
+            (m) => ({ default: m.ErrorTrackingPlatformAlerts })
+        )
     )
 )
 
@@ -687,7 +712,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'posthog-mcp-configure',
                 title: 'Model Context Protocol (MCP) server',
                 description:
-                    'Connect PostHog to AI tools like Claude, Cursor, and Copilot via the MCP protocol for data-driven AI assistance.',
+                    'Connect PostHog to AI tools like Claude, Grok Build, and Copilot via the MCP protocol for data-driven AI assistance.',
                 docsUrl: 'https://posthog.com/docs/model-context-protocol',
                 component: <MCPServerSettings />,
                 keywords: ['ai', 'llm', 'claude', 'cursor', 'copilot'],
@@ -956,6 +981,8 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'stack trace',
                     'adaptive',
                     'sampling',
+                    'auto-resolve',
+                    'inactive issues',
                 ],
             },
             {
@@ -964,6 +991,18 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description: 'Configure alerts to get notified when new errors occur or error rates spike.',
                 component: <ErrorTrackingAlerting />,
                 keywords: ['notification', 'alert', 'threshold', 'spike'],
+            },
+            {
+                id: 'error-tracking-platform-alerts',
+                title: 'Alerts',
+                description: 'Get notified when an issue is created, reopened, or assigned.',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <ErrorTrackingPlatformAlerts />
+                    </Suspense>
+                ),
+                flag: 'PLATFORM_ALERTS_SOURCE_ERROR_TRACKING',
+                keywords: ['alert', 'notification', 'created', 'reopened', 'assigned'],
             },
             {
                 id: 'error-tracking-spike-detection',
@@ -1193,7 +1232,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'feature-flag-require-tags',
                 title: 'Require tags',
                 description:
-                    'Require every new feature flag to have at least one tag, and stop a tagged flag losing its last one, so flags stay attributable to a team or workstream. Flags created for surveys, experiments, early access features, product tours, and web experiments are exempt.',
+                    'Require every new feature flag to have at least one tag, and stop a tagged flag losing its last one, so flags stay attributable to a team or workstream. Flags created for surveys, experiments, early access features, and web experiments are exempt.',
                 component: <RequireFeatureFlagTags />,
                 keywords: ['tag', 'tags', 'require', 'governance'],
             },
@@ -1204,6 +1243,28 @@ export const SETTINGS_MAP: SettingSection[] = [
                     'Feature flag requests from these domains or IP addresses get an empty response and are not billed. Use this when someone else uses your project token without permission.',
                 component: <FeatureFlagRequestBlocklist />,
                 keywords: ['block', 'blocklist', 'domain', 'ip', 'origin', 'abuse', 'token'],
+            },
+            {
+                id: 'feature-flag-request-allowlist',
+                title: 'Allowed domains and IP addresses',
+                description:
+                    "When a list has entries, feature flag requests that don't match it get an empty response and are not billed. The domain list skips requests with no Origin or Referer header, such as those from server-side and mobile SDKs. When both lists have entries, a request must match both. Blocked domains and IP addresses still apply.",
+                component: <FeatureFlagRequestAllowlist />,
+                allowForTeam: isRequestAllowlistVisible,
+                keywords: ['allow', 'allowlist', 'domain', 'ip', 'origin', 'abuse', 'token'],
+            },
+            {
+                id: 'feature-flag-replication',
+                title: 'Replication',
+                description:
+                    'Send flags from this project to other projects of the organization, for example from Staging to Production. Each flag chooses the projects it replicates to. A project sends or receives flags, never both.',
+                flag: 'FEATURE_FLAG_REPLICATION',
+                component: (
+                    <Suspense fallback={<Spinner />}>
+                        <FeatureFlagReplicationSettings />
+                    </Suspense>
+                ),
+                keywords: ['replication', 'sync', 'environment', 'staging', 'production', 'copy'],
             },
             {
                 id: 'feature-flag-require-evaluation-contexts',
@@ -1580,6 +1641,62 @@ export const SETTINGS_MAP: SettingSection[] = [
     },
     {
         level: 'environment',
+        id: 'environment-self-driving',
+        title: 'Self-driving',
+        group: 'Products',
+        flag: 'PRODUCT_AUTONOMY',
+        keywords: ['self-driving', 'signals', 'inbox', 'reports'],
+        settings: [
+            {
+                id: 'self-driving-autonomy',
+                title: 'Autonomy',
+                description:
+                    'How much agents do on their own: opening pull requests, and how many reports arrive each day.',
+                component: <SelfDrivingSection />,
+                keywords: ['autonomy', 'pull requests', 'priority', 'daily limit', 'base branch', 'jira', 'linear'],
+            },
+            {
+                id: 'self-driving-steering',
+                title: 'Steering',
+                description: (
+                    <>
+                        Guide each agent's work in addition to your{' '}
+                        <Link
+                            to={urls.settings('environment-task-agent-instructions', 'task-agent-project-instructions')}
+                            data-attr="signals-steering-project-instructions"
+                        >
+                            project instructions
+                        </Link>
+                        .
+                    </>
+                ),
+                component: <AgentSteeringSection />,
+                keywords: ['steering', 'instructions', 'scouts', 'research', 'implementation', 'image'],
+            },
+            {
+                id: 'self-driving-code-access',
+                title: 'Code access',
+                description: 'Connect GitHub so agents can read repositories and open pull requests.',
+                component: <SelfDrivingCodeAccessSetting />,
+                keywords: ['github', 'repositories', 'repo routing', 'code access'],
+            },
+            {
+                id: 'self-driving-notifications',
+                title: 'Notifications',
+                description: "Post reports to a Slack channel, and get pinged when you're a suggested reviewer.",
+                component: <SlackNotificationsSection />,
+                keywords: ['slack', 'notifications', 'reviewer'],
+            },
+            {
+                id: 'self-driving-usage',
+                title: 'Usage',
+                component: <SelfDrivingUsageSetting />,
+                keywords: ['usage', 'spend', 'credits', 'billing'],
+            },
+        ],
+    },
+    {
+        level: 'environment',
         id: 'environment-replay',
         title: 'Session replay',
         group: 'Products',
@@ -1625,11 +1742,11 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'replay-masking',
                 title: 'Privacy and masking',
                 description:
-                    'Choose what data gets masked in your session recordings. For more control, configure masking directly in your code.',
+                    'Choose what data gets masked in your session recordings, on the web and in mobile apps. For more control, configure masking directly in your code.',
                 docsUrl: 'https://posthog.com/docs/session-replay/privacy',
                 platformSupport: FEATURE_SUPPORT.sessionReplayMasking,
                 component: <ReplayMaskingSettings />,
-                keywords: ['redact', 'sensitive', 'pii', 'hide', 'mask', 'privacy', 'gdpr'],
+                keywords: ['redact', 'sensitive', 'pii', 'hide', 'mask', 'privacy', 'gdpr', 'mobile'],
             },
             {
                 id: 'replay-network',
@@ -1732,7 +1849,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'When on, PostHog learns reusable answers from public human replies on resolved support tickets.',
                 component: <LearnFromSupportSection />,
-                flag: ['PRODUCT_SUPPORT_AI_SUGGESTION_ORGS', 'PRODUCT_BUSINESS_KNOWLEDGE'],
+                flag: 'PRODUCT_SUPPORT_AI_SUGGESTION_ORGS',
                 allowForTeam: (t) => !!t?.conversations_enabled,
                 keywords: ['learn', 'support', 'ticket', 'resolved', 'business', 'knowledge', 'conversation'],
             },
@@ -1777,7 +1894,6 @@ export const SETTINGS_MAP: SettingSection[] = [
         id: 'environment-business-knowledge',
         title: 'Business knowledge',
         group: 'Products',
-        flag: 'PRODUCT_BUSINESS_KNOWLEDGE',
         settings: [
             {
                 id: 'business-knowledge-connect-agent',
@@ -1785,7 +1901,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description:
                     'Let your own AI agent search this business knowledge through the PostHog MCP server. The agent signs in with a project secret API key, so it works without a user.',
                 component: <ConnectAgentSetting />,
-                flag: 'BUSINESS_KNOWLEDGE_MCP',
                 keywords: ['business', 'knowledge', 'agent', 'mcp', 'api key', 'secret', 'search'],
             },
             {
@@ -2226,6 +2341,21 @@ export const SETTINGS_MAP: SettingSection[] = [
     },
     {
         level: 'environment',
+        id: 'environment-slack-app',
+        title: 'Slack app',
+        flag: 'SLACK_APP_WEB_SETTINGS',
+        keywords: ['slack', 'reactions', 'channel', 'thread', 'mention'],
+        settings: [
+            {
+                id: 'slack-app',
+                title: null,
+                component: <SlackAppSettings />,
+                keywords: ['slack', 'project', 'thread', 'model', 'repository', 'shared', 'connect', 'workspace'],
+            },
+        ],
+    },
+    {
+        level: 'environment',
         id: 'environment-integrations',
         title: 'Integrations',
         settings: [
@@ -2655,6 +2785,23 @@ export const SETTINGS_MAP: SettingSection[] = [
     },
     {
         level: 'organization',
+        id: 'organization-service-accounts',
+        title: 'Service accounts',
+        flag: 'SERVICE_ACCOUNTS',
+        minimumAccessLevel: OrganizationMembershipLevel.Admin,
+        settings: [
+            {
+                id: 'service-accounts',
+                title: 'Service accounts',
+                description:
+                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
+                component: <ServiceAccounts />,
+                keywords: ['service account', 'integration', 'automation'],
+            },
+        ],
+    },
+    {
+        level: 'organization',
         id: 'organization-oauth-apps',
         title: 'OAuth applications',
         minimumAccessLevel: OrganizationMembershipLevel.Admin,
@@ -2663,7 +2810,7 @@ export const SETTINGS_MAP: SettingSection[] = [
                 id: 'organization-oauth-apps-list',
                 title: 'OAuth applications',
                 description:
-                    'OAuth applications linked to your organization. Expand one to see its provisioning review or to request verification.',
+                    'OAuth applications linked to your organization. Open one to see its provisioning review, what PostHog read from it, or to request verification.',
                 component: <OAuthApps />,
                 keywords: [
                     'oauth',
@@ -2893,6 +3040,14 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <WebAnalyticsAchievementsSetting />,
                 flag: 'WEB_ANALYTICS_ACHIEVEMENTS',
                 keywords: ['web analytics', 'achievements', 'gamification', 'badges', 'streak'],
+            },
+            {
+                id: 'ui-sounds',
+                title: 'Button sounds',
+                description:
+                    'Play a quiet click when you press a button, switch, checkbox, tab, or menu item. This setting applies to this browser only.',
+                component: <UiSoundsSetting />,
+                keywords: ['sound', 'audio', 'click', 'feedback', 'tactile'],
             },
             {
                 id: 'hedgehog-mode',

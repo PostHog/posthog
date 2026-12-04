@@ -57,28 +57,24 @@ class MetricQueryTooManyRowsError(ValueError):
     """
 
 
-# Private-alpha gate. Every read surface (viewset, query runner, MCP tools)
-# must check the same flag, or one of them becomes a bypass.
-METRICS_FEATURE_FLAG = "metrics"
-
-# Extra gate for the error-spike overlay PoC, layered on top of METRICS_FEATURE_FLAG.
+# Gate for the error-spike overlay PoC.
 # Staff-only while it is a proof of concept.
 METRICS_ERROR_OVERLAYS_FEATURE_FLAG = "metrics-error-overlays"
 
-# Gates the Grafana and screenshot dashboard import, on top of METRICS_FEATURE_FLAG.
+# Gates the Grafana and screenshot dashboard import.
 METRICS_DASHBOARD_IMPORT_FEATURE_FLAG = "metrics-dashboard-import"
 
 # Gates the suggested dashboards menu, and the background analysis and AI generation for a team.
 METRICS_SUGGESTED_DASHBOARDS_FEATURE_FLAG = "metrics-suggested-dashboards"
 
-# Gates recording rules, on top of METRICS_FEATURE_FLAG. It gates both the API and the evaluation, so turning it
+# Gates recording rules. It gates both the API and the evaluation, so turning it
 # off for a project also stops the rules that project already has.
 METRICS_RECORDING_RULES_FEATURE_FLAG = "metrics-recording-rules"
 
 # Each rule runs one PromQL query a minute, one after another inside the team's evaluation budget.
 MAX_RECORDING_RULES_PER_TEAM = 20
 
-# Gates the metrics that the query computes from spans and logs, on top of METRICS_FEATURE_FLAG.
+# Gates the metrics that the query computes from spans and logs.
 METRICS_DERIVED_SERIES_FEATURE_FLAG = "metrics-derived-series"
 
 # Names under this prefix are computed from spans and logs at query time, never ingested.
@@ -178,6 +174,9 @@ class MetricQueryRequest:
     # False leaves a bucket without data as a None point (a gap), so a mean over the points skips it.
     # A formula needs aligned values, so it requires the zero fill.
     zero_fill: bool = True
+    # True keeps the series that are largest in the last bucket when a clause has more than the series cap,
+    # for a caller that reads only that bucket. Unaggregated clauses are capped in the query and ignore it.
+    rank_by_last_bucket: bool = False
 
     def __post_init__(self) -> None:
         if not self.clauses:

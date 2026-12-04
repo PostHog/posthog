@@ -1,12 +1,14 @@
 import os
 import json
+import time
 import base64
 import hashlib
 import importlib
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Optional, cast
+from typing import Any, Optional, cast
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -14,6 +16,7 @@ from posthog.test.base import APIBaseTest, FuzzyInt
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import OperationalError
 from django.http import HttpResponse
 from django.test import SimpleTestCase, override_settings
@@ -51,10 +54,10 @@ from posthog.models.oauth import (
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.team.team import Team
-from posthog.models.user import User
+from posthog.models.user import OnboardingSkippedReason, User
 from posthog.scopes.ceilings import MIN_SCOPES_BEFORE_TRUNCATION
 from posthog.scopes.exposure import ALL_SCOPES, UNPRIVILEGED_SCOPES
-from posthog.scopes.oauth import ALWAYS_ALLOWED_SCOPES, EMA_ISSUER_MANAGE_SCOPE, OAUTH_SCOPES_SUPPORTED
+from posthog.scopes.oauth import ALWAYS_ALLOWED_SCOPES, EMA_ISSUER_MANAGE_SCOPE
 from posthog.settings.utils import generate_rsa_private_key_pem
 from posthog.utils import absolute_uri
 
@@ -262,6 +265,30 @@ class TestOAuthAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.cookies[PENDING_OAUTH_CONNECTION_COOKIE]["max-age"], 0)
+
+    @parameterized.expand(
+        [
+            ("stale_session_allows", "stale", True, status.HTTP_403_FORBIDDEN),
+            ("step_up_session_allows", "step_up", True, status.HTTP_403_FORBIDDEN),
+            ("stale_session_declines", "stale", False, status.HTTP_200_OK),
+        ]
+    )
+    def test_consent_needs_a_recent_sign_in_only_to_allow(self, _name, session_state, allow, expected_status):
+        if session_state == "step_up":
+            session = self.client.session
+            session[settings.SESSION_STEP_UP_REQUIRED_KEY] = True
+            session.save()
+        age = settings.SESSION_SENSITIVE_ACTIONS_AGE + 10 if session_state == "stale" else 0
+
+        with time_machine.travel(timezone.now() + timedelta(seconds=age), tick=False):
+            response = self.client.post(
+                "/oauth/authorize/", {**self.base_authorization_post_body, "allow": allow}, format="json"
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            self.assertEqual(response.json()["code"], "sensitive_action_required_reauth")
+            self.assertFalse(OAuthGrant.objects.filter(application=self.confidential_application).exists())
 
     def test_authorize_successful_with_required_params(self):
         response = self.client.get(self.base_authorization_url)
@@ -480,6 +507,137 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         template_context = mock_render.call_args.kwargs["context"]
         self.assertNotIn("oauth_mcp_consent", template_context)
+
+    def _new_connector_signup_consent_url(self, overrides: dict[str, Any]) -> str:
+        case: dict[str, Any] = {
+            "skipped_reason": OnboardingSkippedReason.CONNECTOR,
+            "signup_organization_id": self.organization.id,
+            "ingested_event": False,
+            "resource": "https://mcp.posthog.com/mcp",
+            "redirect_uri": "https://example.com/callback",
+            "pending_connection_client_id": self.confidential_application.client_id,
+            "member_connected_app_is_first_party": None,
+            "member_holds_bare_access_token": False,
+            **overrides,
+        }
+        self.user.onboarding_skipped_reason = case["skipped_reason"]
+        self.user.onboarding_skipped_organization_id = case["signup_organization_id"]
+        self.user.date_joined = timezone.now()
+        self.user.save()
+        self.team.ingested_event = case["ingested_event"]
+        self.team.save()
+        self.confidential_application.redirect_uris = "https://example.com/callback http://localhost:8237/callback"
+        self.confidential_application.save()
+        if case["pending_connection_client_id"] is not None:
+            self.client.cookies[PENDING_OAUTH_CONNECTION_COOKIE] = PendingOAuthConnection(
+                client_name="Signup App", client_id=case["pending_connection_client_id"]
+            ).to_cookie_value()
+        member = User.objects.create_and_join(self.organization, "member@example.com", None)
+        if case["member_connected_app_is_first_party"] is not None:
+            self.public_application.is_first_party = case["member_connected_app_is_first_party"]
+            self.public_application.save()
+            OAuthRefreshToken.objects.create(
+                user=member, application=self.public_application, token="member_refresh_token"
+            )
+        if case["member_holds_bare_access_token"]:
+            OAuthAccessToken.objects.create(
+                user=member,
+                application=self.confidential_application,
+                token="member_access_token",
+                expires=timezone.now() + timedelta(hours=1),
+                scope="openid",
+            )
+        url = self.replace_param_in_url(self.base_authorization_url, "redirect_uri", case["redirect_uri"])
+        return f"{url}&{urlencode({'resource': case['resource']})}"
+
+    @parameterized.expand(
+        [
+            ("test_arm", {}, "test", True, True),
+            ("control_arm", {}, "control", None, True),
+            ("web_signup", {"skipped_reason": None}, "test", None, False),
+            ("organization_already_sends_events", {"ingested_event": True}, "test", None, False),
+            ("signed_up_into_another_organization", {"signup_organization_id": uuid4()}, "test", None, False),
+            ("untrusted_resource", {"resource": "https://evil.example.com/mcp"}, "test", None, False),
+            ("loopback_redirect", {"redirect_uri": "http://localhost:8237/callback"}, "test", None, False),
+            ("no_pending_connection", {"pending_connection_client_id": None}, "test", None, False),
+            (
+                "pending_connection_for_another_client",
+                {"pending_connection_client_id": "test_public_client_id"},
+                "test",
+                None,
+                False,
+            ),
+            (
+                "organization_already_connected_an_app",
+                {"member_connected_app_is_first_party": False},
+                "test",
+                None,
+                False,
+            ),
+            (
+                "organization_holds_only_first_party_and_directly_minted_tokens",
+                {"member_connected_app_is_first_party": True, "member_holds_bare_access_token": True},
+                "test",
+                True,
+                True,
+            ),
+        ]
+    )
+    @time_machine.travel("2026-03-01 12:00:00", tick=False)
+    @patch("posthoganalytics.get_feature_flag")
+    def test_authorize_offers_the_setup_step_only_to_new_connector_signups(
+        self,
+        _name: str,
+        overrides: dict[str, Any],
+        flag_variant: str,
+        expected_step: bool | None,
+        expect_exposure: bool,
+        mock_get_feature_flag: MagicMock,
+    ) -> None:
+        mock_get_feature_flag.return_value = flag_variant
+
+        response = self.client.get(self._new_connector_signup_consent_url(overrides))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.context["posthog_app_context"].get("oauth_connect_setup_step"), expected_step)
+        flag_calls = [
+            call for call in mock_get_feature_flag.call_args_list if call.args[0] == "oauth-connect-setup-step"
+        ]
+        self.assertEqual(len(flag_calls), 1 if expect_exposure else 0)
+        if expect_exposure:
+            self.assertEqual(flag_calls[0].kwargs["groups"]["organization"], str(self.organization.id))
+            self.assertIs(flag_calls[0].kwargs["send_feature_flag_events"], True)
+            self.assertIs(flag_calls[0].kwargs["only_evaluate_locally"], True)
+
+    @parameterized.expand(
+        [
+            (
+                "organization_query_fails",
+                "posthog.api.oauth.connect_setup_step.OAuthRefreshToken",
+                {"objects.filter.side_effect": OperationalError("server closed the connection unexpectedly")},
+            ),
+            (
+                "flag_evaluation_fails",
+                "posthog.api.oauth.connect_setup_step.flag_identity",
+                {"side_effect": RuntimeError("flag identity unavailable")},
+            ),
+        ]
+    )
+    @time_machine.travel("2026-03-01 12:00:00", tick=False)
+    def test_authorize_renders_consent_without_the_setup_step_when_the_check_fails(
+        self, _name: str, failing_target: str, failure: dict[str, Any]
+    ) -> None:
+        url = self._new_connector_signup_consent_url({})
+
+        with (
+            patch(failing_target, **failure),
+            patch("posthog.api.oauth.connect_setup_step.capture_exception") as mock_capture_exception,
+        ):
+            response = self.client.get(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn("oauth_connect_setup_step", response.context["posthog_app_context"])
+        mock_capture_exception.assert_called_once()
 
     def test_authorize_reports_whether_access_controls_apply(self):
         def applies() -> bool:
@@ -4158,6 +4316,45 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(body["error"], "invalid_scope")
         self.assertIn("experiment:read", body["error_description"])
 
+    @parameterized.expand([("first_party",), ("auto_approval",)])
+    @time_machine.travel("2026-01-01 00:00:00", tick=False)
+    def test_skipped_consent_waits_for_a_recent_sign_in_then_completes_on_reload(self, grant_path):
+        self.client.force_login(self.user)
+        url = f"{self.base_authorization_url}&state=request-state-123"
+        if grant_path == "first_party":
+            self.confidential_application.is_first_party = True
+            self.confidential_application.save()
+        else:
+            self._set_scope_split(["experiment:read"], [])
+            OAuthAccessToken.objects.create(
+                application=self.confidential_application,
+                user=self.user,
+                token="at_auto_approval_stale_session",
+                expires=timezone.now() + timedelta(days=1),
+                scope="experiment:read",
+                scoped_teams=[self.team.id],
+                scoped_organizations=None,
+            )
+            url += "&scope=experiment:read&approval_prompt=auto"
+
+        with time_machine.travel(
+            timezone.now() + timedelta(seconds=settings.SESSION_SENSITIVE_ACTIONS_AGE + 10), tick=False
+        ):
+            stale_response = self.client.get(url)
+
+            session = self.client.session
+            session[settings.SESSION_LAST_REAUTH_AT_KEY] = time.time()
+            session.save()
+            reloaded_response = self.client.get(url)
+
+        self.assertEqual(stale_response.status_code, status.HTTP_200_OK)
+        self.assertIs(stale_response.context["posthog_app_context"]["oauth_reauthentication_required"], True)
+
+        self.assertEqual(reloaded_response.status_code, status.HTTP_302_FOUND)
+        query = parse_qs(urlparse(reloaded_response["Location"]).query)
+        self.assertEqual(query["state"], ["request-state-123"])
+        self.assertEqual(OAuthGrant.objects.get(code=query["code"][0]).code_challenge, self.code_challenge)
+
     @time_machine.travel("2025-01-01 00:00:00", tick=False)
     def test_auto_approval_skipped_when_request_omits_required_scope(self):
         # An existing token covering the (optional-only) request must not auto-approve
@@ -5388,6 +5585,69 @@ class TestOAuthAPI(APIBaseTest):
             OAuthRefreshToken.objects.filter(application=self.public_application, revoked__isnull=True).exists()
         )
 
+    @parameterized.expand([("narrowed_to_one_team", True), ("emptied", False)])
+    @time_machine.travel("2026-01-01 00:00:00", tick=False)
+    def test_dcr_non_rotating_refresh_reads_teams_changed_while_waiting_for_the_lock(
+        self, _name: str, keeps_a_team: bool
+    ):
+        # The request reads the refresh token in autocommit, then a resource removal narrows its
+        # teams while the request waits for the connection lock. Narrowing the row from inside the
+        # lock call stands in for that commit. The new access token must carry the narrowed teams.
+        self.public_application.is_dcr_client = True
+        self.public_application.save()
+        other_team = Team.objects.create(organization=self.organization, name="Other team")
+
+        response = self.client.post(
+            "/oauth/authorize/",
+            {
+                "client_id": self.public_application.client_id,
+                "redirect_uri": "https://example.com/callback",
+                "response_type": "code",
+                "code_challenge": self.code_challenge,
+                "code_challenge_method": "S256",
+                "allow": True,
+                "access_level": OAuthApplicationAccessLevel.ALL.value,
+                "scoped_organizations": [],
+                "scoped_teams": [],
+                "scope": "openid",
+            },
+        )
+        code = response.json()["redirect_to"].split("code=")[1].split("&")[0]
+        refresh_token = self.post(
+            "/oauth/token/",
+            {
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": self.public_application.client_id,
+                "redirect_uri": "https://example.com/callback",
+                "code_verifier": self.code_verifier,
+            },
+        ).json()["refresh_token"]
+        OAuthRefreshToken.objects.filter(token=refresh_token).update(scoped_teams=[self.team.id, other_team.id])
+
+        remaining_teams = [other_team.id] if keeps_a_team else []
+
+        def remove_the_team(**kwargs: object) -> None:
+            OAuthRefreshToken.objects.filter(token=refresh_token).update(scoped_teams=remaining_teams)
+
+        with patch("posthog.api.oauth.views.lock_oauth_connection", side_effect=remove_the_team):
+            refresh_response = self.post(
+                "/oauth/token/",
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": self.public_application.client_id,
+                },
+            )
+
+        if keeps_a_team:
+            self.assertEqual(refresh_response.status_code, status.HTTP_200_OK)
+            new_access_token = OAuthAccessToken.objects.get(token=refresh_response.json()["access_token"])
+            self.assertEqual(new_access_token.scoped_teams, [other_team.id])
+        else:
+            self.assertEqual(refresh_response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(refresh_response.json()["error"], "invalid_grant")
+
     @time_machine.travel("2025-01-01 00:00:00", tick=False)
     def test_non_dcr_client_refresh_token_is_rotated(self):
         self.public_application.is_dcr_client = False
@@ -5807,6 +6067,7 @@ class TestOAuthFunnelInstrumentation(APIBaseTest):
         self.assertEqual(props["granted_scopes"], "openid")
         self.assertEqual(props["granted_scope_count"], 1)
         self.assertFalse(props["has_scoped_organizations"])
+        self.assertEqual(granted[0].kwargs["groups"], {"organization": str(self.organization.id)})
         self.assertEqual(self._events(mock_capture, "oauth_authorization_denied"), [])
 
     def test_declining_consent_captures_denied_not_granted(self):
@@ -5858,6 +6119,7 @@ class TestOAuthFunnelInstrumentation(APIBaseTest):
         issued = self._events(mock_capture, "oauth_token_issued")
         self.assertEqual(len(issued), 1)
         self.assertEqual(issued[0].kwargs["distinct_id"], str(self.user.distinct_id))
+        self.assertEqual(issued[0].kwargs["groups"], {"organization": str(self.organization.id)})
         props = issued[0].kwargs["properties"]
         self.assertEqual(props["grant_type"], "authorization_code")
         self.assertEqual(props["client_name"], self.application.name)
@@ -6122,6 +6384,124 @@ class TestLocalhostLoopbackRedirectUri(APIBaseTest):
         self.assertNotEqual(response.status_code, status.HTTP_200_OK)
 
 
+@override_settings(OAUTH_PROXY_CALLBACK_URLS=["https://proxy.example/oauth/callback/"])
+class TestOAuthProxyClientCallbackRedirectUri(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "own_client_route",
+                "https://proxy.example/oauth/callback/",
+                "https://proxy.example/oauth/callback/app_a/",
+                True,
+            ),
+            ("shared_route", "https://proxy.example/oauth/callback/", "https://proxy.example/oauth/callback/", True),
+            (
+                "other_client_route",
+                "https://proxy.example/oauth/callback/",
+                "https://proxy.example/oauth/callback/app_b/",
+                False,
+            ),
+            (
+                "shared_route_not_registered",
+                "https://app.example/cb",
+                "https://proxy.example/oauth/callback/app_a/",
+                False,
+            ),
+            (
+                "other_client_route_registered_explicitly",
+                "https://proxy.example/oauth/callback/ https://proxy.example/oauth/callback/app_b/",
+                "https://proxy.example/oauth/callback/app_b/",
+                False,
+            ),
+            (
+                "shared_route_with_extra_query",
+                "https://proxy.example/oauth/callback/",
+                "https://proxy.example/oauth/callback/?client=app_a",
+                False,
+            ),
+            (
+                "callback_of_unlisted_host",
+                "https://other.example/oauth/callback/",
+                "https://other.example/oauth/callback/app_a/",
+                False,
+            ),
+            (
+                "other_client_route_registered_with_default_port",
+                "https://proxy.example:443/oauth/callback/app_b/",
+                "https://proxy.example:443/oauth/callback/app_b/",
+                False,
+            ),
+            (
+                "other_client_route_registered_with_encoded_host",
+                "https://proxy%2Eexample/oauth/callback/app_b/",
+                "https://proxy%2Eexample/oauth/callback/app_b/",
+                False,
+            ),
+            (
+                "other_client_route_registered_with_ideographic_dot",
+                "https://proxy\u3002example/oauth/callback/app_b/",
+                "https://proxy\u3002example/oauth/callback/app_b/",
+                False,
+            ),
+            (
+                "shared_route_with_userinfo_and_query",
+                "https://proxy.example/oauth/callback/",
+                "https://x@proxy.example/oauth/callback/?client=app_b",
+                False,
+            ),
+            (
+                "shared_route_with_path_param",
+                "https://proxy.example/oauth/callback/",
+                "https://x@proxy.example/oauth/callback/;app_b",
+                False,
+            ),
+            (
+                "own_client_route_of_a_client_id_with_dot_segments",
+                "https://proxy.example/oauth/callback/",
+                "https://proxy.example/oauth/callback/https://attacker.example/t/../../../../app_b/",
+                False,
+                "https://attacker.example/t/../../../../app_b",
+            ),
+        ]
+    )
+    def test_proxy_callback_is_bound_to_the_requesting_client(
+        self, _name: str, registered: str, requested: str, allowed: bool, client_id: str = "app_a"
+    ) -> None:
+        app = OAuthApplication(client_id=client_id, redirect_uris=registered)
+
+        result = OAuthValidator().validate_redirect_uri(client_id, requested, SimpleNamespace(client=app))
+
+        assert result is allowed
+
+    @parameterized.expand(
+        [
+            ("shared_route", "https://proxy.example/oauth/callback/", True),
+            ("unrelated_host", "https://app.example/oauth/callback/app_b/", True),
+            ("client_route", "https://proxy.example/oauth/callback/app_b/", False),
+            ("client_route_other_case", "HTTPS://PROXY.EXAMPLE/oauth/callback/app_b/", False),
+            ("client_route_with_default_port", "https://proxy.example:443/oauth/callback/app_b/", False),
+            ("client_route_with_dot_segment", "https://proxy.example/oauth/x/../callback/app_b/", False),
+            ("other_path_on_proxy_host", "https://proxy.example/somewhere/", False),
+        ]
+    )
+    def test_only_the_shared_proxy_callback_can_be_registered(self, _name: str, redirect_uri: str, valid: bool) -> None:
+        app = OAuthApplication(
+            client_id="app_a",
+            redirect_uris=redirect_uri,
+            client_type=OAuthApplication.CLIENT_PUBLIC,
+            authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+            algorithm="RS256",
+        )
+
+        try:
+            app.clean()
+            error = None
+        except ValidationError as e:
+            error = str(e)
+
+        assert error is None if valid else "reserved for the PostHog OAuth proxy" in str(error)
+
+
 class TestOAuthAuthorizationServerMetadata(APIBaseTest):
     """Tests for OAuth 2.0 Authorization Server Metadata (RFC 8414)."""
 
@@ -6240,7 +6620,7 @@ class TestOAuthAuthorizationServerMetadata(APIBaseTest):
         response = self.client.get("/.well-known/oauth-authorization-server")
         agent_auth = response.json()["agent_auth"]
 
-        self.assertTrue(agent_auth["skill"].endswith("/auth.md"))
+        self.assertEqual(agent_auth["skill"], "https://posthog.com/auth.md")
         self.assertTrue(agent_auth["identity_endpoint"].endswith("/oauth/token/"))
         self.assertEqual(agent_auth["identity_types_supported"], ["identity_assertion"])
         self.assertEqual(
@@ -6313,38 +6693,13 @@ class TestOpenIDProviderMetadataEndpoint(APIBaseTest):
 
 
 class TestOAuthClientManifest(APIBaseTest):
-    """Tests for the auth.md agent-registration manifest."""
-
-    def test_returns_markdown(self):
-        response = self.client.get("/auth.md")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn("text/markdown", response["Content-Type"])
-
-    def test_manifest_describes_identity_flow(self):
-        response = self.client.get("/auth.md")
-        body = response.content.decode()
-
-        self.assertIn("# PostHog", body)
-        self.assertIn("/oauth/token/", body)
-        self.assertIn("urn:ietf:params:oauth:token-type:id-jag", body)
-        self.assertIn("/.well-known/oauth-protected-resource", body)
-
-    def test_manifest_lists_scopes(self):
-        response = self.client.get("/auth.md")
-        body = response.content.decode()
-
-        for scope in OAUTH_SCOPES_SUPPORTED:
-            with self.subTest(scope=scope):
-                self.assertIn(f"`{scope}`", body)
-                # A scope with no description falls back to its own name, so an
-                # advertised scope nobody wrote a line for reads as "`x`: x".
-                self.assertNotIn(f"`{scope}`: {scope}", body)
-
-    def test_manifest_accessible_without_authentication(self):
+    def test_service_root_manifest_redirects_to_the_shared_copy(self):
         self.client.logout()
 
         response = self.client.get("/auth.md")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        self.assertEqual(response.status_code, status.HTTP_301_MOVED_PERMANENTLY)
+        self.assertEqual(response["Location"], "https://posthog.com/auth.md")
 
 
 class TestOAuthProtectedResourceMetadata(APIBaseTest):

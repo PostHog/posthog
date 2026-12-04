@@ -65,6 +65,7 @@ import {
     ScenePanelDivider,
     ScenePanelInfoSection,
 } from '~/layout/scenes/SceneLayout'
+import { TodayFileScenePinButton } from '~/layout/today/TodayFileScenePinButton'
 import { defaultDataTableColumns } from '~/queries/nodes/DataTable/utils'
 import { Query } from '~/queries/Query/Query'
 import { NodeKind, ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
@@ -100,6 +101,7 @@ import { AGENT_TOOL_APPLY_BACK_CONTEXT_ITEM, useAttachedContext } from 'products
 import { featureFlagContextItems } from './featureFlagAiContext'
 import { openFeatureFlagArchiveDialog } from './featureFlagArchiveDialog'
 import { openFeatureFlagDeleteDialog } from './featureFlagDeleteDialog'
+import { FeatureFlagDeleteInProjectsResultModal } from './FeatureFlagDeleteInProjectsResultModal'
 import { FeatureFlagEvaluationContexts } from './FeatureFlagEvaluationContexts'
 import { ExperimentsTab } from './FeatureFlagExperimentsTab'
 import { FeedbackTab } from './FeatureFlagFeedbackTab'
@@ -827,6 +829,7 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                     )}
                     <SceneTitleSection
                         name={featureFlag.key}
+                        nameAction={<TodayFileScenePinButton pane="release" dataAttrKey="feature-flag" />}
                         description={featureFlag.name}
                         resourceType={{
                             type: featureFlag.active ? 'feature_flag' : 'feature_flag_off',
@@ -872,6 +875,10 @@ export function FeatureFlag({ id }: FeatureFlagLogicProps): JSX.Element {
                     />
                 </SceneContent>
             </div>
+            {/* Rendered at the scene, not in the Projects tab, so a delete that finishes on another tab still reports its result. */}
+            {featureFlags[FEATURE_FLAGS.FEATURE_FLAG_DELETE_IN_PROJECTS] && (
+                <FeatureFlagDeleteInProjectsResultModal id={props.id} />
+            )}
             <QuickSurveyModal
                 context={{
                     type: QuickSurveyType.FEATURE_FLAG,

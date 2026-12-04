@@ -15,7 +15,7 @@ from products.experiments.backend.models.experiment import (
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 # The legacy conversion reads only the count query's series. The fixture names no query kind of another
-# product, so hoglint's `drives` reading does not count these tests as driving a trends query runner.
+# product, so Hoglint's `drives` reading does not count these tests as driving a trends query runner.
 LEGACY_TRENDS_METRIC = {
     "kind": "ExperimentTrendsQuery",
     "count_query": {"series": [{"kind": "EventsNode", "event": "$pageview"}]},
@@ -56,7 +56,7 @@ class TestExperimentsConsole(BaseTest):
         saved_metric = ExperimentSavedMetric.objects.create(team=self.team, name="Signups", query=LEGACY_TRENDS_METRIC)
         self.experiment.saved_metrics.add(saved_metric)
 
-        team_page = self.client.get(f"/admin/console/teams/{self.team.pk}/").content.decode()
+        team_page = self.client.get(f"/admin/console/projects/{self.team.pk}/").content.decode()
         assert f"/admin/console/tools/experiments/?team={self.team.pk}" in team_page
 
         pages = {
@@ -67,10 +67,13 @@ class TestExperimentsConsole(BaseTest):
             f"/admin/console/tools/experiment-recalculations/?run={run.pk}": "timeout in ClickHouse",
             f"/admin/console/tools/experiment-recalculations/live/run-failures/?run={run.pk}": "timeout in ClickHouse",
         }
+        team_url = f"/admin/console/projects/{self.team.pk}/"
         for url, expected in pages.items():
             response = self.client.get(url)
             assert response.status_code == 200, url
             assert expected in response.content.decode(), url
+            if "?" in url and "/live/" not in url:
+                assert team_url in [crumb.href for crumb in response.context["place_crumbs"]], url
 
         experiment_page = self.client.get(f"/admin/console/tools/experiments/?experiment={self.experiment.pk}")
         content = experiment_page.content.decode()
@@ -92,7 +95,7 @@ class TestExperimentsConsole(BaseTest):
             ("retry_latest_failures", "retry-failures", ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE),
         ]
     )
-    @patch("products.experiments.backend.staff_operations.start_metrics_recalculation_workflow")
+    @patch("products.experiments.backend.recalculation.admission.start_metrics_recalculation_workflow")
     def test_starting_a_recalculation_dispatches_the_workflow_and_opens_the_run(
         self, _name: str, operation_key: str, trigger: str, start_workflow: MagicMock
     ) -> None:
@@ -151,7 +154,7 @@ class TestExperimentsConsole(BaseTest):
         )
 
         confirm_page = self.client.get(f"/admin/console/tools/experiment-recalculations/{operation_key}/?run={run.pk}")
-        assert f"recalculation {run.pk} of experiment {self.experiment.pk}, team {self.team.pk}" in (
+        assert f"recalculation {run.pk} of experiment {self.experiment.pk}, project {self.team.pk}" in (
             confirm_page.content.decode()
         )
 

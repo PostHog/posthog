@@ -18,6 +18,7 @@ on:
         paths:
             - 'products/desktop/**'
             - 'packages/agent/**'
+            - 'products/canvas/packages/canvas_builder/**'
             - '.github/workflows/desktop-typecheck.yml'
 
 concurrency:
@@ -28,10 +29,12 @@ env:
     # npm's audit blocks the pnpm bootstrap. See .github/actions/pnpm-install for why.
     NPM_CONFIG_AUDIT: 'false'
     NPM_CONFIG_FUND: 'false'
+    # Jobs here that skip .github/actions/setup-pnpm still run turbo, so opt them out of its telemetry.
+    TURBO_TELEMETRY_DISABLED: '1'
 
 jobs:
     changes:
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: github.event_name != 'push' && github.event_name != 'merge_group' && inputs.run-suite == ''
         permissions:
@@ -44,7 +47,7 @@ jobs:
             workflow: ${{ steps.filter.outputs.workflow || 'true' }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               if: github.event_name == 'pull_request'
               with:
                   persist-credentials: false
@@ -53,7 +56,7 @@ jobs:
 
             # Own rate-limit bucket; the shared GITHUB_TOKEN goes hot at merge peaks.
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/create-github-app-token@v3.1.1
+            - uses: actions/create-github-app-token@v3.4.0
               id: app-token
               # forks can't read org secrets, so fall back to github.token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -93,7 +96,7 @@ jobs:
         needs: changes
         # Fail closed: if change detection itself failed, run instead of skipping.
         if: ${{ !cancelled() && (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) &&github.event_name != 'merge_group' && (inputs.run-suite == 'true' || (inputs.run-suite == '' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.workflow == 'true'))) }}
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         permissions:
             contents: read
@@ -103,23 +106,24 @@ jobs:
         steps:
             - name: Checkout
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
                       /products/desktop/
                       /packages/agent/
+                      /products/canvas/packages/canvas_builder/
                   sparse-checkout-cone-mode: false
 
             - name: Setup pnpm
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: pnpm/action-setup@v6.0.9
+              uses: pnpm/action-setup@v6.1.1
               with:
                   package_json_file: products/desktop/package.json
 
             - name: Setup Node.js
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/setup-node@v6.4.0
+              uses: actions/setup-node@v6.5.0
               with:
                   node-version-file: products/desktop/.node-version
 
@@ -132,7 +136,7 @@ jobs:
             # lint forbids. Saves are gated to master pushes below.
             - name: Restore pnpm store
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/cache/restore@v5.0.3
+              uses: actions/cache/restore@v5.1.0
               with:
                   path: ${{ steps.pnpm-store.outputs.path }}
                   key: desktop-pnpm-${{ runner.os }}-${{ hashFiles('products/desktop/pnpm-lock.yaml') }}
@@ -152,7 +156,7 @@ jobs:
     desktop-typecheck-pass:
         needs: [changes, typecheck]
         name: Desktop Typecheck Pass
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

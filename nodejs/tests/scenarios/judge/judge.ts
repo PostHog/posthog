@@ -5,26 +5,27 @@ import type { Named } from '../cards'
 import type { SeedState } from '../generator/generator'
 import type { CyclotronProbe } from '../probe/cyclotron-probe'
 import type { TruthRecord } from '../provider-edge'
+import { TRUTH_PAGE_LIMIT } from '../provider-edge/truth'
 import { INVARIANTS, deliveryKey, residentBacklogIntact } from './invariants'
-import type { JudgeEvidence } from './invariants'
+import type { JudgeEvidence, RunBoundary } from './invariants'
 import type { TruthRead, TruthSource } from './truth'
 
 export type IntakeAnswer = (
     | { accepted: true }
     | { accepted: false; transportError: string }
     | { accepted: false; status: number; outcome?: string }
-) & { retries?: number }
+) & { retries?: number; attemptsMs?: number[] }
 
 export type FollowUpAnswer = IntakeAnswer | { notSent: string }
 
 export type JournalEntry = {
     unitId: string
-    kind: 'event' | 'capture' | 'transactional'
+    kind: 'event' | 'capture' | 'transactional' | 'webhook'
     teamId: number
     offeredAt: number
     step?: number
     answer: IntakeAnswer
-    expect: { deliveries: string[] }
+    expect: { deliveries: string[]; dueAt?: number }
     followUp?: FollowUpAnswer
 }
 
@@ -34,7 +35,11 @@ export type Convergence = {
     unrecorded: string[]
     tookMs: number
     unread?: string
+    feedbackInFlight?: number
 }
+
+export const feedbackInFlightReasonOf = (posts: number): string =>
+    `feedback in flight at the final read: the edge was still posting the feedback of ${posts} send${posts === 1 ? '' : 's'}`
 
 export type InvariantResult = {
     name: string
@@ -44,9 +49,12 @@ export type InvariantResult = {
     violation?: string
     unitIds: string[]
     crossedBy?: string
+    unjudged?: string
+    missing?: string[]
+    extra?: string[]
 }
 
-export type RunEvidence = Pick<JudgeEvidence, 'janitorResets'>
+export type RunEvidence = Pick<JudgeEvidence, 'janitorResets'> & Pick<RunBoundary, 'unobserved'>
 
 export interface Judge {
     open(seed: Pick<SeedState, 'teamIds'>): Promise<void>
@@ -58,7 +66,17 @@ export interface Judge {
         run: RunEvidence,
         signal?: AbortSignal
     ): Promise<InvariantResult[]>
-    evidence(): { journal: JournalEntry[]; truth: TruthRecord[]; fetchRetries: number; unread?: string }
+    evidence(): {
+        journal: JournalEntry[]
+        truth: TruthRecord[]
+        truthFrom: number
+        fetchRetries: number
+        unread?: string
+        unsettled?: string
+        horizonAt?: number
+        horizonSeq?: number
+        feedbackInFlight?: number
+    }
 }
 
 export type JudgeOptions = {
@@ -69,12 +87,15 @@ export type JudgeOptions = {
     finalRead?: FinalRead
     pollMs?: number
     now?: () => number
+    drainsFeedback?: boolean
 }
 
 export type FinalRead = { attempts: number; backoffMs: number }
 
 const FINAL_READ: FinalRead = { attempts: 3, backoffMs: 1000 }
+const FINAL_PASSES = 3
 const FINAL: TruthRead = { final: true }
+const FEEDBACK_HEAD_WAIT_MS = 5000
 
 const messageOf = (error: unknown): string =>
     typeof error === 'object' && error !== null && 'message' in error ? String(error.message) : String(error)
@@ -106,12 +127,17 @@ export function createJudge({
     finalRead = FINAL_READ,
     pollMs = 1000,
     now = Date.now,
+    drainsFeedback = false,
 }: JudgeOptions): Judge {
     let journal: JournalEntry[] = []
     let truth: TruthRecord[] = []
     let cursor = 0
+    let truthFrom = 0
+    let horizon: RunBoundary['horizon']
     let teams: number[] = []
     let unread: string | undefined
+    let unsettled: string | undefined
+    let feedbackInFlight: number | undefined
 
     const pullTruth = async (): Promise<void> => {
         for (;;) {
@@ -124,8 +150,13 @@ export function createJudge({
         }
     }
 
-    const pullToHead = async (signal?: AbortSignal): Promise<void> => {
+    const pullToHead = async (
+        signal?: AbortSignal
+    ): Promise<{ runRecordsPastHead: boolean; fullPageAtHead: boolean }> => {
         let head: number | undefined
+        let runRecordsPastHead = false
+        let fullPageAtHead = false
+        const isRunSend = sendOfThisRun()
         try {
             if (signal?.aborted) {
                 throw new Error('the run was stopped')
@@ -141,16 +172,31 @@ export function createJudge({
                 }
                 const page = await retried(() => source.after(cursor, FINAL), finalRead, signal)
                 const records = page.records.filter(({ seq }) => seq > cursor && seq <= head!)
+                runRecordsPastHead ||= page.records.some((record) => record.seq > head! && isRunSend(record))
+                fullPageAtHead = page.records.length >= TRUTH_PAGE_LIMIT && page.records.at(-1)!.seq === head
                 if (records.length === 0) {
                     throw new Error(`the edge answered no records past ${cursor}`)
                 }
                 truth.push(...records)
                 cursor = records.at(-1)!.seq
             }
+            return { runRecordsPastHead, fullPageAtHead }
         } catch (error) {
             const at = head === undefined ? cursor : `${cursor} of ${head}`
             throw new Error(`the truth read hit a harness limit at record ${at}: ${messageOf(error)}`)
         }
+    }
+
+    const readToSettledHead = async (signal?: AbortSignal): Promise<void> => {
+        await pullToHead(signal)
+        for (let pass = 2; pass <= FINAL_PASSES; pass++) {
+            const settled = runSends()
+            const { runRecordsPastHead, fullPageAtHead } = await pullToHead(signal)
+            if (runSends() === settled && !runRecordsPastHead && !fullPageAtHead) {
+                return
+            }
+        }
+        unsettled = `the edge kept accepting this run's sends through ${FINAL_PASSES} final reads of the truth`
     }
 
     const read = async <T>(what: () => Promise<T>): Promise<T | undefined> => {
@@ -179,12 +225,30 @@ export function createJudge({
             .map(({ unitId }) => unitId)
     }
 
+    const ofThisRun = (): ((record: TruthRecord) => boolean) => {
+        const units = new Set(journal.map(({ unitId }) => unitId))
+        return ({ unitId }) => unitId !== undefined && units.has(unitId)
+    }
+
+    const runRecords = (): number => truth.filter(ofThisRun()).length
+
+    const sendOfThisRun = (): ((record: TruthRecord) => boolean) => {
+        const ofRun = ofThisRun()
+        return (record) => record.kind !== 'ses.feedback' && ofRun(record)
+    }
+
+    const runSends = (): number => truth.filter(sendOfThisRun()).length
+
     return {
         async open(seed) {
             journal = []
             cursor = await source.head()
+            truthFrom = cursor
+            horizon = undefined
             truth = []
             unread = undefined
+            unsettled = undefined
+            feedbackInFlight = undefined
             teams = [...seed.teamIds]
         },
 
@@ -194,18 +258,36 @@ export function createJudge({
 
         async converge(withinMs, signal) {
             const startedAt = now()
+            const awaitFeedbackLanded = async (leftMs: number): Promise<boolean> => {
+                if (!drainsFeedback) {
+                    return true
+                }
+                await source.head({ waitMs: Math.max(0, Math.min(leftMs, FEEDBACK_HEAD_WAIT_MS)) })
+                return (source.feedbackInFlight?.() ?? 0) === 0
+            }
             for (;;) {
-                const polled = await read(async () => {
+                let jobs: number | undefined
+                const quiet = await read(async () => {
+                    const feedbackLanded = await awaitFeedbackLanded(withinMs - (now() - startedAt))
                     await pullTruth()
-                    return probe.unfinishedJobs({ teams, queues: ['hogflow', 'email'] })
+                    const settled = runRecords()
+                    jobs = await probe.unfinishedJobs({ teams, queues: ['hogflow', 'email'] })
+                    const feedbackStillLanded = await awaitFeedbackLanded(withinMs - (now() - startedAt))
+                    await pullTruth()
+                    return runRecords() === settled && feedbackLanded && feedbackStillLanded
                 })
                 const unrecorded = unrecordedUnits()
                 const tookMs = now() - startedAt
-                const converged = polled === 0 && unrecorded.length === 0 && tookMs <= withinMs
+                const converged = jobs === 0 && quiet === true && unrecorded.length === 0 && tookMs <= withinMs
                 if (converged || tookMs >= withinMs || signal.aborted) {
+                    horizon = signal.aborted
+                        ? undefined
+                        : quiet === undefined && unread !== undefined
+                          ? { unread }
+                          : { seq: cursor, at: now() }
                     return {
                         converged,
-                        unfinishedJobs: polled ?? null,
+                        unfinishedJobs: quiet === undefined && jobs === 0 ? null : (jobs ?? null),
                         unrecorded,
                         tookMs,
                         ...(unread !== undefined && { unread }),
@@ -216,25 +298,41 @@ export function createJudge({
         },
 
         async check(invariants, gates, run, signal) {
-            await read(() => pullToHead(signal))
+            unsettled = undefined
+            await read(() => readToSettledHead(signal))
+            feedbackInFlight = source.feedbackInFlight?.() || undefined
+            if (feedbackInFlight !== undefined) {
+                unsettled ??= feedbackInFlightReasonOf(feedbackInFlight)
+            }
             const resident = invariants.some(({ name }) => name === residentBacklogIntact.name)
                 ? await residentBacklog?.()
                 : undefined
-            return invariants.map(({ name }) => {
+            const boundary = {
+                truthFrom,
+                horizon,
+                unobserved: run.unobserved,
+                ...(unread !== undefined && { unread }),
+                ...(unsettled !== undefined && { unsettled }),
+            }
+            const evidence = { journal, truth, fetchRetries, resident, janitorResets: run.janitorResets, boundary }
+            return invariants.map(({ name, params }) => {
                 const definition = INVARIANTS.find((invariant) => invariant.name === name)
                 if (!definition) {
                     throw new Error(`No invariant ${name}`)
                 }
-                const evidence = { journal, truth, fetchRetries, resident, ...run }
-                return { name, gate: gates[name], ...definition.check(evidence, gates[name]) }
+                return { name, gate: gates[name], ...definition.check(evidence, gates[name], params) }
             })
         },
 
         evidence: () => ({
             journal: [...journal],
             truth: [...truth],
+            truthFrom,
             fetchRetries,
             ...(unread !== undefined && { unread }),
+            ...(unsettled !== undefined && { unsettled }),
+            ...(horizon !== undefined && 'at' in horizon && { horizonAt: horizon.at, horizonSeq: horizon.seq }),
+            ...(feedbackInFlight !== undefined && { feedbackInFlight }),
         }),
     }
 }

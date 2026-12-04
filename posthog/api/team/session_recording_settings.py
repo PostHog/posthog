@@ -8,9 +8,10 @@ from rest_framework.request import Request
 
 from posthog.permissions import get_authenticator_scopes
 from posthog.scopes.checks import scopes_not_covered
-from posthog.session_recordings.data_retention import VALID_RETENTION_PERIODS, validate_retention_period
 
 from products.feature_flags.backend.session_recording_links import flag_exists_in_project
+from products.session_replay.backend.facade.api import validate_retention_period
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 from . import settings_validation
 
@@ -251,7 +252,7 @@ def validate_session_recording_trigger_groups(value) -> dict | None:
     return {**value, "groups": groups}
 
 
-def validate_session_recording_retention_period(value) -> Literal["30d", "90d", "1y", "5y"] | None:
+def validate_session_recording_retention_period(value: Any) -> Literal["30d", "90d", "6m", "1y", "5y"] | None:
     if not validate_retention_period(value):
         raise exceptions.ValidationError(
             f"Must provide a valid retention period. Options are: {VALID_RETENTION_PERIODS}."
@@ -275,6 +276,10 @@ def validate_session_recording_network_payload_capture_config(value) -> dict | N
     return value
 
 
+MASKING_CONFIG_WEB_KEYS = ("maskAllInputs", "maskTextSelector", "blockSelector")
+MASKING_CONFIG_MOBILE_KEYS = ("maskAllText", "maskAllImages")
+
+
 def validate_session_recording_masking_config(value) -> dict | None:
     if value is None:
         return None
@@ -282,7 +287,7 @@ def validate_session_recording_masking_config(value) -> dict | None:
     if not isinstance(value, dict):
         raise exceptions.ValidationError("Must provide a dictionary or None.")
 
-    allowed_keys = {"maskAllInputs", "maskTextSelector", "blockSelector"}
+    allowed_keys = (*MASKING_CONFIG_WEB_KEYS, "mobile")
 
     if not all(key in allowed_keys for key in value.keys()):
         raise exceptions.ValidationError(f"Must provide a dictionary with only known keys: {', '.join(allowed_keys)}.")
@@ -299,7 +304,48 @@ def validate_session_recording_masking_config(value) -> dict | None:
         if not isinstance(value["blockSelector"], str):
             raise exceptions.ValidationError("blockSelector must be a string.")
 
+    if "mobile" in value:
+        mobile = value["mobile"]
+        if not isinstance(mobile, dict):
+            raise exceptions.ValidationError("mobile must be a dictionary.")
+        if not all(key in MASKING_CONFIG_MOBILE_KEYS for key in mobile):
+            raise exceptions.ValidationError(
+                f"mobile must only contain known keys: {', '.join(MASKING_CONFIG_MOBILE_KEYS)}."
+            )
+        for key in MASKING_CONFIG_MOBILE_KEYS:
+            if key in mobile and not isinstance(mobile[key], bool):
+                raise exceptions.ValidationError(f"mobile.{key} must be a boolean.")
+
     return value
+
+
+def merge_session_recording_masking_config(requested: dict | None, existing: object) -> dict | None:
+    """Merge a masking config write into the stored config.
+
+    `None` clears the whole config. A request with any web key (including `{}`) replaces the web keys,
+    and a mobile-only request keeps the stored web keys. `mobile` merges per key, and an empty `mobile`
+    is never stored.
+    """
+    if requested is None:
+        return None
+    # Django admin can store a scalar or list here. Treat it as empty rather than raising.
+    stored = existing if isinstance(existing, dict) else {}
+
+    mobile_only = "mobile" in requested and not any(key in requested for key in MASKING_CONFIG_WEB_KEYS)
+    web_source = stored if mobile_only else requested
+    merged = {key: value for key, value in web_source.items() if key != "mobile"}
+
+    stored_mobile = stored.get("mobile")
+    # Keep only valid stored keys, so a value saved outside the API cannot fail the next round trip.
+    kept_mobile = (
+        {k: v for k, v in stored_mobile.items() if k in MASKING_CONFIG_MOBILE_KEYS and isinstance(v, bool)}
+        if isinstance(stored_mobile, dict)
+        else {}
+    )
+    mobile = {**kept_mobile, **requested.get("mobile", {})}
+    if mobile:
+        merged["mobile"] = mobile
+    return merged
 
 
 def validate_session_replay_config(value) -> dict | None:

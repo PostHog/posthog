@@ -5,7 +5,7 @@ from typing import Any, Optional, cast
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Model
+from django.db.models import Model, QuerySet
 from django.db.models.functions import Trim
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -53,6 +53,7 @@ from posthog.api.team.settings_validation import (
     validate_team_workflows_config,
 )
 from posthog.api.team.team_config import (
+    FEATURE_FLAG_POLICY_CONFIG_HELP_TEXT,
     TEAM_CONFIG_FIELD_ACCESS_CONTROLLED_FIELDS,
     TEAM_CONFIG_MEMBER_FIELDS_SET,
     TeamCustomerAnalyticsConfigSerializer,
@@ -81,7 +82,7 @@ from posthog.api.team.viewsets import (
 from posthog.api.utils import validate_authorized_url_wildcards
 from posthog.auth import SessionAuthentication
 from posthog.caching.organization_serializer_cache import _bump_org_serializer_cache_version
-from posthog.cloud_utils import get_cached_instance_license, is_cloud
+from posthog.cloud_utils import get_cached_instance_license, is_cloud, is_hobby
 from posthog.constants import AvailableFeature
 from posthog.decorators import disallow_if_impersonated
 from posthog.event_usage import report_user_action
@@ -124,15 +125,17 @@ from posthog.permissions import (
     UserCanCreateProjectPermission,
     get_authenticator_scoped_organization_ids,
     get_organization_from_view,
+    get_personal_api_key_blocked_organization_ids,
     request_subject,
 )
-from posthog.scopes.catalog import APIScopeObjectOrNotSupported
-from posthog.session_recordings.data_retention import (
-    VALID_RETENTION_PERIODS,
-    parse_feature_to_entitlement,
-    retention_violates_entitlement,
-    validate_retention_period,
+from posthog.project_creation_limits import (
+    ORGANIZATION_PROJECT_LIMIT_MESSAGE,
+    PLAN_PROJECT_LIMIT_MESSAGE,
+    SELF_HOSTED_PROJECT_LIMIT_MESSAGE,
+    ProjectLimit,
+    organization_project_limit_reached,
 )
+from posthog.scopes.catalog import APIScopeObjectOrNotSupported
 from posthog.user_permissions import UserPermissions, UserPermissionsSerializerMixin
 from posthog.utils import get_instance_realm, get_ip_address, get_week_start_for_country_code
 
@@ -153,6 +156,7 @@ from products.authorization.backend.presentation.querysets import filter_visible
 from products.dashboards.backend.facade import api as dashboards_api
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.facade.flags import events_lack_new_flag_calls
+from products.feature_flags.backend.facade.replication import remove_replication_links_of_teams
 from products.feature_flags.backend.models import TeamFeatureFlagDefaultsConfig
 from products.feature_flags.backend.models.evaluation_context import (
     EvaluationContext,
@@ -166,10 +170,15 @@ from products.notifications.backend.facade.api import (
     TargetType,
     create_notification,
 )
+from products.session_replay.backend.facade.api import (
+    parse_feature_to_entitlement,
+    retention_violates_entitlement,
+    validate_retention_period,
+)
+from products.session_replay.backend.facade.contracts import VALID_RETENTION_PERIODS
 
 logger = structlog.get_logger(__name__)
 
-MAX_ALLOWED_PROJECTS_PER_ORG = 2000
 
 # The action that each level in a field's access rule needs, for a project and for other resources.
 _PROJECT_LEVEL_ACTIONS = {"member": Action.VIEW, "admin": Action.EDIT}
@@ -593,7 +602,8 @@ class ProjectBackwardCompatSerializer(
     flag_evaluations_mode = serializers.SerializerMethodField(  # Compat with TeamSerializer
         help_text=(
             "Which table this project's feature flag usage data is read from. PostHog sets it for the "
-            "whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table."
+            "whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. An "
+            "organization whose every project reads the native JSON events table reads as 2."
         )
     )
     flag_calls_only_in_flag_evaluations = serializers.SerializerMethodField(  # Compat with TeamSerializer
@@ -640,7 +650,9 @@ class ProjectBackwardCompatSerializer(
     marketing_analytics_config = TeamMarketingAnalyticsConfigSerializer(required=False)  # Compat with TeamSerializer
     customer_analytics_config = TeamCustomerAnalyticsConfigSerializer(required=False)  # Compat with TeamSerializer
     workflows_config = TeamWorkflowsConfigSerializer(required=False)  # Compat with TeamSerializer
-    feature_flag_policy_config = TeamFeatureFlagPolicyConfigSerializer(required=False)  # Compat with TeamSerializer
+    feature_flag_policy_config = TeamFeatureFlagPolicyConfigSerializer(  # Compat with TeamSerializer
+        required=False, help_text=FEATURE_FLAG_POLICY_CONFIG_HELP_TEXT
+    )
     conversations_settings = ConversationsSettingsField(
         required=False,
         allow_null=True,
@@ -943,9 +955,7 @@ class ProjectBackwardCompatSerializer(
                 "help_text": "Skip saving sessions shorter than this many milliseconds."
             },
             "session_recording_retention_period": {
-                "help_text": (
-                    "How long to retain new session recordings. One of `30d`, `90d`, `1y`, or `5y` (availability depends on plan)."
-                )
+                "help_text": "How long to keep new session recordings. Availability depends on plan."
             },
             "data_attributes": {
                 "help_text": (
@@ -1005,10 +1015,10 @@ class ProjectBackwardCompatSerializer(
 
     @extend_schema_field(serializers.ChoiceField(choices=FlagEvaluationsMode.choices))
     def get_flag_evaluations_mode(self, obj: Project) -> int:
-        return flag_evaluations_read_config_for(self.context, obj.organization_id).mode
+        return flag_evaluations_read_config_for(self.context, obj.organization_id, obj.pk).mode
 
     def get_flag_calls_only_in_flag_evaluations(self, obj: Project) -> bool:
-        read_config = flag_evaluations_read_config_for(self.context, obj.organization_id)
+        read_config = flag_evaluations_read_config_for(self.context, obj.organization_id, obj.pk)
         return events_lack_new_flag_calls(obj.passthrough_team, read_config)
 
     @extend_schema_field(REALTIME_COHORTS_FIELD_SCHEMA)
@@ -1250,6 +1260,13 @@ class ProjectBackwardCompatSerializer(
                 # but ClickHouse doesn't support Saturday as the first day of the week, so we fall back to Sunday
                 validated_data["week_start_day"] = 1 if week_start_day_for_user_ip_location == 1 else 0
 
+        if "session_recording_masking_config" in validated_data:
+            validated_data["session_recording_masking_config"] = (
+                session_recording_settings.merge_session_recording_masking_config(
+                    validated_data["session_recording_masking_config"], None
+                )
+            )
+
         team_fields: dict[str, Any] = {}
         for field_name in validated_data.copy():  # Copy to avoid iterating over a changing dict
             if field_name in self.Meta.team_passthrough_fields:
@@ -1395,6 +1412,13 @@ class ProjectBackwardCompatSerializer(
                 **team.session_replay_config,
                 **validated_data["session_replay_config"],
             }
+
+        if "session_recording_masking_config" in validated_data:
+            validated_data["session_recording_masking_config"] = (
+                session_recording_settings.merge_session_recording_masking_config(
+                    validated_data["session_recording_masking_config"], team.session_recording_masking_config
+                )
+            )
 
         # Merge modifiers with existing values so that updating one modifier doesn't wipe out others
         if "modifiers" in validated_data:
@@ -1722,6 +1746,8 @@ class ProjectViewSet(
     # :KLUDGE: Exposed for compatibility reasons for permission classes.
     @cached_property
     def team(self) -> Team:
+        if self.lookup_field not in self.kwargs:
+            raise KeyError(self.lookup_field)
         return self.get_object().passthrough_team
 
     def perform_destroy(self, project: Project):
@@ -2255,6 +2281,8 @@ class ProjectViewSet(
             )
             teams = list(project.teams.all())
             was_impersonated = is_impersonated(request)
+            # Links require both projects in one organization, so the move ends the replication.
+            remove_replication_links_of_teams([team.pk for team in teams], user=user, was_impersonated=was_impersonated)
             project_change = Change(
                 type="Project",
                 action="changed",
@@ -2374,13 +2402,45 @@ class RootProjectViewSet(ProjectViewSet):
     # in the URL - hence this is hidden from the API docs, but used in the app
     hide_api_docs = True
 
+    def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
+        queryset = super().safely_get_queryset(queryset)
+        if self.action == "list":
+            if blocked_org_ids := get_personal_api_key_blocked_organization_ids(self.request):
+                queryset = queryset.exclude(organization_id__in=blocked_org_ids)
+        return queryset
+
+    @cached_property
+    def _detail_project(self) -> Project:
+        queryset = self.filter_queryset(self.get_queryset())
+        return super().safely_get_object(queryset)
+
+    def safely_get_object(self, queryset: QuerySet) -> Project:
+        if self.lookup_field in self.kwargs:
+            return self._detail_project
+        return super().safely_get_object(queryset)
+
+    # Root routes carry no organization_id, so TeamAndOrgViewSetMixin would fall back to user.current_organization.
+    @cached_property
+    def organization(self) -> Organization:
+        if self.lookup_field in self.kwargs:
+            return self._detail_project.organization
+        if self.action == "create":
+            return super().organization
+        raise AttributeError("Not valid for non-detail routes.")
+
+    @cached_property
+    def organization_id(self) -> str:
+        if self.lookup_field in self.kwargs:
+            return str(self._detail_project.organization_id)
+        return super().organization_id
+
 
 class PremiumMultiProjectPermission(BasePermission):
     """Require user to have all necessary premium features on their plan for create access to the endpoint."""
 
-    message = "You have reached the maximum limit of allowed projects for your current plan. Upgrade your plan to be able to create and manage more projects."
+    message = PLAN_PROJECT_LIMIT_MESSAGE
 
-    def has_permission(self, request: request.Request, view) -> bool:
+    def has_permission(self, request: request.Request, view: Any) -> bool:
         if view.action not in CREATE_ACTIONS:
             return True
 
@@ -2394,26 +2454,16 @@ class PremiumMultiProjectPermission(BasePermission):
             if organization.teams.filter(is_demo=True).exists():
                 return False
 
-        current_non_demo_project_count = organization.teams.exclude(is_demo=True).distinct("project_id").count()
-        projects_feature = organization.get_available_feature(AvailableFeature.ORGANIZATIONS_PROJECTS)
+        reached_limit = organization_project_limit_reached(organization)
+        if reached_limit is None:
+            return True
 
-        if projects_feature:
-            allowed_project_count = projects_feature.get("limit")
-            # If allowed_project_count is None then the user is allowed unlimited projects
-            if allowed_project_count is None:
-                # We have a hard limit of MAX_ALLOWED_PROJECTS_PER_ORG projects per organization
-                # We don't want to block updates if a customer is already over the max allowed
-                if current_non_demo_project_count >= MAX_ALLOWED_PROJECTS_PER_ORG and view.action == "create":
-                    self.message = f"You have reached the maximum limit of {MAX_ALLOWED_PROJECTS_PER_ORG} projects per organization. Contact support if you'd like access to more projects."
-                    return False
+        if reached_limit == ProjectLimit.ORGANIZATION_MAXIMUM:
+            # We don't want to block updates if a customer is already over the max allowed
+            if view.action != "create":
                 return True
-            # Check current limit against allowed limit
-            if current_non_demo_project_count >= allowed_project_count:
-                return False
-        else:
-            # If the org doesn't have the feature, they can only have one non-demo project
-            if current_non_demo_project_count >= 1:
-                return False
+            self.message = ORGANIZATION_PROJECT_LIMIT_MESSAGE
+        elif is_hobby() and not organization.get_available_feature(AvailableFeature.ORGANIZATIONS_PROJECTS):
+            self.message = SELF_HOSTED_PROJECT_LIMIT_MESSAGE
 
-        # in any other case, we're good to go
-        return True
+        return False

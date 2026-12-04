@@ -106,11 +106,64 @@ describe('healthCheckValues', () => {
             expected: [{ label: 'Require completed conversion or retention window', text: 'Off' }],
         },
         {
+            name: 'the primary metric count shows on its own line without the metrics that wait',
+            values: { primary_metric_count: 1, secondary_metric_count: 0 },
+            expected: [
+                { label: 'Primary metrics', text: '1' },
+                { label: 'Secondary metrics', text: '0' },
+            ],
+        },
+        {
+            name: 'the secondary metric count goes with the significant ones, after the confidence level',
+            values: {
+                secondary_metric_count: 6,
+                significant_secondary_metric_count: 3,
+                stats_method: 'bayesian',
+                confidence_level_percentage: 95,
+            },
+            expected: [
+                { label: 'Confidence level', text: '95%, Bayesian' },
+                { label: 'Significant secondary metrics', text: '3 of 6' },
+            ],
+        },
+        {
+            name: 'the primary metric count goes with the metrics that wait',
+            values: { only_count_matured_users: true, primary_metric_count: 2, waiting_metric_count: 1 },
+            expected: [
+                { label: 'Require completed conversion or retention window', text: 'On' },
+                { label: "Primary metrics that can't count users yet", text: '1 of 2' },
+            ],
+        },
+        {
             name: 'the sample so far reads against the planned sample',
             values: { metric_name: 'Checkout completed', sample_count: 9602, planned_sample_count: 14800 },
             expected: [
                 { label: 'Metric', text: 'Checkout completed' },
                 { label: 'Users so far', text: '9,602 of 14,800 planned' },
+            ],
+        },
+        {
+            name: 'the start of a significant run reads as a date after the sample',
+            values: { sample_count: 9602, significant_since_at: '2026-11-14T20:00:00+00:00' },
+            expected: [
+                { label: 'Users so far', text: '9,602' },
+                { label: 'Significant since', time: '2026-11-14T20:00:00+00:00', asDate: true },
+            ],
+        },
+        {
+            name: 'a billing limit that is not reached still shows',
+            values: { events_billing_limit_reached: false },
+            expected: [{ label: 'Product analytics billing limit', text: 'Not reached' }],
+        },
+        {
+            name: 'a reached billing limit shows when it lifts as a date',
+            values: {
+                feature_flags_billing_limit_reached: true,
+                feature_flags_billing_limit_ends_at: '2026-12-01T00:00:00+00:00',
+            },
+            expected: [
+                { label: 'Feature flags billing limit', text: 'Reached' },
+                { label: 'Limited until', time: '2026-12-01T00:00:00+00:00', asDate: true },
             ],
         },
     ])('healthCheckReadings: $name', ({ values, expected }) => {
@@ -159,6 +212,24 @@ describe('healthCheckValues', () => {
         },
     ])('healthRuleReadings: $name', ({ status, expected }) => {
         expect(healthRuleReadings({ status, values: { p_value: 0.71 } }, SRM_RULE, 'users')).toEqual(expected)
+    })
+
+    it('healthRuleReadings: the pre-exposure test reads like the sample ratio test', () => {
+        const rule: HealthCheckRule = {
+            value: 'pre_exposure_p_value',
+            threshold: 0.001,
+            warns: 'below',
+            test: 'welch',
+            minimum: null,
+        }
+
+        expect(
+            healthRuleReadings({ status: 'finding', values: { pre_exposure_p_value: 0.00002 } }, rule, 'users')
+        ).toEqual([
+            { label: 'Test', text: "Welch's test, each variant's mean before exposure against the control's" },
+            { label: 'Result', text: 'p = 0.00002' },
+            { label: 'Warns when', text: 'p is below 0.001' },
+        ])
     })
 
     it('healthRuleReadings: no exposure at all reads as none', () => {

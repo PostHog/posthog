@@ -1,8 +1,8 @@
 import { LemonTag } from '@posthog/lemon-ui'
 
-import { EXPOSURE_DEFAULT_EVENT, isDefaultExposureConfig } from 'scenes/experiments/exposureContract'
-
 import type { ExperimentExposureConfig } from '~/queries/schema/schema-general'
+
+import { EXPOSURE_DEFAULT_EVENT, isDefaultExposureConfig } from 'products/experiments/frontend/exposureContract'
 
 export function DefaultExposureEventNote({
     config,

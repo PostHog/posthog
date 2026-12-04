@@ -8,6 +8,7 @@ import {
     formatAddNextSteps,
     formatCandidates,
     mergeWithExisting,
+    productDefinitionFiles,
     renderCategoryYaml,
 } from '../../scripts/scaffold-yaml'
 import type { Claims, OpenApiSpec } from '../../scripts/scaffold-yaml'
@@ -252,5 +253,13 @@ describe('scaffold-yaml', () => {
         },
     ])('rejects $name', ({ operationId, claimed, error }) => {
         expect(() => buildAddedTool(spec, 'things', operationId, claimed)).toThrow(error)
+    })
+})
+
+describe('productDefinitionFiles', () => {
+    it('offers only tool files, not query wrapper files, as places to add a tool', () => {
+        const files = productDefinitionFiles('product_analytics').map((file) => path.basename(file))
+
+        expect(files).toEqual(['tools.yaml'])
     })
 })

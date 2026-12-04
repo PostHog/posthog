@@ -102,6 +102,7 @@ import type {
     TaskRunCancelRequestApi,
     TaskRunCommandRequestApi,
     TaskRunCommandResponseApi,
+    TaskRunComputeUsageResponseApi,
     TaskRunCreateRequestSchemaApi,
     TaskRunDetailDTOApi,
     TaskRunLivingArtifactChartRequestApi,
@@ -2011,6 +2012,26 @@ export const tasksRunsCommandCreate = async (
     })
 }
 
+export const getTasksRunsComputeUsageRetrieveUrl = (projectId: string, taskId: string, id: string) => {
+    return `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/compute_usage/`
+}
+
+/**
+ * Return the estimated sandbox compute cost of a task run and the credits meter that bills it. Unlike the task usage endpoint, it does not read model spend.
+ * @summary Get task run compute usage
+ */
+export const tasksRunsComputeUsageRetrieve = async (
+    projectId: string,
+    taskId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TaskRunComputeUsageResponseApi> => {
+    return apiMutator<TaskRunComputeUsageResponseApi>(getTasksRunsComputeUsageRetrieveUrl(projectId, taskId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
 export const getTasksRunsConnectionTokenRetrieveUrl = (projectId: string, taskId: string, id: string) => {
     return `/api/projects/${projectId}/tasks/${taskId}/runs/${id}/connection_token/`
 }
@@ -2816,7 +2837,7 @@ export const getTasksModelsRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'.
+ * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'. Each model is marked with whether the project's plan allows it.
  * @summary List available models
  */
 export const tasksModelsRetrieve = async (
@@ -3122,7 +3143,7 @@ export const getTasksSlackThreadContextRetrieveUrl = (
 }
 
 /**
- * PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, the task-processing and mention-dispatch Temporal workflow ids/URLs, and presigned log URLs.
+ * PostHog-internal debug tool. Resolves a Slack permalink to the linked task, its runs, the task-processing and mention-dispatch Temporal workflow ids/URLs, and run log API URLs.
  * @summary Resolve a Slack thread to its task, runs, and Temporal workflows
  */
 export const tasksSlackThreadContextRetrieve = async (

@@ -8,8 +8,6 @@ import { pickNavPanelSlotCard } from './navPanelSlotCard'
 const BROADCAST: BroadcastPayload = {
     broadcast: 'managed-warehouse-beta',
     text: 'Query everything in one place.',
-    emoji: '🏠',
-    emojiLabel: 'house emoji',
     title: 'Managed warehouse beta',
 }
 

@@ -375,8 +375,7 @@ def test_sample_payload_redacts_url_query_params():
     )
     parsed = json.loads(payload)
 
-    assert "secret" not in parsed["request"]["url"]
-    assert "REDACTED" in parsed["request"]["url"]
+    assert parsed["request"]["url"] == "https://api.stripe.com/v1/charges?api_key=[REDACTED]&page=2"
 
 
 def test_sample_payload_preserves_json_body_keys():
@@ -448,6 +447,7 @@ def test_sample_payload_omits_streamed_response_body():
         "Cookie",
         "Set-Cookie",
         "Proxy-Authorization",
+        "X-Amz-Security-Token",
     ],
 )
 def test_scrub_headers_redacts_auth_headers(header_name: str):
@@ -504,6 +504,7 @@ def test_scrub_body_redacts_nested_json_secrets():
         ("webhooks", "secret"),
         ("advertisers", "verification_token"),
         ("clusters", "kube_config"),
+        ("apps", "clientSecret"),
     ],
 )
 def test_scrub_body_redacts_secret_fields_in_listed_rows(collection: str, secret_key: str):

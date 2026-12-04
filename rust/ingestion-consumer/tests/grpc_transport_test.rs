@@ -22,8 +22,9 @@ use ingestion_worker_proto::ingestion::worker::v1::{
     ingest_stream_request, ingest_stream_response, IngestStreamRequest, IngestStreamResponse,
     MessageRef, StreamReady, SubBatch, SubBatchAck, SubBatchStatus,
 };
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use rstest::rstest;
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::{Request, Response, Status, Streaming};
@@ -42,6 +43,9 @@ enum StreamEnding {
     OnHalfClose,
     Never,
     AfterOpen(Duration),
+    /// End the response side on `MockHandle::end_stream`, then keep reading
+    /// until the consumer ends its side, as a draining worker does.
+    OnSignal,
 }
 
 enum ManualAck {
@@ -58,6 +62,14 @@ struct MockWorker {
     received: Arc<Mutex<Vec<SubBatch>>>,
     hellos: Arc<Mutex<Vec<u64>>>,
     manual_acks: ManualAcks,
+    end_stream: Arc<Notify>,
+    request_ends: Arc<Mutex<Vec<RequestEnd>>>,
+}
+
+#[derive(Debug, PartialEq)]
+enum RequestEnd {
+    Clean,
+    Reset,
 }
 
 #[tonic::async_trait]
@@ -75,6 +87,8 @@ impl WorkerIngest for MockWorker {
         let received = Arc::clone(&self.received);
         let hellos = Arc::clone(&self.hellos);
         let manual = self.manual_acks.lock().await.take();
+        let end_stream = Arc::clone(&self.end_stream);
+        let request_ends = Arc::clone(&self.request_ends);
 
         tokio::spawn(async move {
             // The real worker greets with `ready` to flush headers; the stream ignores it.
@@ -111,6 +125,7 @@ impl WorkerIngest for MockWorker {
             let server_end = async {
                 match ending {
                     StreamEnding::AfterOpen(after) => tokio::time::sleep(after).await,
+                    StreamEnding::OnSignal => end_stream.notified().await,
                     _ => std::future::pending::<()>().await,
                 }
             };
@@ -121,7 +136,21 @@ impl WorkerIngest for MockWorker {
                         Some(Ok(frame)) => frame,
                         _ => break,
                     },
-                    _ = &mut server_end => return,
+                    _ = &mut server_end => {
+                        if !matches!(ending, StreamEnding::OnSignal) {
+                            return;
+                        }
+                        drop(tx);
+                        let end = loop {
+                            match inbound.next().await {
+                                Some(Ok(_)) => continue,
+                                Some(Err(_)) => break RequestEnd::Reset,
+                                None => break RequestEnd::Clean,
+                            }
+                        };
+                        request_ends.lock().await.push(end);
+                        return;
+                    }
                 };
                 match frame.msg {
                     Some(ingest_stream_request::Msg::Hello(hello)) => {
@@ -218,6 +247,8 @@ struct MockHandle {
     addr: SocketAddr,
     received: Arc<Mutex<Vec<SubBatch>>>,
     hellos: Arc<Mutex<Vec<u64>>>,
+    end_stream: Arc<Notify>,
+    request_ends: Arc<Mutex<Vec<RequestEnd>>>,
 }
 
 async fn start_mock(
@@ -234,12 +265,16 @@ async fn start_mock_with(
 ) -> MockHandle {
     let received = Arc::new(Mutex::new(Vec::new()));
     let hellos = Arc::new(Mutex::new(Vec::new()));
+    let end_stream = Arc::new(Notify::new());
+    let request_ends = Arc::new(Mutex::new(Vec::new()));
     let worker = MockWorker {
         mode,
         ending,
         received: Arc::clone(&received),
         hellos: Arc::clone(&hellos),
         manual_acks: Arc::new(Mutex::new(manual)),
+        end_stream: Arc::clone(&end_stream),
+        request_ends: Arc::clone(&request_ends),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -258,6 +293,8 @@ async fn start_mock_with(
         addr,
         received,
         hellos,
+        end_stream,
+        request_ends,
     }
 }
 
@@ -304,46 +341,6 @@ async fn sub_batches_reach_the_worker_in_enqueue_order() {
     assert_eq!(batch_ids, vec!["batch-0", "batch-1", "batch-2"]);
     let seqs: Vec<_> = received.iter().map(|s| s.seq).collect();
     assert_eq!(seqs, vec![1, 2, 3], "seq is per-stream monotonic from 1");
-}
-
-#[tokio::test]
-async fn out_of_order_acks_resolve_the_right_sends() {
-    let (ack_tx, ack_rx) = mpsc::unbounded_channel();
-    let mock = start_mock(AckMode::Manual, Some(ack_rx)).await;
-    let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
-    let url = worker_url(mock.addr);
-
-    let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1), msg("d1", 2)], false);
-    let second = transport.begin_send(&url, "batch-2", vec![msg("d2", 3)], false);
-
-    // Ack seq 2 before seq 1.
-    wait_for_received(&mock, 2).await;
-    ack_tx
-        .send(ManualAck::Ok {
-            seq: 2,
-            accepted: 1,
-        })
-        .unwrap();
-    let second = tokio::spawn(second.wait());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !second.is_finished(),
-        "a later ack must wait for every earlier seq"
-    );
-    ack_tx
-        .send(ManualAck::Ok {
-            seq: 1,
-            accepted: 2,
-        })
-        .unwrap();
-    assert!(matches!(
-        first.wait().await.expect("first ack"),
-        SendOutcome::Accepted(2)
-    ));
-    assert!(matches!(
-        second.await.unwrap().expect("second ack"),
-        SendOutcome::Accepted(1)
-    ));
 }
 
 async fn wait_for_received(mock: &MockHandle, count: usize) {
@@ -567,13 +564,15 @@ async fn a_budget_rides_only_a_single_frame_send(
 }
 
 #[rstest]
-#[case::ok(ManualAck::Ok { seq: 2, accepted: 2 })]
-#[case::partial(ManualAck::Ack(partial_ack(2, 1, &[3])))]
+#[case::ok(ManualAck::Ok { seq: 2, accepted: 2 }, (2, vec![]))]
+#[case::partial(ManualAck::Ack(partial_ack(2, 1, &[3])), (1, vec![3]))]
 #[tokio::test]
-async fn a_failure_fences_a_later_sub_batch_the_worker_already_acked(
+async fn an_ack_resolves_its_send_while_an_earlier_send_is_still_open(
     #[case] second_ack: ManualAck,
+    #[case] expected: (u32, Vec<i64>),
 ) {
-    // Else seq 2's keys would release and replay ahead of seq 1's.
+    // A send held behind an earlier one keeps its keys and its worker slot, and
+    // a fence of the earlier one would replay work the worker already finished.
     let (ack_tx, ack_rx) = mpsc::unbounded_channel();
     let mock = start_mock(AckMode::Manual, Some(ack_rx)).await;
     let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
@@ -585,31 +584,40 @@ async fn a_failure_fences_a_later_sub_batch_the_worker_already_acked(
 
     let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
     let second =
-        transport.begin_send_with(&url, "batch-2", vec![msg("d1", 2), msg("d1", 3)], budgeted);
-    wait_for_received(&mock, 2).await;
+        transport.begin_send_with(&url, "batch-2", vec![msg("d2", 2), msg("d2", 3)], budgeted);
+    let third = transport.begin_send(&url, "batch-3", vec![msg("d3", 4)], false);
+    wait_for_received(&mock, 3).await;
 
     ack_tx.send(second_ack).unwrap();
-    let second = tokio::spawn(second.wait());
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!second.is_finished(), "seq 2 must wait for seq 1");
-
-    ack_tx.send(ManualAck::Nack(1)).unwrap();
-    let first_err = first.wait().await.expect_err("nacked send must fail");
-    assert_eq!(first_err.messages[0].offset, 1);
-    assert!(matches!(
-        first_err.error,
-        TransportError::WorkerStreamFailed(_)
-    ));
-    let second_err = second
+    let outcome = tokio::time::timeout(Duration::from_secs(5), second.wait())
         .await
-        .unwrap()
-        .expect_err("an acked send behind a failure must fence with it");
-    let offsets: Vec<i64> = second_err
-        .messages
-        .iter()
-        .map(|message| message.offset)
-        .collect();
-    assert_eq!(offsets, vec![2, 3], "every message comes back for deferral");
+        .expect("seq 2 resolves without waiting for seq 1")
+        .expect("an acked send succeeds");
+    let resolved = match outcome {
+        SendOutcome::Accepted(accepted) => (accepted, vec![]),
+        SendOutcome::Partial {
+            accepted,
+            unfinished,
+        } => (
+            accepted,
+            unfinished.iter().map(|message| message.offset).collect(),
+        ),
+    };
+    assert_eq!(resolved, expected);
+
+    for seq in [3, 1] {
+        ack_tx.send(ManualAck::Ok { seq, accepted: 1 }).unwrap();
+    }
+    for pending in [third, first] {
+        assert!(matches!(
+            pending
+                .wait()
+                .await
+                .expect("the sends around the gap resolve on their own acks"),
+            SendOutcome::Accepted(1)
+        ));
+    }
+    assert_eq!(mock.hellos.lock().await.len(), 1, "no fence, no reconnect");
 }
 
 #[tokio::test]
@@ -716,15 +724,15 @@ async fn chunks_acked_out_of_order_then_fenced_hand_back_messages_in_send_order(
 
 #[tokio::test]
 async fn a_nack_fences_everything_outstanding_in_order() {
-    // A surviving later sub-batch would overtake the failed one.
     let mock = start_mock(AckMode::NackSeq(1), None).await;
     let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
     let url = worker_url(mock.addr);
 
-    // All three ride the stream at once; the first's nack fences the other two in order.
+    // All three ride the stream at once; the first's nack arrives before the
+    // other two acks, so it fences them in order.
     let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
-    let second = transport.begin_send(&url, "batch-2", vec![msg("d1", 2)], false);
-    let third = transport.begin_send(&url, "batch-3", vec![msg("d2", 3)], false);
+    let second = transport.begin_send(&url, "batch-2", vec![msg("d2", 2)], false);
+    let third = transport.begin_send(&url, "batch-3", vec![msg("d3", 3)], false);
 
     let first_err = first.wait().await.expect_err("nacked send must fail");
     assert_eq!(first_err.messages.len(), 1);
@@ -976,6 +984,108 @@ async fn a_worker_ending_the_stream_as_the_idle_timer_fires_does_not_fence() {
 
     assert!(matches!(outcome, SendOutcome::Accepted(1)));
     assert_eq!(*mock.hellos.lock().await, vec![1, 2]);
+}
+
+async fn wait_for_request_end(mock: &MockHandle) -> RequestEnd {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(end) = mock.request_ends.lock().await.pop() {
+            return end;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the consumer never ended its side of the stream"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+fn stream_teardowns(snapshotter: &Snapshotter) -> u64 {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .find_map(|(key, _, _, value)| match value {
+            DebugValue::Counter(count)
+                if key.key().name() == "ingestion_consumer_worker_stream_teardowns_total" =>
+            {
+                Some(count)
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_worker_ending_an_idle_stream_gets_the_consumer_side_ended_at_once() {
+    // Else a draining worker waits for its sessions to close until its drain timeout.
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let mock = start_mock_with(AckMode::Immediate, None, StreamEnding::OnSignal).await;
+    let mut transport =
+        GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
+    transport.set_idle_close(Duration::ZERO);
+    let url = worker_url(mock.addr);
+
+    transport
+        .begin_send(&url, "batch-1", vec![msg("d1", 1)], false)
+        .wait()
+        .await
+        .expect("first send");
+    mock.end_stream.notify_one();
+    assert_eq!(wait_for_request_end(&mock).await, RequestEnd::Clean);
+
+    let outcome = transport
+        .begin_send(&url, "batch-2", vec![msg("d1", 2)], false)
+        .wait()
+        .await
+        .expect("the next send opens a new stream without a fence");
+    assert!(matches!(outcome, SendOutcome::Accepted(1)));
+    assert_eq!(*mock.hellos.lock().await, vec![1, 2]);
+    let seqs: Vec<_> = mock.received.lock().await.iter().map(|s| s.seq).collect();
+    assert_eq!(seqs, vec![1, 1]);
+    assert_eq!(stream_teardowns(&snapshotter), 0, "no fence");
+}
+
+#[tokio::test]
+async fn a_worker_ending_the_stream_with_unacked_work_fences_only_the_unacked_sends() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let (ack_tx, ack_rx) = mpsc::unbounded_channel();
+    let mock = start_mock_with(AckMode::Manual, Some(ack_rx), StreamEnding::OnSignal).await;
+    let transport = GrpcTransport::new(GrpcPort::Fixed(mock.addr.port()), Duration::from_secs(30));
+    let url = worker_url(mock.addr);
+
+    let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
+    let second = transport.begin_send(&url, "batch-2", vec![msg("d1", 2), msg("d2", 3)], false);
+    wait_for_received(&mock, 2).await;
+    ack_tx
+        .send(ManualAck::Ok {
+            seq: 1,
+            accepted: 1,
+        })
+        .unwrap();
+    // The ack forwarder holds the response side open until its channel closes.
+    drop(ack_tx);
+    mock.end_stream.notify_one();
+
+    assert!(matches!(
+        first.wait().await.expect("acked before the stream ended"),
+        SendOutcome::Accepted(1)
+    ));
+    let err = second
+        .wait()
+        .await
+        .expect_err("an un-acked send fails when the stream ends");
+    assert!(matches!(
+        err.error,
+        TransportError::WorkerStreamFailed("stream ended")
+    ));
+    let offsets: Vec<i64> = err.messages.iter().map(|m| m.offset).collect();
+    assert_eq!(offsets, vec![2, 3], "every message comes back for deferral");
+    assert_eq!(stream_teardowns(&snapshotter), 1);
 }
 
 #[rstest]

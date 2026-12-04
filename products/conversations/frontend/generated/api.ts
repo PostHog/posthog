@@ -13,22 +13,40 @@ import type {
     AIReplyPlaybookApi,
     AiFeedbackRequestApi,
     AiHumanOutcomeRequestApi,
+    AiRerunResponseApi,
     BulkUpdateStatusRequestApi,
     BulkUpdateStatusResponseApi,
     BulkUpdateTagsUUIDRequestApi,
     BulkUpdateTagsUUIDResponseApi,
     ComposeTicketApi,
     ComposeTicketResponseApi,
+    ConfigIdApi,
+    ConversationsEmailStatusRetrieveParams,
     ConversationsMacrosListParams,
+    ConversationsTicketsAiHandoffCountsRetrieveParams,
     ConversationsTicketsAttachmentsCreateBody,
+    ConversationsTicketsExternalIssueSearchRetrieveParams,
     ConversationsTicketsListParams,
     ConversationsTicketsMessagesListParams,
+    ConversationsTicketsTagsListParams,
     ConversationsViewsListParams,
+    EmailChannelOperationResponseApi,
+    EmailConfirmForwardingResponseApi,
+    EmailConnectApi,
+    EmailConnectResponseApi,
+    EmailSendTestResponseApi,
+    EmailSetDisplayNameApi,
+    EmailSetSenderNameTemplateApi,
+    EmailSetTrustedRelayApi,
+    EmailStatusResponseApi,
+    EmailVerifyDomainResponseApi,
+    ExternalIssueSearchResponseApi,
     IntercomImportJobApi,
     IntercomImportStartApi,
     PaginatedTicketListApi,
     PaginatedTicketMacroListApi,
     PaginatedTicketMessageListApi,
+    PaginatedTicketTagListApi,
     PaginatedTicketViewListApi,
     PatchedTicketMacroApi,
     PatchedTicketNoteUpdateRequestApi,
@@ -36,9 +54,13 @@ import type {
     PatchedTicketViewApi,
     PylonImportJobApi,
     PylonImportStartApi,
+    SetupTestTicketApi,
     SigningSecretApi,
+    TicketAiHandoffCountsResponseApi,
     TicketApi,
     TicketAttachmentApi,
+    TicketExternalReferenceApi,
+    TicketExternalReferenceCreateRequestApi,
     TicketFullEmailApi,
     TicketMacroApi,
     TicketMessageApi,
@@ -99,6 +121,242 @@ export const conversationsAiReplyPlaybookRetrieve = async (
     return apiMutator<AIReplyPlaybookApi>(getConversationsAiReplyPlaybookRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getConversationsEmailConfirmForwardingCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/confirm_forwarding/`
+}
+
+/**
+ * Return the Gmail forwarding confirmation link for a pending customer communication channel.
+ */
+export const conversationsEmailConfirmForwardingCreate = async (
+    projectId: string,
+    configIdApi: ConfigIdApi,
+    options?: RequestInit
+): Promise<EmailConfirmForwardingResponseApi> => {
+    return apiMutator<EmailConfirmForwardingResponseApi>(getConversationsEmailConfirmForwardingCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configIdApi),
+    })
+}
+
+export const getConversationsEmailConnectCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/connect/`
+}
+
+/**
+ * Connect a support or customer communication email address to the project.
+ */
+export const conversationsEmailConnectCreate = async (
+    projectId: string,
+    emailConnectApi: EmailConnectApi,
+    options?: RequestInit
+): Promise<EmailConnectResponseApi> => {
+    return apiMutator<EmailConnectResponseApi>(getConversationsEmailConnectCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(emailConnectApi),
+    })
+}
+
+export const getConversationsEmailDisconnectCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/disconnect/`
+}
+
+/**
+ * Disconnect an email channel from the project.
+ */
+export const conversationsEmailDisconnectCreate = async (
+    projectId: string,
+    configIdApi: ConfigIdApi,
+    options?: RequestInit
+): Promise<EmailChannelOperationResponseApi> => {
+    return apiMutator<EmailChannelOperationResponseApi>(getConversationsEmailDisconnectCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configIdApi),
+    })
+}
+
+export const getConversationsEmailSendTestCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/send_test/`
+}
+
+/**
+ * Send a test email to verify the outbound pipeline works.
+ */
+export const conversationsEmailSendTestCreate = async (
+    projectId: string,
+    configIdApi: ConfigIdApi,
+    options?: RequestInit
+): Promise<EmailSendTestResponseApi> => {
+    return apiMutator<EmailSendTestResponseApi>(getConversationsEmailSendTestCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configIdApi),
+    })
+}
+
+export const getConversationsEmailSetDefaultCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/set_default/`
+}
+
+/**
+ * Make a support channel the team's default send-from identity.
+ */
+export const conversationsEmailSetDefaultCreate = async (
+    projectId: string,
+    configIdApi: ConfigIdApi,
+    options?: RequestInit
+): Promise<EmailChannelOperationResponseApi> => {
+    return apiMutator<EmailChannelOperationResponseApi>(getConversationsEmailSetDefaultCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configIdApi),
+    })
+}
+
+export const getConversationsEmailSetDisplayNameCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/set_display_name/`
+}
+
+/**
+ * Change an email channel's sender display name.
+ */
+export const conversationsEmailSetDisplayNameCreate = async (
+    projectId: string,
+    emailSetDisplayNameApi: EmailSetDisplayNameApi,
+    options?: RequestInit
+): Promise<EmailChannelOperationResponseApi> => {
+    return apiMutator<EmailChannelOperationResponseApi>(getConversationsEmailSetDisplayNameCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(emailSetDisplayNameApi),
+    })
+}
+
+export const getConversationsEmailSetSenderNameTemplateCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/set_sender_name_template/`
+}
+
+/**
+ * Set the sender name template used for replies a person writes.
+ */
+export const conversationsEmailSetSenderNameTemplateCreate = async (
+    projectId: string,
+    emailSetSenderNameTemplateApi: EmailSetSenderNameTemplateApi,
+    options?: RequestInit
+): Promise<EmailChannelOperationResponseApi> => {
+    return apiMutator<EmailChannelOperationResponseApi>(
+        getConversationsEmailSetSenderNameTemplateCreateUrl(projectId),
+        {
+            ...options,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...options?.headers },
+            body: JSON.stringify(emailSetSenderNameTemplateApi),
+        }
+    )
+}
+
+export const getConversationsEmailSetTrustedRelayCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/set_trusted_relay/`
+}
+
+/**
+ * Set the sender trusted to name the customer on relayed support email.
+ */
+export const conversationsEmailSetTrustedRelayCreate = async (
+    projectId: string,
+    emailSetTrustedRelayApi: EmailSetTrustedRelayApi,
+    options?: RequestInit
+): Promise<EmailChannelOperationResponseApi> => {
+    return apiMutator<EmailChannelOperationResponseApi>(getConversationsEmailSetTrustedRelayCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(emailSetTrustedRelayApi),
+    })
+}
+
+export const getConversationsEmailStatusRetrieveUrl = (
+    projectId: string,
+    params?: ConversationsEmailStatusRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/email/status/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/email/status/`
+}
+
+/**
+ * Return connected email channels for the project.
+ */
+export const conversationsEmailStatusRetrieve = async (
+    projectId: string,
+    params?: ConversationsEmailStatusRetrieveParams,
+    options?: RequestInit
+): Promise<EmailStatusResponseApi> => {
+    return apiMutator<EmailStatusResponseApi>(getConversationsEmailStatusRetrieveUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getConversationsEmailVerifyDomainCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/verify_domain/`
+}
+
+/**
+ * Trigger Mailgun DNS verification and update local config.
+ */
+export const conversationsEmailVerifyDomainCreate = async (
+    projectId: string,
+    configIdApi: ConfigIdApi,
+    options?: RequestInit
+): Promise<EmailVerifyDomainResponseApi> => {
+    return apiMutator<EmailVerifyDomainResponseApi>(getConversationsEmailVerifyDomainCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configIdApi),
+    })
+}
+
+export const getConversationsEmailVerifyForwardingCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/email/verify_forwarding/`
+}
+
+/**
+ * Send a verification email to confirm forwarding for a pending customer communication channel.
+ */
+export const conversationsEmailVerifyForwardingCreate = async (
+    projectId: string,
+    configIdApi: ConfigIdApi,
+    options?: RequestInit
+): Promise<EmailChannelOperationResponseApi> => {
+    return apiMutator<EmailChannelOperationResponseApi>(getConversationsEmailVerifyForwardingCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(configIdApi),
     })
 }
 
@@ -395,6 +653,9 @@ export const getConversationsTicketsPartialUpdateUrl = (projectId: string, id: s
     return `/api/projects/${projectId}/conversations/tickets/${id}/`
 }
 
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
 export const conversationsTicketsPartialUpdate = async (
     projectId: string,
     id: string,
@@ -469,6 +730,24 @@ export const conversationsTicketsAiHumanOutcomeCreate = async (
     })
 }
 
+export const getConversationsTicketsAiRerunCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/ai_rerun/`
+}
+
+/**
+ * Start a new Support AI run on this ticket. Its output is a private note and is never sent to the customer.
+ */
+export const conversationsTicketsAiRerunCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<AiRerunResponseApi> => {
+    return apiMutator<AiRerunResponseApi>(getConversationsTicketsAiRerunCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getConversationsTicketsAttachmentsCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/conversations/tickets/${id}/attachments/`
 }
@@ -494,6 +773,70 @@ export const conversationsTicketsAttachmentsCreate = async (
         ...options,
         method: 'POST',
         body: formData,
+    })
+}
+
+export const getConversationsTicketsExternalReferencesListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/`
+}
+
+/**
+ * List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first.
+ */
+export const conversationsTicketsExternalReferencesList = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi[]> => {
+    return apiMutator<TicketExternalReferenceApi[]>(getConversationsTicketsExternalReferencesListUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getConversationsTicketsExternalReferencesCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/`
+}
+
+/**
+ * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ *
+ * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
+ */
+export const conversationsTicketsExternalReferencesCreate = async (
+    projectId: string,
+    id: string,
+    ticketExternalReferenceCreateRequestApi: TicketExternalReferenceCreateRequestApi,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi> => {
+    return apiMutator<TicketExternalReferenceApi>(getConversationsTicketsExternalReferencesCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(ticketExternalReferenceCreateRequestApi),
+    })
+}
+
+export const getConversationsTicketsExternalReferencesDestroyUrl = (
+    projectId: string,
+    id: string,
+    referenceId: string
+) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/${referenceId}/`
+}
+
+/**
+ * Unlink an issue from the ticket. The issue in the tracker is not changed.
+ */
+export const conversationsTicketsExternalReferencesDestroy = async (
+    projectId: string,
+    id: string,
+    referenceId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getConversationsTicketsExternalReferencesDestroyUrl(projectId, id, referenceId), {
+        ...options,
+        method: 'DELETE',
     })
 }
 
@@ -658,6 +1001,47 @@ export const conversationsTicketsReplyCreate = async (
     })
 }
 
+export const getConversationsTicketsAiHandoffCountsRetrieveUrl = (
+    projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/ai_handoff_counts/`
+}
+
+/**
+ * Count the tickets the AI agent has handed to a teammate, by what each one needs.
+ *
+ * Counts only tickets the caller can see. The filter params narrow every count, so the
+ * counts match a list request that passes the same params. Returns zeros when support is
+ * turned off.
+ * @summary Count AI handoffs
+ */
+export const conversationsTicketsAiHandoffCountsRetrieve = async (
+    projectId: string,
+    params?: ConversationsTicketsAiHandoffCountsRetrieveParams,
+    options?: RequestInit
+): Promise<TicketAiHandoffCountsResponseApi> => {
+    return apiMutator<TicketAiHandoffCountsResponseApi>(
+        getConversationsTicketsAiHandoffCountsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
 export const getConversationsTicketsBulkUpdateStatusCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/conversations/tickets/bulk_update_status/`
 }
@@ -741,6 +1125,98 @@ export const conversationsTicketsComposeCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(composeTicketApi),
+    })
+}
+
+export const getConversationsTicketsExternalIssueSearchRetrieveUrl = (
+    projectId: string,
+    params: ConversationsTicketsExternalIssueSearchRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/external_issue_search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/external_issue_search/`
+}
+
+/**
+ * Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket.
+ */
+export const conversationsTicketsExternalIssueSearchRetrieve = async (
+    projectId: string,
+    params: ConversationsTicketsExternalIssueSearchRetrieveParams,
+    options?: RequestInit
+): Promise<ExternalIssueSearchResponseApi> => {
+    return apiMutator<ExternalIssueSearchResponseApi>(
+        getConversationsTicketsExternalIssueSearchRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
+export const getConversationsTicketsSendTestCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/send_test/`
+}
+
+/**
+ * Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+ *
+ * The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+ */
+export const conversationsTicketsSendTestCreate = async (
+    projectId: string,
+    setupTestTicketApi?: SetupTestTicketApi,
+    options?: RequestInit
+): Promise<ComposeTicketResponseApi> => {
+    return apiMutator<ComposeTicketResponseApi>(getConversationsTicketsSendTestCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(setupTestTicketApi),
+    })
+}
+
+export const getConversationsTicketsTagsListUrl = (projectId: string, params?: ConversationsTicketsTagsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/tags/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/tags/`
+}
+
+/**
+ * List the names of the tags on the team's tickets, in alphabetical order.
+ *
+ * A tag counts when at least one ticket the caller can see carries it. Tags used only on
+ * other resources, such as insights or dashboards, are left out.
+ * @summary List ticket tags
+ */
+export const conversationsTicketsTagsList = async (
+    projectId: string,
+    params?: ConversationsTicketsTagsListParams,
+    options?: RequestInit
+): Promise<PaginatedTicketTagListApi> => {
+    return apiMutator<PaginatedTicketTagListApi>(getConversationsTicketsTagsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

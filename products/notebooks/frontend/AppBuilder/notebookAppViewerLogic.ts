@@ -3,8 +3,10 @@ import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { readableErrorMessage } from 'lib/api-error'
 import { ConcurrencyController } from 'lib/utils/concurrencyController'
 import { uuid } from 'lib/utils/dom'
+import { objectsEqual } from 'lib/utils/objects'
 import {
     coerceNotebookVariableValue,
     parseNotebookVariables,
@@ -13,21 +15,41 @@ import {
 } from 'scenes/notebooks/Notebook/notebookVariables'
 
 import { performQuery } from '~/queries/query'
-import { HogQLQuery, HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
+import { HogQLQuery, HogQLQueryResponse, NodeKind, ProductKey } from '~/queries/schema/schema-general'
 
-import { notebooksAppQueriesCreate, notebooksAppReleaseRetrieve } from '../generated/api'
-import type { NotebookAppReleaseApi, NotebookAppViewerQueryApi } from '../generated/api.schemas'
+import {
+    notebooksAppComputeCreate,
+    notebooksAppDraftComputeCreate,
+    notebooksAppDraftQueriesCreate,
+    notebooksAppQueriesCreate,
+    notebooksAppReleaseRetrieve,
+} from '../generated/api'
+import type {
+    NotebookAppComputeResultApi,
+    NotebookAppReleaseApi,
+    NotebookAppViewerQueryApi,
+} from '../generated/api.schemas'
 import { type PublishedRunResult, restorePublishedResults } from './notebookAppPublishedResults'
+import { restoreAppInputs } from './notebookAppViewLink'
+import { parseWidgetQueryResponse } from './viewerWidgetFrames'
 
 export interface ViewerProps {
     shortId: string
     project: string
     sessionId: string
+    initialInputs?: unknown
+    draft?: NotebookAppReleaseApi
 }
 export interface ViewerOutput {
     query: string
     result: HogQLQueryResponse
     generation: number
+    widgetSlots: NonNullable<NotebookAppViewerQueryApi['widget_slots']>
+}
+export interface PrivateCellState {
+    result?: { data: NotebookAppComputeResultApi; inputs: NotebookVariable[] }
+    loading: boolean
+    error?: string
 }
 export interface ViewerResults {
     outputs: Record<string, ViewerOutput>
@@ -37,12 +59,18 @@ export interface ViewerResults {
 
 function exposedVariables(release: NotebookAppReleaseApi): NotebookVariable[] {
     return parseNotebookVariables(release.variables).filter((variable) =>
-        release.layout.blocks.some((block) => block.kind === 'input' && block.variable === variable.name)
+        release.layout.blocks.some(
+            (block) =>
+                block.kind === 'input' &&
+                (block.variable === variable.name ||
+                    (block.input_kind === 'table' && block.table_columns?.includes(variable.name)) ||
+                    (block.input_kind === 'date_range' && block.end_variable === variable.name))
+        )
     )
 }
 
 async function executeViewerQuery(
-    query: string,
+    plan: NotebookAppViewerQueryApi,
     project: string,
     controller: AbortController,
     force: boolean
@@ -56,8 +84,17 @@ async function executeViewerQuery(
     controller.signal.addEventListener('abort', cancel, { once: true })
     try {
         return await performQuery<HogQLQuery>(
-            { kind: NodeKind.HogQLQuery, query },
-            { signal: controller.signal, queryTelemetry: 'metadata' },
+            {
+                kind: NodeKind.HogQLQuery,
+                query: plan.query,
+                ...(plan.widget_slots?.length ? { limit: 5000 } : {}),
+                tags: { productKey: ProductKey.NOTEBOOKS },
+            },
+            {
+                signal: controller.signal,
+                queryTelemetry: 'metadata',
+                parseJSON: plan.widget_slots?.length ? parseWidgetQueryResponse : undefined,
+            },
             force ? 'force_blocking' : 'blocking',
             queryId
         )
@@ -81,16 +118,22 @@ async function resolveViewerOutputs(
         if (!force && !previous && plan.matches_defaults) {
             continue
         }
-        if (!force && previous?.query === plan.query) {
-            outputs[plan.node_id] = previous
+        const needsWidgetRows = !!plan.widget_slots?.length && !previous?.widgetSlots.length
+        if (!force && !needsWidgetRows && previous?.query === plan.query) {
+            outputs[plan.node_id] = { ...previous, widgetSlots: plan.widget_slots ?? [] }
             continue
         }
         pending.push(
             queries.run({
                 abortController: controller,
                 fn: async () => {
-                    const result = await executeViewerQuery(plan.query, project, controller, force)
-                    outputs[plan.node_id] = { query: plan.query, result, generation: (previous?.generation ?? 0) + 1 }
+                    const result = await executeViewerQuery(plan, project, controller, force)
+                    outputs[plan.node_id] = {
+                        query: plan.query,
+                        result,
+                        generation: (previous?.generation ?? 0) + 1,
+                        widgetSlots: plan.widget_slots ?? [],
+                    }
                 },
             })
         )
@@ -102,7 +145,10 @@ async function resolveViewerOutputs(
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface notebookAppViewerLogicValues {
     auto: boolean
+    chartFilterVariables: NotebookVariable[]
     dirty: boolean
+    nativeOutputIds: string[] | null
+    privateCells: Record<string, PrivateCellState>
     publishedResults: Record<string, PublishedRunResult>
     publishedResultsLoading: boolean
     refreshFailed: boolean
@@ -123,6 +169,7 @@ export interface notebookAppViewerLogicActions {
         name: string
         value: NotebookVariableValue
     }
+    changeInputs: (changes: Record<string, NotebookVariableValue>) => { changes: Record<string, NotebookVariableValue> }
     loadRelease: () => any
     loadReleaseFailure: (
         error: string,
@@ -168,8 +215,25 @@ export interface notebookAppViewerLogicActions {
         publishedResults: Record<string, PublishedRunResult>
         payload?: NotebookAppReleaseApi
     }
+    runPrivateCell: (
+        nodeId: string,
+        cellType: string
+    ) => {
+        cellType: string
+        nodeId: string
+    }
     setAuto: (auto: boolean) => {
         auto: boolean
+    }
+    setNativeOutputIds: (ids: string[]) => {
+        ids: string[]
+    }
+    setPrivateCell: (
+        nodeId: string,
+        state: PrivateCellState
+    ) => {
+        nodeId: string
+        state: PrivateCellState
     }
 }
 
@@ -177,6 +241,10 @@ export interface notebookAppViewerLogicActions {
 export interface notebookAppViewerLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        chartFilterVariables: (
+            variables: NotebookVariable[],
+            release: NotebookAppReleaseApi | null
+        ) => NotebookVariable[]
         dirty: (
             variables: NotebookVariable[],
             results: ViewerResults | null,
@@ -197,14 +265,21 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
     key((props) => props.sessionId),
     path((key) => ['products', 'notebooks', 'appBuilder', 'notebookAppViewerLogic', key]),
     actions({
+        setNativeOutputIds: (ids: string[]) => ({ ids }),
+        runPrivateCell: (nodeId: string, cellType: string) => ({ nodeId, cellType }),
+        setPrivateCell: (nodeId: string, state: PrivateCellState) => ({ nodeId, state }),
         changeInput: (name: string, value: NotebookVariableValue) => ({ name, value }),
+        changeInputs: (changes: Record<string, NotebookVariableValue>) => ({ changes }),
         setAuto: (auto: boolean) => ({ auto }),
     }),
-    loaders(({ props, values, cache }) => ({
+    loaders(({ props, values, cache, actions }) => ({
         release: [
             null as NotebookAppReleaseApi | null,
             {
                 loadRelease: async () => {
+                    if (props.draft) {
+                        return props.draft
+                    }
                     const controller = new AbortController()
                     cache.disposables.add(() => () => controller.abort(), 'release', { pauseOnPageHidden: false })
                     return await notebooksAppReleaseRetrieve(props.project, props.shortId, {
@@ -243,13 +318,17 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                     }
                     const options = { signal: controller.signal }
                     try {
-                        const plans = await notebooksAppQueriesCreate(
-                            props.project,
-                            props.shortId,
-                            { revision: release.revision, variables },
-                            options
-                        )
+                        const request = { revision: release.revision, variables }
+                        const plans = props.draft
+                            ? await notebooksAppDraftQueriesCreate(
+                                  props.project,
+                                  props.shortId,
+                                  { ...request, layout: release.layout },
+                                  options
+                              )
+                            : await notebooksAppQueriesCreate(props.project, props.shortId, request, options)
                         breakpoint()
+                        actions.setNativeOutputIds(plans.map((plan) => plan.node_id))
                         const { outputs, queried } = await resolveViewerOutputs(
                             plans,
                             results?.outputs,
@@ -263,8 +342,11 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                             posthog.capture('notebook app viewer results updated', {
                                 short_id: props.shortId,
                                 revision: release.revision,
-                                filtered: variables.some(
-                                    (variable, index) => variable.value !== defaults[index]?.value
+                                filtered: !objectsEqual(variables, defaults),
+                                filtered_by_list: variables.some(
+                                    (variable, index) =>
+                                        variable.type === 'list' &&
+                                        !objectsEqual(variable.value, defaults[index]?.value)
                                 ),
                             })
                         }
@@ -282,22 +364,49 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
             },
         ],
     })),
-    reducers({
+    reducers(({ props }) => ({
+        nativeOutputIds: [
+            null as string[] | null,
+            { loadReleaseSuccess: () => null, setNativeOutputIds: (_, { ids }) => ids },
+        ],
+        privateCells: [
+            {} as Record<string, PrivateCellState>,
+            {
+                loadReleaseSuccess: () => ({}),
+                setPrivateCell: (cells, { nodeId, state }) => ({ ...cells, [nodeId]: state }),
+            },
+        ],
         variables: [
             [] as NotebookVariable[],
             {
-                loadReleaseSuccess: (_, { release }) => exposedVariables(release),
-                changeInput: (variables, { name, value }) =>
+                loadReleaseSuccess: (_, { release }) =>
+                    restoreAppInputs(exposedVariables(release), props.initialInputs, release.layout.blocks),
+                changeInputs: (variables, { changes }) =>
                     variables.map((v) =>
-                        v.name === name ? { ...v, value: coerceNotebookVariableValue(v.type, value) } : v
+                        Object.hasOwn(changes, v.name)
+                            ? { ...v, value: coerceNotebookVariableValue(v.type, changes[v.name]) }
+                            : v
                     ),
             },
         ],
         auto: [true, { setAuto: (_, { auto }) => auto }],
         releaseFailed: [false, { loadRelease: () => false, loadReleaseFailure: () => true }],
         refreshFailed: [false, { refresh: () => false, refreshFailure: () => true }],
-    }),
+    })),
     selectors({
+        chartFilterVariables: [
+            (s) => [s.variables, s.release],
+            (variables: NotebookVariable[], release: NotebookAppReleaseApi | null): NotebookVariable[] => {
+                const tableColumns = new Set(
+                    release?.layout.blocks.flatMap((block) =>
+                        block.kind === 'input' && block.input_kind === 'table'
+                            ? [block.variable, ...(block.table_columns ?? [])]
+                            : []
+                    )
+                )
+                return variables.filter((variable) => !tableColumns.has(variable.name))
+            },
+        ],
         dirty: [
             (s) => [s.variables, s.results, s.release],
             (
@@ -306,16 +415,62 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                 release: NotebookAppReleaseApi | null
             ): boolean => {
                 const applied = results?.variables ?? (release ? exposedVariables(release) : [])
-                return variables.some((v, index) => v.value !== applied[index]?.value)
+                return !objectsEqual(variables, applied)
             },
         ],
     }),
-    listeners(({ actions, props, values }) => ({
+    listeners(({ actions, props, values, cache }) => ({
+        runPrivateCell: async ({ nodeId, cellType }) => {
+            const { release, variables, privateCells } = values
+            if (!release) {
+                return
+            }
+            const controller = new AbortController()
+            cache.disposables.add(() => () => controller.abort(), 'privateCell-' + nodeId, { pauseOnPageHidden: false })
+            const result = privateCells[nodeId]?.result
+            actions.setPrivateCell(nodeId, { result, loading: true })
+            try {
+                const body = { node_id: nodeId, revision: release.revision, variables }
+                const options = { signal: controller.signal }
+                const data = props.draft
+                    ? await notebooksAppDraftComputeCreate(
+                          props.project,
+                          props.shortId,
+                          { ...body, layout: release.layout },
+                          options
+                      )
+                    : await notebooksAppComputeCreate(props.project, props.shortId, body, options)
+                if (!controller.signal.aborted && values.release === release) {
+                    actions.setPrivateCell(nodeId, { result: { data, inputs: variables }, loading: false })
+                    posthog.capture('notebook app viewer calculation ran', {
+                        short_id: props.shortId,
+                        cell_type: cellType,
+                    })
+                }
+            } catch (error) {
+                if (!controller.signal.aborted && values.release === release) {
+                    actions.setPrivateCell(nodeId, {
+                        result,
+                        loading: false,
+                        error:
+                            readableErrorMessage(error) ||
+                            'Could not run this calculation. Check your data access and try again.',
+                    })
+                }
+            }
+        },
         loadReleaseSuccess: ({ release }) => {
             actions.restore(release)
-            posthog.capture('notebook app viewed', { short_id: props.shortId, revision: release.revision })
+            if (values.dirty) {
+                actions.refresh()
+            }
+            posthog.capture(props.draft ? 'notebook app draft previewed' : 'notebook app viewed', {
+                short_id: props.shortId,
+                revision: release.revision,
+            })
         },
-        changeInput: () => {
+        changeInput: ({ name, value }) => actions.changeInputs({ [name]: value }),
+        changeInputs: () => {
             if (values.auto) {
                 actions.refresh()
             }

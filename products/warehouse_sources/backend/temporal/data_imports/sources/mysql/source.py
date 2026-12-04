@@ -3,6 +3,10 @@ from typing import TYPE_CHECKING, Optional, cast
 from sshtunnel import BaseSSHTunnelForwarderError
 
 from products.warehouse_sources.backend.facade.codebase_detection import detect
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -45,6 +49,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mysql.mysq
     _SSH_HANDSHAKE_EOF_ERROR,
     UNAVOIDABLE_FILESORT_LOST_CONNECTION_ERROR,
     MySQLImplementation,
+    _is_transient_connect_closed,
+    _is_transient_connect_error,
     get_connection_metadata as get_mysql_connection_metadata,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
@@ -90,6 +96,11 @@ _VALIDATE_CONNECTION_HINTS: list[tuple[str, str]] = [
 ]
 
 _CANT_CONNECT_ERROR = "Can't connect to MySQL server on"
+
+_CONNECTION_CLOSED_DURING_CONNECT_ERROR = (
+    "Your MySQL server closed the connection while PostHog was connecting. "
+    "Check that the server accepts connections from PostHog's IP addresses and is not overloaded, then try again."
+)
 
 # The OS details of a 2003 error that do not change between attempts: the server refused the port,
 # no route reaches it, or its name does not exist.
@@ -738,6 +749,8 @@ class MySQLSource(
             # generic `except Exception` branch below already applies — instead of leaking the
             # internal wording to the wizard.
             ssh_error = e.value or ""
+            if isinstance(e, SSHGatewayClosedBeforeBannerError):
+                return False, SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE
             if _SSH_FORWARD_FAILED_ERROR in ssh_error:
                 # Stays out of `get_non_retryable_errors` — see that constant's definition — so it
                 # needs its own check here rather than falling out of the loop below.
@@ -767,6 +780,15 @@ class MySQLSource(
                         friendly_error
                         or f"Could not connect to {self.get_source_config.name}. Please check all connection details are valid.",
                     )
+            # `get_retryable_errors` holds these patterns, not `get_non_retryable_errors`, because a
+            # sync retries them. They still are not PostHog defects, so they are not captured.
+            if _is_transient_connect_closed(e):
+                return False, _CONNECTION_CLOSED_DURING_CONNECT_ERROR
+            if _is_transient_connect_error(e):
+                return (
+                    False,
+                    f"Could not connect to {self.get_source_config.name}. Please check all connection details are valid.",
+                )
 
             capture_exception(e)
             return (

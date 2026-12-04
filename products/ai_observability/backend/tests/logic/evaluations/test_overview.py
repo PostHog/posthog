@@ -11,6 +11,7 @@ from products.ai_observability.backend.logic.evaluations.overview import (
     evaluation_result,
     overview_totals,
     pass_rate_overview,
+    rank_by_urgency,
 )
 from products.ai_observability.backend.logic.evaluations.overview_queries import (
     CategoryBucketCount,
@@ -18,6 +19,7 @@ from products.ai_observability.backend.logic.evaluations.overview_queries import
 )
 
 BUCKETS = [datetime(2026, 3, day, tzinfo=UTC) for day in (1, 2, 3, 4)]
+PERIOD_END = datetime(2026, 3, 5, tzinfo=UTC)
 
 
 def _meta(kind: SummaryKind = "pass_rate", **fields: Any) -> EvaluationMeta:
@@ -31,6 +33,7 @@ def _meta(kind: SummaryKind = "pass_rate", **fields: Any) -> EvaluationMeta:
         "errored": False,
         "status_reason": None,
         "created_by": None,
+        "created_at": datetime(2026, 1, 1, tzinfo=UTC),
         "kind": kind,
         "scale": None,
         "score_step": None,
@@ -60,7 +63,7 @@ def _bucket(bucket: datetime | None, **counts: int | float) -> EvaluationBucketC
 def _result(
     meta: EvaluationMeta, counts: list[EvaluationBucketCounts], categories: list[CategoryBucketCount] | None = None
 ) -> contracts.EvaluationResult:
-    return evaluation_result(meta, BUCKETS, counts, categories or [])
+    return evaluation_result(meta, BUCKETS, counts, categories or [], PERIOD_END)
 
 
 @parameterized.expand(
@@ -68,6 +71,20 @@ def _result(
         ("healthy", {}, [_bucket(BUCKETS[0], passed=90, failed=10), _bucket(None, passed=90, failed=10)], []),
         ("paused never asks", {"enabled": False}, [_bucket(None, passed=90, failed=10)], []),
         ("silent", {}, [], ["silent"]),
+        ("created during the period can be silent", {"created_at": datetime(2026, 3, 4, tzinfo=UTC)}, [], ["silent"]),
+        ("created after the period ended is not silent", {"created_at": PERIOD_END}, [], []),
+        (
+            "created after the period ended is not errored either",
+            {"enabled": False, "errored": True, "created_at": PERIOD_END},
+            [],
+            [],
+        ),
+        (
+            "created after the period ended and backfilled into it can be worse",
+            {"created_at": PERIOD_END},
+            [_bucket(BUCKETS[0], passed=88, failed=12), _bucket(None, passed=90, failed=10)],
+            ["worse"],
+        ),
         # The error status disables the evaluation, so it has no results, but it is neither silent nor ignored.
         ("errored", {"enabled": False, "errored": True}, [_bucket(None, passed=80, failed=20)], ["errored"]),
         (
@@ -242,3 +259,71 @@ def test_pass_rate_median_change_uses_the_same_evaluations_in_both_periods() -> 
 
     assert overview.median == 60.0
     assert overview.median_comparison == contracts.PeriodComparison(current=80.0, previous=90.0)
+
+
+def _ranks(rows: list[contracts.EvaluationResult]) -> list[int]:
+    return [row.urgency_rank for row in rank_by_urgency(rows)]
+
+
+def _ranked(
+    reason: contracts.AttentionReason | None = None,
+    *,
+    change: float | None = None,
+    kind: SummaryKind = "pass_rate",
+    graded_count: int = 50,
+    enabled: bool = True,
+) -> contracts.EvaluationResult:
+    result = _result(_meta(kind, enabled=enabled), [])
+    return result.model_copy(
+        update={
+            "attention_reasons": [reason] if reason else [],
+            "graded_count": graded_count,
+            "change": contracts.ResultChange(value=change, unit="pp", subject=None) if change is not None else None,
+        }
+    )
+
+
+def test_urgency_rank_puts_errored_then_worse_then_silent() -> None:
+    rows = [
+        _ranked("silent", graded_count=0),
+        _ranked(None),
+        _ranked("worse", change=-5),
+        _ranked("errored", graded_count=0),
+    ]
+
+    assert _ranks(rows) == [2, 3, 1, 0]
+
+
+def test_urgency_rank_orders_worse_by_worsening_with_sentiment_inverted() -> None:
+    rows = [
+        _ranked("worse", change=-3),
+        _ranked("worse", change=-8),
+        _ranked("worse", change=2, kind="sentiment"),
+        _ranked("worse", change=6, kind="sentiment"),
+    ]
+
+    assert _ranks(rows) == [2, 0, 3, 1]
+
+
+def test_urgency_rank_then_running_by_graded_volume() -> None:
+    rows = [_ranked(graded_count=10), _ranked(graded_count=500), _ranked(graded_count=80)]
+
+    assert _ranks(rows) == [2, 0, 1]
+
+
+def test_urgency_rank_puts_disabled_and_ungraded_last() -> None:
+    rows = [
+        _ranked(graded_count=900, enabled=False),
+        _ranked(graded_count=0),
+        _ranked(graded_count=5),
+        _ranked("silent", graded_count=0, enabled=False),
+    ]
+
+    assert _ranks(rows) == [2, 3, 1, 0]
+
+
+def test_urgency_rank_ties_keep_input_order() -> None:
+    rows = [_ranked("worse", change=-4), _ranked("errored", graded_count=0), _ranked("worse", change=-4)]
+    rows += [_ranked(graded_count=7), _ranked(graded_count=7)]
+
+    assert _ranks(rows) == [1, 0, 2, 3, 4]
