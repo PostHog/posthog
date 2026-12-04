@@ -7245,7 +7245,8 @@ describe('CDP API', () => {
             stepType = 'function_push',
             inputs: Record<string, any> = toRequestPerson,
             pushSteps = 1,
-            afterTrigger = 'push'
+            afterTrigger = 'push',
+            afterPush = 'exit'
         ): HogFlow => {
             const flow = new FixtureHogFlowBuilder()
                 .withTeamId(team.id)
@@ -7262,8 +7263,12 @@ describe('CDP API', () => {
                                 message_category_type: 'transactional',
                             },
                         },
+                        exit: { type: 'exit', config: {} },
                     },
-                    edges: [{ from: 'trigger', to: afterTrigger, type: 'continue' }],
+                    edges: [
+                        { from: 'trigger', to: afterTrigger, type: 'continue' },
+                        { from: 'push', to: afterPush, type: 'continue' },
+                    ],
                 })
                 .build()
             const step = flow.actions.find((action) => action.id === 'push')!
@@ -7335,6 +7340,7 @@ describe('CDP API', () => {
                         event: { event: '$transactional_push', distinct_id: 'distinct_A_1', properties: {} },
                         variables: { order_id: '42' },
                         triggerMetricPending: true,
+                        transactionalPush: true,
                     },
                 },
             })
@@ -7398,11 +7404,18 @@ describe('CDP API', () => {
             const hogFlow = await insertHogFlow(pushFlow())
             const token = mintToken(hogFlow.id)
 
+            const counted = () =>
+                api['redis'].useClient({ name: 'test' }, (client) =>
+                    client.get(`@posthog/cdp/transactional-push-rate/${team.id}/${Math.floor(Date.now() / 60_000)}`)
+                )
+
             const first = await send(hogFlow.id, body, token)
+            const countedAfterFirst = await counted()
             const second = await send(hogFlow.id, body, token)
 
             expect([first.status, second.status]).toEqual([202, 401])
             expect(produced()).toHaveLength(1)
+            expect(await counted()).toEqual(countedAfterFirst)
         })
 
         it.each<[string, () => Promise<never>]>([
@@ -7491,17 +7504,21 @@ describe('CDP API', () => {
             ],
             ['a workflow with two push steps', 'active', 'function_push', toRequestPerson, 2],
             ['a push step the trigger does not lead to', 'active', 'function_push', toRequestPerson, 1, 'exit'],
-        ])('refuses %s', async (_name, status, stepType, inputs, pushSteps, afterTrigger = 'push') => {
-            const hogFlow = await insertHogFlow(
-                pushFlow(status as HogFlow['status'], stepType, inputs, pushSteps, afterTrigger)
-            )
+            ['a push step that leads back to itself', 'active', 'function_push', toRequestPerson, 1, 'push', 'push'],
+        ])(
+            'refuses %s',
+            async (_name, status, stepType, inputs, pushSteps, afterTrigger = 'push', afterPush = 'exit') => {
+                const hogFlow = await insertHogFlow(
+                    pushFlow(status as HogFlow['status'], stepType, inputs, pushSteps, afterTrigger, afterPush)
+                )
 
-            const res = await send(hogFlow.id)
+                const res = await send(hogFlow.id)
 
-            expect(res.status).toEqual(400)
-            expect(res.body).toEqual({ error: 'not_sendable' })
-            expect(produced()).toEqual([])
-        })
+                expect(res.status).toEqual(400)
+                expect(res.body).toEqual({ error: 'not_sendable' })
+                expect(produced()).toEqual([])
+            }
+        )
 
         it('refuses a send when the team is over its destinations quota', async () => {
             jest.spyOn(api['deps'].quotaLimiting, 'isTeamQuotaLimited').mockImplementation((_teamId, resource) =>
