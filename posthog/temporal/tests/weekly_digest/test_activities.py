@@ -1082,8 +1082,8 @@ def test_generate_usage_trends_lookup_waits_out_a_busy_clickhouse(team, redis_se
 def test_generate_recording_lookup_waits_out_a_busy_clickhouse(team, redis_servers, common_input, digest):
     with (
         patch(
-            "posthog.temporal.weekly_digest.activities.sync_execute",
-            side_effect=[ClickHouseAtCapacity(), [(team.id, 2)]],
+            "products.session_replay.backend.facade.api.soon_to_expire_session_counts",
+            side_effect=[ClickHouseAtCapacity(), {team.id: 2}],
         ),
         patch("posthog.temporal.common.utils.time.sleep"),
     ):
