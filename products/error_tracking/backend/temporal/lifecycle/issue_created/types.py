@@ -1,6 +1,7 @@
 import dataclasses
 from enum import StrEnum
 
+from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswers
 from products.error_tracking.backend.temporal.fingerprint_embedding_result.types import FingerprintEmbeddingResultInputs
 from products.error_tracking.backend.temporal.lifecycle.types import LifecycleIssueSnapshot
 
@@ -55,6 +56,8 @@ class IssueCreatedWorkflowInputs:
     event_timestamp: str
     assignee: str | None = None
     severity_source: SeveritySource | None = None
+    # The workflow sets this from the severity activity's result. Cymbal never sends it.
+    jev_tag_answers: JevTagAnswers | None = None
 
     def severity_is_overridable(self) -> bool:
         """A model may only replace a severity that no person chose: the level/handled heuristic, or none.
@@ -86,6 +89,8 @@ class IssueSeverityInferenceResult:
     resolved: bool = False
     stored_severity: str | None = None
     skipped_reason: SeverityInferenceSkipReason | None = None
+    # None when the severity request held no tag question. The tag activity then asks the tag questions itself.
+    jev_tag_answers: JevTagAnswers | None = None
 
 
 @dataclasses.dataclass(frozen=True)

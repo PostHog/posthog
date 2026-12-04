@@ -62,6 +62,21 @@ def issue_tag_definitions_for_enabled_team(team_id: int) -> tuple[IssueTagDefini
     )
 
 
+def jev_tag_definitions_for_enabled_team(team_id: int) -> tuple[IssueTagDefinition, ...]:
+    """The definitions of `issue_tag_definitions_for_enabled_team` that the Jev tagger answers, in the same order.
+
+    It reads the decision model rules only, for a caller that runs no property rule. The caller checked
+    ISSUE_TAGS_FLAG.
+    """
+    rules = _ordered(_active_rules(team_id).filter(kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL))
+    code_definitions = tuple(
+        definition
+        for definition in _enabled_code_definitions(team_id)
+        if any(isinstance(config, JevTaggerConfig) for config in definition.taggers)
+    )
+    return code_definitions + tuple(_rule_definition(rule, taggers=_rule_taggers(rule)) for rule in rules)
+
+
 def lock_active_rule_definition(team_id: int, rule_id: UUID) -> IssueTagDefinition | None:
     """The definition of the team's enabled property rule, with its rule tagger, or None without one. The caller
     checked ISSUE_TAGS_FLAG.

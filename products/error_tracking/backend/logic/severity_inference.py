@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -12,7 +13,12 @@ from posthog.models.activity_logging.activity_log import Change, Detail, log_act
 from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssue, sync_issues_to_clickhouse
 from products.ml_inference.backend.facade import api as ml_inference
-from products.ml_inference.backend.facade.contracts import ChoiceAnswer, DecisionQuestion, DecisionRequest
+from products.ml_inference.backend.facade.contracts import (
+    ChoiceAnswer,
+    DecisionQuestion,
+    DecisionRequest,
+    DecisionResult,
+)
 from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
 logger = structlog.get_logger(__name__)
@@ -86,17 +92,26 @@ def page_without_query(current_url: object) -> str | None:
     return f"{authority}{parsed.path}"
 
 
-def infer_severity(team_id: int, state: str) -> ChoiceAnswer | None:
-    """Ask the decision model for a severity. Raises the ml_inference gateway errors unchanged."""
-    result = ml_inference.decide_when_available(
+def ask_severity(
+    team_id: int, state: str, *, extra_questions: Mapping[str, DecisionQuestion] | None = None
+) -> DecisionResult:
+    """Ask the decision model for a severity. Raises the ml_inference gateway errors unchanged.
+
+    `extra_questions` are other questions about the same state. The model answers them in the same request.
+    """
+    return ml_inference.decide_when_available(
         DecisionRequest(
             team_id=team_id,
             state=state,
-            questions={_SEVERITY_QUESTION_ID: _SEVERITY_QUESTION},
+            questions={_SEVERITY_QUESTION_ID: _SEVERITY_QUESTION, **(extra_questions or {})},
             model=SEVERITY_INFERENCE_MODEL,
             privacy_mode=True,
         )
     )
+
+
+def read_severity(team_id: int, result: DecisionResult) -> ChoiceAnswer | None:
+    """The severity in the result of `ask_severity`, or None when its answer names no severity."""
     answer = result.answers.get(_SEVERITY_QUESTION_ID)
     if not isinstance(answer, ChoiceAnswer) or answer.choice not in ErrorTrackingIssue.Severity.values:
         logger.warning("error_tracking_severity_inference_unexpected_answer", team_id=team_id, answer=repr(answer))

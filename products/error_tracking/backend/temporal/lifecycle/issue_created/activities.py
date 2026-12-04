@@ -16,20 +16,30 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.api.embedding_worker import generate_embedding
+from posthog.dataclasses import frozen
 from posthog.kafka_client.routing import producer_scope
 from posthog.kafka_client.topics import KAFKA_DOCUMENT_EMBEDDINGS_TOPIC
 from posthog.llm.gateway_client import GatewayNotConfiguredError
 from posthog.models import Team
+from posthog.temporal.common.activity_context import current_activity_attempt
 from posthog.temporal.common.errors import NonReportableApplicationError
 from posthog.temporal.common.posthog_client import is_expected_activity_failure
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 from posthog.temporal.common.worker import DEFAULT_MAX_CONCURRENT_TASKS
 
+from products.error_tracking.backend.logic.issue_tags.jev_questions import (
+    jev_definitions_for_severity_request,
+    jev_questions,
+    read_jev_answers,
+)
+from products.error_tracking.backend.logic.issue_tags.registry import IssueTagDefinition
+from products.error_tracking.backend.logic.issue_tags.taggers.base import JevTagAnswers
 from products.error_tracking.backend.logic.severity_inference import (
     apply_inferred_severity,
+    ask_severity,
     build_exception_state,
-    infer_severity,
+    read_severity,
     severity_inference_enabled,
 )
 from products.error_tracking.backend.temporal.fingerprint_embedding_result.activities import merge_similar_fingerprints
@@ -61,6 +71,7 @@ from products.error_tracking.backend.temporal.lifecycle.side_effects import (
 )
 from products.error_tracking.backend.temporal.lifecycle.summary_worker import generate_summary_on_worker
 from products.ml_inference.backend.facade.contracts import (
+    ChoiceAnswer,
     DecisionGatewayError,
     DecisionGatewayUnreachableError,
     DecisionsDisabledError,
@@ -250,12 +261,68 @@ def _decision_error_skip_reason(inputs: IssueCreatedWorkflowInputs, error: Excep
     raise error
 
 
+@frozen
+class _SeverityDecision:
+    severity: ChoiceAnswer | None
+    # None when the request held no tag question.
+    jev_tag_answers: JevTagAnswers | None
+
+
+def _severity_request_tag_definitions(inputs: IssueCreatedWorkflowInputs) -> tuple[IssueTagDefinition, ...]:
+    """The tags whose questions ride in the severity request. Empty when the request asks for the severity alone."""
+    # A retry asks for the severity alone. A tag question that makes the model fail or run out of time then costs
+    # the issue one attempt, and not its severity.
+    if current_activity_attempt() > 1:
+        return ()
+    try:
+        return jev_definitions_for_severity_request(inputs.team_id)
+    except Exception as error:
+        # Alerts wait for this activity and tags are best effort, so a failed read of the rules must not fail it.
+        logger.warning(
+            "error_tracking_severity_inference_tag_questions_unavailable",
+            team_id=inputs.team_id,
+            issue_id=inputs.issue_id,
+            # The message can quote a rule's question, so it stays out of the log.
+            error_type=type(error).__name__,
+        )
+        return ()
+
+
+def _decide_severity(inputs: IssueCreatedWorkflowInputs, state: str) -> _SeverityDecision:
+    """Ask the decision model for the severity, with the team's tag questions in the same request.
+
+    A tag question must not cost the issue its severity. So when the gateway rejects the request that held tag
+    questions, ask again for the severity alone. A transient failure raises, and Temporal retries the activity.
+    """
+    definitions = _severity_request_tag_definitions(inputs)
+    if definitions:
+        try:
+            result = ask_severity(inputs.team_id, state, extra_questions=jev_questions(definitions))
+        except DecisionGatewayError as error:
+            if error.status_code == 429 or error.status_code >= 500:
+                raise
+            logger.warning(
+                "error_tracking_severity_inference_tag_questions_rejected",
+                team_id=inputs.team_id,
+                issue_id=inputs.issue_id,
+                status_code=error.status_code,
+            )
+        else:
+            return _SeverityDecision(
+                severity=read_severity(inputs.team_id, result),
+                jev_tag_answers=read_jev_answers(inputs.team_id, definitions, result),
+            )
+    return _SeverityDecision(
+        severity=read_severity(inputs.team_id, ask_severity(inputs.team_id, state)), jev_tag_answers=None
+    )
+
+
 def _infer_issue_created_severity(inputs: IssueCreatedWorkflowInputs) -> IssueSeverityInferenceResult:
     state = _severity_state(inputs)
     if isinstance(state, SeverityInferenceSkipReason):
         return IssueSeverityInferenceResult(skipped_reason=state)
     try:
-        answer = infer_severity(inputs.team_id, state)
+        decision = _decide_severity(inputs, state)
     except (
         DecisionsDisabledError,
         GatewayNotConfiguredError,
@@ -263,8 +330,11 @@ def _infer_issue_created_severity(inputs: IssueCreatedWorkflowInputs) -> IssueSe
         DecisionGatewayUnreachableError,
     ) as error:
         return IssueSeverityInferenceResult(skipped_reason=_decision_error_skip_reason(inputs, error))
+    answer = decision.severity
     if answer is None:
-        return IssueSeverityInferenceResult(skipped_reason=SeverityInferenceSkipReason.UNEXPECTED_ANSWER)
+        return IssueSeverityInferenceResult(
+            skipped_reason=SeverityInferenceSkipReason.UNEXPECTED_ANSWER, jev_tag_answers=decision.jev_tag_answers
+        )
 
     logger.info(
         "error_tracking_severity_inferred",
@@ -276,7 +346,9 @@ def _infer_issue_created_severity(inputs: IssueCreatedWorkflowInputs) -> IssueSe
         ingestion_severity_source=inputs.severity_source,
     )
     if answer.choice == inputs.issue.severity:
-        return IssueSeverityInferenceResult(resolved=True, stored_severity=answer.choice)
+        return IssueSeverityInferenceResult(
+            resolved=True, stored_severity=answer.choice, jev_tag_answers=decision.jev_tag_answers
+        )
     write = apply_inferred_severity(
         inputs.team_id, inputs.issue_id, expected=inputs.issue.severity, inferred=answer.choice
     )
@@ -284,6 +356,7 @@ def _infer_issue_created_severity(inputs: IssueCreatedWorkflowInputs) -> IssueSe
         resolved=True,
         stored_severity=write.stored_severity,
         skipped_reason=None if write.applied else SeverityInferenceSkipReason.SEVERITY_CHANGED,
+        jev_tag_answers=decision.jev_tag_answers,
     )
 
 
@@ -344,7 +417,9 @@ def tag_issue_created_activity(inputs: IssueCreatedWorkflowInputs) -> None:
         inputs,
         ISSUE_TAG_WORKER_SLOTS,
         ERROR_TRACKING_ISSUE_TAGGER_OUTCOMES,
-        lambda load_event_properties: run_issue_taggers(inputs.team_id, inputs.issue_id, load_event_properties),
+        lambda load_event_properties: run_issue_taggers(
+            inputs.team_id, inputs.issue_id, load_event_properties, jev_answers=inputs.jev_tag_answers
+        ),
     )
 
 

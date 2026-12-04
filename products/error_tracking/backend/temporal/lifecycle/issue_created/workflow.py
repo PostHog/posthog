@@ -262,6 +262,8 @@ class ErrorTrackingIssueCreatedWorkflow(PostHogWorkflow):
                 .add(1)
             )
             return inputs
+        # The tag activity applies these answers without a model call. They do not depend on the severity.
+        inputs = dataclasses.replace(inputs, jev_tag_answers=result.jev_tag_answers)
         if not result.resolved or result.stored_severity == inputs.issue.severity:
             return inputs
         return dataclasses.replace(inputs, issue=dataclasses.replace(inputs.issue, severity=result.stored_severity))
