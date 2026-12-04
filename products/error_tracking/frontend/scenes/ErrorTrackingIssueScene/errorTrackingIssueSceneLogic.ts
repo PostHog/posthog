@@ -107,6 +107,7 @@ export interface errorTrackingIssueSceneLogicValues {
     breadcrumbs: Breadcrumb[]
     eventsQuery: EventsQuery
     eventsQueryKey: string
+    exceptionLoading: boolean
     firstSeen: dayjs.Dayjs | null
     initialEvent: ErrorEventType | null
     initialEventLoading: boolean
@@ -423,6 +424,9 @@ export interface errorTrackingIssueSceneLogicActions {
     selectEvent: (event: ErrorEventType | null) => {
         event: ErrorEventType | null
     }
+    setInitialEvent: (event: ErrorEventType) => {
+        event: ErrorEventType
+    }
     setInitialEventTimestamp: (timestamp: string | null) => {
         timestamp: string | null
     }
@@ -735,6 +739,12 @@ export interface errorTrackingIssueSceneLogicMeta {
             dateRange: DateRange
         ) => EventsQuery
         eventsQueryKey: (eventsQuery: EventsQuery) => string
+        exceptionLoading: (
+            issueLoading: boolean,
+            initialEventLoading: boolean,
+            selectedEvent: ErrorEventType | null,
+            initialEvent: ErrorEventType | null
+        ) => boolean
         issueEventsQuery: (
             issueId: string,
             eventsQuery: EventsQuery,
@@ -799,6 +809,7 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         loadInitialEvent: (timestamp: string) => ({ timestamp }),
         setMobileDetailOpen: (mobileDetailOpen: boolean) => ({ mobileDetailOpen }),
         setInitialEventTimestamp: (timestamp: string | null) => ({ timestamp }),
+        setInitialEvent: (event: ErrorEventType) => ({ event }),
         setIssue: (issue: ErrorTrackingIssueDetail) => ({ issue }),
         setLastSeen: (lastSeen: string) => ({ lastSeen }),
         selectEvent: (event: ErrorEventType | null) => ({
@@ -866,6 +877,9 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
                 }
                 return state
             },
+        },
+        initialEvent: {
+            setInitialEvent: (_, { event }) => event,
         },
         selectedEvent: {
             selectEvent: (_, { event }) => event,
@@ -972,14 +986,7 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
                 if (!positionEvent) {
                     return null
                 }
-                const initialEvent: ErrorEventType = {
-                    event: '$exception',
-                    uuid: positionEvent.uuid,
-                    distinct_id: positionEvent.distinct_id,
-                    timestamp: positionEvent.timestamp,
-                    person: { distinct_ids: [], properties: {} },
-                    properties: JSON.parse(positionEvent.properties),
-                }
+                const initialEvent = toErrorEvent(positionEvent)
                 if (!values.selectedEvent) {
                     actions.selectEvent(initialEvent)
                 }
@@ -1008,6 +1015,12 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
                 breakpoint()
                 if (!response.results.length) {
                     return null
+                }
+                const lastEvent = response.results[0].last_event
+                // A URL without a timestamp names no exception, so the page shows the last one. The summary
+                // already carries it, and a second query for it would delay the stack trace.
+                if (lastEvent && !values.initialEventTimestamp && !values.initialEvent) {
+                    actions.setInitialEvent(toErrorEvent(lastEvent))
                 }
                 return toErrorTrackingIssueSummary(response.results[0])
             },
@@ -1149,6 +1162,17 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
             (eventsQuery: import('~/queries/schema').EventsQuery): string => JSON.stringify(eventsQuery),
         ],
 
+        // The page prefers a selected exception to the initial event, so the card does not wait for both.
+        exceptionLoading: [
+            (s) => [s.issueLoading, s.initialEventLoading, s.selectedEvent, s.initialEvent],
+            (
+                issueLoading: boolean,
+                initialEventLoading: boolean,
+                selectedEvent: ErrorEventType | null,
+                initialEvent: ErrorEventType | null
+            ): boolean => issueLoading || (initialEventLoading && !selectedEvent && !initialEvent),
+        ],
+
         issueEventsQuery: [
             (s) => [s.issueId, s.eventsQuery, s.onlyWithRecording],
             (issueId: string, eventsQuery: EventsQuery, onlyWithRecording: boolean): ErrorTrackingIssueEventsQuery =>
@@ -1177,9 +1201,9 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         ],
     })),
 
-    subscriptions(({ actions }) => ({
+    subscriptions(({ actions, values }) => ({
         initialEventTimestamp: (value: string | null, oldValue: string | null) => {
-            if (!oldValue && value) {
+            if (!oldValue && value && !values.initialEvent) {
                 actions.loadInitialEvent(value)
             }
         },
@@ -1231,6 +1255,11 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
                     ]) {
                         eventsSourceLogic.findMounted(source)?.actions.loadData('force_blocking')
                     }
+                }
+            },
+            setInitialEvent: ({ event }) => {
+                if (!values.selectedEvent) {
+                    actions.selectEvent(event)
                 }
             },
             selectEvent: ({ event }) => {
@@ -1320,6 +1349,17 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         }
     }),
 ])
+
+function toErrorEvent(event: NonNullable<ErrorTrackingIssue['last_event']>): ErrorEventType {
+    return {
+        event: '$exception',
+        uuid: event.uuid,
+        distinct_id: event.distinct_id,
+        timestamp: event.timestamp,
+        person: { distinct_ids: [], properties: {} },
+        properties: JSON.parse(event.properties),
+    }
+}
 
 function getNarrowDateRange(timestamp: Dayjs | string): DateRange {
     const firstSeen = dayjs(timestamp)
