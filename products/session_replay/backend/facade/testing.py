@@ -195,8 +195,10 @@ def produce_replay_summary(
         data=data,
     )
     if ensure_analytics_event_in_session:
-        # Only importing from posthog.test.base if needed
-        from posthog.test.base import _create_event, flush_persons_and_events
+        from posthog.test.base import (  # noqa: PLC0415 -- test-only helpers, loaded only when a caller asks for the event
+            _create_event,
+            flush_persons_and_events,
+        )
 
         # It's best to also create a random analytics event, since sessions querying does a JOIN with events in
         # any person-ID-on-events mode - sessions without an analytics event are excluded
