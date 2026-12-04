@@ -28,6 +28,7 @@ const RENDERING: SiteSnapshotApi = {
     page_url: 'https://example.com/pricing',
     viewport_width: 1440,
     site_style: null,
+    unavailable_reason: null,
 }
 
 function Card({ url }: { url: string }): JSX.Element | null {
@@ -82,6 +83,30 @@ describe('SiteThemeCard', () => {
 
         expect(screen.getByText(copy)).toBeInTheDocument()
         expect(screen.getByText(`${Math.floor(elapsedMs / 1000)}s`)).toBeInTheDocument()
+    })
+
+    it.each([
+        ['no_recording', 'Needs a recording of your site from the last 4 weeks. Try a preset.'],
+        ['rate_limited', 'Too many requests this hour. Try again later or pick a preset.'],
+    ] as const)('explains and reports an unavailable snapshot: %s', async (reason, copy) => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
+        mockRetrieve.mockImplementation(async () => ({
+            ...RENDERING,
+            status: 'unavailable',
+            exported_asset_id: null,
+            page_url: null,
+            viewport_width: null,
+            unavailable_reason: reason,
+        }))
+        render(<Card url="pricing" />)
+        fireEvent.click(screen.getByText("Use your site's colors"))
+
+        await advance(1_000)
+
+        expect(screen.getByText(copy)).toBeInTheDocument()
+        const reported = capture.mock.calls.filter(([event]) => event === 'survey site theme loaded')
+        expect(reported).toEqual([['survey site theme loaded', { survey_id: 'survey-id', outcome: reason }]])
+        capture.mockRestore()
     })
 
     it('starts over when the URL targeting changes', async () => {
