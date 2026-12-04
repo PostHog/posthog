@@ -805,7 +805,6 @@ async def _import_data_with_reporting(
             and not (isinstance(row_filter_metadata, dict) and row_filter_metadata.get("columns"))
             and registered_source is not None
             and not registered_source.supports_column_selection
-            and not registered_source.has_managed_hogql_schema
             and schema.table is not None
         ):
             raw_columns = schema.table.get_user_facing_columns(raw_names=True)

@@ -215,3 +215,59 @@ class TestApplyRowFiltersToTable:
         ]
         result = apply_row_filters_to_table(table, filters)
         assert result["id"].to_pylist() == [2, 3]
+
+    def test_exact_decimal128_widening_beyond_float64_precision(self) -> None:
+        max_38 = Decimal("99999999999999999999999999999999999999")
+        threshold = Decimal("99999999999999999999999999999999999999.1")
+        table = pa.table({"id": [1, 2], "amount": pa.array([max_38, None], type=pa.decimal128(38, 0))})
+
+        eq_filter = ValidatedRowFilter(
+            column="amount", operator="=", value=threshold, category=ColumnTypeCategory.NUMERIC
+        )
+        lt_filter = ValidatedRowFilter(
+            column="amount", operator="<", value=threshold, category=ColumnTypeCategory.NUMERIC
+        )
+        assert apply_row_filters_to_table(table, [eq_filter])["id"].to_pylist() == []
+        assert apply_row_filters_to_table(table, [lt_filter])["id"].to_pylist() == [1]
+
+    def test_exact_decimal_fallback_beyond_decimal256_precision(self) -> None:
+        val = Decimal("10")
+        huge_threshold = Decimal("1" + "0" * 78 + ".5")
+        table = pa.table({"id": [1, 2], "amount": pa.array([val, None], type=pa.decimal128(10, 0))})
+        lt_filter = ValidatedRowFilter(
+            column="amount", operator="<", value=huge_threshold, category=ColumnTypeCategory.NUMERIC
+        )
+        assert apply_row_filters_to_table(table, [lt_filter])["id"].to_pylist() == [1]
+
+    @pytest.mark.parametrize(
+        "arrow_type,values,operator,filter_value,category,expected_ids",
+        [
+            (pa.int64(), [100, 200, None], "=", "200", ColumnTypeCategory.STRING, [2]),
+            (pa.bool_(), [True, False, None], "=", "true", ColumnTypeCategory.STRING, [1]),
+            (pa.string(), ["10", "25", "bad", None], ">", 15, ColumnTypeCategory.INTEGER, [2]),
+            (pa.string(), ["10.50", "20.75", "bad", None], ">=", Decimal("20.75"), ColumnTypeCategory.NUMERIC, [2]),
+            (pa.string(), ["true", "false", "unknown", None], "=", True, ColumnTypeCategory.BOOLEAN, [1]),
+            (pa.int64(), [1, 0, 2, None], "=", False, ColumnTypeCategory.BOOLEAN, [2]),
+            (
+                pa.float64(),
+                [datetime(2024, 1, 1, tzinfo=UTC).timestamp(), datetime(2024, 1, 2, tzinfo=UTC).timestamp(), None],
+                ">",
+                datetime(2024, 1, 1, 12, 0, tzinfo=UTC),
+                ColumnTypeCategory.TIMESTAMP,
+                [2],
+            ),
+        ],
+    )
+    def test_coerces_compatible_scalar_batch_type_drift(
+        self,
+        arrow_type: pa.DataType,
+        values: list[Any],
+        operator: str,
+        filter_value: Any,
+        category: ColumnTypeCategory,
+        expected_ids: list[int],
+    ) -> None:
+        table = pa.table({"id": list(range(1, len(values) + 1)), "col": pa.array(values, type=arrow_type)})
+        row_filter = ValidatedRowFilter(column="col", operator=operator, value=filter_value, category=category)
+        result = apply_row_filters_to_table(table, [row_filter])
+        assert result["id"].to_pylist() == expected_ids

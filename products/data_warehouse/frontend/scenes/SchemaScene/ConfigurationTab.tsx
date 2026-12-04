@@ -964,7 +964,8 @@ function ColumnsAndRowFiltersSection({
     const rowFiltersSummary =
         filterCount === 0 ? 'Syncing all rows' : `${filterCount} ${filterCount === 1 ? 'filter' : 'filters'} active`
 
-    const rowFilterColumns = buildRowFilterColumns(available, schema.row_filter_columns)
+    const rowFilterAvailable = schema.row_filter_available_columns ?? available
+    const rowFilterColumns = buildRowFilterColumns(rowFilterAvailable, schema.row_filter_columns)
     const rowFilterSchema = { ...schema, available_columns: rowFilterColumns }
     const rowFilterErrors = validateRowFilters(draftRowFilters ?? [], { availableColumns: rowFilterColumns })
     const hasRowFilterErrors = Object.keys(rowFilterErrors).length > 0
@@ -1207,7 +1208,7 @@ function ColumnsAndRowFiltersSection({
                 </div>
             )}
 
-            {(hasAvailableColumns || !!schema.row_filter_columns?.length) && (
+            {(hasAvailableColumns || rowFilterColumns.length > 0) && (
                 <div className="flex justify-end">
                     <LemonButton
                         type="primary"

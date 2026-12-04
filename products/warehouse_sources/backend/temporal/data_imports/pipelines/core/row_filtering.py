@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import operator as py_operator
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Literal, cast
 
 import pyarrow as pa
@@ -24,6 +25,15 @@ _SCALAR_COMPUTE_OPS = {
     "<=": pc.less_equal,
 }
 
+_PY_SCALAR_OPS = {
+    "=": py_operator.eq,
+    "!=": py_operator.ne,
+    ">": py_operator.gt,
+    ">=": py_operator.ge,
+    "<": py_operator.lt,
+    "<=": py_operator.le,
+}
+
 
 def _to_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
@@ -35,6 +45,52 @@ def _resolve_column_name(table: pa.Table, column_name: str, folded_lookup: dict[
     if column_name in table.column_names:
         return column_name
     return folded_lookup.get(fold_column_name(column_name))
+
+
+def _is_coercible_to_string(col_type: pa.DataType) -> bool:
+    return (
+        pa.types.is_integer(col_type)
+        or pa.types.is_floating(col_type)
+        or pa.types.is_decimal(col_type)
+        or pa.types.is_boolean(col_type)
+        or pa.types.is_date(col_type)
+        or pa.types.is_timestamp(col_type)
+    )
+
+
+def _evaluate_exact_decimal_mask(
+    raw_items: Sequence[Decimal | int | float | str | None], operator: str, decimals: Sequence[Decimal]
+) -> pa.Array:
+    """Exact Python `Decimal` fallback when operands exceed PyArrow's 76-digit `decimal256` limit."""
+    if operator in ("IN", "NOT IN"):
+        value_set = set(decimals)
+        is_not_in = operator == "NOT IN"
+        results: list[bool | None] = []
+        for item in raw_items:
+            if item is None:
+                results.append(False)
+                continue
+            dec = item if isinstance(item, Decimal) else Decimal(str(item))
+            if not dec.is_finite():
+                results.append(False)
+                continue
+            matched = dec in value_set
+            results.append(not matched if is_not_in else matched)
+        return pa.array(results, type=pa.bool_())
+
+    compare = _PY_SCALAR_OPS[operator]
+    target = decimals[0]
+    results = []
+    for item in raw_items:
+        if item is None:
+            results.append(None)
+            continue
+        dec = item if isinstance(item, Decimal) else Decimal(str(item))
+        if not dec.is_finite():
+            results.append(None)
+            continue
+        results.append(bool(compare(dec, target)))
+    return pa.array(results, type=pa.bool_())
 
 
 def _coerce_integer_column_and_values(
@@ -60,7 +116,7 @@ def _coerce_integer_column_and_values(
 
 def _coerce_decimal_column_and_values(
     column: pa.ChunkedArray, raw_values: Sequence[Decimal | int]
-) -> tuple[pa.ChunkedArray, pa.Array]:
+) -> tuple[pa.ChunkedArray, pa.Array] | None:
     col_type = column.type
     decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in raw_values]
     try:
@@ -69,19 +125,93 @@ def _coerce_decimal_column_and_values(
         pass
 
     needed_scale = col_type.scale
+    max_int_digits = max(col_type.precision - col_type.scale, 1)
     for value in decimals:
-        exponent = value.as_tuple().exponent
-        if isinstance(exponent, int) and exponent < 0:
-            needed_scale = max(needed_scale, -exponent)
+        digits = value.as_tuple()
+        exponent = digits.exponent
+        if isinstance(exponent, int):
+            scale = -exponent if exponent < 0 else 0
+            int_digits = max(len(digits.digits) + exponent, 1)
+            needed_scale = max(needed_scale, scale)
+            max_int_digits = max(max_int_digits, int_digits)
 
-    if needed_scale <= 38:
-        widened_type = pa.decimal128(38, needed_scale)
+    needed_precision = max_int_digits + needed_scale
+    if needed_precision <= 38 and needed_scale <= 38:
+        widened_128 = pa.decimal128(38, needed_scale)
         try:
-            return pc.cast(column, widened_type), pa.array(decimals, type=widened_type)
+            return pc.cast(column, widened_128), pa.array(decimals, type=widened_128)
         except (OverflowError, pa.ArrowInvalid):
             pass
 
-    return pc.cast(column, pa.float64()), pa.array([float(v) for v in decimals], type=pa.float64())
+    if needed_precision <= 76 and needed_scale <= 76:
+        widened_256 = pa.decimal256(76, needed_scale)
+        try:
+            return pc.cast(column, widened_256), pa.array(decimals, type=widened_256)
+        except (OverflowError, pa.ArrowInvalid):
+            pass
+
+    # Caller falls back to exact Python Decimal comparison rather than rounding to float64.
+    return None
+
+
+def _parse_integer_strings(column: pa.ChunkedArray) -> pa.ChunkedArray | pa.Array:
+    try:
+        return pc.cast(column, pa.int64())
+    except pa.ArrowInvalid:
+        pass
+
+    parsed: list[int | None] = []
+    for raw in column.to_pylist():
+        if raw is None:
+            parsed.append(None)
+            continue
+        try:
+            parsed.append(int(str(raw).strip()))
+        except ValueError:
+            parsed.append(None)
+    return pa.array(parsed, type=pa.int64())
+
+
+def _parse_decimal_strings(column: pa.ChunkedArray) -> list[Decimal | None]:
+    parsed: list[Decimal | None] = []
+    for raw in column.to_pylist():
+        if raw is None:
+            parsed.append(None)
+            continue
+        try:
+            dec = Decimal(str(raw).strip())
+            parsed.append(dec if dec.is_finite() else None)
+        except InvalidOperation:
+            parsed.append(None)
+    return parsed
+
+
+def _parse_boolean_strings(column: pa.ChunkedArray) -> pa.Array:
+    parsed: list[bool | None] = []
+    for raw in column.to_pylist():
+        if raw is None:
+            parsed.append(None)
+            continue
+        normalized = str(raw).strip().lower()
+        if normalized in ("true", "1"):
+            parsed.append(True)
+        elif normalized in ("false", "0"):
+            parsed.append(False)
+        else:
+            parsed.append(None)
+    return pa.array(parsed, type=pa.bool_())
+
+
+def _parse_boolean_ints(column: pa.ChunkedArray) -> pa.Array:
+    parsed: list[bool | None] = []
+    for raw in column.to_pylist():
+        if raw == 1:
+            parsed.append(True)
+        elif raw == 0:
+            parsed.append(False)
+        else:
+            parsed.append(None)
+    return pa.array(parsed, type=pa.bool_())
 
 
 def _parse_iso_timestamp_strings(column: pa.ChunkedArray) -> pa.ChunkedArray | pa.Array:
@@ -148,6 +278,9 @@ def _coerce_timestamp_column_and_values(
         epoch_floats = [dt.timestamp() for dt in utc_values]
         return pc.cast(column, pa.float64()), pa.array(epoch_floats, type=pa.float64())
 
+    if pa.types.is_floating(col_type):
+        return pc.cast(column, pa.float64()), pa.array([dt.timestamp() for dt in utc_values], type=pa.float64())
+
     if pa.types.is_date(col_type):
         target_type = pa.timestamp("us")
         return pc.cast(column, target_type), pa.array([dt.replace(tzinfo=None) for dt in utc_values], type=target_type)
@@ -155,61 +288,6 @@ def _coerce_timestamp_column_and_values(
     if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
         target_type = pa.timestamp("us", tz="UTC")
         return _parse_iso_timestamp_strings(column), pa.array(utc_values, type=target_type)
-
-    return None
-
-
-def _prepare_column_and_values(
-    column: pa.ChunkedArray, row_filter: ValidatedRowFilter
-) -> tuple[pa.ChunkedArray | pa.Array, pa.Array] | None:
-    if pa.types.is_dictionary(column.type):
-        column = pc.cast(column, column.type.value_type)
-
-    col_type = column.type
-    raw_values = list(row_filter.value) if is_multi_value_operator(row_filter.operator) else [row_filter.value]
-    category = row_filter.category
-
-    if category is ColumnTypeCategory.INTEGER:
-        if pa.types.is_integer(col_type):
-            return _coerce_integer_column_and_values(column, raw_values)
-        if pa.types.is_floating(col_type):
-            return pc.cast(column, pa.float64()), pa.array([float(v) for v in raw_values], type=pa.float64())
-        if pa.types.is_decimal(col_type):
-            return _coerce_decimal_column_and_values(column, raw_values)
-        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
-            return pc.cast(column, pa.int64()), pa.array([int(v) for v in raw_values], type=pa.int64())
-        return None
-
-    if category is ColumnTypeCategory.NUMERIC:
-        if pa.types.is_decimal(col_type):
-            return _coerce_decimal_column_and_values(column, raw_values)
-        if pa.types.is_floating(col_type) or pa.types.is_integer(col_type):
-            # Cast float16/float32/integer columns to float64 because PyArrow lacks float16 compare kernels.
-            return pc.cast(column, pa.float64()), pa.array([float(v) for v in raw_values], type=pa.float64())
-        return None
-
-    if category is ColumnTypeCategory.STRING:
-        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
-            return column, pa.array([str(v) for v in raw_values], type=col_type)
-        return None
-
-    if category is ColumnTypeCategory.BOOLEAN:
-        if pa.types.is_boolean(col_type):
-            return column, pa.array([bool(v) for v in raw_values], type=pa.bool_())
-        return None
-
-    if category is ColumnTypeCategory.DATE:
-        if pa.types.is_date(col_type):
-            return column, pa.array(raw_values, type=col_type)
-        if pa.types.is_timestamp(col_type):
-            datetimes = [datetime(v.year, v.month, v.day, tzinfo=UTC) for v in raw_values]
-            return _coerce_timestamp_column_and_values(column, datetimes)
-        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
-            return _parse_iso_date_strings(column), pa.array(raw_values, type=pa.date32())
-        return None
-
-    if category is ColumnTypeCategory.TIMESTAMP:
-        return _coerce_timestamp_column_and_values(column, raw_values)
 
     return None
 
@@ -229,6 +307,106 @@ def _evaluate_filter_mask(
 
     compute_fn = _SCALAR_COMPUTE_OPS[operator]
     return cast(pa.Array | pa.ChunkedArray, compute_fn(column, values[0]))
+
+
+def _evaluate_column_filter(column: pa.ChunkedArray, row_filter: ValidatedRowFilter) -> pa.Array | pa.ChunkedArray:
+    if pa.types.is_dictionary(column.type):
+        column = pc.cast(column, column.type.value_type)
+
+    col_type = column.type
+    raw_values = list(row_filter.value) if is_multi_value_operator(row_filter.operator) else [row_filter.value]
+    category = row_filter.category
+
+    if category is ColumnTypeCategory.INTEGER:
+        if pa.types.is_integer(col_type):
+            target_col, target_vals = _coerce_integer_column_and_values(column, raw_values)
+            return _evaluate_filter_mask(target_col, row_filter.operator, target_vals)
+        if pa.types.is_floating(col_type):
+            return _evaluate_filter_mask(
+                pc.cast(column, pa.float64()),
+                row_filter.operator,
+                pa.array([float(v) for v in raw_values], type=pa.float64()),
+            )
+        if pa.types.is_decimal(col_type):
+            decimals = [Decimal(v) for v in raw_values]
+            coerced = _coerce_decimal_column_and_values(column, decimals)
+            if coerced is None:
+                return _evaluate_exact_decimal_mask(column.to_pylist(), row_filter.operator, decimals)
+            return _evaluate_filter_mask(coerced[0], row_filter.operator, coerced[1])
+        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
+            return _evaluate_filter_mask(
+                _parse_integer_strings(column),
+                row_filter.operator,
+                pa.array([int(v) for v in raw_values], type=pa.int64()),
+            )
+
+    elif category is ColumnTypeCategory.NUMERIC:
+        if pa.types.is_decimal(col_type):
+            decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in raw_values]
+            coerced = _coerce_decimal_column_and_values(column, decimals)
+            if coerced is None:
+                return _evaluate_exact_decimal_mask(column.to_pylist(), row_filter.operator, decimals)
+            return _evaluate_filter_mask(coerced[0], row_filter.operator, coerced[1])
+        if pa.types.is_floating(col_type) or pa.types.is_integer(col_type):
+            # Cast float16/float32/integer columns to float64 because PyArrow lacks float16 compare kernels.
+            return _evaluate_filter_mask(
+                pc.cast(column, pa.float64()),
+                row_filter.operator,
+                pa.array([float(v) for v in raw_values], type=pa.float64()),
+            )
+        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
+            decimals = [v if isinstance(v, Decimal) else Decimal(str(v)) for v in raw_values]
+            return _evaluate_exact_decimal_mask(_parse_decimal_strings(column), row_filter.operator, decimals)
+
+    elif category is ColumnTypeCategory.STRING:
+        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
+            return _evaluate_filter_mask(
+                column, row_filter.operator, pa.array([str(v) for v in raw_values], type=col_type)
+            )
+        if _is_coercible_to_string(col_type):
+            return _evaluate_filter_mask(
+                pc.cast(column, pa.string()),
+                row_filter.operator,
+                pa.array([str(v) for v in raw_values], type=pa.string()),
+            )
+
+    elif category is ColumnTypeCategory.BOOLEAN:
+        if pa.types.is_boolean(col_type):
+            return _evaluate_filter_mask(
+                column, row_filter.operator, pa.array([bool(v) for v in raw_values], type=pa.bool_())
+            )
+        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
+            return _evaluate_filter_mask(
+                _parse_boolean_strings(column),
+                row_filter.operator,
+                pa.array([bool(v) for v in raw_values], type=pa.bool_()),
+            )
+        if pa.types.is_integer(col_type):
+            return _evaluate_filter_mask(
+                _parse_boolean_ints(column),
+                row_filter.operator,
+                pa.array([bool(v) for v in raw_values], type=pa.bool_()),
+            )
+
+    elif category is ColumnTypeCategory.DATE:
+        if pa.types.is_date(col_type):
+            return _evaluate_filter_mask(column, row_filter.operator, pa.array(raw_values, type=col_type))
+        if pa.types.is_timestamp(col_type):
+            datetimes = [datetime(v.year, v.month, v.day, tzinfo=UTC) for v in raw_values]
+            coerced_ts = _coerce_timestamp_column_and_values(column, datetimes)
+            if coerced_ts is not None:
+                return _evaluate_filter_mask(coerced_ts[0], row_filter.operator, coerced_ts[1])
+        if pa.types.is_string(col_type) or pa.types.is_large_string(col_type):
+            return _evaluate_filter_mask(
+                _parse_iso_date_strings(column), row_filter.operator, pa.array(raw_values, type=pa.date32())
+            )
+
+    elif category is ColumnTypeCategory.TIMESTAMP:
+        coerced_ts = _coerce_timestamp_column_and_values(column, raw_values)
+        if coerced_ts is not None:
+            return _evaluate_filter_mask(coerced_ts[0], row_filter.operator, coerced_ts[1])
+
+    raise ValueError(f"Cannot apply row filter on column {row_filter.column!r} with Arrow type {column.type}")
 
 
 def apply_row_filters_to_table(table: pa.Table, filters: Sequence[ValidatedRowFilter]) -> pa.Table:
@@ -252,11 +430,7 @@ def apply_row_filters_to_table(table: pa.Table, filters: Sequence[ValidatedRowFi
         if pa.types.is_null(column.type):
             return table.slice(0, 0)
 
-        prepared = _prepare_column_and_values(column, row_filter)
-        if prepared is None:
-            raise ValueError(f"Cannot apply row filter on column {row_filter.column!r} with Arrow type {column.type}")
-        target_column, target_values = prepared
-        mask = _evaluate_filter_mask(target_column, row_filter.operator, target_values)
+        mask = _evaluate_column_filter(column, row_filter)
         combined_mask = (
             mask if combined_mask is None else cast(pa.Array | pa.ChunkedArray, pc.and_kleene(combined_mask, mask))
         )

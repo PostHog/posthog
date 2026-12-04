@@ -138,12 +138,16 @@ function stripNullableWrappers(dataType: string): string {
     }
 }
 
+const ARROW_BRACKET_PARAM_TYPES = new Set(['date32', 'date64', 'timestamp'])
+
 function stripTypeParams(dataType: string): string {
-    let base = dataType
-    for (const separator of ['(', '[']) {
-        const index = base.indexOf(separator)
-        if (index !== -1) {
-            base = base.slice(0, index)
+    const paren = dataType.indexOf('(')
+    let base = paren === -1 ? dataType : dataType.slice(0, paren)
+    const bracket = base.indexOf('[')
+    if (bracket !== -1 && base.endsWith(']') && bracket < base.length - 2) {
+        const prefix = base.slice(0, bracket).trim()
+        if (ARROW_BRACKET_PARAM_TYPES.has(prefix.toLowerCase())) {
+            base = prefix
         }
     }
     return base.trim()
@@ -153,7 +157,11 @@ export function classifyColumnType(dataType: string | undefined | null): RowFilt
     if (!dataType || !dataType.trim()) {
         return 'unknown'
     }
-    const base = stripTypeParams(stripNullableWrappers(dataType)).toLowerCase()
+    const inner = stripNullableWrappers(dataType)
+    if (inner.includes('[]')) {
+        return 'unknown'
+    }
+    const base = stripTypeParams(inner).toLowerCase()
     if (INTEGER_TYPES.has(base)) {
         return 'integer'
     }

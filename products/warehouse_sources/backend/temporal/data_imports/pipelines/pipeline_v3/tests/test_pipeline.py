@@ -3850,3 +3850,100 @@ class TestPipelineRowFilters:
             ((250,), {}),
             ((100,), {"type": "earliest"}),
         ]
+
+    @pytest.mark.asyncio
+    async def test_all_null_later_batch_preserves_previously_observed_column_type(self) -> None:
+        from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
+            merge_observed_columns_into_schema_metadata,
+        )
+
+        pipeline = _make_pipeline()
+        pipeline._observes_schema_columns = True
+        pipeline._uses_delta_write_column_selection = False
+        pipeline._resource = SourceResponse(name="orders", items=lambda: [], primary_keys=["id"])
+        cast(MagicMock, pipeline._schema).configure_mock(
+            incremental_field=None,
+            should_use_incremental_field=False,
+            enabled_columns=None,
+            masked_columns=None,
+        )
+        pipeline._pipeline_row_filters = (
+            ValidatedRowFilter(column="status", operator="=", value="paid", category=ColumnTypeCategory.STRING),
+        )
+        pipeline._last_incremental_field_value = None
+        pipeline._earliest_incremental_field_value = None
+
+        first_batch = pa.table({"id": [1], "status": pa.array(["draft"], type=pa.string())})
+        all_null_batch = pa.table({"id": [2], "status": pa.array([None], type=pa.null())})
+
+        with patch(
+            f"{_PIPELINE}.update_incremental_field_values",
+            AsyncMock(return_value=MagicMock(last_value=None, earliest_value=None)),
+        ):
+            await pipeline._process_batch(pa_table=first_batch, batch_index=0, row_count=1)
+            await pipeline._process_batch(pa_table=all_null_batch, batch_index=0, row_count=1)
+
+        assert pipeline._observed_columns["status"]["data_type"] == "string"
+        assert pipeline._observed_columns["status"]["is_nullable"] is True
+
+        config: dict[str, Any] = {
+            "schema_metadata": {"columns": [{"name": "status", "data_type": "string", "is_nullable": False}]}
+        }
+        merge_observed_columns_into_schema_metadata(
+            config, [{"name": "status", "data_type": "null", "is_nullable": True}]
+        )
+        assert config["schema_metadata"]["columns"] == [{"name": "status", "data_type": "string", "is_nullable": True}]
+
+    @pytest.mark.asyncio
+    async def test_finalize_zero_batches_deletes_consumed_webhook_files(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._batch_results = []
+        pipeline._continues_incremental_handoff = False
+        pipeline._attempt = 2
+        cast(MagicMock, pipeline._schema).is_webhook = True
+
+        with (
+            patch.object(pipeline, "_stamp_full_run", AsyncMock()),
+            patch(f"{_PIPELINE}.commit_source_cursor", AsyncMock()),
+            patch(f"{_PIPELINE}.delete_consumed_webhook_files", AsyncMock(return_value=3)) as delete_files,
+        ):
+            await pipeline._finalize(row_count=0)
+
+        delete_files.assert_awaited_once_with(pipeline._job.team_id, str(pipeline._schema.id), str(pipeline._job.id), 2)
+
+    @pytest.mark.asyncio
+    async def test_batchless_handoff_records_empty_owner_and_finalizes_without_queue_row(self) -> None:
+        pipeline = _make_pipeline()
+        pipeline._handoff_checkpoint = IncrementalHandoffCheckpoint()
+        cast(IncrementalHandoffCheckpoint, pipeline._handoff_checkpoint)._resume_value = 100
+        pipeline._queued_own_batch = False
+        pipeline._resumed_incremental_run_uuid = None
+        stage_mock = MagicMock()
+        cast(MagicMock, pipeline._schema).stage_handoff_resume_value = stage_mock
+
+        await pipeline._stage_handoff_resume_value()
+
+        assert stage_mock.call_args.args == (pipeline._s3_batch_writer.get_run_uuid(), 100, "")
+
+        # A continuation of that batchless attempt receives owner="", value=100; if it also
+        # keeps 0 rows, `_finalize` must commit the watermark directly without touching the queue.
+        continuation = _make_pipeline()
+        continuation._batch_results = []
+        continuation._continues_incremental_handoff = True
+        continuation._is_batchless_handoff = True
+        continuation._resumed_incremental_run_uuid = ""
+        continuation._resumed_incremental_value = 100
+        continuation._incremental_last_value_advanced = False
+        update_watermark = MagicMock()
+        cast(MagicMock, continuation._schema).update_incremental_field_value = update_watermark
+
+        with (
+            patch.object(continuation, "_stamp_full_run", AsyncMock()) as stamp_full_run,
+            patch(f"{_PIPELINE}.commit_source_cursor", AsyncMock()),
+        ):
+            await continuation._finalize(row_count=0)
+
+        cast(MagicMock, continuation._pg_producer.send_final_batch_for_resumed_run).assert_not_called()
+        assert continuation._sent_resumed_run_finalization is False
+        stamp_full_run.assert_awaited_once()
+        update_watermark.assert_called_once_with(100)

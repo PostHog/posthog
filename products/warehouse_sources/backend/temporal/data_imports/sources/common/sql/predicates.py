@@ -127,12 +127,23 @@ def _strip_nullable_wrappers(data_type: str) -> str:
             return current
 
 
+_ARROW_BRACKET_PARAM_TYPES = frozenset({"date32", "date64", "timestamp"})
+
+
 def _strip_type_params(data_type: str) -> str:
-    """Drop trailing parameters, e.g. `varchar(255)` -> `varchar`, `date32[day]` -> `date32`."""
-    for separator in ("(", "["):
-        if separator in data_type:
-            data_type = data_type.split(separator, 1)[0]
-    return data_type.strip()
+    """Drop trailing parameters, e.g. `varchar(255)` -> `varchar`, `date32[day]` -> `date32`.
+
+    Only strips non-empty bracketed parameters for Arrow temporal types so SQL array types like
+    `integer[]` or `text[]` stay intact and classify as `UNKNOWN`.
+    """
+    paren = data_type.find("(")
+    base = data_type if paren == -1 else data_type[:paren]
+    bracket = base.find("[")
+    if bracket != -1 and base.endswith("]") and bracket < len(base) - 2:
+        prefix = base[:bracket].strip()
+        if prefix.lower() in _ARROW_BRACKET_PARAM_TYPES:
+            base = prefix
+    return base.strip()
 
 
 # Type vocabularies harvested from every SQL source's incremental-field classifier
@@ -240,6 +251,8 @@ def classify_column_type(data_type: Any) -> ColumnTypeCategory:
         return ColumnTypeCategory.UNKNOWN
 
     inner = _strip_nullable_wrappers(data_type)
+    if "[]" in inner:
+        return ColumnTypeCategory.UNKNOWN
     base = _strip_type_params(inner).lower()
 
     if base in _INTEGER_TYPES:

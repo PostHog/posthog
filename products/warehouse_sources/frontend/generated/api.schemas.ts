@@ -504,6 +504,26 @@ export const ExternalDataSchemaApiAvailableColumnsItemSensitivity = {
     CardNumber: 'card_number',
 } as const
 
+/**
+ * The kind of personal or secret data the column's name and type suggest, or null.
+ * @nullable
+ */
+export type ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity =
+    | (typeof ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity)[keyof typeof ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity]
+    | null
+
+export const ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity = {
+    Email: 'email',
+    Phone: 'phone',
+    Name: 'name',
+    Address: 'address',
+    DateOfBirth: 'date_of_birth',
+    IpAddress: 'ip_address',
+    Token: 'token',
+    Secret: 'secret',
+    CardNumber: 'card_number',
+} as const
+
 export interface ExternalDataSourceApiVersionDeprecationApi {
     /** The deprecated vendor API version this source is pinned to. */
     version: string
@@ -538,6 +558,17 @@ export type ExternalDataSchemaApiAvailableColumnsItem = {
      * @nullable
      */
     sensitivity?: ExternalDataSchemaApiAvailableColumnsItemSensitivity
+}
+
+export type ExternalDataSchemaApiRowFilterAvailableColumnsItem = {
+    name: string
+    data_type?: string
+    is_nullable?: boolean
+    /**
+     * The kind of personal or secret data the column's name and type suggest, or null.
+     * @nullable
+     */
+    sensitivity?: ExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity
 }
 
 /**
@@ -711,8 +742,13 @@ export interface ExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns: readonly RowFilterColumnApi[] | null
-    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
+    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh. */
     readonly available_columns: readonly ExternalDataSchemaApiAvailableColumnsItem[]
+    /**
+     * Raw column metadata for row filtering when a managed-schema source renames columns in HogQL. Null when `available_columns` already uses raw column names.
+     * @nullable
+     */
+    readonly row_filter_available_columns: readonly ExternalDataSchemaApiRowFilterAvailableColumnsItem[] | null
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available: boolean
     /**
@@ -798,6 +834,37 @@ export type PatchedExternalDataSchemaApiAvailableColumnsItem = {
      * @nullable
      */
     sensitivity?: PatchedExternalDataSchemaApiAvailableColumnsItemSensitivity
+}
+
+/**
+ * The kind of personal or secret data the column's name and type suggest, or null.
+ * @nullable
+ */
+export type PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity =
+    | (typeof PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity)[keyof typeof PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity]
+    | null
+
+export const PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity = {
+    Email: 'email',
+    Phone: 'phone',
+    Name: 'name',
+    Address: 'address',
+    DateOfBirth: 'date_of_birth',
+    IpAddress: 'ip_address',
+    Token: 'token',
+    Secret: 'secret',
+    CardNumber: 'card_number',
+} as const
+
+export type PatchedExternalDataSchemaApiRowFilterAvailableColumnsItem = {
+    name: string
+    data_type?: string
+    is_nullable?: boolean
+    /**
+     * The kind of personal or secret data the column's name and type suggest, or null.
+     * @nullable
+     */
+    sensitivity?: PatchedExternalDataSchemaApiRowFilterAvailableColumnsItemSensitivity
 }
 
 /**
@@ -971,8 +1038,13 @@ export interface PatchedExternalDataSchemaApi {
      * @nullable
      */
     readonly row_filter_columns?: readonly RowFilterColumnApi[] | null
-    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back to the synced table's columns. Empty only before the first successful sync/refresh. */
+    /** Column metadata (name, data type, nullable) for this schema. For SQL sources this is the source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only before the first successful sync/refresh. */
     readonly available_columns?: readonly PatchedExternalDataSchemaApiAvailableColumnsItem[]
+    /**
+     * Raw column metadata for row filtering when a managed-schema source renames columns in HogQL. Null when `available_columns` already uses raw column names.
+     * @nullable
+     */
+    readonly row_filter_available_columns?: readonly PatchedExternalDataSchemaApiRowFilterAvailableColumnsItem[] | null
     /** Whether exact source-side column metadata is available for safe source-query projection. */
     readonly source_column_metadata_available?: boolean
     /**

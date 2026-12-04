@@ -14,6 +14,7 @@ import posthoganalytics
 from structlog.types import FilteringBoundLogger
 from temporalio import activity
 
+from posthog.exceptions_capture import capture_exception
 from posthog.settings import WAREHOUSE_SOURCES_DATABASE_URL
 from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.activity_context import current_workflow_id, current_workflow_run_id
@@ -83,8 +84,8 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
     normalize_column_name,
     normalize_table_column_names,
     observe_and_project_table,
-    observed_schema_metadata_columns,
     reconcile_batch_to_accumulated_schema,
+    record_observed_columns,
     source_observes_schema_columns,
     source_uses_delta_write_column_selection,
 )
@@ -144,6 +145,9 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import (
     ResumableData,
     SourceResponse,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import (
+    delete_consumed_webhook_files,
 )
 
 if TYPE_CHECKING:
@@ -231,6 +235,8 @@ class PipelineV3(Generic[ResumableData]):
     # The grace of the run's `ShutdownMonitor`. The age checks of a hand-off leave it out.
     _shutdown_grace_seconds: float = 0.0
     _resumed_incremental_run_uuid: str | None = None
+    _resumed_incremental_value: Any = None
+    _is_batchless_handoff: bool = False
     _sent_resumed_run_finalization: bool = False
     _writes_staged_repartition_scheme: bool = False
     # Set only for a run whose batches record the watermark that each loaded prefix covers.
@@ -330,11 +336,14 @@ class PipelineV3(Generic[ResumableData]):
         # and this attempt does not extract those rows again. The queue must therefore treat it as a
         # resume: a fresh run replaces the queue rows of earlier attempts and overwrites on batch 0.
         self._continues_incremental_handoff = resumed_incremental_value is not None
+        self._resumed_incremental_value = resumed_incremental_value
+        self._is_batchless_handoff = self._continues_incremental_handoff and resumed_incremental_run_uuid == ""
+        continues_queued_run = self._continues_incremental_handoff and not self._is_batchless_handoff
 
         # No DWH table exists yet, so the loader appends each batch. An attempt that continues reads
         # again the queued rows that hold the newest queued value, and an append keeps both copies.
         # The loader must merge the batches of that attempt on the primary key.
-        is_first_ever_sync = self._schema.table is None and not self._continues_incremental_handoff
+        is_first_ever_sync = self._schema.table is None and not continues_queued_run
 
         # SQL sources project enabled_columns in their SELECT and own schema_metadata via
         # introspection; managed-schema sources don't allow selection. Everything else gets the
@@ -352,7 +361,7 @@ class PipelineV3(Generic[ResumableData]):
         self._preemption = preemption
         self._resumed_incremental_run_uuid = resumed_incremental_run_uuid
         self._sent_resumed_run_finalization = False
-        is_resume = self._continues_incremental_handoff or (
+        is_resume = continues_queued_run or (
             self._resumable_source_manager is not None and self._resumable_source_manager.can_resume()
         )
         if incremental_checkpoints_allowed and self._tracks_handoff_checkpoint(source_response, reset_pipeline):
@@ -875,11 +884,17 @@ class PipelineV3(Generic[ResumableData]):
         if self._handoff_checkpoint is None:
             return
         resume_value = self._handoff_checkpoint.resume_value
-        # None (the common case) means "whichever run stages this", resolved against `run_uuid` on
-        # the model side. Only the inheritance window - before this attempt has queued a batch of
-        # its own - needs an explicit owner, so a zero-batch continuation still finalizes the run
-        # that holds the rows instead of this one, which holds none yet.
-        owner_run_uuid = None if self._queued_own_batch else self._resumed_incremental_run_uuid
+        # None means "whichever run stages this", resolved against `run_uuid` on the model side.
+        # Empty string ("") marks a batchless checkpoint when no attempt has queued a batch yet,
+        # so a later zero-batch continuation finalizes directly instead of looking for a queue row.
+        if self._queued_own_batch:
+            owner_run_uuid: str | None = None
+        elif self._resumed_incremental_run_uuid:
+            owner_run_uuid = self._resumed_incremental_run_uuid
+        elif resume_value is not None:
+            owner_run_uuid = ""
+        else:
+            owner_run_uuid = None
         if (
             not force
             and resume_value == self._staged_handoff_resume_value
@@ -891,8 +906,12 @@ class PipelineV3(Generic[ResumableData]):
         )
         self._staged_handoff_resume_value = resume_value
         self._staged_handoff_resume_owner = owner_run_uuid
-        # A value inherited from an earlier attempt, or a void one, is not progress of this execution.
-        if resume_value is not None and self._queued_own_batch and self._progress is not None:
+        made_batchless_progress = owner_run_uuid == "" and resume_value != self._resumed_incremental_value
+        if (
+            resume_value is not None
+            and (self._queued_own_batch or made_batchless_progress)
+            and self._progress is not None
+        ):
             self._progress.mark("carry_over_staged")
 
     async def _advance_handoff_checkpoint(
@@ -1046,7 +1065,7 @@ class PipelineV3(Generic[ResumableData]):
                 # that holds no key of the batch, and that merge reads each file of the table.
                 is_fresh_sync = TableRebuildRun(self._schema.sync_type_config).started_in(self._job.workflow_run_id)
             if is_fresh_sync:
-                if not self._continues_incremental_handoff:
+                if not (self._continues_incremental_handoff and not self._is_batchless_handoff):
                     self._mark_first_ever_sync()
                 # No pre-write maintenance runs, so nothing here reads the handle that the corruption
                 # check opened. Release it before extraction.
@@ -1326,8 +1345,7 @@ class PipelineV3(Generic[ResumableData]):
         if self._observes_schema_columns and (
             not self._uses_delta_write_column_selection or self._pipeline_row_filters
         ):
-            for observed_column in observed_schema_metadata_columns(pa_table.schema):
-                self._observed_columns[observed_column["name"]] = observed_column
+            record_observed_columns(self._observed_columns, pa_table.schema)
 
         pre_filter_rows = pa_table.num_rows
         pre_filter_incremental_table: pa.Table = pa_table
@@ -1448,6 +1466,30 @@ class PipelineV3(Generic[ResumableData]):
         except Exception:
             await self._logger.aexception("V3 Pipeline: Failed to stamp last_full_run_at")
 
+    async def _delete_consumed_webhook_files_for_zero_batch_run(self) -> None:
+        """Delete S3 webhook files consumed by a zero-batch run (e.g. every row filtered out)."""
+        try:
+            deleted = await delete_consumed_webhook_files(
+                self._job.team_id, str(self._schema.id), str(self._job.id), self._attempt
+            )
+        except Exception as e:
+            capture_exception(e)
+            await self._logger.awarning(
+                "webhook_consumed_files_delete_failed",
+                external_data_job_id=str(self._job.id),
+                team_id=self._job.team_id,
+                external_data_schema_id=str(self._schema.id),
+                exc_info=True,
+            )
+            return
+        await self._logger.ainfo(
+            "webhook_consumed_files_deleted",
+            external_data_job_id=str(self._job.id),
+            team_id=self._job.team_id,
+            external_data_schema_id=str(self._schema.id),
+            file_count=deleted,
+        )
+
     async def _finalize(self, row_count: int) -> None:
         # Column-picker bookkeeping — a failure here must not fail an otherwise successful sync.
         if self._observed_columns:
@@ -1464,7 +1506,7 @@ class PipelineV3(Generic[ResumableData]):
         total_batches = self._total_batches()
 
         if total_batches == 0:
-            if self._continues_incremental_handoff:
+            if self._continues_incremental_handoff and not self._is_batchless_handoff:
                 if self._resumed_incremental_run_uuid is None:
                     raise RuntimeError("A resumed incremental import has no queue run to finalize")
                 if self._incremental_last_value_advanced and self._last_incremental_field_value is not None:
@@ -1483,11 +1525,15 @@ class PipelineV3(Generic[ResumableData]):
             # source stays quiet could never satisfy `_fast_return_eligible`.
             await self._stamp_full_run()
             # No batch reaches the loader, so nothing would promote staged watermarks or cursors.
-            # When pipeline row filters discarded every extracted row, commit the moved watermark directly.
-            if self._incremental_last_value_advanced and self._last_incremental_field_value is not None:
-                await database_sync_to_async_pool(self._schema.update_incremental_field_value)(
-                    self._last_incremental_field_value
-                )
+            # When pipeline row filters discarded every extracted row (including across a batchless
+            # handoff), commit the moved watermark directly.
+            direct_last_value = (
+                self._last_incremental_field_value
+                if self._incremental_last_value_advanced
+                else (self._resumed_incremental_value if self._continues_incremental_handoff else None)
+            )
+            if direct_last_value is not None:
+                await database_sync_to_async_pool(self._schema.update_incremental_field_value)(direct_last_value)
             if self._incremental_earliest_value_advanced and self._earliest_incremental_field_value is not None:
                 await database_sync_to_async_pool(self._schema.update_incremental_field_value)(
                     self._earliest_incremental_field_value, type="earliest"
@@ -1499,6 +1545,8 @@ class PipelineV3(Generic[ResumableData]):
                 staging_run_uuid=None,
                 log_prefix="V3 Pipeline: ",
             )
+            if self._schema.is_webhook:
+                await self._delete_consumed_webhook_files_for_zero_batch_run()
             self._logger.debug("V3 Pipeline: No batches extracted, skipping finalization")
             return
 

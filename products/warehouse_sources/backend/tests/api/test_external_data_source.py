@@ -4459,6 +4459,7 @@ class TestExternalDataSource(APIBaseTest):
                     "row_filters": None,
                     "row_filter_columns": [],
                     "available_columns": [],
+                    "row_filter_available_columns": [],
                     "source_column_metadata_available": False,
                     "history_table_name": None,
                     "registered_history_table_name": None,

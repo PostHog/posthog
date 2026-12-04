@@ -109,6 +109,11 @@ describe('rowFilterUtils', () => {
             ['struct<a: int64>', 'unknown'],
             ['list<item: string>', 'unknown'],
             ['map<string, int64>', 'unknown'],
+            ['integer[]', 'unknown'],
+            ['text[]', 'unknown'],
+            ['varchar(255)[]', 'unknown'],
+            ['timestamp[]', 'unknown'],
+            ['integer[3]', 'unknown'],
         ] as const)('classifies %p as %p', (rawType, expected) => {
             expect(classifyColumnType(rawType)).toBe(expected)
         })

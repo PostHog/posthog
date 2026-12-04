@@ -387,12 +387,20 @@ def source_row_filter_columns(source_type: str, schema_name: str) -> tuple[Any, 
     return source.row_filter_columns_for_schema(schema_name)
 
 
+def _source_has_managed_hogql_schema(source_type: str) -> bool:
+    try:
+        source = SourceRegistry.get_source(source_type)
+    except Exception:
+        return False
+    return bool(source.has_managed_hogql_schema)
+
+
 def _effective_row_filter_metadata(instance: ExternalDataSchema) -> dict[str, Any] | None:
     """Column metadata for validating row filters on `instance`.
 
-    SQL sources require exact upstream metadata from `schema_metadata`. Non-SQL sources without a
-    managed HogQL column rename fall back to raw synced table columns until the next sync writes
-    observed Arrow metadata into `schema_metadata`.
+    SQL sources require exact upstream metadata from `schema_metadata`. Non-SQL sources fall back
+    to raw synced table columns until the next sync writes observed Arrow metadata into
+    `schema_metadata`.
     """
     metadata = instance.schema_metadata
     if isinstance(metadata, dict) and isinstance(metadata.get("columns"), list) and metadata["columns"]:
@@ -401,7 +409,7 @@ def _effective_row_filter_metadata(instance: ExternalDataSchema) -> dict[str, An
         source = SourceRegistry.get_source(instance.source.source_type)
     except Exception:
         return metadata
-    if not source.supports_column_selection and not source.has_managed_hogql_schema and instance.table is not None:
+    if not source.supports_column_selection and instance.table is not None:
         raw_columns = instance.table.get_user_facing_columns(raw_names=True)
         if raw_columns:
             return {"columns": raw_columns}
@@ -1315,8 +1323,14 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
     available_columns = serializers.SerializerMethodField(
         read_only=True,
         help_text="Column metadata (name, data type, nullable) for this schema. For SQL sources this is the "
-        "source-side schema discovered via `refresh_schemas`; for other sources (and once synced) it falls back "
-        "to the synced table's columns. Empty only before the first successful sync/refresh.",
+        "source-side schema discovered via `refresh_schemas`; for managed-schema sources (and once synced) "
+        "it uses the synced table's visible columns so Descriptions keep matching annotations. Empty only "
+        "before the first successful sync/refresh.",
+    )
+    row_filter_available_columns = serializers.SerializerMethodField(
+        read_only=True,
+        help_text="Raw column metadata for row filtering when a managed-schema source renames columns in "
+        "HogQL. Null when `available_columns` already uses raw column names.",
     )
     source_column_metadata_available = serializers.SerializerMethodField(
         read_only=True,
@@ -1397,6 +1411,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "row_filters",
             "row_filter_columns",
             "available_columns",
+            "row_filter_available_columns",
             "source_column_metadata_available",
             "history_table_name",
             "drop_history_table",
@@ -1426,6 +1441,7 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
             "description",
             "row_filter_columns",
             "available_columns",
+            "row_filter_available_columns",
             "source_column_metadata_available",
             "history_table_name",
             "registered_history_table_name",
@@ -1445,6 +1461,22 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         table = registered_history_table(schema)
         return table.name if table is not None else None
 
+    def _serialized_metadata_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
+        metadata = schema.schema_metadata or {}
+        columns = metadata.get("columns") if isinstance(metadata, dict) else None
+        if not isinstance(columns, list):
+            return []
+        return [
+            {
+                "name": column["name"],
+                "data_type": column.get("data_type"),
+                "is_nullable": column.get("is_nullable"),
+                "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
+            }
+            for column in columns
+            if isinstance(column, dict) and isinstance(column.get("name"), str)
+        ]
+
     @extend_schema_field(
         {
             "type": "array",
@@ -1461,30 +1493,54 @@ class ExternalDataSchemaSerializer(UserAccessControlSerializerMixin, serializers
         }
     )
     def get_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]]:
-        metadata = schema.schema_metadata or {}
-        columns = metadata.get("columns") if isinstance(metadata, dict) else None
-        if isinstance(columns, list):
-            sql_columns = [
-                {
-                    "name": column["name"],
-                    "data_type": column.get("data_type"),
-                    "is_nullable": column.get("is_nullable"),
-                    "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type")),
-                }
-                for column in columns
-                if isinstance(column, dict) and isinstance(column.get("name"), str)
+        table = schema.table
+        # Managed-schema sources (Stripe/Paddle/Zendesk) rename columns in HogQL (e.g. `created` -> `created_at`).
+        # Keep `available_columns` keyed by HogQL-visible names once synced so column descriptions stay matched;
+        # raw filter names are exposed via `row_filter_available_columns`.
+        if table is not None and _source_has_managed_hogql_schema(schema.source.source_type):
+            return [
+                {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+                for column in table.get_user_facing_columns()
             ]
-            if sql_columns:
-                return sql_columns
+        metadata_columns = self._serialized_metadata_columns(schema)
+        if metadata_columns:
+            return metadata_columns
         # `schema_metadata` is only written on source creation and explicit schema reload
         # (`refresh_schemas`) — never by background schema discovery or the data sync, and never for
         # non-SQL sources. So it's empty for non-SQL sources and for SQL schemas discovered/added later
         # or not yet reloaded. Fall back to the synced table's universal column store so the Descriptions
         # UI can still list columns (and surface their existing annotations) and let users edit them.
-        table = schema.table
         return [
             {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
             for column in (table.get_user_facing_columns() if table is not None else [])
+        ]
+
+    @extend_schema_field(
+        {
+            "type": "array",
+            "nullable": True,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "data_type": {"type": "string"},
+                    "is_nullable": {"type": "boolean"},
+                    "sensitivity": SENSITIVITY_SCHEMA,
+                },
+                "required": ["name"],
+            },
+        }
+    )
+    def get_row_filter_available_columns(self, schema: ExternalDataSchema) -> list[dict[str, Any]] | None:
+        if not _source_has_managed_hogql_schema(schema.source.source_type):
+            return None
+        metadata_columns = self._serialized_metadata_columns(schema)
+        if metadata_columns:
+            return metadata_columns
+        table = schema.table
+        return [
+            {**column, "sensitivity": classify_column_sensitivity(column["name"], column.get("data_type"))}
+            for column in (table.get_user_facing_columns(raw_names=True) if table is not None else [])
         ]
 
     def get_source_column_metadata_available(self, schema: ExternalDataSchema) -> bool:

@@ -361,6 +361,16 @@ class TestExternalDataSchemaActivityLogging(BaseTest):
         schema.refresh_from_db()
         assert staged_handoff_resume_point(schema.sync_type_config, "wfrun-1") == ("wfrun-1-a2", 55)
 
+    def test_batchless_handoff_resume_value_returns_empty_owner(self) -> None:
+        schema = self._create(
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+            sync_type_config={"incremental_field_type": IncrementalFieldType.Integer},
+        )
+        schema.stage_handoff_resume_value("wfrun-2-a1", 40, owner_run_uuid="")
+
+        schema.refresh_from_db()
+        assert staged_handoff_resume_point(schema.sync_type_config, "wfrun-2") == ("", 40)
+
     def test_promote_staged_incremental_values_save_skips_activity_log(self) -> None:
         schema = self._create(
             sync_type=ExternalDataSchema.SyncType.INCREMENTAL,

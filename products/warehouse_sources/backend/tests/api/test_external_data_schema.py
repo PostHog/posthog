@@ -6737,6 +6737,48 @@ class TestExternalDataSchemaRowFilters(APIBaseTest):
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{stripe_schema.id}/")
         assert response.json()["row_filter_columns"] == []
 
+    def test_managed_schema_preserves_visible_available_columns_and_exposes_raw_filter_columns(self):
+        stripe_source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_type=ExternalDataSourceType.STRIPE,
+            job_inputs={"auth_method": {"selection": "api_key", "stripe_secret_key": "123"}},
+        )
+        table = DataWarehouseTable.objects.create(
+            name="stripe_charge",
+            format="DeltaS3Wrapper",
+            team=self.team,
+            url_pattern="https://bucket.s3/data/*",
+            columns={
+                "id": {"clickhouse": "String"},
+                "created": {"clickhouse": "Int64"},
+                "customer": {"clickhouse": "Nullable(String)"},
+            },
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="Charge",
+            team=self.team,
+            source=stripe_source,
+            table=table,
+            sync_type_config={
+                "schema_metadata": {
+                    "columns": [
+                        {"name": "id", "data_type": "string", "is_nullable": False},
+                        {"name": "created", "data_type": "int64", "is_nullable": False},
+                        {"name": "customer", "data_type": "string", "is_nullable": True},
+                    ]
+                }
+            },
+        )
+        response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{schema.id}/")
+        assert response.status_code == 200, response.json()
+        payload = response.json()
+        assert {c["name"] for c in payload["available_columns"]} == {"id", "created_at", "customer_id"}
+        assert {c["name"] for c in payload["row_filter_available_columns"]} == {"id", "created", "customer"}
+
+        # Non-managed sources leave row_filter_available_columns as null.
+        pg_response = self.client.get(f"/api/environments/{self.team.pk}/external_data_schemas/{self._create().id}/")
+        assert pg_response.json()["row_filter_available_columns"] is None
+
     def test_row_filters_rejected_for_cdc_schema(self):
         source = ExternalDataSource.objects.create(
             team=self.team,
