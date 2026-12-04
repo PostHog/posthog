@@ -362,7 +362,7 @@ const SQL_BINDINGS: DisplayOptionBindings<SqlDisplayContext> = {
         dataAttr: 'data-visualization-line-style',
     },
     lastPointAsIncomplete: {
-        showCondition: (c) => c.isLineChart && c.chartKind !== 'bar',
+        showCondition: (c) => c.isRawSql && c.isLineChart && c.chartKind !== 'bar',
         value: (c) => c.chartSettings.showLastPointAsIncomplete ?? false,
         onChange: (showLastPointAsIncomplete, c) => c.updateChartSettings({ showLastPointAsIncomplete }),
         dataAttr: 'sql-chart-incomplete-last-point',
