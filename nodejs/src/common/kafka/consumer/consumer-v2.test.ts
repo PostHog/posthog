@@ -921,20 +921,26 @@ describe('KafkaConsumerV2', () => {
                         cb(new Error('seek failed'))) as any),
             ],
         ])('stops the loop without storing offsets on %s', async (_label, error, arrange) => {
-            arrange()
-            const eachBatch = jest.fn().mockRejectedValue(error)
-            await consumer.connect(eachBatch)
-            const loopDone = (consumer as any).loopDone as Promise<void>
-            registeredRebalanceCb!({ code: CODES.ERRORS.ERR__ASSIGN_PARTITIONS } as any, [
-                { topic: 'test-topic', partition: 0 },
-            ])
-            releaseConsume()
-            await delay(5)
+            jest.useFakeTimers()
+            try {
+                arrange()
+                const eachBatch = jest.fn().mockRejectedValue(error)
+                const starting = startConsuming(eachBatch)
+                await jest.advanceTimersByTimeAsync(5)
+                await starting
+                const loopFailure = (consumer as unknown as { loopDone: Promise<void> }).loopDone.catch(
+                    (failure: unknown) => failure
+                )
 
-            consumeCallback!(null, batch)
+                consumeCallback!(null, batch)
+                await jest.advanceTimersByTimeAsync(2000)
 
-            await expect(loopDone).rejects.toBe(error)
-            expect(mockRdKafka.offsetsStore).not.toHaveBeenCalled()
+                await expect(loopFailure).resolves.toBe(error)
+                expect(eachBatch).toHaveBeenCalledTimes(1)
+                expect(mockRdKafka.offsetsStore).not.toHaveBeenCalled()
+            } finally {
+                jest.useRealTimers()
+            }
         })
     })
 
@@ -1172,45 +1178,59 @@ describe('KafkaConsumerV2', () => {
             status: 'error',
         },
     ])('Health: a batch that $label for 61 s reports $status', async ({ holdOnDependencyError, wait, status }) => {
-        consumer = new KafkaConsumerV2({ groupId: 'test-group', topic: 'test-topic', holdOnDependencyError })
-        await startConsuming(jest.fn().mockImplementation(wait))
-        consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
-        await delay(5)
-
-        const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+        jest.useFakeTimers()
         try {
+            consumer = new KafkaConsumerV2({ groupId: 'test-group', topic: 'test-topic', holdOnDependencyError })
+            const handlerStarted = triggerablePromise()
+            const starting = startConsuming(
+                jest.fn().mockImplementation(() => {
+                    handlerStarted.resolve()
+                    return wait()
+                })
+            )
+            await jest.advanceTimersByTimeAsync(5)
+            await starting
+            consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
+            await handlerStarted.promise
+
+            jest.setSystemTime(Date.now() + 61_000)
             expect(consumer.isHealthy().status).toBe(status)
         } finally {
-            clock.mockRestore()
+            jest.useRealTimers()
         }
     })
 
     it('Health: fails a batch whose dependency waits add up past half the poll interval', async () => {
-        consumer = new KafkaConsumerV2({
-            groupId: 'test-group',
-            topic: 'test-topic',
-            holdOnDependencyError: true,
-        })
-        const firstRead = triggerablePromise()
-        await startConsuming(
-            jest.fn().mockImplementation(async () => {
-                await awaitDependency(firstRead.promise)
-                await awaitDependency(triggerablePromise().promise)
-            })
-        )
-        consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
-        await delay(5)
-
-        const start = Date.now()
-        const clock = jest.spyOn(Date, 'now').mockReturnValue(start + 100_000)
+        jest.useFakeTimers()
         try {
+            consumer = new KafkaConsumerV2({
+                groupId: 'test-group',
+                topic: 'test-topic',
+                holdOnDependencyError: true,
+            })
+            const firstRead = triggerablePromise()
+            const secondReadStarted = triggerablePromise()
+            const starting = startConsuming(
+                jest.fn().mockImplementation(async () => {
+                    await awaitDependency(firstRead.promise)
+                    secondReadStarted.resolve()
+                    await awaitDependency(triggerablePromise().promise)
+                })
+            )
+            await jest.advanceTimersByTimeAsync(5)
+            await starting
+            consumeCallback!(null, [createMessage({ offset: 1, partition: 0 })])
+            await jest.advanceTimersByTimeAsync(0)
+
+            const start = Date.now()
+            jest.setSystemTime(start + 100_000)
             expect(consumer.isHealthy().status).toBe('degraded')
             firstRead.resolve()
-            await delay(0)
-            clock.mockReturnValue(start + 151_000)
+            await secondReadStarted.promise
+            jest.setSystemTime(start + 151_000)
             expect(consumer.isHealthy().status).toBe('error')
         } finally {
-            clock.mockRestore()
+            jest.useRealTimers()
         }
     })
 })
