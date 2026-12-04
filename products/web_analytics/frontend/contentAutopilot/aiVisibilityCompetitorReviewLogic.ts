@@ -12,6 +12,7 @@ import {
 } from 'products/web_analytics/frontend/generated/api'
 import type { AEOBrandApi, AEOCompetitorCandidateApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
+import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 
 export const COMPETITOR_CANDIDATE_LIMIT = 20
@@ -227,6 +228,7 @@ export const aiVisibilityCompetitorReviewLogic = kea<aiVisibilityCompetitorRevie
                 return
             }
             actions.confirmSelectedSuccess(selected)
+            contentAutopilotPromptsLogic.findMounted()?.actions.brandCatalogChanged()
             // pinned: analytics event name, renaming it breaks dashboards
             posthog.capture('web analytics ai visibility competitor review finished', {
                 confirmed: selected.length,
