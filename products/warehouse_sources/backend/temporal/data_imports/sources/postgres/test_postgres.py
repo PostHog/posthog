@@ -6188,6 +6188,28 @@ class TestValidateCredentialsErrorMapping:
         assert host not in (error or "")
         assert "hostname" in (error or "")
 
+    @pytest.mark.parametrize("host", [None, "", "   "])
+    def test_missing_host_rejected_before_connecting(self, source, host):
+        payload = {
+            "host": host,
+            "port": 5432,
+            "database": "postgres",
+            "user": "postgres",
+            "password": "postgres",
+            "schema": "public",
+        }
+        assert source.validate_config(payload) == (True, [])
+        config = source.parse_config(payload)
+        with (
+            mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
+            mock.patch.object(source, "is_database_host_valid", side_effect=AssertionError("should not resolve")),
+            mock.patch.object(source, "get_schemas", side_effect=AssertionError("should not connect")),
+        ):
+            valid, error = source.validate_credentials(config, team_id=1)
+
+        assert valid is False
+        assert error == "Enter your database's hostname in the host field (for example, db.example.com)."
+
     @pytest.mark.parametrize(
         "host",
         [
