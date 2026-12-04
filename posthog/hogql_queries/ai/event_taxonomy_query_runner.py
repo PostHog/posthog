@@ -12,7 +12,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
-from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.constants import HogQLGlobalSettings, get_max_limit_for_context
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import action_to_expr
 from posthog.hogql.query import execute_hogql_query
@@ -42,8 +42,9 @@ _OMITTED_PROPERTY = re.compile(
             r"\$ip",
             # feature flags and experiments
             r"\$feature\/",
-            r"^\$feature_flags$",
-            r"^\$active_feature_flags$",
+            # `\Z` ends the match at the end of the key. Python's `$` also matches before a final newline.
+            r"^\$feature_flags\Z",
+            r"^\$active_feature_flags\Z",
             r"\$feature_enrollment\/",
             r"\$feature_interaction\/",
             # product tours
@@ -66,6 +67,8 @@ _OMITTED_PROPERTY = re.compile(
 
 _JSON_SHORT_ESCAPES = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 _JSON_ESCAPED_CHARACTER = re.compile(r'["\\\x00-\x1f\u2028\u2029]')
+_SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 def _json_string(value: str) -> str:
@@ -92,21 +95,22 @@ def _json_number(value: float) -> str:
     return f"-{text}" if sign else text
 
 
-def _json_text(value: Any) -> str:
+def _json_text(value: Any, nested: bool = False) -> str:
     """A parsed JSON value written back as compact JSON text the way ClickHouse writes it, objects as pairs."""
     if value is None:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int):
-        return str(value)
+        # Inside an object or array, ClickHouse writes an integer outside the Int64 and UInt64 ranges as a string.
+        return f'"{value}"' if nested and not -(2**63) <= value < 2**64 else str(value)
     if isinstance(value, float):
         return _json_number(value)
     if isinstance(value, str):
         return _json_string(value)
     if isinstance(value, list):
-        return f"[{','.join(map(_json_text, value))}]"
-    return "{" + ",".join(f"{_json_string(key)}:{_json_text(member)}" for key, member in value) + "}"
+        return f"[{','.join(_json_text(member, nested=True) for member in value)}]"
+    return "{" + ",".join(f"{_json_string(key)}:{_json_text(member, nested=True)}" for key, member in value) + "}"
 
 
 def _sampled_taxonomy(rows: list[tuple[str, datetime]], max_values: int) -> list[EventTaxonomyItem]:
@@ -118,7 +122,13 @@ def _sampled_taxonomy(rows: list[tuple[str, datetime]], max_values: int) -> list
     values_by_key: dict[str, dict[str, tuple[int, datetime]]] = {}
     for properties, timestamp in rows:
         # Pairs keep a repeated key, which JSONExtractKeysAndValues returns once for each occurrence.
-        for key, value in json.loads(properties, object_pairs_hook=tuple):
+        document = json.loads(properties, object_pairs_hook=tuple)
+        # ClickHouse returns no pairs for a document with a lone surrogate escape such as "\ud83d", and the response
+        # cannot be written as JSON with one. json.loads decodes an escaped surrogate pair to one character, so a
+        # surrogate left in the decoded document is a lone one. The check on the raw text skips most documents.
+        if _SURROGATE_ESCAPE.search(properties) and _SURROGATE.search(_json_text(document)):
+            continue
+        for key, value in document:
             if value is None or value == "" or _OMITTED_PROPERTY.search(key):
                 continue
             text = value if isinstance(value, str) else _json_text(value)
@@ -185,9 +195,12 @@ class EventTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[EventTax
                     context=self.build_hogql_context(use_new_events_schema=self._use_new_events_schema),
                 )
                 taxonomy = _sampled_taxonomy(response.results, self.query.maxPropertyValues or 5)
-                end = self.paginator.offset + self.paginator.limit
-                results = taxonomy[self.paginator.offset : end]
-                has_more = len(taxonomy) > end
+                # Page the way HogQLHasMorePaginator pages a query: one row past the limit shows that more exist, and
+                # HogQL caps a top-level LIMIT at the limit context's maximum row count.
+                fetched = min(self.paginator.limit + 1, get_max_limit_for_context(self.limit_context))
+                page = taxonomy[self.paginator.offset : self.paginator.offset + fetched]
+                results = page[: self.paginator.limit]
+                has_more = len(page) > self.paginator.limit
 
         return EventTaxonomyQueryResponse(
             results=results,

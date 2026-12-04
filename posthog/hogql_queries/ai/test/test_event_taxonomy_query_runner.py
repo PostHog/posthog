@@ -38,6 +38,8 @@ class TestSampledTaxonomyValues(SimpleTestCase):
             ("boolean", "true", ["true"]),
             ("object", '{"plan": "pro", "seats": 3.0, "path": "a/b"}', ['{"plan":"pro","seats":3,"path":"a/b"}']),
             ("array", '[1, "a\\u2028b", null]', ['[1,"a\\u2028b",null]']),
+            ("integer beyond 64 bits in an array", "[18446744073709551616, 1]", ['["18446744073709551616",1]']),
+            ("lone surrogate escape", '"Hello \\ud83d"', None),
             ("null", "null", None),
             ("empty string", '""', None),
         ]
