@@ -683,3 +683,43 @@ class TestCohortBytecodeScenarios(APIBaseTest):
         self.assertIsNone(leaf.get("bytecode_error"))
         self.assertIsNotNone(leaf["bytecode"])
         self.assertIsNotNone(leaf["conditionHash"])
+
+    @parameterized.expand(
+        [
+            ("person relative date", "person", "is_date_before", "-7d", False),
+            ("person fixed date", "person", "is_date_before", "2024-01-15", True),
+            ("event filter relative date", "behavioral", "is_date_after", "-7d", False),
+            ("event filter fixed date", "behavioral", "is_date_after", "2024-01-15T00:00:00Z", True),
+        ]
+    )
+    def test_relative_date_leaf_is_not_realtime(
+        self, _name: str, leaf_type: str, operator: str, value: str, realtime: bool
+    ):
+        date_filter = {"key": "signup_date", "operator": operator, "value": value}
+        if leaf_type == "person":
+            leaf = {**date_filter, "type": "person", "negation": False}
+        else:
+            leaf = {
+                "key": "$pageview",
+                "type": "behavioral",
+                "value": "performed_event",
+                "negation": False,
+                "event_type": "events",
+                "event_filters": [{**date_filter, "type": "event"}],
+                "explicit_datetime": "-30d",
+            }
+
+        cohort = self._create_and_fetch(
+            "Date leaf", {"properties": {"type": "OR", "values": [{"type": "OR", "values": [leaf]}]}}
+        )
+
+        stored = cohort.filters["properties"]["values"][0]["values"][0]
+        if realtime:
+            self.assertEqual(cohort.cohort_type, "realtime")
+            self.assertIsNone(stored.get("bytecode_error"))
+            self.assertIsNotNone(stored["bytecode"])
+        else:
+            self.assertIsNone(cohort.cohort_type)
+            self.assertIsNone(stored.get("bytecode"))
+            self.assertIsNone(stored.get("conditionHash"))
+            self.assertIn("Relative dates", stored["bytecode_error"])

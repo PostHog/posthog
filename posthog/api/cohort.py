@@ -42,7 +42,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.schema.flag_evaluations import FLAG_EVALUATIONS_COMPLETE_DAYS
 from posthog.hogql.errors import TableAccessDeniedError
 from posthog.hogql.printer import prepare_ast_for_printing
-from posthog.hogql.property import PERSON_METADATA_FIELDS, property_to_expr
+from posthog.hogql.property import PERSON_METADATA_FIELDS, is_relative_date_value, property_to_expr
 from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.api.fields import LengthFirstListField
@@ -450,6 +450,21 @@ def _compile_cohort_leaf(expr: ast.Expr, team: Team) -> CohortFilterBytecodeResu
     return CohortFilterBytecodeResult(bytecode=bytecode, condition_hash=condition_hash)
 
 
+# These operators compile a relative value like `-7d` to a fixed instant. Stored bytecode is not
+# compiled again as time passes, so the realtime evaluator would keep that cutoff forever.
+_DATE_COMPARISON_OPERATORS = frozenset({"is_date_exact", "is_date_before", "is_date_after"})
+
+
+def _compares_to_relative_date(node: Any) -> bool:
+    if isinstance(node, list):
+        return any(_compares_to_relative_date(child) for child in node)
+    if not isinstance(node, dict):
+        return False
+    if node.get("operator") in _DATE_COMPARISON_OPERATORS and is_relative_date_value(node.get("value")):
+        return True
+    return _compares_to_relative_date(node.get("values")) or _compares_to_relative_date(node.get("event_filters"))
+
+
 def generate_cohort_filter_bytecode(filter_data: dict, team: Team) -> CohortFilterBytecodeResult:
     """
     Generate HogQL bytecode for cohort filter data.
@@ -457,6 +472,11 @@ def generate_cohort_filter_bytecode(filter_data: dict, team: Team) -> CohortFilt
     Returns a CohortFilterBytecodeResult with bytecode, error, and condition_hash.
     """
     try:
+        if _compares_to_relative_date(filter_data):
+            return CohortFilterBytecodeResult(
+                error="Relative dates such as -7d can't be matched in realtime. Use a fixed date to match in realtime."
+            )
+
         # Only treat behavioral as event matcher + optional event properties; unsupported values return None
         if filter_data.get("type") == "behavioral":
             expr = build_behavioral_event_expr(filter_data, team)

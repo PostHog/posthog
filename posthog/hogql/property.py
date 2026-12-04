@@ -551,6 +551,14 @@ def _coerce_ordered_bound(
     return ast.Call(name="toFloat", args=[expr]), bound
 
 
+_RELATIVE_DATE_REGEX = re.compile(r"^-?[0-9]+[hdwmqysHDWMQY]")
+
+
+def is_relative_date_value(value: object) -> TypeGuard[str]:
+    """Whether an IS_DATE_* value is relative to now, like ``-7d``, rather than a fixed date."""
+    return isinstance(value, str) and _RELATIVE_DATE_REGEX.match(value) is not None
+
+
 def _resolve_date_value(value: ValueT, team: Team) -> ValueT:
     """Resolve a date value for IS_DATE_* operators.
 
@@ -568,11 +576,7 @@ def _resolve_date_value(value: ValueT, team: Team) -> ValueT:
     Stripping the ``Z`` and fast-pathing to ``toDateTime`` would silently reinterpret
     the value in the team timezone and shift it by the offset.
     """
-    if not isinstance(value, str):
-        return value
-
-    relative_regex = r"^-?[0-9]+[hdwmqysHDWMQY]"
-    if re.match(relative_regex, value):
+    if is_relative_date_value(value):
         from posthog.utils import relative_date_parse
 
         resolved = relative_date_parse(value, team.timezone_info)
