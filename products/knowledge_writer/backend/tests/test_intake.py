@@ -83,6 +83,8 @@ from products.knowledge_writer.backend.logic.records import (
     REQUEST_STATE_KEY,
     STACKED_PULL_REQUEST_STATE_KEY,
     SourceChange,
+    change_title,
+    task_requests,
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
@@ -730,7 +732,7 @@ def _needs_docs_report(
     return MergeCheckReport(
         commit_sha=commit_sha,
         commit_url=f"https://github.com/PostHog/posthog/commit/{commit_sha}",
-        title="Add a retention option to session replay",
+        title="feat(replay): add a retention option to session replay",
         needs_docs=True,
         reason="judge",
         repository="PostHog/posthog",
@@ -1246,6 +1248,7 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     create_pull_request.assert_called_once()
     assert create_pull_request.call_args.args == ("posthog.com",)
     assert create_pull_request.call_args.kwargs["head_branch"] == issued_branch
+    assert create_pull_request.call_args.kwargs["title"] == "docs: add a retention option to session replay (posthog)"
     body = create_pull_request.call_args.kwargs["body"]
     assert create_pull_request.call_args.kwargs["draft"] is expected_draft
     assert body.startswith(f'<img src="{HERO_IMAGE_URL}"')
@@ -2236,13 +2239,21 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
             "base": "master",
         }
     ]
+    queued_requests = [call.args[0] for call in start_docs_queue.call_args_list]
+    assert all("source_title" not in json.loads(queued.request_json) for queued in queued_requests)
     with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
         launches = [
             intake.launch_queued_requests(
-                [intake.queued_launch(queued.request_json, replacing_task_id=uuid.UUID(queued.replacing_task_id))],
+                [
+                    intake.queued_launch(
+                        queued.request_json,
+                        withheld_fields=queued.withheld_fields,
+                        replacing_task_id=uuid.UUID(queued.replacing_task_id),
+                    )
+                ],
                 team_id=team.id,
             )
-            for queued in (call.args[0] for call in start_docs_queue.call_args_list)
+            for queued in queued_requests
         ]
 
     launched_task_ids = {launched.outcome.task_id for launched in launches if launched.outcome.task_id is not None}
@@ -2253,6 +2264,9 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
     )
     for task_id in rerun_task_ids:
         assert tasks_facade.read_task_state_entry(task_id, team.id, BASE_SHA_STATE_KEY) == BASE_SHA
+        assert (
+            task_requests(task_id, team.id)[0].source_title == "feat(replay): add a retention option to session replay"
+        )
         assert tasks_facade.read_task_state_entry(task_id, team.id, STACKED_PULL_REQUEST_STATE_KEY) is None
 
 
@@ -2450,6 +2464,12 @@ def test_waiting_requests_become_one_writer_run_whose_pull_request_links_every_s
     assert (resubmitted, relaunched.outcome.status) == (["duplicate", "duplicate"], "duplicate")
     prompt = Task.objects.get(id=task_id).description
     assert [prompt.count(text) for text in (*source_urls, "Note 123.", "Note 124.")] == [1, 1, 1, 1]
+    assert create_pull_request.call_args.kwargs["title"] == (
+        "docs: add a retention option to session replay (posthog) and 1 more"
+    )
+    assert [request.source_title for request in task_requests(task_id, team.id)] == [
+        "feat(replay): add a retention option to session replay"
+    ] * 2
     body = create_pull_request.call_args.kwargs["body"]
     assert link_back_block(source_urls) in body
     assert docs_github.requested_reviewers == ["octo-123", "octo-124"]
@@ -2968,3 +2988,37 @@ def test_a_docs_feedback_run_is_capped_at_half_of_the_open_pull_request_cap(team
         assert intake.submit(_verdict(), team_id=team.id).status == "started"
         assert intake.submit(_docs_feedback_verdict(), team_id=team.id).status == "capped"
         assert intake.submit(_verdict(pull_request_number=456), team_id=team.id).status == "started"
+
+
+@pytest.mark.parametrize(
+    "change_kind, suggested_page_urls, changed_page_keys, expected_title",
+    [
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), (), "docs: update session-replay/retention"),
+        (
+            DocsChangeKind.CREATE,
+            (RETENTION_PAGE, "https://posthog.com/docs/session-replay/privacy", "https://posthog.com/docs/data"),
+            (),
+            "docs: add session-replay/retention and 2 other pages",
+        ),
+        (DocsChangeKind.UPDATE, (RETENTION_PAGE,), ("libraries/laravel",), "docs: update libraries/laravel"),
+        (DocsChangeKind.UPDATE, (), (), "docs: update docs (posthog)"),
+    ],
+)
+def test_a_request_without_a_source_title_is_titled_from_its_pages(
+    change_kind: DocsChangeKind,
+    suggested_page_urls: tuple[str, ...],
+    changed_page_keys: tuple[str, ...],
+    expected_title: str,
+) -> None:
+    request = DocsRequest(
+        source=DocsRequestSource.REPO_MERGE,
+        source_url=RETENTION_PAGE,
+        evidence="Retention is 90 days now.",
+        change_kind=change_kind,
+        suggested_page_urls=suggested_page_urls,
+        trigger_instructions="",
+        dedupe_id="knowledge_writer:docs_feedback:retention",
+        source_repository="PostHog/posthog",
+    )
+
+    assert change_title([request], changed_page_keys) == expected_title

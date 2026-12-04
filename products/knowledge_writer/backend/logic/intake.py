@@ -1,6 +1,7 @@
 import json
 import dataclasses
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
+from typing import Any
 from uuid import UUID
 
 from django.db import IntegrityError, connection
@@ -56,6 +57,7 @@ from .records import (
     stacked_on_state_key,
     stored_request,
     task_request,
+    with_withheld_fields,
 )
 from .routing import PageRouting, route_request
 from .server_commit import DocsCommitFailed, base_tree, docs_branch_head
@@ -153,8 +155,11 @@ class RoutedLaunch:
     routing: PageRouting
 
 
-def queued_launch(serialized_request: str, *, replacing_task_id: UUID | None) -> QueuedLaunch:
-    return QueuedLaunch(request=stored_request(json.loads(serialized_request)), replacing_task_id=replacing_task_id)
+def queued_launch(
+    serialized_request: str, *, withheld_fields: Mapping[str, Any], replacing_task_id: UUID | None
+) -> QueuedLaunch:
+    request = with_withheld_fields(stored_request(json.loads(serialized_request)), withheld_fields)
+    return QueuedLaunch(request=request, replacing_task_id=replacing_task_id)
 
 
 def launch_queued_requests(queued: Sequence[QueuedLaunch], *, team_id: int) -> BatchLaunch:

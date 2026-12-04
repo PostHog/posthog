@@ -72,5 +72,6 @@ class RepoMergeAdapter:
                 source_repository=report.repository,
                 source_commit_sha=report.commit_sha,
                 source_author_login=report.author_login,
+                source_title=report.title,
             ),
         )
