@@ -65849,6 +65849,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -80497,7 +80498,7 @@ export namespace Schemas {
     }
 
     export interface ModelCatalogueResponse {
-      /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
+      /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
       models: ModelChoice[];
     }
 
@@ -116507,6 +116508,7 @@ export namespace Schemas {
      * * `spend_without_conversions` - Spend Without Conversions
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
+     * * `conversion_mismatch` - Conversion Mismatch
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116523,6 +116525,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     /**
@@ -116548,7 +116551,8 @@ export namespace Schemas {
        * * `keyword_gap` - Keyword Gap
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
-       * * `keyword_tracking` - Keyword Tracking */
+       * * `keyword_tracking` - Keyword Tracking
+       * * `conversion_mismatch` - Conversion Mismatch */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
