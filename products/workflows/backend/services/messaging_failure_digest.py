@@ -118,7 +118,9 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
 
 
 # Refusals Workflows answers with a 400 although they lift once someone fixes the sending project's settings.
-SETTINGS_REFUSALS = frozenset({"transactional_email_paused", "sender_not_verified", "sender_unavailable"})
+SETTINGS_REFUSALS = frozenset(
+    {"transactional_email_paused", "sender_not_verified", "sender_unavailable", "sender_required"}
+)
 
 
 def _is_permanent(err: WorkflowsEmailError) -> bool:
