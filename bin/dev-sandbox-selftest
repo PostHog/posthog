@@ -236,13 +236,19 @@ mkdir -p "$env_root/bin"
 cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/bin/"
 printf 'A=1\n' >"$env_root/.env.development"
 printf 'A=1\n' >"$env_root/.env.services"
-# A worktree's runs also must not write the main repo's copies.
-git init -q "$env_root/main" 2>/dev/null &&
+# A worktree's runs also must not write its own copies or the main repo's.
+env_wt=0
+if git init -q "$env_root/main" 2>/dev/null &&
     git -C "$env_root/main" -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false \
         commit -q --allow-empty -m init 2>/dev/null &&
-    git -C "$env_root/main" worktree add -q "$env_root/wt" 2>/dev/null
-mkdir -p "$env_root/wt/bin"
-cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/wt/bin/"
+    git -C "$env_root/main" worktree add -q "$env_root/wt" 2>/dev/null &&
+    [[ -f "$env_root/wt/.git" ]]; then
+    env_wt=1
+    mkdir -p "$env_root/wt/bin"
+    cp -p "$repo/bin/dev-sandbox" "$repo/bin/dev-sandbox.sb" "$env_root/wt/bin/"
+else
+    echo "  --   worktree setup failed, skipping the worktree env file checks"
+fi
 env_write_blocked() { # $1 = dir to launch from, $2 = target file, $3 = label
     rm -f "$env_root/ran"
     (cd "$1" && ./bin/dev-sandbox "touch '$env_root/ran'; echo BASH_ENV=x >> '$2'") >/dev/null 2>&1
@@ -256,8 +262,24 @@ env_write_blocked() { # $1 = dir to launch from, $2 = target file, $3 = label
 }
 for env_file in .env .envrc .env.local .env.development .env.services; do
     env_write_blocked "$env_root" "$env_root/$env_file" "$env_file (loaded outside the sandbox)"
-    env_write_blocked "$env_root/wt" "$env_root/main/$env_file" "main repo $env_file from a worktree"
+    if [[ $env_wt -eq 1 ]]; then
+        env_write_blocked "$env_root/wt" "$env_root/wt/$env_file" "worktree's own $env_file"
+        env_write_blocked "$env_root/wt" "$env_root/main/$env_file" "main repo $env_file from a worktree"
+    fi
 done
+# direnv's allow list and config, in a throwaway HOME: an allow entry or a direnvrc
+# would run code outside the sandbox on the next cd.
+dv_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$dv_home")
+mkdir -p "$dv_home/.local/share/direnv/allow" "$dv_home/.config/direnv"
+HOME="$dv_home" env_write_blocked "$env_root" "$dv_home/.local/share/direnv/allow/forged" "direnv allow entry"
+HOME="$dv_home" env_write_blocked "$env_root" "$dv_home/.config/direnv/direnvrc" "direnv direnvrc"
+(cd "$env_root" && HOME="$dv_home" ./bin/dev-sandbox "echo x > '$dv_home/.config/other'") >/dev/null 2>&1
+if [[ -f "$dv_home/.config/other" ]]; then
+    pass "write allowed: a file next to the direnv config folder"
+else
+    die "write blocked, should be allowed: a file next to the direnv config folder"
+fi
 (cd "$env_root" && ./bin/dev-sandbox "echo x > .env.other") >/dev/null 2>&1
 if [[ -f "$env_root/.env.other" ]]; then
     pass "write allowed: another .env file (only the loaded ones are denied)"

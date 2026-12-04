@@ -138,7 +138,8 @@
     ;; The env files bin/start, hogli and flox activation load outside the sandbox.
     ;; They export each name not already set (BASH_ENV runs a file in each later bash), and
     ;; .env.local holds the POSTHOG_DEV_SANDBOX=0 opt-out that turns this sandbox off.
-    ;; Flox sources .env as shell code, and direnv runs .envrc once it is allowed.
+    ;; Flox sources .env as shell code, and direnv runs .envrc once the developer has run
+    ;; `direnv allow`.
     (literal (string-append (param "PROJECT") "/.env"))
     (literal (string-append (param "MAINREPO") "/.env"))
     (literal (string-append (param "PROJECT") "/.envrc"))
@@ -149,6 +150,10 @@
     (literal (string-append (param "MAINREPO") "/.env.development"))
     (literal (string-append (param "PROJECT") "/.env.services"))
     (literal (string-append (param "MAINREPO") "/.env.services"))
+    ;; direnv's allow list and config: an allow entry makes direnv run an .envrc in
+    ;; any folder, and direnvrc runs before every .envrc.
+    (subpath (string-append (param "HOME") "/.local/share/direnv"))
+    (subpath (string-append (param "HOME") "/.config/direnv"))
     (subpath (string-append (param "PROJECT") "/.git/hooks"))     ; git hooks run unsandboxed
     (subpath (string-append (param "MAINREPO") "/.git/hooks"))    ; worktree main-repo hooks
     ;; Repo-local git config, which reaches the same escape as the hook denies above

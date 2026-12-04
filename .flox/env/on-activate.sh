@@ -542,7 +542,8 @@ fi
 
 # ── Step 4: Environment variables ───────────────────────────────────
 if [[ ! -f "$DOTENV_FILE" ]] && [[ -f ".env.example" ]]; then
-  cp .env.example "$DOTENV_FILE"
+  # Best-effort: inside bin/dev-sandbox (.codex/with-flox installs) .env is write-denied.
+  cp .env.example "$DOTENV_FILE" 2>/dev/null || true
 fi
 if [[ -f "$DOTENV_FILE" ]]; then
   if [[ "${POSTHOG_SKIP_DOTENV:-}" == "1" ]]; then
