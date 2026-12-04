@@ -5,7 +5,7 @@ import { mockFetch } from '~/tests/helpers/mocks/request.mock'
 import { DateTime } from 'luxon'
 import { KafkaConsumer, Message, Metadata, TopicPartitionOffset } from 'node-rdkafka'
 import { randomUUID } from 'node:crypto'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { AddressInfo } from 'node:net'
 import { register } from 'prom-client'
 import supertest from 'supertest'
@@ -989,15 +989,28 @@ describe('EmailService', () => {
             const name = 'cdp_email_accept_to_ses_ms'
 
             const startClockAdvancingSes = async (
-                onSend: () => void
+                upstreamEndpoint: string,
+                onAccepted: () => void
             ): Promise<{ endpoint: string; close: () => Promise<void> }> => {
+                const upstream = new URL(upstreamEndpoint)
                 const server = createServer((req, res) => {
-                    req.resume()
-                    req.on('end', () => {
-                        onSend()
-                        res.writeHead(200, { 'Content-Type': 'application/json' })
-                        res.end(JSON.stringify({ MessageId: 'ses-msg-latency' }))
-                    })
+                    const proxyReq = httpRequest(
+                        {
+                            hostname: upstream.hostname,
+                            port: upstream.port,
+                            method: req.method,
+                            path: req.url,
+                            headers: { ...req.headers, host: upstream.host },
+                        },
+                        (proxyRes) => {
+                            if (proxyRes.statusCode === 200) {
+                                onAccepted()
+                            }
+                            res.writeHead(proxyRes.statusCode ?? 500, proxyRes.headers)
+                            proxyRes.pipe(res)
+                        }
+                    )
+                    req.pipe(proxyReq)
                 })
                 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
                 const { port } = server.address() as AddressInfo
@@ -1066,7 +1079,7 @@ describe('EmailService', () => {
                 ) => {
                     const nowMs = Date.parse('2026-12-04T12:00:00.000Z')
                     pinDate(nowMs)
-                    const timedSes = await startClockAdvancingSes(() => jest.setSystemTime(nowMs + sesMs))
+                    const timedSes = await startClockAdvancingSes(ses.endpoint, () => jest.setSystemTime(nowMs + sesMs))
                     try {
                         invocation.queue = 'email'
                         invocation.queueCreatedAt = DateTime.fromMillis(nowMs - 1_000, { zone: 'utc' })

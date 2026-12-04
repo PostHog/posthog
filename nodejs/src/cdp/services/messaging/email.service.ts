@@ -148,7 +148,7 @@ const emailQueueToSendMs = new Histogram({
 
 const emailAcceptToSesMs = new Histogram({
     name: 'cdp_email_accept_to_ses_ms',
-    help: 'Milliseconds from the invocation acceptedAt timestamp (falling back to queueCreatedAt when absent; scheduled time for a scheduled send; queue due time for a workflow send, including any retry waits) until AWS SES returns a message ID on the standard (non-sandbox) sender path. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
+    help: 'Milliseconds from acceptedAt (falling back to queueCreatedAt when absent, or queueScheduledAt for a scheduled send; includes retry waits) for transactional_api sends, or from queueDueAt for workflow sends (current dequeue attempt), until AWS SES returns a message ID on the standard (non-sandbox) sender path. Split by source, priority_class, with_files, and SES client mode (one_attempt or pooled).',
     labelNames: ['source', 'priority_class', 'with_files', 'mode'],
     buckets: [5, 10, 20, 35, 50, 75, 100, 150, 250, 500, 1_000, 2_500, 5_000, 10_000],
 })

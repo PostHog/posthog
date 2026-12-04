@@ -840,6 +840,18 @@ describe('SesWebhookHandler', () => {
                 { timestamp: '2025-10-03T12:03:00Z', recipients: ['cc@example.com'], processingTimeMillis: 150 },
             ],
             [
+                'a cc delivery matches only after stripping significant leading local-part whitespace from the To header',
+                trustedHandler,
+                true,
+                {
+                    ...confirmedMail,
+                    destination: ['" jo"@example.com', 'jo@example.com'],
+                    commonHeaders: { to: ['Jo <" jo"@example.com>'], cc: ['jo@example.com'] },
+                    tags: { ...confirmedMail.tags, ph_email_status: ['true'] },
+                },
+                { timestamp: '2025-10-03T12:03:00Z', recipients: ['jo@example.com'], processingTimeMillis: 150 },
+            ],
+            [
                 'the notification omits the To header',
                 trustedHandler,
                 true,

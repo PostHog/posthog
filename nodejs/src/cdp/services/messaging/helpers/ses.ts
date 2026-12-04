@@ -198,12 +198,6 @@ const sesDeliveryProcessingTimeMs = new Histogram({
     buckets: [50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000],
 })
 
-const isPrimaryRecipientDelivery = (rec: Extract<SesEventRecord, { eventType: 'Delivery' }>): boolean => {
-    const to = toHeaderAddresses(rec)
-    const recipients = rec.delivery.recipients ?? []
-    return to.size > 0 && recipients.length > 0 && reachesToRecipient(to, recipients)
-}
-
 // SES reports one Delivery per receiving server, so a send with cc or bcc set gets several, while email_sent counts
 // the send once. Without a To address or a recipient the copies can't be told apart, so the record counts.
 const countsAsDelivered = (rec: Extract<SesEventRecord, { eventType: 'Delivery' }>): boolean => {
@@ -738,7 +732,7 @@ export class SesWebhookHandler extends SnsEnvelopeVerifier {
                     if (
                         fromTrustedTopic &&
                         parsedCode?.format === 'signed' &&
-                        isPrimaryRecipientDelivery(rec) &&
+                        reportsToRecipient(rec, rec.delivery.recipients ?? []) &&
                         processingTimeMillis !== undefined &&
                         processingTimeMillis >= 0
                     ) {

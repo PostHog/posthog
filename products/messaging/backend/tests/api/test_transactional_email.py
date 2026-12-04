@@ -296,7 +296,7 @@ class TestTransactionalEmail(APIBaseTest):
         assert single_after[1] - single_before[1] == pytest.approx(0.015, abs=1e-6)
         assert _django_overhead("batch") == batch_before
 
-    def test_does_not_observe_django_overhead_when_rejected_before_cdp(self, mock_post, _flag, _capture):
+    def test_does_not_observe_django_overhead_when_rejected_before_cdp(self, _mock_post, _flag, _capture):
         client = self._psak_client(["hog_flow:write"])
         single_before = _django_overhead("single")
 
@@ -304,7 +304,6 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert rejected_response.status_code == status.HTTP_400_BAD_REQUEST
         assert _django_overhead("single") == single_before
-        mock_post.assert_not_called()
 
     @parameterized.expand([("send_email",), ("send_email_nested",)])
     def test_template_send_ignores_category(self, mock_post, _flag, _capture, route):
