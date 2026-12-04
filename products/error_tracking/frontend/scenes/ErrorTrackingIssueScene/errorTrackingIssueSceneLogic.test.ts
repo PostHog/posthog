@@ -1,5 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { ErrorTrackingFingerprint } from 'lib/components/Errors/types'
 import type { ErrorEventType } from 'lib/components/Errors/types'
@@ -146,6 +147,7 @@ describe('errorTrackingIssueSceneLogic', () => {
                 },
             },
         })
+        const capture = jest.spyOn(posthog, 'capture')
         logic = errorTrackingIssueSceneLogic({ id: OTHER_ISSUE_ID })
         logic.mount()
 
@@ -157,6 +159,18 @@ describe('errorTrackingIssueSceneLogic', () => {
             exceptionLoading: false,
         })
         expect(queryKinds).toEqual(['ErrorTrackingQuery'])
+        const shownCaptures = (): unknown[][] =>
+            capture.mock.calls.filter(([name]) => name === 'error_tracking_issue_exception_shown')
+        expect(shownCaptures()).toEqual([])
+
+        logic.actions.exceptionViewMounted()
+
+        expect(shownCaptures()).toEqual([
+            [
+                'error_tracking_issue_exception_shown',
+                { issue_id: OTHER_ISSUE_ID, duration_since_mount_ms: expect.any(Number) },
+            ],
+        ])
     })
 
     it('stops the exception loading state when an exception is selected before the initial event loads', async () => {

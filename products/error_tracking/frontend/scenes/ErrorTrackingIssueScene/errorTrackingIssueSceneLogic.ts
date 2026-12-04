@@ -273,6 +273,9 @@ export interface errorTrackingIssueSceneLogicActions {
             integrationId: number
         }
     }
+    exceptionViewMounted: () => {
+        value: true
+    }
     linkExternalReference: (
         integrationId: IntegrationType['id'],
         externalContext: ErrorTrackingExternalReferenceLinkApiExternalContext
@@ -810,6 +813,7 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         setMobileDetailOpen: (mobileDetailOpen: boolean) => ({ mobileDetailOpen }),
         setInitialEventTimestamp: (timestamp: string | null) => ({ timestamp }),
         setInitialEvent: (event: ErrorEventType) => ({ event }),
+        exceptionViewMounted: true,
         setIssue: (issue: ErrorTrackingIssueDetail) => ({ issue }),
         setLastSeen: (lastSeen: string) => ({ lastSeen }),
         selectEvent: (event: ErrorEventType | null) => ({
@@ -1209,8 +1213,30 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         },
     })),
 
-    listeners(({ props, values, actions }) => {
+    listeners(({ props, values, actions, cache }) => {
+        // The stack trace request has its own event. This one measures the wait for the exception that the
+        // stack trace belongs to, which a slow or chained query can extend without a change to that request.
+        const captureExceptionShown = (): void => {
+            // Other views mount this logic and load the exception without rendering it.
+            if (!cache.exceptionViewMounted || cache.exceptionShownCaptured || values.exceptionLoading) {
+                return
+            }
+            if (!values.selectedEvent && !values.initialEvent) {
+                return
+            }
+            cache.exceptionShownCaptured = true
+            posthog.capture('error_tracking_issue_exception_shown', {
+                issue_id: props.id,
+                duration_since_mount_ms: Math.round(performance.now() - cache.mountedAt),
+            })
+        }
         return {
+            exceptionViewMounted: () => {
+                cache.exceptionViewMounted = true
+                captureExceptionShown()
+            },
+            loadIssueSuccess: captureExceptionShown,
+            loadInitialEventSuccess: captureExceptionShown,
             setDateRange: () => {
                 actions.loadSummary()
                 actions.loadSpikeEvents()
@@ -1263,6 +1289,7 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
                 }
             },
             selectEvent: ({ event }) => {
+                captureExceptionShown()
                 if (event) {
                     router.actions.replace(
                         router.values.currentLocation.pathname,
@@ -1299,8 +1326,9 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
         }
     }),
 
-    events(({ props, actions }) => ({
+    events(({ props, actions, cache }) => ({
         afterMount: () => {
+            cache.mountedAt = performance.now()
             // Skip the loaders for a non-UUID id: it is never a real issue, and each loader
             // would otherwise raise its own error toast on top of a blank page.
             if (!isUUIDLike(props.id)) {
