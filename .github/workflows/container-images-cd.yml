@@ -621,7 +621,8 @@ jobs:
                       }
 
             - name: Trigger Ingestion Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.nodejs == 'true'
+              id: deploy-ingestion
+              if: steps.check_temporal_worker_changes.outputs.nodejs == 'true' || vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true'
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
               with:
                   token: ${{ steps.deployer.outputs.token }}
@@ -642,7 +643,8 @@ jobs:
                       }
 
             - name: Trigger Self-driving Temporal Worker Cloud deployment
-              if: steps.check_temporal_worker_changes.outputs.selfDriving == 'true'
+              id: deploy-self-driving
+              if: steps.check_temporal_worker_changes.outputs.selfDriving == 'true' || vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true'
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1
               with:
                   token: ${{ steps.deployer.outputs.token }}
@@ -971,3 +973,46 @@ jobs:
                   name: shared-image-releases-${{ github.run_attempt }}
                   path: shared-image-releases/
                   if-no-files-found: warn
+
+    paused_release_fanout:
+        name: Release every fleet while public images are paused
+        needs: posthog_build
+        if: ${{ !cancelled() && needs.posthog_build.result == 'success' && github.event_name == 'push' && github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && vars.PUBLIC_IMAGE_PUSH_PAUSED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        permissions:
+            actions: write
+            contents: read
+        steps:
+            - name: Check out
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  persist-credentials: false
+                  sparse-checkout: .github/shared-image-releases.yaml
+                  sparse-checkout-cone-mode: false
+
+            - name: Force every shared-image channel
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REF: ${{ github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  channels=$(yq -o=json -I=0 '.images[strenv(ECR_REPOSITORY)].channels // {} | keys | map(strenv(ECR_REPOSITORY) + "/" + .)' .github/shared-image-releases.yaml)
+                  echo "Forcing ${channels}"
+                  gh workflow run container-images-cd.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f shared-image-force="$channels"
+
+            - name: Build every separately built Python image
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REF: ${{ github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  for workflow in cd-llm-analytics-image.yml cd-aeo-image.yml; do
+                      runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$GITHUB_SHA" --event push --json databaseId --jq length)
+                      if [ "$runs" -gt 0 ]; then
+                          echo "${workflow} already runs for ${GITHUB_SHA}."
+                          continue
+                      fi
+                      gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$REF"
+                      echo "Dispatched ${workflow}."
+                  done

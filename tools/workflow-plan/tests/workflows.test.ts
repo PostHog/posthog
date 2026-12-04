@@ -102,6 +102,13 @@ const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
 const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
 const aeoImage = suite('cd-aeo-image.yml')
+const containerImages = suite('container-images-cd.yml')
+const PUBLIC_IMAGES_PAUSED = { CD_DEPLOY_ENABLED: 'true', PUBLIC_IMAGE_PUSH_PAUSED: 'true' }
+const noWorkerChanges = {
+    posthog_build: {
+        check_temporal_worker_changes: pathsFilter({ nodejs: false, selfDriving: false }),
+    },
+}
 const mcpImage = suite('cd-mcp-image.yml')
 const agentProxyImage = suite('cd-agent-proxy-image.yml')
 const storybook = suite('ci-storybook.yml')
@@ -814,6 +821,26 @@ const EXPECTATIONS: Expectation[] = [
             { runs: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
         )
     ),
+    containerImages(
+        { name: 'master push, public images paused', github: push(), vars: PUBLIC_IMAGES_PAUSED },
+        { runs: ['posthog_build', 'paused_release_fanout'] }
+    ),
+    containerImages(
+        { name: 'master push', github: push(), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['posthog_build'], skipped: ['paused_release_fanout'] }
+    ),
+    containerImages(
+        { name: 'master dispatch, public images paused', github: workflowDispatch(), vars: PUBLIC_IMAGES_PAUSED },
+        { runs: ['posthog_build'], skipped: ['paused_release_fanout'] }
+    ),
+    containerImages(
+        {
+            name: 'publishing disabled, public images paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'false', PUBLIC_IMAGE_PUSH_PAUSED: 'true' },
+        },
+        { skipped: ['posthog_build', 'paused_release_fanout'] }
+    ),
     aeoImage(
         {
             name: 'publication paused',
@@ -1386,6 +1413,18 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
     frontend(
         { name: 'ready PR, vs-base sections posted after both builds', github: pullRequest() },
         { job: 'frontend-size-report', step: 'layer-graph', runs: true }
+    ),
+    ...['deploy-ingestion', 'deploy-self-driving'].flatMap((step) =>
+        [
+            { name: 'no worker changes', vars: { CD_DEPLOY_ENABLED: 'true' }, runs: false },
+            { name: 'no worker changes, public images paused', vars: PUBLIC_IMAGES_PAUSED, runs: true },
+        ].map(({ name, vars, runs }) => ({
+            file: 'container-images-cd.yml',
+            job: 'posthog_build',
+            step,
+            scenario: { name, github: push(), vars, steps: noWorkerChanges },
+            runs,
+        }))
     ),
 ]
 
@@ -2850,9 +2889,9 @@ describe('run-ci label removal', () => {
             workflow(file).jobs[job]?.steps?.filter((step) => String(step.run ?? '').includes(`labels/${label}`))
         )
         expect(removalSteps(file, label)).toHaveLength(1)
-        expect(
-            [...workflowFiles, DEPOT_BACKEND].filter((other) => removalSteps(other, label).length > 0)
-        ).toEqual([file])
+        expect([...workflowFiles, DEPOT_BACKEND].filter((other) => removalSteps(other, label).length > 0)).toEqual([
+            file,
+        ])
     })
 
     it('mints the PostHog tests App token in a backend job that runs no pull request code', () => {
@@ -2862,8 +2901,7 @@ describe('run-ci label removal', () => {
         )
         expect(
             steps.filter(
-                (step) =>
-                    /^(\.\/|actions\/checkout@)/.test(step.uses ?? '') || /\bgit\b/.test(String(step.run ?? ''))
+                (step) => /^(\.\/|actions\/checkout@)/.test(step.uses ?? '') || /\bgit\b/.test(String(step.run ?? ''))
             )
         ).toEqual([])
     })
