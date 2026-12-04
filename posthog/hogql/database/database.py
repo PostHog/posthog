@@ -1132,14 +1132,20 @@ def _reads_tables_the_walk_cannot_name(
     )
 
 
-def _clickhouse_copy_built_at(saved_query_id: str, team_id: int, last_run_at: Optional[datetime]) -> Optional[datetime]:
-    """When the build of a view's ClickHouse copy began, or None when it has none."""
+def _clickhouse_copy_built_at(
+    saved_query_id: str, team_id: int, last_run_at: Optional[datetime], *, finished_before: Optional[datetime] = None
+) -> Optional[datetime]:
+    """When the build of a view's ClickHouse copy began, or None when it has none.
+
+    With `finished_before`, the build whose copy was current then, as a downstream build begun at that time read it.
+    """
     from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
         DataModelingJob,
         DataModelingJobEngine,
         DataModelingJobStatus,
     )
 
+    finished_filter = {"last_run_at__lt": finished_before} if finished_before is not None else {}
     built_at = (
         DataModelingJob.objects.filter(
             team_id=team_id,
@@ -1147,6 +1153,7 @@ def _clickhouse_copy_built_at(saved_query_id: str, team_id: int, last_run_at: Op
             status=DataModelingJobStatus.COMPLETED,
             # Other engines build their own copy and leave the ClickHouse one as it was.
             engine=DataModelingJobEngine.CLICKHOUSE,
+            **finished_filter,
         )
         .order_by("-last_run_at")
         .values_list("created_at", flat=True)
@@ -1183,9 +1190,12 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     names = {name.removeprefix("models.") for name in view_names} | set(view_names)
     if not names:
         return False
-    # A materialized upstream is read through its own copy, which holds what its definition read at its build.
+    # A materialized upstream is read through its own copy, which holds what its definition read at its build. The
+    # copy this build read is the one current when it began: a later refresh of the upstream doesn't change it.
     for upstream in materialized_upstreams(team_id, names, exclude_saved_query_id=saved_query_id):
-        upstream_built_at = _clickhouse_copy_built_at(upstream.saved_query_id, team_id, upstream.last_run_at)
+        upstream_built_at = _clickhouse_copy_built_at(
+            upstream.saved_query_id, team_id, upstream.last_run_at, finished_before=built_at
+        )
         if (
             upstream_built_at is not None
             and upstream.query_updated_at is not None

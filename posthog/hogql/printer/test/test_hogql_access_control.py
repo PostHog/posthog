@@ -739,6 +739,13 @@ class TestDeniedTableError(BaseTest):
                 denied=True,
             ),
             param(
+                "upstream_copy_refreshed_after_the_downstream_build",
+                "none",
+                "SELECT name FROM spans_src",
+                upstream="stale_copy_refreshed_later",
+                denied=True,
+            ),
+            param(
                 "edited_then_built_only_on_managed_warehouse",
                 "none",
                 "SELECT '' AS name",
@@ -841,7 +848,7 @@ class TestDeniedTableError(BaseTest):
         joins: tuple[tuple[str, str], ...] = (),
         rebuilt_on_managed_warehouse: bool = False,
         read_name: str = "slow_spans",
-        upstream: Literal["none", "plain", "soft_deleted", "stale_copy"] = "none",
+        upstream: Literal["none", "plain", "soft_deleted", "stale_copy", "stale_copy_refreshed_later"] = "none",
     ) -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
@@ -866,7 +873,7 @@ class TestDeniedTableError(BaseTest):
                 field_name=f"joined_{index}",
             )
         built_at = datetime.now(UTC)
-        if upstream == "stale_copy":
+        if upstream in ("stale_copy", "stale_copy_refreshed_later"):
             # Its copy, built before the edit, still holds the trace rows the downstream build read from it.
             upstream_view = self._materialized_view(
                 "spans_src",
@@ -877,6 +884,17 @@ class TestDeniedTableError(BaseTest):
             DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
                 created_at=built_at - timedelta(minutes=20)
             )
+            if upstream == "stale_copy_refreshed_later":
+                # A refresh after the downstream build leaves the downstream copy holding what it read before.
+                for run_at in (built_at - timedelta(minutes=10), built_at + timedelta(minutes=2)):
+                    job = DataModelingJob.objects.create(
+                        team=self.team,
+                        saved_query=upstream_view,
+                        status=DataModelingJobStatus.COMPLETED,
+                        engine=DataModelingJobEngine.CLICKHOUSE,
+                        last_run_at=run_at,
+                    )
+                    DataModelingJob.objects.filter(id=job.id).update(created_at=run_at - timedelta(seconds=30))
         elif upstream != "none":
             upstream_view = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
