@@ -116,6 +116,7 @@ from products.signals.backend.artefact_schemas import (
     parse_artefact_content,
 )
 from products.signals.backend.assignment_flags import assignment_side_effects_allowed
+from products.signals.backend.autostart_reevaluation import AutostartSetting, schedule_autostart_reevaluation
 from products.signals.backend.background_pilot import (
     BACKGROUND_REPORT_DISMISSED_EVENT,
     BACKGROUND_REPORT_RATED_EVENT,
@@ -1081,10 +1082,13 @@ class SignalTeamConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         with transaction.atomic():
             # Independent settings editors share this row; refetch under lock to keep concurrent edits.
             config = SignalTeamConfig.objects.select_for_update().get(pk=config.pk, team_id=self.team.pk)
+            autostart_before = AutostartSetting.of(config)
             serializer = self.get_serializer(config, data=request.data, partial=True)
             serializer.is_valid(raise_exception=True)
             self._check_custom_image_changes(config, serializer.validated_data)
             serializer.save()
+            if AutostartSetting.of(config).widens(autostart_before):
+                schedule_autostart_reevaluation(team_id=self.team.pk)
         return Response(serializer.data)
 
     def _check_custom_image_changes(self, config: SignalTeamConfig, validated_data: dict[str, Any]) -> None:

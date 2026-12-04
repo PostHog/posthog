@@ -402,7 +402,10 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
         assert outcome.status == "blocked"
         create.assert_not_called()
         if case not in {"missing_authorization", "invalid_authorization"}:
-            assert any(c.kwargs.get("properties", {}).get("skip_reason") == "no_runner" for c in capture.call_args_list)
+            # The P0 project threshold keeps the fallback away from this P2 report.
+            assert any(
+                c.kwargs.get("properties", {}).get("skip_reason") == "below_threshold" for c in capture.call_args_list
+            )
     else:
         assert outcome.status == "started"
         assert (
@@ -1094,6 +1097,7 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
             "products.signals.backend.github_optional.ResearchAccessPolicy.repository_available",
             return_value=repository_available,
         ),
+        patch("products.signals.backend.auto_start.posthoganalytics.capture") as capture_mock,
     ):
         await maybe_autostart_implementation_task(
             team_id=team.id,
@@ -1115,6 +1119,13 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
     assert (mock_create.call_count == 1) is (
         autostart_enabled is not False and (not pilot or repository_available) and not held_back_as_unchosen
     )
+    if held_back_as_unchosen:
+        skip_reasons = [
+            call.kwargs["properties"]["skip_reason"]
+            for call in capture_mock.call_args_list
+            if call.kwargs.get("event") == "signals_autostart_skipped"
+        ]
+        assert skip_reasons == ["below_threshold"]
 
     if concurrent_edit:
         assert "A newer fix" in mock_create.call_args.kwargs["description"]

@@ -9,6 +9,7 @@ import { urls } from 'scenes/urls'
 
 import { captureInboxPanelViewed } from '../../inboxAnalytics'
 import { inboxActivationLogic } from '../../logics/inboxActivationLogic'
+import { signalTeamConfigLogic } from '../../logics/signalTeamConfigLogic'
 import { getMobileInboxReturn } from '../../utils/mobileInboxReturn'
 import { ScoutSuggestionCard } from '../config/scouts/ScoutSuggestionCard'
 import { ScoutSuggestionCreateHost } from '../config/scouts/ScoutSuggestionCreateHost'
@@ -26,6 +27,15 @@ export function InboxActivationPanel({ hasReports = false }: InboxActivationPane
     // report row under this panel, so the panel starts folded to its header.
     const [expanded, setExpanded] = useState(!savedState?.first_report)
     const { reportRecommendationsShown } = useActions(inboxActivationLogic)
+    const { teamConfig, autostartEnabled } = useValues(signalTeamConfigLogic)
+    // Quick setup has no PR switch, so this is the first place that says it saved PRs off. The pilot
+    // can't open PRs, so the link would not help there.
+    const draft = savedState?.draft
+    const showPullRequestsOff =
+        draft?.setup_mode === 'quick' &&
+        draft.activation_mode !== 'github_optional' &&
+        teamConfig !== null &&
+        !autostartEnabled
     useEffect(() => {
         captureInboxPanelViewed({ panel: 'onboarding' })
     }, [currentTeamId])
@@ -59,6 +69,14 @@ export function InboxActivationPanel({ hasReports = false }: InboxActivationPane
                 </LemonButton>
             </div>
             <MobileInboxReturn />
+            {showPullRequestsOff && (
+                <p className="m-0 text-sm" data-attr="inbox-activation-pr-generation">
+                    PR generation is off, so fixes start only when you ask.{' '}
+                    <Link to={urls.settings('environment-self-driving', 'self-driving-autonomy')}>
+                        Turn on PR generation
+                    </Link>
+                </p>
+            )}
             {expanded && (
                 <>
                     <p className="m-0 text-sm text-secondary">

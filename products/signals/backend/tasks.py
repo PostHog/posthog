@@ -1120,6 +1120,24 @@ def start_dependent_stack_layers(team_id: int, report_id: str) -> None:
 
 
 @shared_task(
+    name="products.signals.backend.tasks.reevaluate_team_autostart",
+    ignore_result=True,
+    soft_time_limit=210,
+    time_limit=240,
+)
+@with_team_scope()
+def reevaluate_team_autostart(team_id: int) -> None:
+    """Start the project's fix-ready reports after it turns PR generation on or widens its threshold.
+
+    No automatic retry: each start is a billable run, and a report that did not start here still
+    starts on its next research pass or by hand.
+    """
+    from products.signals.backend.autostart_reevaluation import start_ready_reports  # noqa: PLC0415
+
+    start_ready_reports(team_id=team_id)
+
+
+@shared_task(
     name="products.signals.backend.tasks.open_implementation_pr_for_review",
     ignore_result=True,
     max_retries=0,

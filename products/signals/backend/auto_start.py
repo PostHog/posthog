@@ -567,6 +567,7 @@ SKIP_ALREADY_ADDRESSED = "already_addressed"
 SKIP_NO_PRIORITY = "no_priority"
 SKIP_AUTOSTART_DISABLED = "autostart_disabled"
 SKIP_NO_RUNNER = "no_runner"
+SKIP_BELOW_THRESHOLD = "below_threshold"
 SKIP_FREE_TRIAL = "free_trial"
 SKIP_REPOSITORY_NOT_NAMED = "repository_not_named"
 SKIP_SOURCE_PRODUCTS_TIMEOUT_SECONDS = 3
@@ -1685,7 +1686,11 @@ async def maybe_autostart_implementation_task(
             reason="no autostart runner: no reviewer met threshold, and no enabling member for a report at/above the team autostart priority",
         )
         await database_sync_to_async(_capture_autostart_skipped, thread_sensitive=False)(
-            team_id=team_id, report_id=report_id, skip_reason=SKIP_NO_RUNNER
+            team_id=team_id,
+            report_id=report_id,
+            skip_reason=SKIP_NO_RUNNER
+            if _report_meets_team_autostart_threshold(priority.priority, team_default_priority)
+            else SKIP_BELOW_THRESHOLD,
         )
         return AutostartOutcome(status="blocked", reason="No eligible autostart runner")
 

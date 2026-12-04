@@ -671,10 +671,11 @@ export const QuickActivated: Story = {
                     generated_at: '2026-10-14T00:00:00Z',
                 }),
                 '/api/projects/:id/signals/onboarding/': {
-                    draft,
+                    draft: { ...draft, setup_mode: 'quick' },
                     completed_at: '2026-10-14T00:00:00Z',
                     jobs: { scout: 'started', recommendations: 'started' },
                 },
+                '/api/projects/:id/signals/config/': { autostart_enabled: false },
                 '/api/projects/:id/signals/scout/configs/': [{ ...quickGeneralScout, enabled: true, emit: true }],
                 '/api/projects/:id/signals/source_configs/': {
                     results: [

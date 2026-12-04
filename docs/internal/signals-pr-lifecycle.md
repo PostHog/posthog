@@ -410,6 +410,7 @@ Automatic reviewer changes do not send additional Slack notifications.
 During the internal trial, check correction relevance and assignment quality in report samples.
 Use `after_inbox_notification` on `signals_suggested_reviewers_resolved` to inspect pipeline changes after notification.
 Use `runner_source=team_fallback` on `signals_autostart_steering_attached` and `skip_reason=no_runner` on `signals_autostart_skipped` to inspect task outcomes.
+A report below the project PR threshold that no reviewer can run records `skip_reason=below_threshold` instead.
 Compare report state, not raw event totals: skipped unchanged writes reduce the event count.
 Keep the selection flag disabled until the trial confirms suitable assignments and expected autostart behavior.
 
@@ -770,6 +771,18 @@ The agent checks that the note matches the current findings and confirms the cur
 It confirms the outcome after the chosen resolution.
 If current evidence shows the issue is gone, it records that result and stops; if no note applies, it verifies the issue from the report's evidence.
 Missing data, failed checks, and inconclusive results do not establish that the issue is fixed.
+
+## Turning on PR generation
+
+Quick setup saves PR generation off when usage-based pricing is on, because it shows no switch.
+The setup-complete panel then says that PR generation is off and links to the Autonomy settings.
+
+When a settings write turns PR generation on, or widens the project PR threshold, a worker re-evaluates auto-start after commit.
+It reads the setting again, then evaluates at most 10 ready, immediately actionable reports at or above the threshold, highest priority first.
+It skips reports that a person wrote, that are already addressed, or that already have an implementation run.
+Each report goes through the normal auto-start gates, including the runner, trial, and spend checks, so a report can still stay blocked.
+Reports past the limit start on their next research pass, reviewer edit, or by hand.
+Onboarding completion does not trigger this, because a new project has no ready reports.
 
 ## Opening a report task
 
