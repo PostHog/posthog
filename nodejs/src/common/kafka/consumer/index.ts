@@ -32,7 +32,6 @@ export interface KafkaConsumerInterface {
     ): Promise<void>
     disconnect(): Promise<void>
     isHealthy(): HealthCheckResult
-    /** True once a background task returned from `eachBatch` has failed or timed out. */
     hasFailed(): boolean
     /** Throws once a background task returned from `eachBatch` has failed. */
     offsetsStore(offsets: TopicPartitionOffset[]): void

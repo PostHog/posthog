@@ -297,7 +297,6 @@ class CyclotronQueueFullError extends Error {
     }
 }
 
-/** True when an enqueue failed in a way that proves none of its rows committed. */
 export const isDefiniteRefusal = (error: unknown): boolean => {
     if (typeof error !== 'object' || error === null || !('code' in error) || typeof error.code !== 'string') {
         return false
