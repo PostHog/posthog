@@ -156,7 +156,7 @@ export function HogFlowEditorPanelTest(): JSX.Element | null {
                             <div
                                 className={clsx(
                                     'flex flex-col gap-2',
-                                    selectedNode.data.type === 'function_push' && 'ph-replay-block'
+                                    selectedNode.data.type === 'function_push' && 'ph-replay-block ph-no-capture'
                                 )}
                             >
                                 <LemonLabel>Logs</LemonLabel>
