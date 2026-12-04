@@ -80,6 +80,18 @@ DATAHUB_ENDPOINTS: dict[str, DatahubEndpointConfig] = {
     "data_platform_instances": DatahubEndpointConfig(
         name="data_platform_instances", entity_type="dataPlatformInstance"
     ),
+    "structured_properties": DatahubEndpointConfig(name="structured_properties", entity_type="structuredProperty"),
+    "business_attributes": DatahubEndpointConfig(name="business_attributes", entity_type="businessAttribute"),
+    "data_contracts": DatahubEndpointConfig(name="data_contracts", entity_type="dataContract"),
+    # A notebook row carries the content of every cell, including full query text.
+    "notebooks": DatahubEndpointConfig(name="notebooks", entity_type="notebook", page_size=20),
+    "applications": DatahubEndpointConfig(name="applications", entity_type="application"),
+    # The entity types below first shipped in DataHub v1.7.0. An older instance answers 400 for them.
+    # A service row carries its whole OpenAPI, GraphQL or gRPC spec document.
+    "services": DatahubEndpointConfig(name="services", entity_type="service", page_size=20),
+    "apis": DatahubEndpointConfig(name="apis", entity_type="api"),
+    "semantic_models": DatahubEndpointConfig(name="semantic_models", entity_type="semanticModel"),
+    "metrics": DatahubEndpointConfig(name="metrics", entity_type="metric"),
     "data_process_instance_run_events": _timeseries_endpoint(
         "data_process_instance_run_events", "dataProcessInstance", "dataProcessInstanceRunEvent"
     ),

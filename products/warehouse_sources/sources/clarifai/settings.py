@@ -1,10 +1,12 @@
 from dataclasses import field
-from typing import Any
+from typing import Any, Literal
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, frozen
 
 DEFAULT_API_HOST = "https://api.clarifai.com"
 PAGE_SIZE = 128
+
+ApiLevel = Literal["app", "user", "root"]
 
 
 @frozen
@@ -18,8 +20,9 @@ class ClarifaiEndpointConfig:
     page_size: int = PAGE_SIZE
     incremental_fields: list[Any] = field(default_factory=list)
     default_incremental_field: str | None = None
-    # User-level lists sit under /users/{user_id}/ rather than under the selected app.
-    user_level: bool = False
+    # User-level lists sit under /users/{user_id}/ rather than under the selected app; root lists sit under /v2/.
+    level: ApiLevel = "app"
+    paginated: bool = True
 
 
 CLARIFAI_ENDPOINTS: dict[str, ClarifaiEndpointConfig] = {
@@ -32,21 +35,31 @@ CLARIFAI_ENDPOINTS: dict[str, ClarifaiEndpointConfig] = {
         ClarifaiEndpointConfig(name="inputs", path="inputs", data_selector="inputs"),
         # App IDs are only unique per user, so the key includes the owner.
         ClarifaiEndpointConfig(
-            name="apps", path="apps", data_selector="apps", primary_keys=["user_id", "id"], user_level=True
+            name="apps", path="apps", data_selector="apps", primary_keys=["user_id", "id"], level="user"
         ),
         ClarifaiEndpointConfig(name="pipelines", path="pipelines", data_selector="pipelines"),
         ClarifaiEndpointConfig(name="searches", path="searches", data_selector="searches"),
+        ClarifaiEndpointConfig(name="label_orders", path="label_orders", data_selector="label_orders"),
+        # The status code catalog is global and ListStatusCodes takes no page parameters.
         ClarifaiEndpointConfig(
-            name="compute_clusters", path="compute_clusters", data_selector="compute_clusters", user_level=True
+            name="status_codes",
+            path="status_codes",
+            data_selector="statuses",
+            primary_keys=["code"],
+            level="root",
+            paginated=False,
         ),
-        ClarifaiEndpointConfig(name="deployments", path="deployments", data_selector="deployments", user_level=True),
+        ClarifaiEndpointConfig(
+            name="compute_clusters", path="compute_clusters", data_selector="compute_clusters", level="user"
+        ),
+        ClarifaiEndpointConfig(name="deployments", path="deployments", data_selector="deployments", level="user"),
         # Nodepool IDs are only unique per compute cluster.
         ClarifaiEndpointConfig(
             name="nodepools",
             path="compute_clusters/{compute_cluster_id}/nodepools",
             data_selector="nodepools",
             primary_keys=["compute_cluster_id", "id"],
-            user_level=True,
+            level="user",
             fanout=DependentEndpointConfig(
                 parent_name="compute_clusters",
                 resolve_param="compute_cluster_id",

@@ -9,35 +9,29 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from django.db.models import Q
-
-import structlog
-
 from products.data_warehouse.backend.direct_clickhouse import (
     DIRECT_CLICKHOUSE_DATABASE_OPTION,
     DIRECT_CLICKHOUSE_TABLE_OPTION,
     hide_direct_clickhouse_table,
     upsert_direct_clickhouse_table,
 )
-from products.warehouse_sources.backend.facade.models import (
-    ExternalDataSource,
-    clickhouse_column_to_dwh_column,
-    clickhouse_columns_to_dwh_columns,
-    persist_schema_metadata,
+from products.data_warehouse.backend.sql_schema_reconcile import (
+    DwhColumns,
+    SqlReconcileHooks,
+    reconcile_sql_schemas,
+    reproject_direct_sql_table,
+    schema_metadata_to_dwh_columns,
 )
+from products.warehouse_sources.backend.facade.models import ExternalDataSource, clickhouse_column_to_dwh_column
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
-    filter_columns_by_enabled_columns,
-    filter_dwh_columns_by_enabled_columns,
     normalize_namespace,
     sql_schema_metadata,
 )
 
 if TYPE_CHECKING:
     pass
-
-log = structlog.get_logger(__name__)
 
 type ClickHouseDwhColumns = dict[str, dict[str, Any]]
 # (database, table). ClickHouse has no separate catalog level.
@@ -48,22 +42,7 @@ _DEFAULT_CLICKHOUSE_DATABASE = "default"
 
 
 def clickhouse_schema_metadata_to_dwh_columns(schema_metadata: dict[str, Any] | None) -> ClickHouseDwhColumns:
-    resolved: ClickHouseDwhColumns = {}
-    if not schema_metadata:
-        return resolved
-    columns = schema_metadata.get("columns")
-    if not isinstance(columns, list):
-        return resolved
-    for column in columns:
-        if not isinstance(column, dict):
-            continue
-        column_name = column.get("name")
-        clickhouse_type = column.get("data_type")
-        nullable = bool(column.get("is_nullable"))
-        if not isinstance(column_name, str) or not isinstance(clickhouse_type, str):
-            continue
-        resolved[column_name] = clickhouse_column_to_dwh_column(column_name, clickhouse_type, nullable)
-    return resolved
+    return schema_metadata_to_dwh_columns(schema_metadata, clickhouse_column_to_dwh_column)
 
 
 def get_clickhouse_source_location(
@@ -125,119 +104,63 @@ def get_clickhouse_source_location_for_schema_model(
     )
 
 
+class _ClickHouseReconcileHooks(SqlReconcileHooks[ClickHouseSourceLocation]):
+    engine = "clickhouse"
+    hide_table = staticmethod(hide_direct_clickhouse_table)
+
+    def __init__(self, source: ExternalDataSource) -> None:
+        super().__init__(source)
+        self.default_database = SourceInputsStore.load(source).get("database")
+
+    def location(self, *, schema_name: str, schema_metadata: dict[str, Any] | None) -> ClickHouseSourceLocation:
+        return get_clickhouse_source_location(
+            schema_name=schema_name, schema_metadata=schema_metadata, default_database=self.default_database
+        )
+
+    def row_location(
+        self, *, schema_name: str, sync_type_config: dict[str, Any] | None, table_options: dict[str, Any] | None
+    ) -> ClickHouseSourceLocation:
+        return get_clickhouse_source_location_for_schema_model(
+            schema_name=schema_name,
+            sync_type_config=sync_type_config,
+            table_options=table_options,
+            default_database=self.default_database,
+        )
+
+    def schema_metadata(self, source_schema: SourceSchema, location: ClickHouseSourceLocation) -> dict[str, Any]:
+        source_database, source_table_name = location
+        return sql_schema_metadata(
+            source_schema.columns,
+            [],
+            source_catalog=None,
+            source_schema=source_database,
+            source_table_name=source_table_name,
+        )
+
+    def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
+        return clickhouse_column_to_dwh_column(column_name, data_type, nullable)
+
+    def upsert_table(
+        self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: ClickHouseSourceLocation
+    ) -> Any:
+        source_database, source_table_name = location
+        return upsert_direct_clickhouse_table(
+            existing_table,
+            schema_name=schema_name,
+            source=self.source,
+            columns=columns,
+            source_database=source_database,
+            source_table_name=source_table_name,
+        )
+
+
 def reconcile_clickhouse_schemas(
     *,
     source: ExternalDataSource,
     source_schemas: list[SourceSchema],
     team_id: int,
 ) -> list[str]:
-    """Persist `schema_metadata` on every ClickHouse row + (direct mode only) upsert its live-query
-    `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct only)."""
-    from products.warehouse_sources.backend.facade.models import ExternalDataSchema
-
-    is_direct = source.is_direct_query
-    source_schema_names = [s.name for s in source_schemas]
-    default_database = SourceInputsStore.load(source).get("database")
-    schema_models = {
-        s.name: s
-        for s in ExternalDataSchema.objects.filter(team_id=team_id, source_id=source.id, deleted=False).select_related(
-            "table"
-        )
-    }
-
-    schema_models_by_location: dict[ClickHouseSourceLocation, ExternalDataSchema] = {}
-    for schema_model in schema_models.values():
-        location = get_clickhouse_source_location_for_schema_model(
-            schema_name=schema_model.name,
-            sync_type_config=schema_model.sync_type_config,
-            table_options=schema_model.table.options if schema_model.table is not None else None,
-            default_database=default_database,
-        )
-        schema_models_by_location.setdefault(location, schema_model)
-
-    for source_schema in source_schemas:
-        matched: ExternalDataSchema | None = schema_models.get(source_schema.name)
-        if matched is None:
-            location = get_clickhouse_source_location(
-                schema_name=source_schema.name,
-                schema_metadata={
-                    "source_schema": source_schema.source_schema,
-                    "source_table_name": source_schema.source_table_name,
-                },
-                default_database=default_database,
-            )
-            matched = schema_models_by_location.get(location)
-        if matched is None:
-            continue
-
-        resolved_database, resolved_table = get_clickhouse_source_location(
-            schema_name=source_schema.name,
-            schema_metadata={
-                "source_schema": source_schema.source_schema,
-                "source_table_name": source_schema.source_table_name,
-            },
-            default_database=default_database,
-        )
-        # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
-        schema_metadata = sql_schema_metadata(
-            source_schema.columns,
-            [],
-            source_catalog=None,
-            source_schema=resolved_database,
-            source_table_name=resolved_table,
-        )
-        matched.source = source
-        removed_columns = persist_schema_metadata(
-            matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
-        )
-        if removed_columns:
-            log.info(
-                "clickhouse.reconcile_schemas.pruned_enabled_columns",
-                source_id=str(source.id),
-                schema_id=str(matched.id),
-                schema_name=matched.name,
-                removed_columns=removed_columns,
-            )
-
-        if not is_direct:
-            continue
-
-        if not matched.should_sync:
-            hide_direct_clickhouse_table(matched.table)
-            continue
-
-        projected_columns = filter_columns_by_enabled_columns(
-            source_schema.columns,
-            matched.enabled_columns,
-            source_schema.detected_primary_keys,
-            matched.incremental_field,
-        )
-        table_model = upsert_direct_clickhouse_table(
-            matched.table,
-            schema_name=source_schema.name,
-            source=source,
-            columns=clickhouse_columns_to_dwh_columns(projected_columns),
-            source_database=resolved_database,
-            source_table_name=resolved_table,
-        )
-        if matched.table_id != table_model.id:
-            matched.table = table_model
-            matched.save(update_fields=["table"])
-
-    if not is_direct:
-        return []
-
-    stale_names: list[str] = []
-    stale = ExternalDataSchema.objects.filter(
-        Q(team_id=team_id, source_id=source.id),
-        Q(deleted=False) | Q(table__deleted=False),
-    ).exclude(name__in=source_schema_names)
-    for s in stale:
-        hide_direct_clickhouse_table(s.table)
-        if not s.deleted:
-            s.soft_delete()
-        stale_names.append(s.name)
-    return stale_names
+    return reconcile_sql_schemas(_ClickHouseReconcileHooks(source), source_schemas=source_schemas, team_id=team_id)
 
 
 def reproject_direct_clickhouse_table(
@@ -246,26 +169,4 @@ def reproject_direct_clickhouse_table(
     source: ExternalDataSource,
     enabled_columns: list[str] | None,
 ) -> Any:
-    """Rebuild the direct-query `DataWarehouseTable` with a fresh column projection — used on
-    column-picker save and on `should_sync` False → True. No re-sync needed in direct mode."""
-    source_database, source_table_name = get_clickhouse_source_location(
-        schema_name=schema_row.name,
-        schema_metadata=schema_row.schema_metadata,
-        default_database=SourceInputsStore.load(source).get("database"),
-    )
-    return upsert_direct_clickhouse_table(
-        schema_row.table,
-        schema_name=schema_row.name,
-        source=source,
-        columns=filter_dwh_columns_by_enabled_columns(
-            clickhouse_schema_metadata_to_dwh_columns(schema_row.schema_metadata),
-            enabled_columns,
-            schema_row.primary_key_columns,
-            schema_row.incremental_field,
-            # Direct-ClickHouse columns are keyed by raw, case-sensitive source names.
-            normalize=False,
-            fall_back_to_all_columns=False,
-        ),
-        source_database=source_database,
-        source_table_name=source_table_name,
-    )
+    return reproject_direct_sql_table(_ClickHouseReconcileHooks(source), schema_row, enabled_columns=enabled_columns)

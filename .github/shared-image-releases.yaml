@@ -54,6 +54,7 @@ filters:
         - posthog/caching/organization_serializer_cache.py
         - posthog/admin/__init__.py
         - posthog/api/file_system/registrations.py
+        - products/session_replay/backend/file_system.py
         - products/cdp/backend/tasks/__init__.py
         - products/cdp/backend/tasks/hog_functions.py
         - posthog/security/url_validation.py
@@ -135,6 +136,7 @@ filters:
         - 'posthog/migration_helpers/**'
         - common/migration_utils/__init__.py
         - 'posthog/clickhouse/migrations/**'
+        - 'products/session_replay/backend/sql/**'
         - posthog/management/commands/migrate_clickhouse.py
         - posthog/clickhouse/client/__init__.py
         - posthog/clickhouse/client/execute.py
@@ -601,6 +603,7 @@ filters:
         - products/data_warehouse/backend/sync_status.py
         - 'products/data_warehouse/backend/direct_*.py'
         - 'products/data_warehouse/backend/*_helpers.py'
+        - products/data_warehouse/backend/sql_schema_reconcile.py
         - 'products/managed_warehouse/backend/**'
         - products/tasks/backend/facade/access.py
         - products/tasks/backend/facade/api.py
@@ -696,9 +699,10 @@ filters:
         - posthog/taxonomy/taxonomy.py
         - posthog/taxonomy/__init__.py
         - posthog/taxonomy/dynamic_properties.py
-        - posthog/session_recordings/__init__.py
+        - products/session_replay/backend/facade/clickhouse.py
+        - 'products/session_replay/backend/sql/**'
         - products/session_replay/backend/utils.py
-        - products/session_replay/backend/constants.py
+        - products/session_replay/backend/facade/contracts.py
         - 'products/session_replay/backend/queries/**'
         - 'products/session_replay/backend/models/**'
         - products/session_replay/backend/__init__.py
@@ -1087,6 +1091,7 @@ filters:
         - products/data_warehouse/backend/s3_proxy.py
         - products/data_warehouse/backend/direct_query_engines.py
         - 'products/data_warehouse/backend/*_helpers.py'
+        - products/data_warehouse/backend/sql_schema_reconcile.py
         - products/data_tools/backend/models/join.py
         - products/revenue_analytics/backend/joins.py
         - products/managed_warehouse/backend/facade/api.py
@@ -1700,7 +1705,8 @@ filters:
         - 'products/{mcp_analytics,posthog_ai,replay_vision,session_replay,stamphog,subscriptions}/backend/{*.py,{facade,models,logic,tasks,api,queries,recordings,ai_data}/**}'
         - 'posthog/*.py'
         - 'posthog/{api/{element,id_jag,person,utils},tasks/{alerts/utils,usage_report}}.py'
-        - 'posthog/{helpers,session_recordings,temporal/entitlement_reactions}/**'
+        - 'posthog/{helpers,temporal/entitlement_reactions}/**'
+        - 'products/session_replay/backend/sql/**'
         - 'posthog/api/{capture,embedding_worker}.py'
         - 'posthog/api/services/query.py'
         - 'posthog/temporal/oauth.py'
@@ -2276,6 +2282,12 @@ filters:
     weeklyDigestWorker:
         - *sharedWorkerBase
         - 'posthog/temporal/weekly_digest/**'
+        - products/session_replay/backend/facade/api.py
+        - products/session_replay/backend/facade/contracts.py
+        - 'products/session_replay/backend/logic/**'
+        - products/session_replay/backend/data_retention.py
+        - 'products/session_replay/backend/queries/**'
+        - '!products/session_replay/backend/queries/test/**'
         - products/data_catalog/backend/temporal/__init__.py
         - 'products/data_catalog/backend/temporal/effectiveness/**'
         - 'products/data_catalog/backend/temporal/usage_scan/**'

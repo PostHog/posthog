@@ -13,33 +13,26 @@ from __future__ import annotations
 
 from typing import Any
 
-from django.db.models import Q
-
-import structlog
-
 from products.data_warehouse.backend.direct_mysql import (
     DIRECT_MYSQL_SCHEMA_OPTION,
     DIRECT_MYSQL_TABLE_OPTION,
     hide_direct_mysql_table,
     upsert_direct_mysql_table,
 )
-from products.warehouse_sources.backend.facade.models import (
-    ExternalDataSource,
-    get_undeleted_schemas_with_tables,
-    mysql_column_to_dwh_column,
-    mysql_columns_to_dwh_columns,
-    persist_schema_metadata,
+from products.data_warehouse.backend.sql_schema_reconcile import (
+    DwhColumns,
+    SqlReconcileHooks,
+    reconcile_sql_schemas,
+    reproject_direct_sql_table,
+    schema_metadata_to_dwh_columns,
 )
+from products.warehouse_sources.backend.facade.models import ExternalDataSource, mysql_column_to_dwh_column
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.facade.source_management import (
     SourceSchema,
-    filter_columns_by_enabled_columns,
-    filter_dwh_columns_by_enabled_columns,
     normalize_namespace,
     sql_schema_metadata,
 )
-
-log = structlog.get_logger(__name__)
 
 type MySQLDwhColumns = dict[str, dict[str, Any]]
 type MySQLSourceLocation = tuple[str, str]
@@ -54,22 +47,7 @@ def get_default_mysql_schema(source: ExternalDataSource) -> str | None:
 
 
 def mysql_schema_metadata_to_dwh_columns(schema_metadata: dict[str, Any] | None) -> MySQLDwhColumns:
-    resolved: MySQLDwhColumns = {}
-    if not schema_metadata:
-        return resolved
-    columns = schema_metadata.get("columns")
-    if not isinstance(columns, list):
-        return resolved
-    for column in columns:
-        if not isinstance(column, dict):
-            continue
-        column_name = column.get("name")
-        mysql_type = column.get("data_type")
-        nullable = bool(column.get("is_nullable"))
-        if not isinstance(column_name, str) or not isinstance(mysql_type, str):
-            continue
-        resolved[column_name] = mysql_column_to_dwh_column(column_name, mysql_type, nullable)
-    return resolved
+    return schema_metadata_to_dwh_columns(schema_metadata, mysql_column_to_dwh_column)
 
 
 def get_mysql_source_location(
@@ -127,126 +105,62 @@ def get_mysql_source_location_for_schema_model(
     )
 
 
+class _MySQLReconcileHooks(SqlReconcileHooks[MySQLSourceLocation]):
+    engine = "mysql"
+    hide_table = staticmethod(hide_direct_mysql_table)
+
+    def __init__(self, source: ExternalDataSource) -> None:
+        super().__init__(source)
+        self.default_schema = get_default_mysql_schema(source)
+
+    def location(self, *, schema_name: str, schema_metadata: dict[str, Any] | None) -> MySQLSourceLocation:
+        return get_mysql_source_location(
+            schema_name=schema_name, schema_metadata=schema_metadata, default_schema=self.default_schema
+        )
+
+    def row_location(
+        self, *, schema_name: str, sync_type_config: dict[str, Any] | None, table_options: dict[str, Any] | None
+    ) -> MySQLSourceLocation:
+        return get_mysql_source_location_for_schema_model(
+            schema_name=schema_name,
+            sync_type_config=sync_type_config,
+            table_options=table_options,
+            default_schema=self.default_schema,
+        )
+
+    def schema_metadata(self, source_schema: SourceSchema, location: MySQLSourceLocation) -> dict[str, Any]:
+        source_schema_name, source_table_name = location
+        return sql_schema_metadata(
+            source_schema.columns,
+            source_schema.foreign_keys,
+            source_schema=source_schema_name,
+            source_table_name=source_table_name,
+        )
+
+    def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
+        return mysql_column_to_dwh_column(column_name, data_type, nullable)
+
+    def upsert_table(
+        self, existing_table: Any, *, schema_name: str, columns: DwhColumns, location: MySQLSourceLocation
+    ) -> Any:
+        source_schema, source_table_name = location
+        return upsert_direct_mysql_table(
+            existing_table,
+            schema_name=schema_name,
+            source=self.source,
+            columns=columns,
+            source_schema=source_schema,
+            source_table_name=source_table_name,
+        )
+
+
 def reconcile_mysql_schemas(
     *,
     source: ExternalDataSource,
     source_schemas: list[SourceSchema],
     team_id: int,
 ) -> list[str]:
-    """Persist `schema_metadata` on every MySQL row + (direct mode only) upsert its live-query
-    `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct only)."""
-    from products.warehouse_sources.backend.facade.models import ExternalDataSchema
-
-    is_direct = source.is_direct_query
-    source_schema_names = [s.name for s in source_schemas]
-    default_schema = get_default_mysql_schema(source)
-    schema_models = {s.name: s for s in get_undeleted_schemas_with_tables(source.id, team_id)}
-
-    # Location-indexed fallback so unqualified legacy rows still resolve to their qualified
-    # discovered counterparts on every refresh.
-    schema_models_by_location: dict[MySQLSourceLocation, ExternalDataSchema] = {}
-    for schema_model in schema_models.values():
-        location = get_mysql_source_location_for_schema_model(
-            schema_name=schema_model.name,
-            sync_type_config=schema_model.sync_type_config,
-            table_options=schema_model.table.options if schema_model.table is not None else None,
-            default_schema=default_schema,
-        )
-        schema_models_by_location.setdefault(location, schema_model)
-
-    matched_ids: set[Any] = set()
-    for source_schema in source_schemas:
-        matched: ExternalDataSchema | None = schema_models.get(source_schema.name)
-        if matched is None:
-            location = get_mysql_source_location(
-                schema_name=source_schema.name,
-                schema_metadata={
-                    "source_schema": source_schema.source_schema,
-                    "source_table_name": source_schema.source_table_name,
-                },
-                default_schema=default_schema,
-            )
-            matched = schema_models_by_location.get(location)
-        if matched is None:
-            continue
-        matched_ids.add(matched.id)
-
-        resolved_schema, resolved_table = get_mysql_source_location(
-            schema_name=source_schema.name,
-            schema_metadata={
-                "source_schema": source_schema.source_schema,
-                "source_table_name": source_schema.source_table_name,
-            },
-            default_schema=default_schema,
-        )
-        # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
-        schema_metadata = sql_schema_metadata(
-            source_schema.columns,
-            source_schema.foreign_keys,
-            source_schema=resolved_schema,
-            source_table_name=resolved_table,
-        )
-        matched.source = source
-        # Drop dead columns so next sync doesn't emit `SELECT … missing_col`.
-        removed_columns = persist_schema_metadata(
-            matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
-        )
-        if removed_columns:
-            log.info(
-                "mysql.reconcile_schemas.pruned_enabled_columns",
-                source_id=str(source.id),
-                schema_id=str(matched.id),
-                schema_name=matched.name,
-                removed_columns=removed_columns,
-            )
-
-        if not is_direct:
-            # Warehouse mode: the ingestion workflow manages `DataWarehouseTable` itself.
-            continue
-
-        if not matched.should_sync:
-            hide_direct_mysql_table(matched.table)
-            continue
-
-        projected_columns = filter_columns_by_enabled_columns(
-            source_schema.columns,
-            matched.enabled_columns,
-            source_schema.detected_primary_keys,
-            matched.incremental_field,
-        )
-        table_model = upsert_direct_mysql_table(
-            matched.table,
-            schema_name=source_schema.name,
-            source=source,
-            columns=mysql_columns_to_dwh_columns(projected_columns),
-            source_schema=resolved_schema,
-            source_table_name=resolved_table,
-        )
-        if matched.table_id != table_model.id:
-            matched.table = table_model
-            matched.save(update_fields=["table"])
-
-    if not is_direct:
-        # Warehouse mode delegates add/delete to `sync_old_schemas_with_new_schemas`.
-        return []
-
-    stale_names: list[str] = []
-    # A row matched by location keeps its old name (e.g. bare `users` for discovered `db.users`),
-    # so a name-only check would hide a table that this refresh just updated.
-    stale = (
-        ExternalDataSchema.objects.filter(
-            Q(team_id=team_id, source_id=source.id),
-            Q(deleted=False) | Q(table__deleted=False),
-        )
-        .exclude(name__in=source_schema_names)
-        .exclude(id__in=matched_ids)
-    )
-    for s in stale:
-        hide_direct_mysql_table(s.table)
-        if not s.deleted:
-            s.soft_delete()
-        stale_names.append(s.name)
-    return stale_names
+    return reconcile_sql_schemas(_MySQLReconcileHooks(source), source_schemas=source_schemas, team_id=team_id)
 
 
 def reproject_direct_mysql_table(
@@ -255,27 +169,4 @@ def reproject_direct_mysql_table(
     source: ExternalDataSource,
     enabled_columns: list[str] | None,
 ) -> Any:
-    """Rebuild the direct-query `DataWarehouseTable` with a fresh column projection — used on
-    column-picker save and on `should_sync` False → True. No re-sync needed in direct mode.
-    """
-    source_schema, source_table_name = get_mysql_source_location(
-        schema_name=schema_row.name,
-        schema_metadata=schema_row.schema_metadata,
-        default_schema=get_default_mysql_schema(source),
-    )
-    return upsert_direct_mysql_table(
-        schema_row.table,
-        schema_name=schema_row.name,
-        source=source,
-        columns=filter_dwh_columns_by_enabled_columns(
-            mysql_schema_metadata_to_dwh_columns(schema_row.schema_metadata),
-            enabled_columns,
-            schema_row.primary_key_columns,
-            schema_row.incremental_field,
-            # Direct-mysql columns are keyed by raw, case-sensitive source names.
-            normalize=False,
-            fall_back_to_all_columns=False,
-        ),
-        source_schema=source_schema,
-        source_table_name=source_table_name,
-    )
+    return reproject_direct_sql_table(_MySQLReconcileHooks(source), schema_row, enabled_columns=enabled_columns)

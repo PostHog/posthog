@@ -14,8 +14,11 @@ from products.replay_vision.backend.temporal.state import (
 )
 from products.replay_vision.backend.temporal.types import FetchSessionNetworkInputs
 from products.session_replay.backend.facade.api import list_recording_blocks
-from products.session_replay.backend.facade.contracts import RecordingBlock
-from products.session_replay.backend.recordings.errors import RecordingApiConfigurationError, RecordingDeletedError
+from products.session_replay.backend.facade.contracts import (
+    RecordingApiConfigurationError,
+    RecordingBlock,
+    RecordingDeletedError,
+)
 from products.session_replay.backend.recordings.recording_api_client import recording_api_client
 
 logger = structlog.get_logger(__name__)

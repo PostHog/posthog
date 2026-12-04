@@ -10,8 +10,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-import structlog
-
 from products.data_warehouse.backend.direct_trino import (
     DIRECT_TRINO_CATALOG_OPTION,
     DIRECT_TRINO_SCHEMA_OPTION,
@@ -19,26 +17,23 @@ from products.data_warehouse.backend.direct_trino import (
     hide_direct_trino_table,
     upsert_direct_trino_table,
 )
+from products.data_warehouse.backend.sql_schema_reconcile import (
+    CatalogSqlReconcileHooks,
+    DwhColumns,
+    project_columns_by_raw_name,
+    reconcile_sql_schemas,
+    reproject_direct_sql_table,
+)
 from products.warehouse_sources.backend.facade.models import (
     ExternalDataSource,
     get_direct_external_data_source_for_connection,
-    get_schemas_for_direct_reconciliation,
-    persist_schema_metadata,
     trino_column_to_dwh_column,
-    trino_columns_to_dwh_columns,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
-from products.warehouse_sources.backend.facade.source_management import (
-    SourceSchema,
-    filter_dwh_columns_by_enabled_columns,
-    normalize_namespace,
-    sql_schema_metadata,
-)
+from products.warehouse_sources.backend.facade.source_management import SourceSchema, normalize_namespace
 
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
-
-log = structlog.get_logger(__name__)
 
 type TrinoSourceLocation = tuple[str | None, str, str]  # (database, schema, table_name)
 
@@ -48,55 +43,13 @@ def get_default_trino_catalog(source: ExternalDataSource) -> str | None:
     return catalog if isinstance(catalog, str) and catalog.strip() else None
 
 
-def trino_schema_metadata_to_dwh_columns(schema_metadata: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    resolved: dict[str, dict[str, Any]] = {}
-    if not schema_metadata:
-        return resolved
-    columns = schema_metadata.get("columns")
-    if not isinstance(columns, list):
-        return resolved
-    for column in columns:
-        if not isinstance(column, dict):
-            continue
-        column_name = column.get("name")
-        trino_type = column.get("data_type")
-        nullable = bool(column.get("is_nullable"))
-        if not isinstance(column_name, str) or not isinstance(trino_type, str):
-            continue
-        resolved[column_name] = trino_column_to_dwh_column(column_name, trino_type, nullable)
-    return resolved
-
-
 def reproject_direct_trino_table(
     schema_row: Any,
     *,
     source: ExternalDataSource,
     enabled_columns: list[str] | None,
 ) -> Any:
-    """Rebuild the direct-query `DataWarehouseTable` with a fresh column projection — used on
-    column-picker save and on `should_sync` False → True. No re-sync needed in direct mode."""
-    source_catalog, source_schema, source_table_name = get_trino_source_location(
-        schema_name=schema_row.name,
-        schema_metadata=schema_row.schema_metadata,
-        default_catalog=get_default_trino_catalog(source),
-    )
-    return upsert_direct_trino_table(
-        schema_row.table,
-        schema_name=schema_row.name,
-        source=source,
-        columns=filter_dwh_columns_by_enabled_columns(
-            trino_schema_metadata_to_dwh_columns(schema_row.schema_metadata),
-            enabled_columns,
-            schema_row.primary_key_columns,
-            schema_row.incremental_field,
-            # Direct-Trino columns are keyed by raw, case-sensitive source names.
-            normalize=False,
-            fall_back_to_all_columns=False,
-        ),
-        source_catalog=source_catalog,
-        source_schema=source_schema,
-        source_table_name=source_table_name,
-    )
+    return reproject_direct_sql_table(_TrinoReconcileHooks(source), schema_row, enabled_columns=enabled_columns)
 
 
 def get_trino_source_location(
@@ -174,116 +127,43 @@ def reconcile_managed_trino_schemas(*, source_id: UUID, source_schemas: list[Sou
     return reconcile_trino_schemas(source=source, source_schemas=source_schemas, team_id=team_id)
 
 
+class _TrinoReconcileHooks(CatalogSqlReconcileHooks):
+    engine = "trino"
+    upsert_direct_table = staticmethod(upsert_direct_trino_table)
+    hide_table = staticmethod(hide_direct_trino_table)
+
+    def __init__(self, source: ExternalDataSource) -> None:
+        super().__init__(source)
+        self.default_catalog = get_default_trino_catalog(source)
+
+    def location(self, *, schema_name: str, schema_metadata: dict[str, Any] | None) -> TrinoSourceLocation:
+        return get_trino_source_location(
+            schema_name=schema_name,
+            schema_metadata=schema_metadata,
+            default_catalog=self.default_catalog,
+        )
+
+    def row_location(
+        self, *, schema_name: str, sync_type_config: dict[str, Any] | None, table_options: dict[str, Any] | None
+    ) -> TrinoSourceLocation:
+        return get_trino_source_location_for_schema_model(
+            schema_name=schema_name,
+            sync_type_config=sync_type_config,
+            table_options=table_options,
+            default_catalog=self.default_catalog,
+        )
+
+    def column_to_dwh_column(self, column_name: str, data_type: str, nullable: bool) -> dict[str, Any]:
+        return trino_column_to_dwh_column(column_name, data_type, nullable)
+
+    def direct_table_columns(self, source_schema: SourceSchema, schema_model: ExternalDataSchema) -> DwhColumns:
+        return project_columns_by_raw_name(self, source_schema, schema_model)
+
+
 def reconcile_trino_schemas(
     *,
     source: ExternalDataSource,
     source_schemas: list[SourceSchema],
     team_id: int,
 ) -> list[str]:
-    """Persist `schema_metadata` on every Trino row + (direct mode only) upsert its
-    live-query `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct
-    only)."""
-
-    is_direct = source.is_direct_query
-    source_schema_names = [s.name for s in source_schemas]
-    default_catalog = get_default_trino_catalog(source)
-    reconciliation = get_schemas_for_direct_reconciliation(
-        source_id=source.id,
-        team_id=team_id,
-        current_schema_names=source_schema_names,
-    )
-    schema_models = {schema.name: schema for schema in reconciliation.active_schemas}
-
-    schema_models_by_location: dict[TrinoSourceLocation, ExternalDataSchema] = {}
-    for schema_model in schema_models.values():
-        location = get_trino_source_location_for_schema_model(
-            schema_name=schema_model.name,
-            sync_type_config=schema_model.sync_type_config,
-            table_options=schema_model.table.options if schema_model.table is not None else None,
-            default_catalog=default_catalog,
-        )
-        schema_models_by_location.setdefault(location, schema_model)
-
-    for source_schema in source_schemas:
-        resolved = get_trino_source_location(
-            schema_name=source_schema.name,
-            schema_metadata={
-                "source_catalog": source_schema.source_catalog,
-                "source_schema": source_schema.source_schema,
-                "source_table_name": source_schema.source_table_name,
-            },
-            default_catalog=default_catalog,
-        )
-        matched: ExternalDataSchema | None = schema_models.get(source_schema.name)
-        if matched is None:
-            matched = schema_models_by_location.get(resolved)
-        if matched is None:
-            continue
-
-        resolved_catalog, resolved_schema, resolved_table = resolved
-
-        # Metadata holds the full column list (column-picker UI); projection lives on `enabled_columns`.
-        schema_metadata = sql_schema_metadata(
-            source_schema.columns,
-            source_schema.foreign_keys,
-            source_catalog=resolved_catalog,
-            source_schema=resolved_schema,
-            source_table_name=resolved_table,
-        )
-        matched.source = source
-        # Drop dead columns so the next projection doesn't reference `missing_col`.
-        removed_columns = persist_schema_metadata(
-            matched, schema_metadata=schema_metadata, detected_primary_keys=source_schema.detected_primary_keys
-        )
-        if removed_columns:
-            log.info(
-                "trino.reconcile_schemas.pruned_enabled_columns",
-                source_id=str(source.id),
-                schema_id=str(matched.id),
-                schema_name=matched.name,
-                removed_columns=removed_columns,
-            )
-
-        if not is_direct:
-            # Warehouse mode: the ingestion workflow manages `DataWarehouseTable` itself.
-            continue
-
-        if not matched.should_sync:
-            hide_direct_trino_table(matched.table)
-            continue
-
-        projected_columns = filter_dwh_columns_by_enabled_columns(
-            trino_columns_to_dwh_columns(source_schema.columns),
-            matched.enabled_columns,
-            source_schema.detected_primary_keys,
-            matched.incremental_field,
-            # Direct-Trino columns are keyed by raw, case-sensitive source names. The
-            # guarded helper falls back to all columns when a projection would empty out,
-            # so a stale selection can't leave the live table unqueryable.
-            normalize=False,
-            fall_back_to_all_columns=False,
-        )
-        table_model = upsert_direct_trino_table(
-            matched.table,
-            schema_name=source_schema.name,
-            source=source,
-            columns=projected_columns,
-            source_catalog=resolved_catalog,
-            source_schema=resolved_schema,
-            source_table_name=resolved_table,
-        )
-        if matched.table_id != table_model.id:
-            matched.table = table_model
-            matched.save(update_fields=["table"])
-
-    if not is_direct:
-        # Warehouse mode delegates add/delete to `sync_old_schemas_with_new_schemas`.
-        return []
-
-    stale_names: list[str] = []
-    for s in reconciliation.stale_schemas:
-        hide_direct_trino_table(s.table)
-        if not s.deleted:
-            s.soft_delete()
-        stale_names.append(s.name)
-    return stale_names
+    return reconcile_sql_schemas(_TrinoReconcileHooks(source), source_schemas=source_schemas, team_id=team_id)
