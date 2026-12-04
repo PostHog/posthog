@@ -40,11 +40,13 @@ const lazyLoaderCacheSize = new Gauge({
 
 const lazyLoaderStaleServes = new Counter({
     name: 'lazy_loader_stale_serves',
-    help: 'The number of lookups served a cached value because its reload failed or outlasted the refresh wait',
+    help: 'The number of keys served a cached value because their reload failed or outlasted the refresh wait',
     labelNames: ['name', 'reason'],
 })
 
 export const SERVE_STALE_AFTER_MS = 5000
+
+const STALE_SERVE_WARN_INTERVAL_MS = 10_000
 
 /**
  * We have a common pattern across consumers where we want to:
@@ -107,7 +109,6 @@ export type LazyLoaderOptions<T> = {
      * The value is then reloaded at this time or after the refresh age, whichever comes first.
      */
     expiresAt?: (value: T) => number | undefined
-    /** Off by default, because a caller such as a suppression list must not act on an old value. */
     serveStaleAfterMs?: number
 }
 
@@ -139,15 +140,13 @@ type CacheEntry<T> = {
     cacheUntil: number
     /** Past this, the next lookup returns the cached value and reloads in the background. */
     backgroundRefreshAfter?: number
-    invalidated?: boolean
-    /** Bounded, so a missed invalidation cannot keep a value alive through a whole outage. */
-    staleUntil: number
+    serveStaleUntil: number
 }
 
 export class LazyLoader<T> {
     private cache: Record<string, CacheEntry<T> | undefined>
-    private pendingLoads: Record<string, Promise<Record<string, T | null>> | undefined>
-    private pendingSince: Record<string, number> = Object.create(null)
+    private pendingLoads: Record<string, { promise: Promise<Record<string, T | null>>; since: number } | undefined>
+    private lastStaleServeWarnAt = 0
 
     private refreshAgeMs: number
     private refreshNullAgeMs: number
@@ -216,7 +215,7 @@ export class LazyLoader<T> {
                 // background deadline goes with it so the entry never holds two that disagree.
                 entry.cacheUntil = 0
                 entry.backgroundRefreshAfter = undefined
-                entry.invalidated = true
+                entry.serveStaleUntil = 0
             }
         }
     }
@@ -250,8 +249,8 @@ export class LazyLoader<T> {
             if (this.cache[key] === undefined) {
                 this.cacheSize++
             }
-            const staleUntil = cacheUntil + this.refreshAgeMs
-            this.cache[key] = { value, lastUsed: now, cacheUntil, backgroundRefreshAfter, staleUntil }
+            const serveStaleUntil = Math.min(cacheUntil + this.refreshAgeMs, expiresAt ?? Infinity)
+            this.cache[key] = { value, lastUsed: now, cacheUntil, backgroundRefreshAfter, serveStaleUntil }
         }
         this.evictLRU()
         this.updateCacheSizeMetric()
@@ -329,7 +328,7 @@ export class LazyLoader<T> {
                     const loading = this.load(Array.from(keysToLoad), options)
                     const serveStaleAfterMs = this.options.serveStaleAfterMs
                     if (serveStaleAfterMs !== undefined && this.canServeCached(keysToLoad)) {
-                        return await this.reloadOrServeCached(loading, keysToLoad, results, serveStaleAfterMs)
+                        return await this.reloadOrServeCached(loading, keys, keysToLoad, results, serveStaleAfterMs)
                     }
 
                     // Another lookup can remove these keys from the cache while this one waits, so
@@ -345,34 +344,26 @@ export class LazyLoader<T> {
         )
     }
 
-    private canServeCached(keys: Set<string>): boolean {
+    private canServeCached(keys: Iterable<string>): boolean {
         const now = Date.now()
         return Array.from(keys).every((key) => {
             const entry = this.cache[key]
-            return entry !== undefined && this.isServable(entry, now)
+            return entry !== undefined && now < entry.serveStaleUntil
         })
-    }
-
-    private isServable(entry: CacheEntry<T>, now: number): boolean {
-        return !entry.invalidated && now < entry.staleUntil && (this.expiryOf(entry) ?? Infinity) > now
     }
 
     private async reloadOrServeCached(
         loading: Promise<Record<string, T | null>>,
-        keys: Set<string>,
+        keys: string[],
+        keysToLoad: Set<string>,
         results: Record<string, T | null>,
         serveStaleAfterMs: number
     ): Promise<Record<string, T | null>> {
         const reload = await awaitDependency(settleWithin(loading, serveStaleAfterMs))
         const transient = reload.status === 'timed_out' || (reload.status === 'failed' && isTransient(reload.error))
-        // The wait can outlast an expiry or a markForRefresh, so check again before serving.
-        if (transient && this.canServeCached(keys) && !this.reloadHung(keys)) {
-            lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keys.size)
-            logger.warn(`[LazyLoader:${this.options.name}] Serving cached values after a reload that did not finish`, {
-                outcome: reload.status,
-                keys: keys.size,
-                error: reload.status === 'failed' ? String(reload.error) : undefined,
-            })
+        if (transient && this.canServeCached(keys) && !this.reloadHung(keysToLoad)) {
+            lazyLoaderStaleServes.labels({ name: this.options.name, reason: reload.status }).inc(keysToLoad.size)
+            this.warnStaleServe(reload, keysToLoad.size)
             for (const key of keys) {
                 results[key] = this.cache[key]!.value
             }
@@ -380,20 +371,28 @@ export class LazyLoader<T> {
         }
 
         const loaded = await awaitDependency(loading)
-        for (const key of keys) {
+        for (const key of keysToLoad) {
             results[key] = loaded[key]
         }
         return results
     }
 
-    /** A hung reload is waited on, not hidden, so the consumer's health check can restart the process. */
-    private reloadHung(keys: Set<string>): boolean {
+    private warnStaleServe(reload: Settled<unknown>, keys: number): void {
         const now = Date.now()
-        return Array.from(keys).some((key) => now - (this.pendingSince[key] ?? now) >= this.refreshAgeMs)
+        if (now - this.lastStaleServeWarnAt < STALE_SERVE_WARN_INTERVAL_MS) {
+            return
+        }
+        this.lastStaleServeWarnAt = now
+        logger.warn(`[LazyLoader:${this.options.name}] Serving cached values after a reload that did not finish`, {
+            outcome: reload.status,
+            keys,
+            error: reload.status === 'failed' ? String(reload.error) : undefined,
+        })
     }
 
-    private expiryOf(entry: CacheEntry<T>): number | undefined {
-        return entry.value === null ? undefined : this.options.expiresAt?.(entry.value)
+    private reloadHung(keys: Set<string>): boolean {
+        const now = Date.now()
+        return Array.from(keys).some((key) => now - (this.pendingLoads[key]?.since ?? now) >= this.refreshAgeMs)
     }
 
     private spanAttributes(keys: string[], keysToLoad: Set<string>, outcome: LazyLoaderSpanOutcome): Attributes {
@@ -416,9 +415,9 @@ export class LazyLoader<T> {
         const keyPromises: Promise<Record<string, T | null>>[] = []
 
         for (const key of keys) {
-            let pendingLoad = this.pendingLoads[key]
-            if (pendingLoad) {
-                keyPromises.push(pendingLoad)
+            const pending = this.pendingLoads[key]
+            if (pending) {
+                keyPromises.push(pending.promise)
                 lazyLoaderQueuedCacheHits.labels({ name: this.options.name, hit: 'hit' }).inc()
                 continue
             }
@@ -432,13 +431,11 @@ export class LazyLoader<T> {
             }
 
             this.buffer.keys.add(key)
-            pendingLoad = this.buffer.promise.finally(() => {
+            const promise = this.buffer.promise.finally(() => {
                 delete this.pendingLoads[key]
-                delete this.pendingSince[key]
             })
-            this.pendingLoads[key] = pendingLoad
-            this.pendingSince[key] = Date.now()
-            keyPromises.push(pendingLoad)
+            this.pendingLoads[key] = { promise, since: Date.now() }
+            keyPromises.push(promise)
         }
 
         if (options?.flush) {
@@ -550,18 +547,17 @@ export class LazyLoader<T> {
 
     /**
      * Without this sweep an expired entry stays in memory until the cache reaches maxSize, so a
-     * worker that sees many distinct keys holds all of them. A stale serve still reads it for one
-     * more refresh age.
+     * worker that sees many distinct keys holds all of them.
      */
     private sweepExpired(now: number): void {
         if (now < this.nextSweepAt) {
             return
         }
         this.nextSweepAt = now + this.refreshAgeMs
-        const grace = this.options.serveStaleAfterMs === undefined ? 0 : this.refreshAgeMs
+        const servesStale = this.options.serveStaleAfterMs !== undefined
         for (const key in this.cache) {
             const entry = this.cache[key]
-            if (entry && entry.cacheUntil + grace < now) {
+            if (entry && (servesStale ? entry.serveStaleUntil : entry.cacheUntil) < now) {
                 delete this.cache[key]
                 this.cacheSize--
             }

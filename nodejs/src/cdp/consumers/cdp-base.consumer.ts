@@ -2,6 +2,7 @@ import { GroupReadRepository } from '~/common/groups/repositories/group-reposito
 import { RedisV2 } from '~/common/redis/redis-v2'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
 import { GeoIPService } from '~/common/utils/geoip'
+import { SERVE_STALE_AFTER_MS } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { failureToThrow, settleAll } from '~/common/utils/settle-all'
 
@@ -106,9 +107,10 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
 
     constructor(
         protected config: TConfig,
-        protected deps: CdpConsumerBaseDeps
+        protected deps: CdpConsumerBaseDeps,
+        { serveStale }: { serveStale: boolean } = { serveStale: true }
     ) {
-        const services = createCdpCoreServices(config, deps)
+        const services = createCdpCoreServices(config, deps, 'cdp-redis', serveStale ? SERVE_STALE_AFTER_MS : undefined)
 
         this.redis = services.redis
         this.valkeyShadow = services.valkeyShadow
