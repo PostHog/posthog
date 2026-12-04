@@ -7,14 +7,16 @@ from temporalio.exceptions import ActivityError
 from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
-    from ...logic.metric_suggestions import TEAM_RUN_TIMEOUT, SuggestionRun
-    from .activities import list_proposed_metrics_teams, suggest_for_team
-    from .types import ProposedMetricsInput, SuggestTeamInput
+    from ...logic.metric_suggestions import SUGGESTION_LIFETIME, TEAM_RUN_TIMEOUT, SuggestionRun
+    from .activities import delete_expired_proposed_metrics, list_proposed_metrics_teams, suggest_for_team
+    from .types import DeleteExpiredInput, ProposedMetricsInput, SuggestTeamInput
 
 PROPOSED_METRICS_WORKFLOW_NAME = "data-catalog-proposed-metrics"
 # The weekly run ends long before the next one. A run for one team finishes far inside this limit.
 PROPOSED_METRICS_EXECUTION_TIMEOUT = timedelta(days=6)
 
+_EXPIRY_TIMEOUT = timedelta(minutes=10)
+_EXPIRY_RETRY_POLICY = common.RetryPolicy(maximum_attempts=3, initial_interval=timedelta(seconds=30))
 _LIST_TIMEOUT = timedelta(minutes=5)
 # A database error gets another try. A compute list that cannot be read fails the run at once.
 _LIST_RETRY_POLICY = common.RetryPolicy(maximum_attempts=3, initial_interval=timedelta(seconds=30))
@@ -34,6 +36,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
     cannot be read fails the run.
 
     Each run reads the compute list once and runs only the eligible teams, also when the input names the teams.
+    The weekly run first deletes the expired suggestion rows of every team.
     """
 
     inputs_cls = ProposedMetricsInput
@@ -42,6 +45,11 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
     @workflow.run
     async def run(self, input: ProposedMetricsInput | None = None) -> dict[str, int]:
         input = input or ProposedMetricsInput()
+        expired = 0
+        # A manual run is for one project, so only the weekly run cleans up. The cleanup comes before the compute list,
+        # because a team that left the list still needs its rows deleted, also when the list cannot be read.
+        if input.team_ids is None:
+            expired = await self._delete_expired()
         eligible = await workflow.execute_activity(
             list_proposed_metrics_teams, start_to_close_timeout=_LIST_TIMEOUT, retry_policy=_LIST_RETRY_POLICY
         )
@@ -91,4 +99,20 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
             "skipped": skipped,
             "failed": failed,
             "draft_failures": draft_failures,
+            "expired": expired,
         }
+
+    async def _delete_expired(self) -> int:
+        try:
+            return await workflow.execute_activity(
+                delete_expired_proposed_metrics,
+                DeleteExpiredInput(renewed_before=workflow.now() - SUGGESTION_LIFETIME),
+                start_to_close_timeout=_EXPIRY_TIMEOUT,
+                retry_policy=_EXPIRY_RETRY_POLICY,
+            )
+        except ActivityError as error:
+            # The teams still get their run. The next weekly run deletes the same rows, because the delete is idempotent.
+            workflow.logger.warning(
+                "data_catalog_proposed_metrics_expiry_failed", extra={"error": str(error.cause or error)}
+            )
+            return 0
