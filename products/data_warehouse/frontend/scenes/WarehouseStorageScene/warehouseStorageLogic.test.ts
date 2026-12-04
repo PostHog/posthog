@@ -113,5 +113,6 @@ describe('tablePreviewUrl', () => {
         const url = decodeURIComponent(tablePreviewUrl('team_1', 'we"ird')).replaceAll('+', ' ')
         expect(url).toContain('SELECT * FROM "team_1"."we""ird" LIMIT 100')
         expect(url).toContain('managed_trino')
+        expect(url).toContain('raw=1')
     })
 })

@@ -372,7 +372,7 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
        *
@@ -418,7 +418,7 @@ export namespace Schemas {
     }
 
     export interface AEOModifierEngineCount {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Answers from this engine whose searches used the modifier. */
       answers: number;
@@ -659,7 +659,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineCheck {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone.
        *
@@ -802,7 +802,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -871,7 +871,7 @@ export namespace Schemas {
       id: string;
       /** Groups the checks of one daily run across prompts and engines. */
       run_id: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine could search the web, 'no_search' when it answered from training data alone and so never cites.
        *
@@ -944,7 +944,7 @@ export namespace Schemas {
     export interface AEOPromptDailyEngineStats {
       /** Day, in the project's timezone. */
       date: string;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Checks on this engine that day, failed ones included. */
       checks: number;
@@ -962,7 +962,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineDomainShare {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** One of the most cited domains across all engines in the window. */
       domain: string;
@@ -973,7 +973,7 @@ export namespace Schemas {
     }
 
     export interface AEOPromptEngineSentiment {
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Answers in the last 30 days whose brand sentences read positive. */
       positive: number;
@@ -996,7 +996,7 @@ export namespace Schemas {
          * @nullable
          */
       readonly mention_rate: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Checks of the prompt on this engine, failed ones included. */
       checks: number;
@@ -1125,14 +1125,14 @@ export namespace Schemas {
          * @nullable
          */
       avg_position: number | null;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
     }
 
     export interface AEOPromptSetEngineTopicCounts {
       /** Share (0-1) of the answers that name the brand: 'mentioned' over 'answers'. */
       readonly mention_rate: number;
-      /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
+      /** Answer engine that ran the prompt, for example 'claude-web-search' or 'openai-web-search'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** Topic the checks ran with. Empty for prompts that have no topic. Matches 'topic' in 'topics'. */
       topic: string;
@@ -18319,6 +18319,17 @@ export namespace Schemas {
       files: AttachmentUploadSlot[];
     }
 
+    /**
+     * How many evaluations in the scope need attention, before the attention filter applies.
+     */
+    export interface AttentionCounts {
+      /** Evaluations with at least one attention reason. */
+      needsAttention: number;
+      errored: number;
+      silent: number;
+      worse: number;
+    }
+
     export interface Author {
       /** Login handle of the pull request author. */
       handle: string;
@@ -30898,7 +30909,6 @@ export namespace Schemas {
     /**
      * * `trace` - trace
      * * `generation` - generation
-     * * `evaluation` - evaluation
      */
     export type ClusteringAnalysisLevelEnum = typeof ClusteringAnalysisLevelEnum[keyof typeof ClusteringAnalysisLevelEnum];
 
@@ -30906,7 +30916,6 @@ export namespace Schemas {
     export const ClusteringAnalysisLevelEnum = {
       Trace: 'trace',
       Generation: 'generation',
-      Evaluation: 'evaluation',
     } as const;
 
     export type ClusteringConfigEventFiltersItem = { [key: string]: unknown };
@@ -35249,6 +35258,11 @@ export namespace Schemas {
       memory_gb?: number;
     }
 
+    export interface CreateFeatureFlagReplicationLink {
+      /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+      target_project_id: number;
+    }
+
     /**
      * Typed configuration for a FileDownload batch-export destination.
      */
@@ -35391,6 +35405,15 @@ export namespace Schemas {
          * @maxLength 3000
          */
       description?: string;
+    }
+
+    export interface CreateFullAccessLoginRequest {
+      /**
+         * Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.
+         * @maxLength 63
+         * @pattern ^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$
+         */
+      username: string;
     }
 
     export interface CreateGroup {
@@ -38697,7 +38720,7 @@ export namespace Schemas {
      * Optional run-time overrides. The whole body may be omitted; a metric runs by its URL name.
      */
     export interface DataCatalogMetricRunRequest {
-      /** Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL. */
+      /** Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to means up to today. A date_to alone keeps the stored start. */
       date_from?: string;
       /** Override the end of the query window. */
       date_to?: string;
@@ -45702,7 +45725,7 @@ export namespace Schemas {
       /** When the email reached its current status. */
       status_at: string;
       /**
-         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
+         * Why a failed email was not sent, or the bounce type of a bounced email. A failed send has `provider_error`, or `provider_rejected` when the provider refused the email after it accepted the send. A skipped send has `recipient_suppressed`, `recipient_unreachable`, `recipient_opted_out`, `missing_recipient`, `sending_paused`, `sending_suspended` or `frequency_capped`. A send the API refused can also have `transactional_email_paused`, `sandbox_recipient_not_member` or `sender_not_verified`. A run that stopped before the send has `canceled`, `workflow_unavailable` or an error kind such as `timeout`, and more error kinds can be added. A bounce has `hard`, `soft` or `unknown`. Null otherwise.
          * @nullable
          */
       reason: string | null;
@@ -51379,7 +51402,7 @@ export namespace Schemas {
     }
 
     /**
-     * Null when the evaluation has no passing rule, or the run was not graded by it.
+     * not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it.
      */
     export type EvaluationRunOutcome = typeof EvaluationRunOutcome[keyof typeof EvaluationRunOutcome] | null;
 
@@ -51387,17 +51410,24 @@ export namespace Schemas {
     export const EvaluationRunOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export interface EvaluationRun {
       timestamp: string;
-      /** Null when the evaluation has no passing rule, or the run was not graded by it. */
+      /** not_applicable when the evaluator found the run does not apply. Null when the evaluation has no passing rule, or the run was not graded by it. */
       outcome: EvaluationRunOutcome;
       /** The evaluator's reasoning, cut to about 1,000 characters. */
       reasoning: string | null;
       /** The generation the run graded. Null for trace and session runs. */
       targetEventId: string | null;
       traceId: string | null;
+      /** The score a numeric run gave. Null for other runs. */
+      score: number | null;
+      /** The category keys a categorical run chose. Empty for other runs. */
+      categories: string[];
+      /** The label a sentiment run gave. Null for other runs. */
+      sentiment: string | null;
     }
 
     export interface EvaluationRunEvaluation {
@@ -51765,10 +51795,12 @@ export namespace Schemas {
       interval: EvaluationsOverviewIntervalEnum;
       /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
       buckets: string[];
+      /** The evaluations in the scope, only those that match the attention filter when one is set. */
       evaluations: EvaluationResult[];
-      /** Totals over every evaluation's results in the period, paused ones included. */
+      /** Totals over the listed evaluations' results in the period, paused ones included. */
       totals: OverviewTotals;
       passRateOverview: PassRateOverview;
+      attentionCounts: AttentionCounts;
     }
 
     export interface EventDefinitionBasic {
@@ -53118,6 +53150,7 @@ export namespace Schemas {
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum = typeof ExperimentHealthFindingCodeEnum[keyof typeof ExperimentHealthFindingCodeEnum];
 
@@ -53155,6 +53188,7 @@ export namespace Schemas {
       FlagShared: 'flag_shared',
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53234,6 +53268,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum = typeof ExperimentHealthCheckKeyEnum[keyof typeof ExperimentHealthCheckKeyEnum];
 
@@ -53269,6 +53304,7 @@ export namespace Schemas {
       EventsBillingLimit: 'events_billing_limit',
       FeatureFlagsBillingLimit: 'feature_flags_billing_limit',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
+      PreExposureDifference: 'pre_exposure_difference',
     } as const;
 
     /**
@@ -53310,7 +53346,8 @@ export namespace Schemas {
        * * `result_ready` - Result Ready
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       code: ExperimentHealthFindingCodeEnum;
       /**
          * The case within the code, when a code covers several, for example 'running_but_no_rollout' within 'flag_off_while_running'. Null when the code has one case.
@@ -53372,7 +53409,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       check: ExperimentHealthCheckKeyEnum;
     }
 
@@ -53466,6 +53504,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum = typeof ExperimentHealthValueKeyEnum[keyof typeof ExperimentHealthValueKeyEnum];
 
@@ -53544,6 +53586,10 @@ export namespace Schemas {
       LeftOutRowCount: 'left_out_row_count',
       UnknownVariantRowCount: 'unknown_variant_row_count',
       EmptyIdRowCount: 'empty_id_row_count',
+      PreExposureDays: 'pre_exposure_days',
+      PreExposureDifferencePercentage: 'pre_exposure_difference_percentage',
+      PreExposurePValue: 'pre_exposure_p_value',
+      CupedShiftPercentage: 'cuped_shift_percentage',
     } as const;
 
     /**
@@ -53560,12 +53606,14 @@ export namespace Schemas {
 
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
     export type ExperimentHealthRuleTestEnum = typeof ExperimentHealthRuleTestEnum[keyof typeof ExperimentHealthRuleTestEnum];
 
 
     export const ExperimentHealthRuleTestEnum = {
       ChiSquared: 'chi_squared',
+      Welch: 'welch',
     } as const;
 
     export interface ExperimentHealthRuleMinimum {
@@ -53643,7 +53691,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The value that the key must reach. Below it, the check reports no finding. */
       threshold: number;
@@ -53724,7 +53776,11 @@ export namespace Schemas {
        * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
        * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
        * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
-       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty */
+       * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+       * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+       * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+       * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+       * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign */
       value: ExperimentHealthValueKeyEnum;
       /** The threshold, in the unit that the suffix of the key gives. */
       threshold: number;
@@ -53735,7 +53791,8 @@ export namespace Schemas {
       warns: ExperimentHealthRuleSideEnum;
       /** The statistical test that computes the value, for example chi_squared. Null for a count or a share.
        *
-       * * `chi_squared` - Chi-squared goodness-of-fit test */
+       * * `chi_squared` - Chi-squared goodness-of-fit test
+       * * `welch` - Welch's test of two means */
       test: ExperimentHealthRuleTestEnum | null;
       /** What the check needs before it judges. Null when the check judges from the first value. */
       minimum: ExperimentHealthRuleMinimum | null;
@@ -53784,7 +53841,8 @@ export namespace Schemas {
        * * `multiple_variants_share` - Multiple Variants Share
        * * `events_billing_limit` - Events Billing Limit
        * * `feature_flags_billing_limit` - Feature Flags Billing Limit
-       * * `exposure_rows_left_out` - Exposure Rows Left Out */
+       * * `exposure_rows_left_out` - Exposure Rows Left Out
+       * * `pre_exposure_difference` - Pre Exposure Difference */
       key: ExperimentHealthCheckKeyEnum;
       /** The problem the check looks for, for example 'Metrics not set up'. */
       name: string;
@@ -58397,6 +58455,83 @@ export namespace Schemas {
       fingerprint: string;
     }
 
+    export interface ExternalIssueCreateConfig {
+      /**
+         * Title (Jira: summary) of the new issue.
+         * @maxLength 500
+         */
+      title: string;
+      /**
+         * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+         * @maxLength 20000
+         */
+      body?: string;
+      /**
+         * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+         * @maxLength 20000
+         */
+      description?: string;
+      /**
+         * GitHub only: the repository name to create the issue in, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * Linear only: the ID of the Linear team.
+         * @maxLength 100
+         */
+      team_id?: string;
+      /**
+         * Jira only: the key of the Jira project.
+         * @maxLength 100
+         */
+      project_key?: string;
+    }
+
+    export interface ExternalIssueIdentifiers {
+      /**
+         * GitHub only: the repository name, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * GitHub only: the issue number.
+         * @minimum 1
+         */
+      number?: number;
+      /**
+         * GitLab only: the issue's number in the project (iid).
+         * @minimum 1
+         */
+      issue_id?: number;
+      /**
+         * Linear only: the issue identifier, such as 'ENG-42'.
+         * @maxLength 100
+         */
+      id?: string;
+      /**
+         * Jira only: the issue key, such as 'PROJ-7'.
+         * @maxLength 100
+         */
+      key?: string;
+    }
+
+    export interface ExternalIssueSearchResult {
+      /** The issue's identifier in the tracker. */
+      id: string;
+      /** The issue title. */
+      title: string;
+      /** Link to the issue in the tracker. */
+      url: string;
+      /** Pass this as existing_issue to link the issue. */
+      external_context: ExternalIssueIdentifiers;
+    }
+
+    export interface ExternalIssueSearchResponse {
+      /** Matching issues, best match first. */
+      results: ExternalIssueSearchResult[];
+    }
+
     export type ExternalQueryErrorCode = typeof ExternalQueryErrorCode[keyof typeof ExternalQueryErrorCode];
 
 
@@ -58952,6 +59087,24 @@ export namespace Schemas {
        * * `distinct_id` - User ID (default)
        * * `device_id` - Device ID */
       bucketing_identifier?: BucketingIdentifierEnum | null;
+    }
+
+    export interface ReplicationLinkProject {
+      /** ID of the project. */
+      id: number;
+      /** Name of the project. */
+      name: string;
+    }
+
+    export interface FeatureFlagReplicationLink {
+      /** ID of the link. */
+      readonly id: number;
+      /** The project that sends flags. Null when you can't access it. */
+      source_project: ReplicationLinkProject | null;
+      /** The project that receives flags. Null when you can't access it. */
+      target_project: ReplicationLinkProject | null;
+      /** When the projects were linked. */
+      readonly created_at: string;
     }
 
     /**
@@ -62820,15 +62973,6 @@ export namespace Schemas {
        * * `revenue` - Revenue */
       highlight_category?: HighlightFeedCategoryEnum;
       /**
-         * Deprecated: use `highlight_category`, which carries the same value.
-       *
-       * * `failure` - Failure
-       * * `struggle` - Struggle
-       * * `revenue` - Revenue
-         * @deprecated
-         */
-      watch_category?: HighlightFeedCategoryEnum;
-      /**
          * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
          * @nullable
          */
@@ -65808,6 +65952,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -78297,6 +78442,8 @@ export namespace Schemas {
       state: string;
       /** Warehouse username that ran the query. Blank when it cannot be resolved. */
       user: string;
+      /** Label of the login that ran the query, the same as the principal in query history. Falls back to the user when the control plane does not report one. */
+      principal?: string;
       /** Client-reported source of the query, such as a tool name. Blank when not set. */
       source: string;
       /** SQL text with literal values replaced by ? and comments removed. A placeholder when unavailable. */
@@ -80454,7 +80601,7 @@ export namespace Schemas {
     }
 
     export interface ModelCatalogueResponse {
-      /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
+      /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
       models: ModelChoice[];
     }
 
@@ -93987,7 +94134,109 @@ export namespace Schemas {
       readonly closed_at: string | null;
     }
 
-    export type WizardRunArtifact = WizardRunGitDiffArtifact | WizardRunPullRequestArtifact;
+    /**
+     * Format of the changes produced by the run.
+     *
+     * * `notebook` - Notebook
+     */
+    export type WizardRunNotebookArtifactArtifactType = typeof WizardRunNotebookArtifactArtifactType[keyof typeof WizardRunNotebookArtifactArtifactType];
+
+
+    export const WizardRunNotebookArtifactArtifactType = {
+      Notebook: 'notebook',
+    } as const;
+
+    export interface WizardRunNotebookArtifact {
+      /** Unique ID of the run artifact. */
+      readonly id: string;
+      /** Project that owns the run artifact. */
+      readonly team_id: number;
+      /** Wizard run that produced the artifact. */
+      readonly run_id: string;
+      /** Format of the changes produced by the run.
+       *
+       * * `notebook` - Notebook */
+      readonly artifact_type: WizardRunNotebookArtifactArtifactType;
+      /** Short ID of the notebook the run created. */
+      readonly short_id: string;
+      /** IDs of the dashboards the run created in the project. */
+      readonly dashboard_ids: readonly number[];
+      /** IDs of the insights the run created in the project. */
+      readonly insight_ids: readonly number[];
+      /** Time when the artifact was stored. */
+      readonly created_at: string;
+    }
+
+    /**
+     * Format of the changes produced by the run.
+     *
+     * * `spend_projection` - Spend projection
+     */
+    export type WizardRunSpendProjectionArtifactArtifactType = typeof WizardRunSpendProjectionArtifactArtifactType[keyof typeof WizardRunSpendProjectionArtifactArtifactType];
+
+
+    export const WizardRunSpendProjectionArtifactArtifactType = {
+      SpendProjection: 'spend_projection',
+    } as const;
+
+    export interface WizardSpendRange {
+      /** Lower end of the range. */
+      readonly low: number;
+      /** Upper end of the range. */
+      readonly high: number;
+    }
+
+    export interface WizardSpendProjectionItem {
+      /** Stable ID of the recommendation within the run. */
+      readonly id: string;
+      /** What to change, in one line. */
+      readonly title: string;
+      /** Billed product or add-on the change reduces. */
+      readonly billing_type: string;
+      /** Billable unit of the volume, such as events. */
+      readonly unit: string;
+      /** Measured monthly volume before the change. */
+      readonly volume_before: number;
+      /** Expected monthly volume after the change. */
+      readonly volume_after: WizardSpendRange;
+      /** Monthly saving in USD, priced from the organization's billing tiers. */
+      readonly saving_monthly: WizardSpendRange;
+      /** The measurement the saving is based on. */
+      readonly evidence: string;
+      /** What the customer gives up with the change. */
+      readonly tradeoff: string;
+      /** Kind of work the change takes. One of `code`, `setting` or `billing`. */
+      readonly effort: string;
+      /** Where the change is made. `pr` for the pull request, `notebook` for the notebook. */
+      readonly fixed_in: string;
+    }
+
+    export interface WizardRunSpendProjectionArtifact {
+      /** Unique ID of the run artifact. */
+      readonly id: string;
+      /** Project that owns the run artifact. */
+      readonly team_id: number;
+      /** Wizard run that produced the artifact. */
+      readonly run_id: string;
+      /** Format of the changes produced by the run.
+       *
+       * * `spend_projection` - Spend projection */
+      readonly artifact_type: WizardRunSpendProjectionArtifactArtifactType;
+      /** Currency of every amount. Always USD. */
+      readonly currency: string;
+      /** Projected monthly bill of the organization before the changes. */
+      readonly baseline_monthly: number;
+      /** Projected monthly saving if every recommendation ships. */
+      readonly saving_monthly: WizardSpendRange;
+      /** Recommendations ordered by saving, largest first. */
+      readonly items: readonly WizardSpendProjectionItem[];
+      /** Time when the savings were priced. */
+      readonly priced_at: string;
+      /** Time when the artifact was stored. */
+      readonly created_at: string;
+    }
+
+    export type WizardRunArtifact = WizardRunGitDiffArtifact | WizardRunPullRequestArtifact | WizardRunNotebookArtifact | WizardRunSpendProjectionArtifact;
 
     export interface PaginatedWizardRunArtifactList {
       count: number;
@@ -112822,6 +113071,8 @@ export namespace Schemas {
       cpu_seconds: number | null;
       /** SQL text of the query. */
       query: string;
+      /** True for a query PostHog ran itself to list tables. */
+      internal: boolean;
       /**
          * Estimated cost of the query at the per-TiB price. The monthly free tier is not applied per query.
          * @pattern ^-?\d{0,14}(?:\.\d{0,6})?$
@@ -116360,6 +116611,7 @@ export namespace Schemas {
      * * `spend_without_conversions` - Spend Without Conversions
      * * `striking_distance` - Striking Distance
      * * `keyword_tracking` - Keyword Tracking
+     * * `conversion_mismatch` - Conversion Mismatch
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -116376,6 +116628,7 @@ export namespace Schemas {
       SpendWithoutConversions: 'spend_without_conversions',
       StrikingDistance: 'striking_distance',
       KeywordTracking: 'keyword_tracking',
+      ConversionMismatch: 'conversion_mismatch',
     } as const;
 
     /**
@@ -116401,7 +116654,8 @@ export namespace Schemas {
        * * `keyword_gap` - Keyword Gap
        * * `spend_without_conversions` - Spend Without Conversions
        * * `striking_distance` - Striking Distance
-       * * `keyword_tracking` - Keyword Tracking */
+       * * `keyword_tracking` - Keyword Tracking
+       * * `conversion_mismatch` - Conversion Mismatch */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
@@ -122513,6 +122767,11 @@ export namespace Schemas {
       readonly spend_in_window_usd: number | null;
       /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
       readonly spend_limit_reached: boolean;
+      /**
+         * The earliest time this scout's spend in its window drops below its limit if it spends nothing more, so runs can start again. An estimate, because a run in progress can still add cost. Null when the scout is under its limit, has none, or spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_limit_resumes_at: string | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -135023,6 +135282,61 @@ export namespace Schemas {
       error_type?: string;
     }
 
+    /**
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira
+     */
+    export type TicketExternalReferenceProviderEnum = typeof TicketExternalReferenceProviderEnum[keyof typeof TicketExternalReferenceProviderEnum];
+
+
+    export const TicketExternalReferenceProviderEnum = {
+      Github: 'github',
+      Gitlab: 'gitlab',
+      Linear: 'linear',
+      Jira: 'jira',
+    } as const;
+
+    export interface TicketExternalReference {
+      /** UUID of the link between the ticket and the issue. */
+      readonly id: string;
+      /** The tracker the issue is in.
+       *
+       * * `github` - GitHub
+       * * `gitlab` - GitLab
+       * * `linear` - Linear
+       * * `jira` - Jira */
+      readonly provider: TicketExternalReferenceProviderEnum;
+      /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+      readonly external_id: string;
+      /** Link to the issue in the tracker. */
+      readonly url: string;
+      /** The issue title when it was linked. Can be empty. */
+      readonly title: string;
+      /** When the issue was linked to the ticket. */
+      readonly created_at: string;
+    }
+
+    export interface TicketExternalReferenceCreateRequest {
+      /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+      integration_id: number;
+      /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+      new_issue?: ExternalIssueCreateConfig;
+      /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+      existing_issue?: ExternalIssueIdentifiers;
+      /**
+         * With existing_issue: the issue title to show on the ticket.
+         * @maxLength 500
+         */
+      title?: string;
+    }
+
+    export interface TicketExternalReferenceError {
+      /** Why the request failed. */
+      detail: string;
+    }
+
     export interface TicketFullEmail {
       /** Full inbound email body in Markdown. */
       readonly content: string;
@@ -138159,7 +138473,7 @@ export namespace Schemas {
     export interface WarehouseLogin {
       /** Trino user name of the login. */
       username: string;
-      /** Whether this is the root login, a project login, or another login. Only project logins can be changed.
+      /** Whether this is the root login, a project login, or another login. Every login except root can be changed.
        *
        * * `root` - Root
        * * `project_reader` - Project, read only
@@ -138195,6 +138509,8 @@ export namespace Schemas {
          * @nullable
          */
       billable_bytes_30d: number | null;
+      /** Whether the login can sign in to the warehouse's Trino endpoint. Project logins cannot yet. */
+      works_with_trino: boolean;
     }
 
     export interface WarehouseLoginCredential {
@@ -139569,6 +139885,16 @@ export namespace Schemas {
       readonly next_step: string;
     }
 
+    /**
+     * * `notebook` - Notebook
+     */
+    export type WizardNotebookArtifactTypeEnum = typeof WizardNotebookArtifactTypeEnum[keyof typeof WizardNotebookArtifactTypeEnum];
+
+
+    export const WizardNotebookArtifactTypeEnum = {
+      Notebook: 'notebook',
+    } as const;
+
     export interface WizardRunAppPickRequest {
       /**
          * Path of the app to work in, as one of the selection's options gives it.
@@ -139678,6 +140004,16 @@ export namespace Schemas {
       /** False when this session had already reported its scan, so nothing changed. */
       created: boolean;
     }
+
+    /**
+     * * `spend_projection` - Spend projection
+     */
+    export type WizardSpendProjectionArtifactTypeEnum = typeof WizardSpendProjectionArtifactTypeEnum[keyof typeof WizardSpendProjectionArtifactTypeEnum];
+
+
+    export const WizardSpendProjectionArtifactTypeEnum = {
+      SpendProjection: 'spend_projection',
+    } as const;
 
     export interface WizardToolCatalog {
       /** Bumped when the shape changes in a way an older wizard cannot read. */
@@ -149687,6 +150023,24 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number;
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     * @maxLength 100
+     */
+    repository?: string;
+    /**
+     * Text or issue identifier to search for.
+     * @maxLength 200
+     */
+    search?: string;
+    };
+
     export type ConversationsTicketsTagsListParams = {
     /**
      * Number of results to return per page.
@@ -153156,10 +153510,11 @@ export namespace Schemas {
      */
     limit?: number;
     /**
-     * Only runs with this outcome under the evaluation's passing rule. Without it, every graded run, including scored, categorized and sentiment runs. An evaluation without a passing rule rejects this filter with a 400.
+     * Only runs with this outcome. passed and failed follow the evaluation's passing rule, and an evaluation without one rejects them with a 400. not_applicable is the runs the evaluator found do not apply, for any evaluation. Without it, every graded run, including scored, categorized and sentiment runs, and no not applicable runs.
      *
      * * `passed` - Passed
      * * `failed` - Failed
+     * * `not_applicable` - Not applicable
      * @minLength 1
      */
     outcome?: EvaluationsRunsRetrieveOutcome;
@@ -153175,6 +153530,7 @@ export namespace Schemas {
     export const EvaluationsRunsRetrieveOutcome = {
       Passed: 'passed',
       Failed: 'failed',
+      NotApplicable: 'not_applicable',
     } as const;
 
     export type EvaluationsScoreDistributionRetrieveParams = {
@@ -153196,6 +153552,16 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention;
+    /**
      * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
      * @minLength 1
      */
@@ -153214,6 +153580,16 @@ export namespace Schemas {
      */
     refresh?: boolean;
     };
+
+    export type EvaluationsOverviewRetrieveAttention = typeof EvaluationsOverviewRetrieveAttention[keyof typeof EvaluationsOverviewRetrieveAttention];
+
+
+    export const EvaluationsOverviewRetrieveAttention = {
+      Any: 'any',
+      Errored: 'errored',
+      Silent: 'silent',
+      Worse: 'worse',
+    } as const;
 
     export type EventDefinitionsListParams = {
     /**
@@ -157444,6 +157820,10 @@ export namespace Schemas {
      * Only queries created at or after this time.
      */
     from?: string;
+    /**
+     * Include the queries PostHog runs itself to list the warehouse's tables. They are not billed.
+     */
+    include_internal?: boolean;
     /**
      * Page size.
      * @minimum 1
@@ -162559,14 +162939,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionObservationsThumbnailRetrieveParams = {
@@ -162851,14 +163223,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsRetrieveParams = {
@@ -162938,14 +163302,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsSignalReportsListParams = {
@@ -163025,14 +163381,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersObservationsThumbnailRetrieveParams = {
@@ -163136,14 +163484,6 @@ export namespace Schemas {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string;
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string;
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string;
     };
 
     export type VisionScannersHighlightFeedRetrieveParams = {

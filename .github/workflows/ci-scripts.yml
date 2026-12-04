@@ -73,7 +73,7 @@ jobs:
             # pulls each manifest without its source tree), and
             # report_test_timings imports the owners resolver and finds the root by
             # owners.yaml. A new test that reads another path must add it here.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 1
                   sparse-checkout: |
@@ -116,7 +116,7 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             - name: Setup Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
 

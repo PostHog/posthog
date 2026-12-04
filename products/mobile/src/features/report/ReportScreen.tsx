@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
-import { type ReactElement, useEffect, useRef, useState } from 'react'
+import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { View, type ViewInstance } from 'react-native'
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
 import { ProjectScopeOverride } from '@/auth/projectScope'
@@ -9,6 +9,9 @@ import { CLOUD_REGIONS } from '@/auth/regions'
 import { useProjectScope } from '@/auth/useProjectScope'
 import { useViewer } from '@/auth/useViewer'
 import { useDataMode } from '@/demo/demoMode'
+import { AiActionSheet } from '@/features/aiActions/AiActionSheet'
+import { useReportAiActions, useStartReportAiAction } from '@/features/aiActions/hooks'
+import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ChatSheetEntry } from '@/features/chat/chatSheetEvents'
 import { track } from '@/lib/analytics'
 import { isReportId } from '@/lib/ids'
@@ -66,7 +69,7 @@ import { TextLinkRow } from './TextLinkRow'
 import { HEADLINE_GAP, TopChrome } from './TopChrome'
 import { useReportReadTracking } from './useReportReadTracking'
 
-type Sheet = 'handoff' | 'resolve' | 'dismiss' | 'assignee' | 'priority'
+type Sheet = 'handoff' | 'resolve' | 'dismiss' | 'assignee' | 'priority' | 'ai_action'
 type Overlay = 'none' | Sheet
 
 interface ReportScreenProps {
@@ -235,11 +238,28 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const reviewers = useReportReviewersQuery(reportId)
     const insets = useScreenInsets()
     const [overlay, setOverlay] = useState<Overlay>('none')
+    const [aiAction, setAiAction] = useState<ReportAiAction | undefined>(undefined)
+    const aiActionEpoch = useRef(0)
     const sheets = useSheetFunnel(reportId)
+    const aiActions = useReportAiActions(
+        reportId,
+        access.state === 'ok' && !!query.data && query.data.status !== 'resolved' && query.data.work.state !== 'done'
+    )
+    const startAiAction = useStartReportAiAction(reportId)
     useMarkReadOnOpen(query.data?.id)
     const queryClient = useQueryClient()
     const scope = useProjectScope()
     const demo = useDataMode() === 'demo'
+
+    const focused = useIsFocused()
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a completion belongs to its original report, project and focus lifetime.
+    useLayoutEffect(() => {
+        setOverlay((current) => (current === 'ai_action' ? 'none' : current))
+        setAiAction(undefined)
+        return () => {
+            aiActionEpoch.current++
+        }
+    }, [focused, reportId, scope?.host, scope?.projectId, access.state])
 
     // Read in the effect, before this screen's own fetch lands, so `from_cache` shows whether the inbox prefetch hit.
     // biome-ignore lint/correctness/useExhaustiveDependencies: one event per opened report, not per scope or mode change.
@@ -263,10 +283,12 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const goTo = (id: string | undefined): (() => void) | undefined =>
         id ? () => router.setParams({ id, from: 'adjacent' }) : undefined
     const openSheet = (sheet: Sheet, entry: SheetEntry): void => {
+        aiActionEpoch.current++
         sheets.opened(sheet, entry)
         setOverlay(sheet)
     }
     const closeOverlay = (): void => {
+        aiActionEpoch.current++
         sheets.closed()
         setOverlay('none')
     }
@@ -372,6 +394,45 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
         await actions.setReviewers(uuids)
         sheets.completed()
     }
+    const openAiAction = (action: ReportAiAction): void => {
+        if (!followReportProject()) {
+            openReportOnWeb()
+            return
+        }
+        track('mobile_report_action_pressed', {
+            action: 'ai_action',
+            kind: action.kind,
+            from: 'action_bar',
+            report_id: report.id,
+        })
+        aiActionEpoch.current++
+        setAiAction(action)
+        sheets.opened('ai_action', 'action_bar', { kind: action.kind })
+        setOverlay('ai_action')
+    }
+    // The run works in the background, so its task chat opens to follow it. Demo mode has no task to open.
+    const confirmAiAction = async (action: ReportAiAction, message: string): Promise<void> => {
+        const epoch = aiActionEpoch.current
+        const started = await startAiAction(action, message).catch((error: unknown) => {
+            if (epoch === aiActionEpoch.current) throw error
+        })
+        if (epoch !== aiActionEpoch.current) return
+        if (!started) {
+            if (demo) {
+                completeOverlay()
+            }
+            return
+        }
+        completeOverlay()
+        router.push({
+            pathname: '/chat',
+            params: {
+                taskId: started.taskId,
+                entry: 'report_task' satisfies ChatSheetEntry,
+                ...(started.runId ? { runId: started.runId } : {}),
+            },
+        })
+    }
     const openChat = (): void => {
         if (!followReportProject()) {
             openReportOnWeb()
@@ -415,6 +476,14 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
                 onDismiss={() => openSheet('dismiss', 'action_bar')}
                 onChat={openChat}
                 onTaskChat={taskId ? openTaskChat : undefined}
+                aiActions={aiActions}
+                onAiAction={openAiAction}
+            />
+            <AiActionSheet
+                action={aiAction}
+                visible={overlay === 'ai_action'}
+                onClose={closeOverlay}
+                onConfirm={confirmAiAction}
             />
             <HandoffSheet
                 visible={overlay === 'handoff'}
