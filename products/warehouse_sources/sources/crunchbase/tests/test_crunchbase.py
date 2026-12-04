@@ -112,6 +112,21 @@ class TestPagination:
         assert query[0]["operator_id"] == "gte"
         assert query[0]["values"] == ["2024-01-02T00:00:00Z"]
 
+    @pytest.mark.parametrize(
+        "endpoint, expected_path",
+        [
+            ("addresses", "/v4/data/searches/addresses"),
+            ("principals", "/v4/data/searches/principals"),
+            ("events", "/v4/data/searches/events"),
+            ("event_appearances", "/v4/data/searches/event_appearances"),
+        ],
+    )
+    def test_search_collection_path(self, endpoint: str, expected_path: str) -> None:
+        result = _driver().run(endpoint, [_page([])])
+
+        assert result.raised is None
+        assert result.requests[0].path == expected_path
+
     def test_entity_without_uuid_raises(self) -> None:
         # uuid is the primary key; a missing one must surface immediately rather
         # than producing a null-keyed row that corrupts downstream merge/dedup.

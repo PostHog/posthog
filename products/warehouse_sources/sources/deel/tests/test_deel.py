@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -117,7 +118,7 @@ class TestDeelSourceResponse:
         assert response is not None
         assert response.name == endpoint
         assert response.primary_keys == config.primary_keys
-        assert response.sort_mode == "asc"
+        assert response.sort_mode == (None if config.incremental_fields else "asc")
         if config.partition_key:
             assert response.partition_mode == "datetime"
             assert response.partition_keys == [config.partition_key]
@@ -279,3 +280,121 @@ class TestDatedVersionEndpoints:
 
         assert isinstance(result.raised, ValueError)
         assert "Unsupported Deel API version" in str(result.raised)
+
+
+class TestContractChildren:
+    CONTRACTS = [
+        {"id": "c_ic", "type": "ongoing_time_based"},
+        {"id": "c_ms", "type": "milestones"},
+        {"id": "c_gp", "type": "global_payroll"},
+        {"id": "c_eor", "type": "eor"},
+        {"id": "c_fee", "type": "deel_hris"},
+    ]
+
+    @pytest.mark.parametrize(
+        "endpoint, path, contract_ids",
+        [
+            ("contract_amendments", "/contracts/{}/amendments", ["c_ic", "c_ms", "c_gp"]),
+            ("eor_contract_amendments", "/eor/contracts/{}/amendments", ["c_eor"]),
+            ("contract_adjustments", "/contracts/{}/adjustments", ["c_ic", "c_ms", "c_gp", "c_eor"]),
+            ("contract_milestones", "/contracts/{}/milestones", ["c_ms"]),
+        ],
+    )
+    def test_fetches_only_the_contract_types_the_endpoint_serves(
+        self, endpoint: str, path: str, contract_ids: list[str]
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _response(self.CONTRACTS),
+                *(ScriptedResponse(json={"data": [{"id": f"row_{cid}"}]}) for cid in contract_ids),
+            ],
+            api_version=DEEL_API_VERSION_2026_01_01,
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/rest/contracts", *(f"/rest{path.format(cid)}" for cid in contract_ids)]
+        assert [(row["contract_id"], row["id"]) for row in result.rows] == [(cid, f"row_{cid}") for cid in contract_ids]
+
+    def test_amendments_walk_the_top_level_cursor(self) -> None:
+        result = _driver().run(
+            "contract_amendments",
+            [
+                _response([{"id": "c_ic", "type": "time_based"}]),
+                ScriptedResponse(json={"data": [{"id": "am_1"}], "has_more": True, "cursor": "cur_1"}),
+                ScriptedResponse(json={"data": [{"id": "am_2"}], "has_more": False, "cursor": None}),
+            ],
+            api_version=DEEL_API_VERSION_2026_01_01,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["am_1", "am_2"]
+        assert [request.param("cursor") for request in result.requests[1:]] == [None, "cur_1"]
+        assert [request.param("limit") for request in result.requests[1:]] == [str(PAGE_SIZE)] * 2
+
+    def test_skips_a_contract_that_went_away(self) -> None:
+        result = _driver().run(
+            "contract_milestones",
+            [
+                _response([{"id": "c_1", "type": "milestones"}, {"id": "c_2", "type": "payg_milestones"}]),
+                ScriptedResponse(status=404, json={}),
+                ScriptedResponse(json={"data": [{"id": "ms_2"}]}),
+            ],
+            api_version=DEEL_API_VERSION_2026_01_01,
+        )
+
+        assert result.raised is None
+        assert [(row["contract_id"], row["id"]) for row in result.rows] == [("c_2", "ms_2")]
+
+
+class TestAtsEndpoints:
+    @pytest.mark.parametrize(
+        "endpoint, path, incremental_inputs, updated_after",
+        [
+            (
+                "ats_applications",
+                "/ats/applications",
+                {
+                    "should_use_incremental_field": True,
+                    "db_incremental_field_last_value": datetime(2026, 3, 4, 5, 6, 7, 891234, tzinfo=UTC),
+                },
+                "2026-03-04T05:06:07.891Z",
+            ),
+            (
+                "ats_candidates",
+                "/ats/candidates",
+                {"should_use_incremental_field": True, "db_incremental_field_last_value": "2026-03-04T05:06:07Z"},
+                "2026-03-04T05:06:07.000Z",
+            ),
+            # The first incremental run has no watermark yet, so it reads everything.
+            (
+                "ats_candidates",
+                "/ats/candidates",
+                {"should_use_incremental_field": True, "db_incremental_field_last_value": None},
+                None,
+            ),
+            ("ats_applications", "/ats/applications", {"should_use_incremental_field": False}, None),
+            # Job postings expose no update filter, so they stay full refresh.
+            ("ats_job_postings", "/ats/job-postings", {"should_use_incremental_field": False}, None),
+        ],
+    )
+    def test_walks_next_cursor_and_keeps_the_update_filter_on_every_page(
+        self, endpoint: str, path: str, incremental_inputs: dict[str, Any], updated_after: str | None
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json={"data": [{"id": "a"}], "has_more": True, "next_cursor": "cur_1"}),
+                ScriptedResponse(json={"data": [{"id": "b"}], "has_more": False, "next_cursor": None}),
+            ],
+            api_version=DEEL_API_VERSION_2026_01_01,
+            incremental_field="updated_at",
+            **incremental_inputs,
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["a", "b"]
+        assert result.paths == [f"/rest{path}"] * 2
+        assert result.params("cursor") == [None, "cur_1"]
+        assert result.params("limit") == [str(PAGE_SIZE)] * 2
+        assert result.params("updated_after") == [updated_after] * 2
