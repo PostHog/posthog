@@ -122,8 +122,9 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                             with its tokens (across every model call in a tool loop, including cached and reasoning
                             tokens), latency, time to first token, the tools the session offers, the names of the tools it
                             called, the model parameters and, if the turn fails, the error. Each tool call is also captured
-                            as an \`$ai_span\` event with its own latency and error. All of a session's events share one
-                            \`$ai_trace_id\`, so a conversation shows up as one trace.
+                            as an \`$ai_span\` event with its own latency and error, in the same trace as its turn. Each
+                            turn is its own trace, and all of a session's events share one \`$ai_session_id\`, so a
+                            conversation shows up as one session.
 
                             Events are captured shortly after each turn ends. PostHog sends them to its AI endpoint with
                             \`PostHogSDK.captureAi\`, and your \`beforeSend\` hooks run on them like on any other event.
@@ -142,11 +143,12 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                         {dedent`
                             Every option after \`postHog:\` is optional:
 
-                            - \`postHogPrivacyMode\` – leaves content out of events. Defaults to \`true\`. See the next step.
+                            - \`postHogPrivacyMode\` – leaves content out of events. Defaults to \`false\`. See the next step.
                             - \`postHogProperties\` – properties to add to every event from the session, such as
                               \`["feature": "chat"]\`.
-                            - \`postHogTraceId\` – the trace to group the session's events under. Defaults to a new ID for
-                              each session. Pass the same ID to several sessions to show them as one conversation.
+                            - \`postHogSessionId\` – the \`$ai_session_id\` that groups the session's turns. Defaults to a
+                              new ID for each session. Pass the same ID to several sessions, such as one restored from a
+                              transcript, to show them as one conversation.
                             - \`postHogModelOverride\` and \`postHogProviderOverride\` – the model and provider to report.
                               They default to \`"apple-foundation-model"\` and \`"apple"\` for Apple's on-device model, and
                               \`"apple-private-cloud-compute"\` for Private Cloud Compute. Set them when you use another
@@ -163,7 +165,7 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                                         instructions: "Suggest playlist names.",
                                         postHog: .shared,
                                         postHogProperties: ["feature": "playlist-names"],
-                                        postHogTraceId: conversationId
+                                        postHogSessionId: conversationId
                                     )
                                 `,
                             },
@@ -187,15 +189,16 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                 <>
                     <Markdown>
                         {dedent`
-                            Privacy mode is on by default. With it on, events don't include prompts or responses
-                            (\`$ai_input\` and \`$ai_output_choices\`) or tool arguments and results, and an error is
-                            reported by its type and case only, such as \`GenerationError.exceededContextWindowSize\`,
-                            because an error's description can contain the prompt. Token counts, latency, and tool names
-                            and definitions are still sent – tool definitions come from your app's code, not from your
-                            users.
+                            By default, events include the conversation: prompts and responses (\`$ai_input\` and
+                            \`$ai_output_choices\`), tool arguments and results, and full error descriptions. Tool
+                            arguments and results are sent as the model sees them – strings as they are and
+                            \`@Generable\` values as JSON. Results of other types are left out.
 
-                            To send prompts, responses, tool arguments and results, and full error descriptions, turn
-                            privacy mode off for the session:
+                            To leave content out, turn privacy mode on for the session. Events then don't include prompts,
+                            responses, or tool arguments and results, and an error is reported by its type and case only,
+                            such as \`GenerationError.exceededContextWindowSize\`, because an error's description can
+                            contain the prompt. Token counts, latency, and tool names and definitions are still sent –
+                            tool definitions come from your app's code, not from your users.
                         `}
                     </Markdown>
                     <CodeBlock
@@ -204,7 +207,7 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                                 language: 'swift',
                                 file: 'Swift',
                                 code: dedent`
-                                    let session = LanguageModelSession(instructions: "Be brief.", postHog: .shared, postHogPrivacyMode: false)
+                                    let session = LanguageModelSession(instructions: "Be brief.", postHog: .shared, postHogPrivacyMode: true)
                                 `,
                             },
                         ]}
@@ -212,9 +215,9 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
                     <CalloutBox type="caution" icon="IconWarning" title="Get consent before sending content">
                         <Markdown>
                             {dedent`
-                                With privacy mode off, whatever your users type and whatever the model replies is sent to
-                                PostHog. Make sure your users have agreed to this, for example in your privacy policy or
-                                an in-app setting.
+                                Unless you turn privacy mode on, whatever your users type and whatever the model replies is
+                                sent to PostHog. Make sure your users have agreed to this, for example in your privacy
+                                policy or an in-app setting.
                             `}
                         </Markdown>
                     </CalloutBox>
