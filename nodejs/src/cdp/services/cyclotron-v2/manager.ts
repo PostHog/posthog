@@ -285,7 +285,8 @@ export const isLockTimeout = (error: unknown): boolean =>
 export const QUEUE_FULL = 'CYCLOTRON_QUEUE_FULL'
 const CONNECT_REFUSED = 'ECONNREFUSED'
 const SERVER_STARTING_UP = '57P03'
-const ROWS_MAY_BE_STORED = new Set(['23505', '40003'])
+const STATEMENT_COMPLETION_UNKNOWN = '40003'
+const ROWS_MAY_BE_STORED = new Set(['23505', STATEMENT_COMPLETION_UNKNOWN])
 const SQLSTATE = /^[0-9A-Z]{5}$/
 const CONNECTION_EXCEPTION = /^08/
 
@@ -297,6 +298,9 @@ class CyclotronQueueFullError extends Error {
         this.name = 'CyclotronQueueFullError'
     }
 }
+
+export const isUnknownStatementOutcome = (error: unknown): boolean =>
+    typeof error === 'object' && error !== null && 'code' in error && error.code === STATEMENT_COMPLETION_UNKNOWN
 
 export const isDefiniteRefusal = (error: unknown): boolean => {
     if (typeof error !== 'object' || error === null || !('code' in error) || typeof error.code !== 'string') {
