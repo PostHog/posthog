@@ -3,6 +3,11 @@
 Uses lightweight HogQL queries to sample trace IDs and timestamps.
 The full trace data is fetched later by the summarization activity using
 TraceQueryRunner per-item, so sampling only needs IDs and timestamps.
+
+Sampling filters on event count only. Ingestion keeps the heavy AI properties
+in ai_events and out of events, so the events table cannot tell how large a
+trace's payload is. The fetch activity measures the payload in ai_events and
+skips an oversized trace before it loads it.
 """
 
 from typing import Any
@@ -18,11 +23,7 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models.team import Team
-from posthog.temporal.ai_observability.trace_summarization.constants import (
-    AI_EVENT_TYPES,
-    MAX_TRACE_EVENTS_LIMIT,
-    MAX_TRACE_PROPERTIES_SIZE,
-)
+from posthog.temporal.ai_observability.trace_summarization.constants import AI_EVENT_TYPES, MAX_TRACE_EVENTS_LIMIT
 from posthog.temporal.ai_observability.trace_summarization.models import BatchSummarizationInputs, SampledItem
 from posthog.temporal.ai_observability.trace_summarization.utils import format_datetime_for_clickhouse
 from posthog.temporal.common.heartbeat import Heartbeater
@@ -129,7 +130,7 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
             # with the trace's first_timestamp for navigation.
             # We query all AI event types to get accurate trace_first_timestamp,
             # but use argMaxIf to only pick generation UUIDs.
-            # Also filters by event count and total properties size to prevent
+            # Also filters by event count to prevent
             # oversized traces from reaching the CPU-intensive formatting activity.
             generations_query = parse_select(
                 """
@@ -137,8 +138,7 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                     properties.$ai_trace_id as trace_id,
                     argMaxIf(uuid, timestamp, event = '$ai_generation' AND {trace_filter}) as last_generation_id,
                     min(timestamp) as trace_first_timestamp,
-                    count() as event_count,
-                    sum(length(properties)) as total_properties_size
+                    count() as event_count
                 FROM events
                 WHERE event IN {event_types}
                     AND timestamp >= toDateTime({start_ts}, 'UTC')
@@ -148,7 +148,6 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                 -- argMaxIf returns the zero UUID (not NULL) with no matches; toUUIDOrZero isn't in the HogQL allowlist.
                 HAVING last_generation_id != toUUID('00000000-0000-0000-0000-000000000000')
                     AND event_count <= {max_events}
-                    AND total_properties_size <= {max_properties_size}
                 ORDER BY trace_first_timestamp DESC
                 LIMIT {limit}
                 """
@@ -164,7 +163,6 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                         "end_ts": ast.Constant(value=end_dt_str),
                         "limit": ast.Constant(value=max_items),
                         "max_events": ast.Constant(value=MAX_TRACE_EVENTS_LIMIT),
-                        "max_properties_size": ast.Constant(value=MAX_TRACE_PROPERTIES_SIZE),
                         "trace_filter": trace_filter_expr or ast.Constant(value=True),
                     },
                     team=team,
@@ -178,7 +176,6 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                 end_ts=end_dt_str,
                 team_id=team_id,
                 max_events_filter=MAX_TRACE_EVENTS_LIMIT,
-                max_properties_size_filter=MAX_TRACE_PROPERTIES_SIZE,
             )
 
             items: list[SampledItem] = []
@@ -199,15 +196,13 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
         else:
             # Trace-level: sample trace IDs and first timestamps.
             # Filters out traces with more than MAX_TRACE_EVENTS_LIMIT events
-            # AND traces where total properties size exceeds MAX_TRACE_PROPERTIES_SIZE
             # to prevent CPU-intensive formatting from blocking the worker.
             traces_query = parse_select(
                 """
                 SELECT
                     properties.$ai_trace_id as trace_id,
                     min(timestamp) as first_timestamp,
-                    count() as event_count,
-                    sum(length(properties)) as total_properties_size
+                    count() as event_count
                 FROM events
                 WHERE event IN {event_types}
                     AND timestamp >= toDateTime({start_ts}, 'UTC')
@@ -215,7 +210,6 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                     AND properties.$ai_trace_id != ''
                 GROUP BY trace_id
                 HAVING event_count <= {max_events}
-                    AND total_properties_size <= {max_properties_size}
                     AND countIf({trace_filter}) > 0
                 ORDER BY first_timestamp DESC
                 LIMIT {limit}
@@ -232,7 +226,6 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                         "end_ts": ast.Constant(value=end_dt_str),
                         "limit": ast.Constant(value=max_items),
                         "max_events": ast.Constant(value=MAX_TRACE_EVENTS_LIMIT),
-                        "max_properties_size": ast.Constant(value=MAX_TRACE_PROPERTIES_SIZE),
                         "trace_filter": trace_filter_expr or ast.Constant(value=True),
                     },
                     team=team,
@@ -246,7 +239,6 @@ async def sample_items_in_window_activity(inputs: BatchSummarizationInputs) -> l
                 end_ts=end_dt_str,
                 team_id=team_id,
                 max_events_filter=MAX_TRACE_EVENTS_LIMIT,
-                max_properties_size_filter=MAX_TRACE_PROPERTIES_SIZE,
             )
 
             return [

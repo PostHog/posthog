@@ -31,14 +31,8 @@ MAX_RAW_TRACE_SIZE = 5_000_000
 # from ever reaching the CPU-intensive formatting activity.
 MAX_TRACE_EVENTS_LIMIT = 50
 
-# Max total estimated properties size (in characters) per trace for sampling.
-# Estimated at the ClickHouse level as sum(length(properties)) across all events
-# in a trace. Traces exceeding this are excluded during sampling, preventing
-# oversized traces from reaching the CPU-intensive formatting activity — even if
-# they have few events. Complements MAX_TRACE_EVENTS_LIMIT which only filters
-# by event count. Set lower than MAX_RAW_TRACE_SIZE (5M) to be conservative —
-# formatting traces in the 2-5M range is still CPU-intensive enough to block
-# workers for minutes.
+# A stricter max_raw_trace_size than MAX_RAW_TRACE_SIZE: formatting a trace of
+# 2-5M characters still blocks a worker for minutes.
 MAX_TRACE_PROPERTIES_SIZE = 2_000_000
 
 # AI event types used in trace queries (sampling and fetching).

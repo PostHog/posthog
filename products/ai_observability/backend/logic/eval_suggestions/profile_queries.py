@@ -81,20 +81,23 @@ LIMIT 20
 # Numeric suffixes are stripped before counting, so `lens-1` and `lens-2` count as one segment.
 # Reads a hash sample of generations, so an ID-like property on a busy team can't grow the GROUP BY with traffic.
 # Keys with too many values are dropped in the query, so no LIMIT can cut one down to a false segment.
+# Reads the properties text in ai_events, because the native events table rebuilds each document to list its keys.
+# ai_events can store an event more than once, so each generation counts once by uuid.
 _SEGMENTS_SQL = """
 SELECT key, tupleElement(pair, 1) AS value, tupleElement(pair, 2) AS generations
 FROM (
     SELECT key, groupArray((value, generations)) AS pairs
     FROM (
-        SELECT key, value, count() AS generations
+        SELECT key, value, count(DISTINCT uuid) AS generations
         FROM (
             SELECT
+                uuid,
                 arrayJoin(JSONExtractKeysAndValues(properties, 'String')) AS kv,
                 tupleElement(kv, 1) AS key,
                 replaceRegexpAll(tupleElement(kv, 2), {numeric_suffix}, '') AS value
-            FROM events
+            FROM posthog.ai_events AS ai_events
             WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end}
-              AND cityHash64(toString(properties.$ai_trace_id)) % 1000 < {per_mille}
+              AND cityHash64(trace_id) % 1000 < {per_mille}
         )
         WHERE NOT startsWith(key, '$') AND notEmpty(value) AND length(value) <= {max_value_length}
         GROUP BY key, value
@@ -190,6 +193,7 @@ def load_error_prefixes(team: Team, window: ProfileWindow) -> list[ErrorPrefixRo
 
 
 def load_segment_values(team: Team, window: ProfileWindow, per_mille: int) -> list[SegmentValueRow]:
+    # Not run_ai_events_query: it reruns an empty result on events, where this query parses whole documents.
     rows = run_query(
         team,
         _SEGMENTS_SQL,
