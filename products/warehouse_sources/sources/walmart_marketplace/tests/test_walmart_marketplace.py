@@ -225,6 +225,9 @@ def test_returns_mint_a_new_token_on_401_and_send_the_modified_filter_on_every_p
     assert result.paths == ["/v3/token", "/v3/returns", "/v3/token", "/v3/returns", "/v3/returns"]
     returns = [r for r in result.requests if r.path == "/v3/returns"]
     assert [r.param("returnLastModifiedStartDate") for r in returns] == ["2024-06-01T10:00:00Z"] * 3
+    # Walmart rejects a modified start date sent without its end date.
+    end_dates = {r.param("returnLastModifiedEndDate") for r in returns}
+    assert len(end_dates) == 1 and None not in end_dates
     assert returns[2].param("offset") == "200"
     assert [row["returnOrderId"] for row in result.rows] == ["RMA-1", "RMA-2"]
     assert result.committed_states == [WalmartResumeConfig(next_cursor="?sellerId=151&limit=200&offset=200")]

@@ -265,11 +265,13 @@ def _return_rows(
     last_value: Any,
 ) -> Iterator[list[dict[str, Any]]]:
     base: dict[str, Any] = {"limit": config.page_size}
-    if should_use_incremental_field and last_value is not None and config.modified_start_param:
+    if should_use_incremental_field and last_value is not None:
+        assert config.modified_start_param and config.modified_end_param
         start = parse_datetime_value(last_value)
         if start is None:
             raise ValueError(f"Cannot read the incremental cursor {last_value!r} as a datetime")
         base[config.modified_start_param] = format_datetime(start, "iso_z")
+        base[config.modified_end_param] = format_datetime(datetime.now(UTC), "iso_z")
 
     cursor = resume.next_cursor if resume is not None else None
     for page in _cursor_pages(client, config, base, cursor):
