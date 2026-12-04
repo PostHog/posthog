@@ -299,6 +299,13 @@ export const LemonInput = React.forwardRef<HTMLDivElement, LemonInputProps>(func
                         setNumberDraftEmpty(false)
                         onBlur?.(event)
                     }}
+                    onWheel={(event) => {
+                        // The browser steps a focused number input on wheel instead of scrolling the
+                        // page. Blurring first lets the page scroll and leaves the typed value alone.
+                        if (type === 'number' && document.activeElement === event.currentTarget) {
+                            event.currentTarget.blur()
+                        }
+                    }}
                     onKeyDown={(event) => {
                         if (stopPropagation) {
                             event.stopPropagation()

@@ -179,6 +179,23 @@ describe('LemonInput', () => {
         expect(input.value).toBe('100')
     })
 
+    it.each([
+        ['number', false],
+        ['text', true],
+    ] as const)('on wheel over a focused %s input, keeps focus: %s', (type, keepsFocus) => {
+        const { container } = render(
+            type === 'number' ? <NumberFieldHarness /> : <LemonInput type="text" value="abc" onChange={() => {}} />
+        )
+        const input = container.querySelector<HTMLInputElement>('input')!
+
+        input.focus()
+        expect(document.activeElement).toBe(input)
+
+        fireEvent.wheel(input, { deltaY: 100 })
+
+        expect(document.activeElement === input).toBe(keepsFocus)
+    })
+
     it('leaves a cleared text input to its consumer', () => {
         function TextFieldHarness(): JSX.Element {
             const [value, setValue] = useState<string>('abc')
