@@ -49,6 +49,7 @@ import { IconTodayAnalytics } from '../rail-icons/IconTodayAnalytics'
 import { IconTodayAutomate } from '../rail-icons/IconTodayAutomate'
 import { IconTodayChats } from '../rail-icons/IconTodayChats'
 import { IconTodayData } from '../rail-icons/IconTodayData'
+import { IconTodayHogs } from '../rail-icons/IconTodayHogs'
 import { IconTodayHome } from '../rail-icons/IconTodayHome'
 import { IconTodayMonitor } from '../rail-icons/IconTodayMonitor'
 import { IconTodayPeople } from '../rail-icons/IconTodayPeople'
@@ -59,11 +60,12 @@ import { MONITOR_PANE } from '../todayMonitor'
 import { isTodayPaneEnabled } from '../todayPaneFlags'
 import { TodayProductPaneConfig, paneProducts } from '../todayPaneProducts'
 import { todayRecordType } from '../todayRecordTypes'
-import { railPaneForPath } from '../todayShellLogic'
+import { TodayRailPane, railPaneForPath } from '../todayShellLogic'
 
 export const TODAY_PLACE_ICONS: Record<string, { label: string; render: () => JSX.Element }> = {
     home: { label: 'Home', render: () => <IconTodayHome /> },
     chats: { label: 'Chats', render: () => <IconTodayChats /> },
+    hogs: { label: 'Hogs', render: () => <IconTodayHogs /> },
     analytics: { label: 'Analytics', render: () => <IconTodayAnalytics /> },
     people: { label: 'People', render: () => <IconTodayPeople /> },
     release: { label: 'Release', render: () => <IconTodayRelease /> },
@@ -261,26 +263,48 @@ export function placeLinkMatches(link: TodayPlaceLink, href: string, type?: stri
 }
 
 export const CHATS_PLACE = 'chats'
+const HOGS_PLACE = 'hogs'
 
-export function placeHoldsItems(place: TodayPlace): boolean {
-    return !place.link && place.builtin !== CHATS_PLACE
+const PANE_PLACES: Partial<Record<string, { pane: TodayRailPane; roots: () => string[] }>> = {
+    [CHATS_PLACE]: { pane: 'spaces', roots: () => ['/ai', '/spaces'] },
+    [HOGS_PLACE]: { pane: 'hogs', roots: () => [urls.hogs()] },
 }
 
-function isChatsPath(path: string): boolean {
-    return ['/ai', '/spaces'].some((root) => path === root || path.startsWith(`${root}/`))
+export function placePane(place: TodayPlace | null | undefined): TodayRailPane | null {
+    return (place?.builtin && PANE_PLACES[place.builtin]?.pane) || null
+}
+
+export function builtinPlaceAvailable(builtin: string | undefined, featureFlags: FeatureFlagsSet): boolean {
+    const pane = builtin && PANE_PLACES[builtin]?.pane
+    return !pane || isTodayPaneEnabled(pane, featureFlags)
+}
+
+export function placeAvailable(place: TodayPlace, featureFlags: FeatureFlagsSet): boolean {
+    return place.link
+        ? placeLinkAvailable(place.link.href, featureFlags)
+        : builtinPlaceAvailable(place.builtin, featureFlags)
+}
+
+export function placeHoldsItems(place: TodayPlace): boolean {
+    return !place.link && !placePane(place)
+}
+
+function isPanePlacePath(place: TodayPlace, path: string): boolean {
+    const roots = (place.builtin && PANE_PLACES[place.builtin]?.roots()) || []
+    return roots.some((root) => path === root || path.startsWith(`${root}/`))
 }
 
 export function placeContains(place: TodayPlace, href: string, type?: string): boolean {
-    if (place.builtin === CHATS_PLACE) {
-        return isChatsPath(placePath(href))
+    if (placePane(place)) {
+        return isPanePlacePath(place, placePath(href))
     }
     return place.items.some((item) => item.kind === 'link' && placeLinkMatches(item, href, type))
 }
 
 export function placeMatchStrength(place: TodayPlace, href: string): number {
     const path = placePath(href)
-    if (place.builtin === CHATS_PLACE) {
-        return isChatsPath(path) ? path.length + 1000 : -1
+    if (placePane(place)) {
+        return isPanePlacePath(place, path) ? path.length + 1000 : -1
     }
     const links = place.link ? [place.link] : place.items.filter((item): item is TodayPlaceLink => item.kind === 'link')
     return Math.max(-1, ...links.map((link) => linkMatchStrength(link.href, path)))
@@ -368,6 +392,15 @@ export const PLACE_SEEDS: TodayPlaceSeed[] = [
         builtin: CHATS_PLACE,
         name: 'Chats',
         icon: 'chats',
+        items: () => [],
+        showPinned: false,
+        showRecents: false,
+    },
+    {
+        builtin: HOGS_PLACE,
+        name: 'Hogs',
+        icon: 'hogs',
+        homeHref: urls.hogs(),
         items: () => [],
         showPinned: false,
         showRecents: false,

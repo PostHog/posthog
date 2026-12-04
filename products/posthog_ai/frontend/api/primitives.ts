@@ -18,6 +18,7 @@ export type { AttachedContextProviderProps } from '../components/AttachedContext
 // Controlled model + reasoning-effort pickers for a composer footer.
 export { ComposerModelEffortPickers } from '../components/composer/ComposerModelEffortPickers'
 export type { ComposerModelEffortPickersProps } from '../components/composer/ComposerModelEffortPickers'
+export { ComposerBillingIndicator } from '../components/composer/ComposerBillingIndicator'
 
 // The composer's context affordance: @-picker (TaxonomicPopover) + removable chips over the
 // attached-context store. Drop into `Composer.Header`; headless half is in api/logics.

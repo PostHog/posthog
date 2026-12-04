@@ -10,7 +10,7 @@ browser = ["dep:js-sys", "dep:wasm-bindgen"]
 test-support = []
 
 [dependencies]
-hogs-ui = { path = "hogs-ui", default-features = false }
+hogs-design = { path = "../hogs-design" }
 anyhow = "1"
 memchr = "2"
 serde = { version = "1", features = ["derive"] }

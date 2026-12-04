@@ -1,42 +1,41 @@
 import './hogChat.scss'
 
 import { useActions, useValues } from 'kea'
-import {
-    type ClipboardEventHandler,
-    type ReactNode,
-    type RefObject,
-    useCallback,
-    useEffect,
-    useRef,
-    useState,
-} from 'react'
+import { type ClipboardEventHandler, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 
-import { IconChevronDown, IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
+import { IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
 import {
     Button,
+    Callout,
+    CalloutClose,
+    CalloutContent,
+    CalloutDescription,
+    CalloutIcon,
+    Chip,
+    ChipClose,
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
-    DropdownMenuRadioGroup,
-    DropdownMenuRadioItem,
+    DropdownMenuSub,
+    DropdownMenuSubContent,
+    DropdownMenuSubTrigger,
     DropdownMenuTrigger,
 } from '@posthog/quill'
 
-import api from 'lib/api'
-
-import { Composer, QuillComposerLayout, QuillComposerSendButton } from 'products/posthog_ai/frontend/api/composer'
+import {
+    COMPOSER_MENU_CLASS,
+    Composer,
+    QuillComposerLayout,
+    QuillComposerSendButton,
+} from 'products/posthog_ai/frontend/api/composer'
 import { QueuedMessageList } from 'products/posthog_ai/frontend/api/primitives'
 
 import { attachExisting, type ChatAttachment, listChatFiles, uploadChatFile } from './chatFiles'
+import { HogMentionable, HogMentionMenu } from './HogMentionMenu'
+import { HogModelPicker } from './HogModelPicker'
 import { hogsLogic } from './hogsLogic'
-import { type CommandEnvelope, replicaUrl, submitCommand } from './replica'
+import { type CommandEnvelope, submitCommand } from './replica'
 import { hogsStorageKey } from './storageKey'
-import { useHogsResource } from './useHogsResource'
-
-interface Models {
-    models: { id: string; name: string }[]
-    selected: string | null
-}
 
 export function HogComposerFrame({
     value,
@@ -48,6 +47,7 @@ export function HogComposerFrame({
     hasAttachments,
     submitLabel,
     controls,
+    meta,
     chips,
     stop,
     textAreaRef,
@@ -62,6 +62,7 @@ export function HogComposerFrame({
     hasAttachments?: boolean
     submitLabel?: string
     controls?: ReactNode
+    meta?: ReactNode
     chips?: ReactNode
     stop?: ReactNode
     textAreaRef?: RefObject<HTMLTextAreaElement>
@@ -86,6 +87,8 @@ export function HogComposerFrame({
                 textAreaRef={field}
                 chips={chips}
                 controls={controls}
+                meta={meta}
+                singleRow={!!meta}
                 field={
                     <Composer.Field>
                         <Composer.Placeholder>{placeholder}</Composer.Placeholder>
@@ -128,7 +131,7 @@ export function HogChatComposer({
     waiting,
     refresh,
     draft,
-    hogNames,
+    mentionables,
     starters,
     stop,
     context,
@@ -141,7 +144,7 @@ export function HogChatComposer({
     waiting: boolean
     refresh: () => void
     draft: string
-    hogNames: string[]
+    mentionables: HogMentionable[]
     starters: string[]
     stop?: ReactNode
     context?: { label: string; text: () => string | Promise<string> }
@@ -166,16 +169,6 @@ export function HogChatComposer({
     const picker = useRef<HTMLInputElement>(null)
     const field = useRef<HTMLTextAreaElement>(null)
     const pending = useRef<{ text: string; envelope: CommandEnvelope }>()
-    const modelsUrl = `${replicaUrl(project)}/topics/${hog}/models/`
-    const modelList = useHogsResource(
-        useCallback((signal: AbortSignal) => api.get<Models>(modelsUrl, { signal }), [modelsUrl])
-    )
-    const models = modelList.value
-    const mention = /@([^@\n]*)$/.exec(text)
-    const matches =
-        mention && !mention[1].endsWith(' ')
-            ? hogNames.filter((name) => name.toLowerCase().startsWith(mention[1].toLowerCase())).slice(0, 8)
-            : []
     useEffect(() => {
         if (draft) {
             field.current?.focus()
@@ -261,7 +254,6 @@ export function HogChatComposer({
             for (const file of files) {
                 add(await uploadChatFile(project, hog, file))
             }
-            setPaths(undefined)
         })
     }
 
@@ -280,12 +272,15 @@ export function HogChatComposer({
                 }
             }}
         >
-            {starters.length > 0 && !text && (
-                <div className="mb-3 flex flex-wrap gap-2">
+            {starters.length > 0 && !text && !queued && (
+                <div data-quill className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Suggested messages">
                     {starters.map((starter) => (
                         <Button
                             type="button"
                             key={starter}
+                            size="sm"
+                            variant="outline"
+                            data-attr="hogs-starter"
                             onClick={() => {
                                 setText(starter)
                                 field.current?.focus()
@@ -320,35 +315,18 @@ export function HogChatComposer({
                     hold={queued.status === 'failed' ? 'unconfirmed' : null}
                 />
             )}
-            {modelList.error && (
-                <p role="alert">
-                    Could not load chat models.{' '}
-                    <Button type="button" onClick={modelList.retry}>
-                        Retry
-                    </Button>
-                </p>
-            )}
             {(error || queued?.error) && (
-                <p role="alert" className="text-danger">
-                    {error || queued?.error}
-                </p>
+                <Callout tone="destructive" role="alert" className="mb-2">
+                    <CalloutIcon />
+                    <CalloutContent>
+                        <CalloutDescription>{error || queued?.error}</CalloutDescription>
+                    </CalloutContent>
+                    {error && <CalloutClose type="button" onClick={() => setError('')} />}
+                </Callout>
             )}
-            {matches.length > 0 && mention && (
-                <div className="mb-1 flex flex-wrap gap-1">
-                    {matches.map((name) => (
-                        <Button
-                            key={name}
-                            type="button"
-                            onClick={() => {
-                                setText(text.slice(0, mention.index) + '@' + name + ' ')
-                                field.current?.focus()
-                            }}
-                        >
-                            @{name}
-                        </Button>
-                    ))}
-                </div>
-            )}
+            <div className="HogsChatComposer__anchor">
+                <HogMentionMenu text={text} hogs={mentionables} textAreaRef={field} onSelect={setText} />
+            </div>
             <HogComposerFrame
                 value={text}
                 onChange={(value) => setText(value.slice(0, 32000))}
@@ -369,19 +347,22 @@ export function HogChatComposer({
                     (context || attachments.length > 0) && (
                         <>
                             {' '}
-                            {context && <span className="HogsChatComposer__subject">{context.label}</span>}{' '}
+                            {context && (
+                                <Chip className="max-w-full">
+                                    <span className="truncate">{context.label}</span>
+                                </Chip>
+                            )}
                             {attachments.map(({ path }) => (
-                                <Button
-                                    key={path}
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={busy}
-                                    aria-label={`Remove ${path}`}
-                                    onClick={() => setAttachments(attachments.filter((file) => file.path !== path))}
-                                >
-                                    {path} ×
-                                </Button>
+                                <Chip key={path} className="max-w-full">
+                                    <IconDocument />
+                                    <span className="truncate">{path}</span>
+                                    <ChipClose
+                                        type="button"
+                                        disabled={busy}
+                                        aria-label={`Remove ${path}`}
+                                        onClick={() => setAttachments(attachments.filter((file) => file.path !== path))}
+                                    />
+                                </Chip>
                             ))}
                         </>
                     )
@@ -398,7 +379,14 @@ export function HogChatComposer({
                                 event.target.value = ''
                             }}
                         />
-                        <DropdownMenu>
+                        <DropdownMenu
+                            onOpenChange={(open) => {
+                                if (open) {
+                                    setPaths(undefined)
+                                    void listChatFiles(project, hog).then(setPaths, () => setPaths([]))
+                                }
+                            }}
+                        >
                             <DropdownMenuTrigger
                                 render={
                                     <Button type="button" size="icon-sm" aria-label="Add attachments" disabled={busy}>
@@ -406,108 +394,45 @@ export function HogChatComposer({
                                     </Button>
                                 }
                             />
-                            <DropdownMenuContent side="top" align="start">
+                            <DropdownMenuContent side="top" align="start" className={COMPOSER_MENU_CLASS}>
                                 <DropdownMenuItem onClick={() => picker.current?.click()}>
                                     <IconUpload />
                                     Attach files
                                 </DropdownMenuItem>
-                                <DropdownMenuItem
-                                    onClick={() =>
-                                        void perform(async () => setPaths(await listChatFiles(project, hog)))
-                                    }
-                                >
-                                    <IconFolder />
-                                    Hog files
-                                </DropdownMenuItem>
+                                <DropdownMenuSub>
+                                    <DropdownMenuSubTrigger>
+                                        <IconFolder />
+                                        Hog files
+                                    </DropdownMenuSubTrigger>
+                                    <DropdownMenuSubContent className={COMPOSER_MENU_CLASS}>
+                                        {paths === undefined ? (
+                                            <DropdownMenuItem disabled>Loading files…</DropdownMenuItem>
+                                        ) : paths.length === 0 ? (
+                                            <DropdownMenuItem disabled>No files yet</DropdownMenuItem>
+                                        ) : (
+                                            paths.map((path) => (
+                                                <DropdownMenuItem
+                                                    key={path}
+                                                    onClick={() =>
+                                                        void perform(async () => {
+                                                            add(await attachExisting(project, hog, path))
+                                                            field.current?.focus()
+                                                        })
+                                                    }
+                                                >
+                                                    <IconDocument />
+                                                    <span className="max-w-72 truncate">{path}</span>
+                                                </DropdownMenuItem>
+                                            ))
+                                        )}
+                                    </DropdownMenuSubContent>
+                                </DropdownMenuSub>
                             </DropdownMenuContent>
                         </DropdownMenu>
-                        {models && (
-                            <DropdownMenu>
-                                <DropdownMenuTrigger
-                                    render={
-                                        <Button type="button" size="sm" aria-label="Chat model" disabled={busy}>
-                                            {models.models.find((m) => m.id === models.selected)?.name ??
-                                                'Default model'}
-                                            <IconChevronDown />
-                                        </Button>
-                                    }
-                                />
-                                <DropdownMenuContent side="top" align="start" className="max-h-80 overflow-y-auto">
-                                    <DropdownMenuRadioGroup
-                                        value={models.selected ?? ''}
-                                        onValueChange={(selected) =>
-                                            void perform(async () => {
-                                                await api.put<Models>(modelsUrl, {
-                                                    model: selected || null,
-                                                    billing: 'posthog-gateway',
-                                                })
-                                                modelList.retry()
-                                            })
-                                        }
-                                    >
-                                        <DropdownMenuRadioItem value="">Default model</DropdownMenuRadioItem>
-                                        {models.models.map((model) => (
-                                            <DropdownMenuRadioItem key={model.id} value={model.id}>
-                                                {model.name}
-                                            </DropdownMenuRadioItem>
-                                        ))}
-                                    </DropdownMenuRadioGroup>
-                                </DropdownMenuContent>
-                            </DropdownMenu>
-                        )}
                     </>
                 }
+                meta={<HogModelPicker project={project} hog={hog} perform={perform} />}
             />
-            {paths && (
-                <div
-                    role="group"
-                    aria-label="Hog files"
-                    className="HogsHogFilePicker"
-                    onKeyDown={(event) => {
-                        if (event.key === 'Escape') {
-                            event.preventDefault()
-                            setPaths(undefined)
-                            field.current?.focus()
-                        }
-                    }}
-                >
-                    <header>
-                        <strong>Attach a Hog file</strong>
-                        <Button
-                            type="button"
-                            size="sm"
-                            onClick={() => {
-                                setPaths(undefined)
-                                field.current?.focus()
-                            }}
-                        >
-                            Close
-                        </Button>
-                    </header>
-                    {paths.length ? (
-                        paths.map((path, index) => (
-                            <button
-                                type="button"
-                                key={path}
-                                autoFocus={index === 0}
-                                disabled={busy}
-                                onClick={() =>
-                                    void perform(async () => {
-                                        add(await attachExisting(project, hog, path))
-                                        setPaths(undefined)
-                                        field.current?.focus()
-                                    })
-                                }
-                            >
-                                <IconDocument />
-                                <span>{path}</span>
-                            </button>
-                        ))
-                    ) : (
-                        <p>No files yet.</p>
-                    )}
-                </div>
-            )}
         </div>
     )
 }

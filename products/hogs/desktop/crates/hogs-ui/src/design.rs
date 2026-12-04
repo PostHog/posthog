@@ -1,5 +1,6 @@
 //! Persisted application design tokens and shared live color palette.
 //! Updates are private host actions and cannot change view permissions.
+pub use hogs_design::badge_text;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -8,24 +9,6 @@ pub const CAPTION: f32 = 11.5;
 pub const TITLE: f32 = 18.;
 pub const PAGE_INSET: f32 = 24.;
 pub const NAV_ROW: f32 = 30.;
-
-/// Native sidebar badge normalization, also used for browser script badges.
-pub fn badge_text(value: serde_json::Value) -> Option<String> {
-    let value = if value.is_object() {
-        value["value"].clone()
-    } else {
-        value
-    };
-    let text = match value {
-        serde_json::Value::Number(n) if n.as_f64() == Some(0.) => return None,
-        serde_json::Value::Number(n) if n.as_f64().is_some_and(|n| n > 99.) => "99+".into(),
-        serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => s.trim().to_owned(),
-        _ => return None,
-    };
-    let text: String = text.chars().take(4).collect();
-    (!text.is_empty()).then_some(text)
-}
 
 /// The Light theme, and what a new install starts with. `theme::DEFAULT` is
 /// the older blue-accented palette: it stays as the lookup table that maps the

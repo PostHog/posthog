@@ -47,6 +47,7 @@ export const TodayPlacesPartialUpdateBody = () => zod.object({
         .enum([
             'home',
             'chats',
+            'hogs',
             'analytics',
             'people',
             'release',
@@ -87,11 +88,11 @@ export const TodayPlacesPartialUpdateBody = () => zod.object({
             'headset',
         ])
         .describe(
-            '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+            '\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
         )
         .optional()
         .describe(
-            'New icon of the tile.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+            'New icon of the tile.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
         ),
     show_pinned: zod.boolean().optional().describe('Whether the sidebar shows pinned pages.'),
     show_recents: zod.boolean().optional().describe('Whether the sidebar shows recent pages.'),
@@ -151,6 +152,7 @@ export const TodayPlacesIconUpdateBody = () => zod.object({
                 .enum([
                     'home',
                     'chats',
+                    'hogs',
                     'analytics',
                     'people',
                     'release',
@@ -191,13 +193,13 @@ export const TodayPlacesIconUpdateBody = () => zod.object({
                     'headset',
                 ])
                 .describe(
-                    '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                    '\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                 ),
             zod.null(),
         ])
         .optional()
         .describe(
-            "Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
+            "Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
         ),
 })
 
@@ -260,6 +262,7 @@ export const TodayPlacesItemsCreateBody = () => zod.object({
                             .enum([
                                 'home',
                                 'chats',
+                                'hogs',
                                 'analytics',
                                 'people',
                                 'release',
@@ -300,13 +303,13 @@ export const TodayPlacesItemsCreateBody = () => zod.object({
                                 'headset',
                             ])
                             .describe(
-                                '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                                '\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                             ),
                         zod.null(),
                     ])
                     .optional()
                     .describe(
-                        'Icon key. Leave out to show the icon of the product the link points to.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                        'Icon key. Leave out to show the icon of the product the link points to.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                     ),
             })
         )
@@ -351,6 +354,7 @@ export const TodayPlacesItemsPartialUpdateBody = () => zod.object({
                 .enum([
                     'home',
                     'chats',
+                    'hogs',
                     'analytics',
                     'people',
                     'release',
@@ -391,13 +395,13 @@ export const TodayPlacesItemsPartialUpdateBody = () => zod.object({
                     'headset',
                 ])
                 .describe(
-                    '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                    '\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                 ),
             zod.null(),
         ])
         .optional()
         .describe(
-            "New icon of a link. Null shows the page's own icon.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
+            "New icon of a link. Null shows the page's own icon.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
         ),
 })
 
@@ -505,6 +509,7 @@ export const TodayPlacesCreateCreateBody = () => zod.object({
                 .enum([
                     'home',
                     'chats',
+                    'hogs',
                     'analytics',
                     'people',
                     'release',
@@ -545,13 +550,13 @@ export const TodayPlacesCreateCreateBody = () => zod.object({
                     'headset',
                 ])
                 .describe(
-                    '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                    '\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                 ),
             zod.null(),
         ])
         .optional()
         .describe(
-            "Icon of the tile. Defaults to star, or to the page's icon for a link tile.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
+            "Icon of the tile. Defaults to star, or to the page's icon for a link tile.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset"
         ),
     items: zod
         .array(
@@ -586,6 +591,7 @@ export const TodayPlacesCreateCreateBody = () => zod.object({
                             .enum([
                                 'home',
                                 'chats',
+                                'hogs',
                                 'analytics',
                                 'people',
                                 'release',
@@ -626,13 +632,13 @@ export const TodayPlacesCreateCreateBody = () => zod.object({
                                 'headset',
                             ])
                             .describe(
-                                '\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                                '\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                             ),
                         zod.null(),
                     ])
                     .optional()
                     .describe(
-                        'Icon key. Leave out to show the icon of the product the link points to.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
+                        'Icon key. Leave out to show the icon of the product the link points to.\n\n\* `home` - Home\n\* `chats` - Chats\n\* `hogs` - Hogs\n\* `analytics` - Analytics\n\* `people` - People\n\* `release` - Release\n\* `monitor` - Monitor\n\* `automate` - Automate\n\* `data` - Data\n\* `star` - Star\n\* `bolt` - Bolt\n\* `bug` - Bug\n\* `flask` - Flask\n\* `rocket` - Rocket\n\* `heart` - Heart\n\* `target` - Target\n\* `book` - Book\n\* `globe` - Globe\n\* `letter` - Letter\n\* `sparkles` - Sparkles\n\* `folder` - Folder\n\* `bell` - Bell\n\* `code` - Code\n\* `shield` - Shield\n\* `stack` - Stack\n\* `dashboard` - Dashboard\n\* `list` - List\n\* `graph` - Graph\n\* `pulse` - Pulse\n\* `bulb` - Light bulb\n\* `calendar` - Calendar\n\* `cake` - Cake\n\* `megaphone` - Megaphone\n\* `wrench` - Wrench\n\* `testtube` - Test tube\n\* `notebook` - Notebook\n\* `piggy` - Piggy bank\n\* `coffee` - Coffee\n\* `puzzle` - Puzzle\n\* `lock` - Lock\n\* `headset` - Headset'
                     ),
             })
         )

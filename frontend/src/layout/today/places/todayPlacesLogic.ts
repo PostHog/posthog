@@ -36,6 +36,7 @@ import {
     placeHasLink,
     placeItemLabel,
     placeFromApi,
+    placeAvailable,
     placeLinkAvailable,
     placeMatchStrength,
     placeSeedFor,
@@ -68,6 +69,7 @@ export interface todayPlacesLogicValues {
     placesVersion: number | null
     storedPlaces: TodayPlace[] | null
     places: TodayPlace[]
+    availablePlaces: TodayPlace[]
     activePlaceId: string
     activePlace: TodayPlace | null
     legacyPane: TodayLegacyPane | null
@@ -300,8 +302,13 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
             (s) => [s.storedPlaces],
             (storedPlaces: TodayPlace[] | null): TodayPlace[] => storedPlaces ?? defaultPlaces(),
         ],
+        availablePlaces: [
+            (s) => [s.places, s.featureFlags],
+            (places: TodayPlace[], featureFlags: FeatureFlagsSet): TodayPlace[] =>
+                places.filter((place) => placeAvailable(place, featureFlags)),
+        ],
         activePlace: [
-            (s) => [s.places, s.activePlaceId],
+            (s) => [s.availablePlaces, s.activePlaceId],
             (places: TodayPlace[], activePlaceId: string): TodayPlace | null =>
                 places.find((place) => place.id === activePlaceId) ?? places[0] ?? null,
         ],

@@ -4,6 +4,7 @@ import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import type { TodayRailPane } from './todayShellLogic'
 
 const TODAY_PANE_FLAGS: Partial<Record<TodayRailPane, FeatureFlagKey>> = {
+    hogs: FEATURE_FLAGS.HOGS,
     release: FEATURE_FLAGS.RELEASES_AREA,
     monitor: FEATURE_FLAGS.MONITOR_AREA,
     // Automate shares Data's flag, because Destinations move from Data to Automate and neither pane should show alone.

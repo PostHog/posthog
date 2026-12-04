@@ -13,6 +13,6 @@ pub mod design;
 pub mod palettes;
 #[cfg(feature = "components")]
 pub mod settings;
-pub mod theme;
 #[cfg(feature = "components")]
 pub use gpui_kit;
+pub use hogs_design::theme;

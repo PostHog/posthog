@@ -1,13 +1,13 @@
 //! JavaScript view contract, headless engine and retained data models.
 pub mod builtins;
 pub mod datasets;
-pub use hogs_ui::design;
+pub use hogs_design as design;
 pub mod links;
 pub mod scene;
 pub mod script_contract;
 pub mod script_engine;
 pub mod sidebar;
-pub use hogs_ui::theme;
+pub use hogs_design::theme;
 pub mod block_editor {
     pub mod markdown;
     pub mod model;

@@ -17,9 +17,9 @@ An agent-authored workflow can supply the data for a view through a host-selecte
 
 | Package                                                  | Responsibility                                                                                                                                        | First-party dependencies                                                               |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| [hogs-ui](../packages/hogs-script/hogs-ui/)              | Semantic theme, typography, controls, settings forms, composer and layouts. Disable default features for headless theme tokens.                       | None                                                                                   |
+| [hogs-ui](crates/hogs-ui/)                                | Semantic theme, typography, controls, settings forms, composer and layouts. Disable default features for headless theme tokens.                       | hogs-design                                                                            |
 | [hogs-shell](crates/hogs-shell/)                         | Native glass window, workspace and Settings navigation, palette picker, View session pane, topic chat transcript and composer, and agent/model picker | hogs-ui, hogs-protocol                                                                 |
-| [hogs-script](../packages/hogs-script/)                  | JavaScript engine, validation, datasets, scene models and authoring contract                                                                          | hogs-ui with toolkit features disabled                                                 |
+| [hogs-script](../packages/hogs-script/)                  | JavaScript engine, validation, datasets, scene models and authoring contract                                                                          | hogs-design                                                                            |
 | [hogs-render](crates/hogs-render/)                       | Mount a script in a GPUI window. The host implements the operations scripts can request.                                                              | hogs-ui, hogs-script, hogs-workflows, hogs-workflow-ui (feature-dependent)             |
 | [hogs-workflows](crates/hogs-render/hogs-workflows/)     | Workflow definitions and an optional interpreter. The host supplies persistence and external effects.                                                 | None                                                                                   |
 | [hogs-workflow-ui](crates/hogs-render/hogs-workflow-ui/) | Native step outline, timings, visual form and JSON or expression editor                                                                               | hogs-ui, hogs-workflows (native editor)                                                |
@@ -30,11 +30,11 @@ An agent-authored workflow can supply the data for a view through a host-selecte
 | [hogs-notifications](crates/hogs-notifications/)         | Scoped system notification delivery, scheduling, cancellation and an in-memory backend                                                                | None                                                                                   |
 | [hogs-posthog](crates/hogs-posthog/)                     | Project-scoped HTTP (`api`, always available) with optional `oauth`, `tasks`, `chat`, `mcp` and `workflows` features                                  | hogs-protocol (`chat`)                                                                 |
 
-Use a Cargo path dependency or pin a Git dependency to a commit in this repository. When copying files, keep each package's path dependency layout. Copying `crates/hogs-render/` includes its workflow runner, widgets and assets. Keep the shared packages under `../packages/` alongside the desktop workspace. For the shell, copy its dependency directories too. The PostHog adapters can run in a headless host.
+Use a Cargo path dependency or pin a Git dependency to a commit in this repository. When copying files, keep each package's path dependency layout. Copying `crates/hogs-render/` includes its workflow runner, widgets and assets. Keep the shared packages, including `hogs-design`, under `../packages/` alongside the desktop workspace. For the shell, copy its dependency directories too. The PostHog adapters can run in a headless host.
 
 ```toml
 [dependencies]
-hogs-ui = { path = "../hogs/packages/hogs-script/hogs-ui" }
+hogs-ui = { path = "../hogs/desktop/crates/hogs-ui" }
 hogs-posthog = { path = "../hogs/desktop/crates/hogs-posthog", features = ["tasks"] }
 
 ```

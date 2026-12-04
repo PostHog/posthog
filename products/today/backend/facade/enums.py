@@ -120,6 +120,7 @@ class RailDisplay(LabeledStrEnum):
 class PlaceIcon(LabeledStrEnum):
     HOME = "home", "Home"
     CHATS = "chats", "Chats"
+    HOGS = "hogs", "Hogs"
     ANALYTICS = "analytics", "Analytics"
     PEOPLE = "people", "People"
     RELEASE = "release", "Release"

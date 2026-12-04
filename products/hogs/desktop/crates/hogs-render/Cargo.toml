@@ -12,7 +12,7 @@ hot-reload = ["ui", "dep:gpui-hot-reload"]
 
 [dependencies]
 hogs-workflow-ui = { path = "hogs-workflow-ui", optional = true }
-hogs-ui = { path = "../../../packages/hogs-script/hogs-ui", default-features = false }
+hogs-ui = { path = "../hogs-ui", default-features = false }
 hogs-script = { path = "../../../packages/hogs-script", default-features = false }
 hogs-workflows = { path = "hogs-workflows", default-features = false }
 gpui-kit = { version = "=0.9.0", optional = true }

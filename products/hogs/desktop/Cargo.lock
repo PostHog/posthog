@@ -3870,6 +3870,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hogs-design"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "hogs-engine"
 version = "0.1.0"
 dependencies = [
@@ -4021,7 +4028,7 @@ name = "hogs-script"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "hogs-ui",
+ "hogs-design",
  "js-sys",
  "memchr",
  "rquickjs",
@@ -4076,6 +4083,7 @@ name = "hogs-ui"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "hogs-design",
  "serde",
  "serde_json",
 ]

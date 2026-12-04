@@ -1,10 +1,10 @@
 # hogs-ui
 
-Copy this directory into your Rust project. The default features provide GPUI layout, typography, navigation, forms, motion, composer surfaces and settings components. The crate re-exports the GPUI kit its components use.
+Add a path dependency from your Rust project. The default features provide GPUI layout, typography, navigation, forms, motion, composer surfaces and settings components. The crate re-exports the GPUI kit its components use.
 
 ```toml
 [dependencies]
-hogs-ui = { path = "hogs-ui" }
+hogs-ui = { path = "../hogs/desktop/crates/hogs-ui" }
 ```
 
 ```rust
@@ -14,6 +14,8 @@ fn preferences() -> Div {
     components::column().child(settings::note("Changes are saved on this device."))
 }
 ```
+
+If you vendor this crate, keep the relative path to the shared [hogs-design](../../../packages/hogs-design/) crate.
 
 Initialize the toolkit once with `hogs_ui::gpui_kit::init(cx)`. A host supplies its own window, input models, callbacks and persistence. In an existing GPUI Kit application, use `hogs_ui::gpui_kit` for compatible entity and element types.
 

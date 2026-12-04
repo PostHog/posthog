@@ -30,7 +30,7 @@ hogs-protocol = { path = "../../../packages/hogs-protocol" }
 hogs-render = { path = "../../crates/hogs-render", default-features = false, features = ["ui"] }
 hogs-shell = { path = "../../crates/hogs-shell" }
 hogs-topic = { path = "../../../packages/hogs-topic" }
-hogs-ui = { path = "../../../packages/hogs-script/hogs-ui" }
+hogs-ui = { path = "../../crates/hogs-ui" }
 hogs-wire = { path = "../../crates/hogs-wire" }
 open = "5"
 percent-encoding = "2"

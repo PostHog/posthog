@@ -2,7 +2,7 @@
 //! through these blocks; nothing is loaded as a separate module.
 #[cfg(feature = "widgets")]
 pub mod brands;
-pub use hogs_script::design;
+pub use hogs_ui::design;
 pub mod emoji;
 pub use hogs_workflows::{FailureKind, HostError};
 pub mod icons;
@@ -13,9 +13,9 @@ pub mod sdk;
 
 #[cfg(feature = "widgets")]
 pub use gpui_kit;
-pub use hogs_script::theme;
 #[cfg(feature = "widgets")]
 pub use hogs_ui::components as ui;
+pub use hogs_ui::theme;
 pub use serde_json;
 
 #[cfg(all(feature = "ui", not(target_family = "wasm")))]

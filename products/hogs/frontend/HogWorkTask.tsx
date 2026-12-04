@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom'
 import { IconChevronDown, IconDocument, IconMessage, IconPlus, IconStopFilled, IconTrash } from '@posthog/icons'
 import {
     Button,
+    Chip,
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuRadioGroup,
@@ -399,7 +400,11 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                         </Button>
                     ) : undefined
                 }
-                chips={<span className="HogsChatComposer__subject">Task · {task.title}</span>}
+                chips={
+                    <Chip className="max-w-full">
+                        <span className="truncate">Task · {task.title}</span>
+                    </Chip>
+                }
                 controls={
                     <>
                         <span className="HogsTaskModel">{task.model || 'Default model'}</span>
