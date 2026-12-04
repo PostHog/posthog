@@ -984,7 +984,23 @@ jobs:
             actions: write
             contents: read
         steps:
+            - name: Check the branch still points at this commit
+              id: branch-head
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  REF: ${{ github.ref_name }}
+              run: |
+                  set -euo pipefail
+                  head=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${REF}" --jq .object.sha)
+                  if [ "$head" != "$GITHUB_SHA" ]; then
+                      echo "::notice::${REF} moved to ${head}; its own push run releases it, so ${GITHUB_SHA} fans out nothing."
+                      echo "current=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  echo "current=true" >> "$GITHUB_OUTPUT"
+
             - name: Check out
+              if: steps.branch-head.outputs.current == 'true'
               uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
@@ -992,6 +1008,8 @@ jobs:
                   sparse-checkout-cone-mode: false
 
             - name: Force every shared-image channel
+              id: force-shared-image-channels
+              if: steps.branch-head.outputs.current == 'true'
               env:
                   GH_TOKEN: ${{ github.token }}
                   REF: ${{ github.ref_name }}
@@ -1002,13 +1020,15 @@ jobs:
                   gh workflow run container-images-cd.yml --repo "$GITHUB_REPOSITORY" --ref "$REF" -f shared-image-force="$channels"
 
             - name: Build every separately built Python image
+              id: build-python-images
+              if: steps.branch-head.outputs.current == 'true'
               env:
                   GH_TOKEN: ${{ github.token }}
                   REF: ${{ github.ref_name }}
               run: |
                   set -euo pipefail
                   for workflow in cd-llm-analytics-image.yml cd-aeo-image.yml; do
-                      runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$GITHUB_SHA" --event push --json databaseId --jq length)
+                      runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" --commit "$GITHUB_SHA" --json databaseId --jq length)
                       if [ "$runs" -gt 0 ]; then
                           echo "${workflow} already runs for ${GITHUB_SHA}."
                           continue

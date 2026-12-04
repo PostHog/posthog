@@ -1426,6 +1426,23 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
             runs,
         }))
     ),
+    ...['force-shared-image-channels', 'build-python-images'].flatMap((step) =>
+        [
+            { name: 'branch still at the built commit', current: 'true', runs: true },
+            { name: 'branch moved past the built commit', current: 'false', runs: false },
+        ].map(({ name, current, runs }) => ({
+            file: 'container-images-cd.yml',
+            job: 'paused_release_fanout',
+            step,
+            scenario: {
+                name,
+                github: push(),
+                vars: PUBLIC_IMAGES_PAUSED,
+                steps: { paused_release_fanout: { 'branch-head': { outputs: { current } } } },
+            },
+            runs,
+        }))
+    ),
 ]
 
 const namedJobs = (file: string): Set<string> =>
