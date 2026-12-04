@@ -10,7 +10,7 @@ from __future__ import annotations
 import uuid
 import base64
 import hashlib
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -35,6 +35,7 @@ from posthog.models.oauth import (
     OAuthApplication,
     OAuthRefreshToken,
     ProvisioningSigning,
+    auth_code_revocation,
     lock_oauth_connection,
 )
 from posthog.models.user import User
@@ -236,21 +237,18 @@ class OAuthTokenView(ProvisioningAPIView):
             capture_provisioning_event("token_exchange", "user_not_found", grant_type="authorization_code")
             raise ProvisioningError("invalid_grant", "User not found")
 
-        # Lock the app row before reading the revoke stamp and minting, so this serializes
-        # with revoke_application_sessions (see lock_application). Provisioning auth codes
-        # live in the cache, not OAuthGrant, so the revoke's sweep can't reach them — the
-        # `issued_at` carried on the code is what a revoke is checked against. Codes minted
-        # before `issued_at` shipped lack the field; fail closed (they expire in
-        # AUTH_CODE_TTL_SECONDS and the client can re-run the flow).
+        # Take the connection lock, then the app row lock, before checking the code against the
+        # revoke stamps and minting, so this serializes with revoke_oauth_session and
+        # revoke_application_sessions.
         with transaction.atomic():
+            lock_oauth_connection(user_id=user.id, application_id=oauth_app.pk)
             locked_app = lock_application(oauth_app.pk)
-            sessions_revoked_at = locked_app.sessions_revoked_at if locked_app else None
-            if sessions_revoked_at is not None:
-                issued_at_raw = code_data.get("issued_at")
-                issued_at = datetime.fromisoformat(issued_at_raw) if issued_at_raw else None
-                if issued_at is None or issued_at < sessions_revoked_at:
-                    capture_provisioning_event("token_exchange", "sessions_revoked", grant_type="authorization_code")
-                    raise ProvisioningError("invalid_grant", "Application sessions were revoked; re-authorize.")
+            revocation = auth_code_revocation(
+                application=locked_app or oauth_app, user_id=user.id, issued_at=code_data.get("issued_at")
+            )
+            if revocation is not None:
+                capture_provisioning_event("token_exchange", revocation.value, grant_type="authorization_code")
+                raise ProvisioningError("invalid_grant", revocation.error_description)
 
             # Direct-mint bypasses /authorize's OAuthValidator, so the per-app scope
             # ceiling has to be enforced here before the token is created by hand.
