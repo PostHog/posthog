@@ -381,9 +381,8 @@ pub struct ActiveState {
     /// The stream reconnects after a backoff, so a request sent since then
     /// may wait it out. It is no RTT sample, and its failure says nothing
     /// about its keys. The first such request the worker answers clears the
-    /// mark. A worker that left the pool keeps its mark until nothing sent to
-    /// it is in flight, because a dead worker often leaves the pool while
-    /// requests still wait out its reconnect.
+    /// mark. A worker that left the pool keeps its mark while requests sent to
+    /// it are in flight, because they still wait out its reconnect.
     reconnecting: HashMap<WorkerId, Instant>,
     drains: PartitionDrains,
 }

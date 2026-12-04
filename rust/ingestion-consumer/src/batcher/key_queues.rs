@@ -14,10 +14,8 @@ use crate::debug_recorder::{partition_offsets, PartitionOffsets};
 use crate::types::{Group, SerializedKafkaMessage};
 
 /// Failed requests, with no message of the key finished in between, after
-/// which a key is isolated: it goes out alone, one key per request. One failure is often collateral, such as a worker
-/// that left. A key that hangs or kills its worker fails every time. Alone,
-/// it no longer fails the keys packed with it, but each of its failures still
-/// fails every request on its worker's stream.
+/// which a key goes out alone. One failure is often collateral, such as a
+/// worker that left, so one is not enough.
 const ISOLATION_FAILURES: u32 = 2;
 
 #[derive(Clone, Debug)]
@@ -229,9 +227,7 @@ struct KeyState {
     unfinished_attempts: u32,
     /// The key finished a message since it last finished a run.
     progressed: bool,
-    /// Failed requests since the key last finished a message. A collateral
-    /// failure, a bounce, or a partial that finished none of the key's
-    /// messages leaves it, because none of them says anything about the key.
+    /// Failed requests since the key last finished a message.
     failed_attempts: u32,
 }
 
