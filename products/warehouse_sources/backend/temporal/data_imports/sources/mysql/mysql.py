@@ -1099,6 +1099,14 @@ def _is_transient_no_available_tidb_instances(e: BaseException) -> bool:
     return _TIDB_NO_AVAILABLE_INSTANCES_TOKEN in " ".join(str(arg) for arg in e.args)
 
 
+# Some MySQL proxies accept our connection, then fail to reach their own backend. They pass
+# the backend's client error back to us as a 2013 error packet: "Lost connection to server at
+# 'handshake: reading initial communication packet', system error: 111" (111 is ECONNREFUSED).
+# This is a proxy whose backend is briefly down, so a fresh attempt recovers. Match the stable
+# phrase, not the system error number.
+_PROXY_BACKEND_HANDSHAKE_TOKEN = "reading initial communication packet"
+
+
 def _is_transient_metadata_query_reset(e: BaseException) -> bool:
     """Return True if a metadata query's connection was reset mid-query — a transient blip.
 
@@ -1109,15 +1117,17 @@ def _is_transient_metadata_query_reset(e: BaseException) -> bool:
     A bare `ConnectionResetError` payload means the socket itself was reset (an overloaded
     server, a proxy/load-balancer cycling its backend, a momentary network blip), not the
     bad-plan filesort-timeout symptom `_is_bad_plan_error` also keys on this code for — that one
-    only applies to the streaming data query, which has its own FORCE INDEX fallback. Match the
-    stable strerror phrase, not the volatile host.
+    only applies to the streaming data query, which has its own FORCE INDEX fallback. A proxy that
+    relays its own failed backend handshake (`_PROXY_BACKEND_HANDSHAKE_TOKEN`) is the same
+    transient class. Match the stable phrases, not the volatile host.
     """
     if not isinstance(e, pymysql.err.OperationalError):
         return False
     code = e.args[0] if e.args else None
     if code != _LOST_CONNECTION_DURING_QUERY_CODE:
         return False
-    return _CONNECTION_RESET_TOKEN in " ".join(str(arg) for arg in e.args)
+    args_text = " ".join(str(arg) for arg in e.args)
+    return _CONNECTION_RESET_TOKEN in args_text or _PROXY_BACKEND_HANDSHAKE_TOKEN in args_text
 
 
 def _retry_on_transient_tablet_unavailable(
