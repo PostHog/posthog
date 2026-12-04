@@ -870,6 +870,11 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "llma-cluster-trends",
+    "product": "temporal/ai_observability",
+    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "llma-eval-reports-count-triggered-coordinator",
     "product": "temporal/ai_observability",
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"

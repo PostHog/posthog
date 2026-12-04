@@ -182,6 +182,46 @@ def fetch_item_embeddings_for_clustering(
     return item_ids, embeddings_map, batch_run_ids_map
 
 
+def _daily_trend_sample_sql() -> str:
+    from posthog.hogql.escape_sql import escape_clickhouse_identifier
+
+    from posthog.clickhouse.materialized_columns import get_materialized_column_for_property
+
+    trace_column = get_materialized_column_for_property("events", "properties", "$ai_trace_id")
+    trace_id = (
+        escape_clickhouse_identifier(trace_column.name)
+        if trace_column
+        else "JSONExtractString(properties, '$ai_trace_id')"
+    )
+    return f"""
+        WITH eligible_embeddings AS (
+            SELECT substring(document_id, 1, length(document_id) - length(%(suffix)s)) AS item_id,
+                metadata, embedding, inserted_at, timestamp
+            FROM distributed_posthog_document_embeddings_text_embedding_3_large_3072
+            WHERE team_id = %(team)s AND product = %(product)s AND document_type = %(document_type)s
+                AND timestamp >= %(start)s AND timestamp < %(cutoff)s
+                AND inserted_at < %(cutoff)s AND JSONExtractString(metadata, 'job_id') = %(job)s
+                AND JSONExtractString(metadata, 'job_scope') = %(scope)s AND endsWith(document_id, %(suffix)s)
+                AND length(embedding) = 3072
+        ), sampled_items AS (
+            SELECT if(%(is_generation)s, toString(uuid), {trace_id}) AS item_id,
+                argMin({trace_id}, timestamp) AS parent_id, min(timestamp) AS started
+            FROM events
+            WHERE team_id = %(team)s AND event IN %(source_events)s AND timestamp < %(end)s
+                AND (NOT %(is_generation)s OR timestamp >= %(start)s)
+                AND item_id GLOBAL IN (SELECT DISTINCT item_id FROM eligible_embeddings)
+            GROUP BY item_id
+            HAVING started >= %(start)s AND started < %(end)s
+            ORDER BY cityHash64(item_id), item_id LIMIT %(limit)s
+        )
+        SELECT v.item_id, argMax(tuple(JSONExtractString(v.metadata, 'batch_run_id'), v.embedding),
+                   tuple(v.inserted_at, v.timestamp)) AS prepared, items.parent_id, items.started
+        FROM eligible_embeddings AS v GLOBAL INNER JOIN sampled_items AS items ON v.item_id = items.item_id
+        GROUP BY v.item_id, items.parent_id, items.started
+        ORDER BY cityHash64(v.item_id), v.item_id
+    """
+
+
 def fetch_daily_trend_sample(
     team: Team,
     job_id: str,
@@ -192,49 +232,14 @@ def fetch_daily_trend_sample(
     limit: int,
     analysis_level: AnalysisLevel,
 ) -> list["TrendItem"]:
-    from posthog.hogql.escape_sql import escape_clickhouse_identifier
-
     from posthog.clickhouse.client import sync_execute
-    from posthog.clickhouse.materialized_columns import get_materialized_column_for_property
 
     from products.ai_observability.backend.facade.cluster_trends import TrendItem
 
     is_generation = analysis_level == "generation"
-    trace_column = get_materialized_column_for_property("events", "properties", "$ai_trace_id")
-    trace_id = (
-        escape_clickhouse_identifier(trace_column.name)
-        if trace_column
-        else "JSONExtractString(properties, '$ai_trace_id')"
-    )
     with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
         rows = sync_execute(
-            f"""
-            WITH eligible_embeddings AS (
-                SELECT substring(document_id, 1, length(document_id) - length(%(suffix)s)) AS item_id,
-                    metadata, embedding, inserted_at, timestamp
-                FROM distributed_posthog_document_embeddings_text_embedding_3_large_3072
-                WHERE team_id = %(team)s AND product = %(product)s AND document_type = %(document_type)s
-                    AND timestamp >= %(start)s AND timestamp < %(cutoff)s
-                    AND inserted_at < %(cutoff)s AND JSONExtractString(metadata, 'job_id') = %(job)s
-                    AND JSONExtractString(metadata, 'job_scope') = %(scope)s AND endsWith(document_id, %(suffix)s)
-                    AND length(embedding) = 3072
-            ), sampled_items AS (
-                SELECT if(%(is_generation)s, toString(uuid), {trace_id}) AS item_id,
-                    argMin({trace_id}, timestamp) AS parent_id, min(timestamp) AS started
-                FROM events
-                WHERE team_id = %(team)s AND event IN %(source_events)s AND timestamp < %(end)s
-                    AND (NOT %(is_generation)s OR timestamp >= %(start)s)
-                    AND item_id GLOBAL IN (SELECT DISTINCT item_id FROM eligible_embeddings)
-                GROUP BY item_id
-                HAVING started >= %(start)s AND started < %(end)s
-                ORDER BY cityHash64(item_id), item_id LIMIT %(limit)s
-            )
-            SELECT v.item_id, argMax(tuple(JSONExtractString(v.metadata, 'batch_run_id'), v.embedding),
-                       tuple(v.inserted_at, v.timestamp)) AS prepared, items.parent_id, items.started
-            FROM eligible_embeddings AS v GLOBAL INNER JOIN sampled_items AS items ON v.item_id = items.item_id
-            GROUP BY v.item_id, items.parent_id, items.started
-            ORDER BY cityHash64(v.item_id), v.item_id
-            """,
+            _daily_trend_sample_sql(),
             {
                 "team": team.id,
                 "job": job_id,
