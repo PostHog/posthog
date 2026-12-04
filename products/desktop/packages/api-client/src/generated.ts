@@ -12519,7 +12519,7 @@ export namespace Schemas {
               }> | null)
             | undefined;
         /**
-         * Columns a row filter on this schema may use, with the operators each accepts. `null` means any column in `available_columns` with any operator, which is the case for SQL sources. A list means the source can filter on these columns only; an empty list means this schema accepts no row filter.
+         * Columns and operators pushed down to the source for this schema. `null` means every filter on any column in `available_columns` pushes down to the source query. A non-empty list means only those `(column, operator)` pairs push down and other filters on `available_columns` run in the sync pipeline after extraction. An empty list means no filters push down and all filters run in the sync pipeline after extraction.
          */
         row_filter_columns: Array<RowFilterColumn> | null;
         /**
