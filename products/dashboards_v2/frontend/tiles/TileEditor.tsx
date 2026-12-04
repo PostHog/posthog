@@ -24,7 +24,6 @@ import { findPanel } from '../panels/core/panelSpec'
 import { PanelCrashed } from '../panels/core/PanelView'
 import { TileEditorPreview } from './TileEditorPreview'
 
-/** The panel beside the dashboard where a person edits one tile, with the controls its panel type supplies. */
 export function TileEditor({ dashboardRef }: { dashboardRef: RefObject<HTMLElement | null> }): JSX.Element {
     const { activeTab, panels, editingTileId, showEditor, onEdit } = useDashboard()
     const editing = contentTilesInOrder(activeTab.tiles).find((tile) => tile.id === editingTileId)

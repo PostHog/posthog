@@ -7,7 +7,6 @@ import { Field, FieldLabel, Switch } from '@posthog/quill'
 import type { ChartOptionField } from '../chartOptionFields'
 import { ChartOptionChoice } from './ChartOptionChoice'
 
-/** A row for each option of a kind of chart: its name, then its control. A change saves at once. */
 export function ChartOptions({
     fields,
     values,

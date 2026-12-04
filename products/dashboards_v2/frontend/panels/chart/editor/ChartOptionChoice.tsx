@@ -2,7 +2,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 import { choiceLabel } from '../chartOptionFields'
 
-/** An option with a few named values. Unset, it shows the first one, which is what a chart draws by default. */
+/** Unset, it shows the first choice, which is what a chart draws by default. */
 export function ChartOptionChoice({
     id,
     optionKey,

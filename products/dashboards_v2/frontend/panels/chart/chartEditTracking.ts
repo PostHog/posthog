@@ -1,6 +1,5 @@
 import posthog from 'posthog-js'
 
-/** Where a person changed the chart: the tile's menu or its Edit panel. */
 type ChartEditSource = 'menu' | 'editor'
 
 // pinned: analytics event and property names below. Renaming them breaks the insights that read them.

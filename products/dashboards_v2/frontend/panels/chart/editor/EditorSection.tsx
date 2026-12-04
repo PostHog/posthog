@@ -4,7 +4,6 @@ import type { ReactNode } from 'react'
 
 import { AccordionContent, AccordionItem, AccordionTrigger } from '@posthog/quill'
 
-/** One part of a tile's Edit panel. Closed, it shows what is set now, and it draws its controls only once opened. */
 export function EditorSection({
     value,
     title,

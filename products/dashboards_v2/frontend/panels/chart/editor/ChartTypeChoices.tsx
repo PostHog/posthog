@@ -6,7 +6,6 @@ import type { DataFrame } from '../../../query/queryTypes'
 import type { VizDefinition } from '../vizTypes'
 import { ChartTypePreview } from './ChartTypePreview'
 
-/** Kinds of chart to pick from, each with a preview of the chart's own data drawn as that kind. */
 export function ChartTypeChoices({
     vizTypes,
     current,
@@ -15,7 +14,6 @@ export function ChartTypeChoices({
     onPick,
 }: {
     vizTypes: VizDefinition[]
-    /** The chart's own kind, which shows as picked. */
     current: string
     frames: DataFrame[] | undefined
     /** The chart's own options. Only its own kind is drawn with them, since a switch of kind drops them. */

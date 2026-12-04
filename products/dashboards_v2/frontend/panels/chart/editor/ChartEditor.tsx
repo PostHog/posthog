@@ -13,7 +13,6 @@ import { ChartTypePicker } from './ChartTypePicker'
 import { EditorSection } from './EditorSection'
 import { useShownFrames } from './useShownFrames'
 
-/** A chart tile's Edit panel: sections that start closed, for the kind of chart and the options of that kind. */
 export function ChartEditor({
     panel,
     setConfig,

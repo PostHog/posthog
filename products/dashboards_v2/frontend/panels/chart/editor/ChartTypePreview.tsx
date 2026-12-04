@@ -13,9 +13,6 @@ function NoFit(): JSX.Element {
     return <span className="ChartTypePreview__message">Can't show this data</span>
 }
 
-/**
- * A small, still picture of `frames` drawn as `viz` with `options`, or of sample data without frames.
- */
 export function ChartTypePreview({
     viz,
     frames = SAMPLE_FRAMES,

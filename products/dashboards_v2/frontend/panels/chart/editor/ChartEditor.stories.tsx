@@ -28,10 +28,9 @@ export default meta
 
 type Story = StoryObj<typeof Editable>
 
-/** Each section closed, showing what is set now. */
 export const Closed: Story = { args: { viz: { type: 'bar', options: { stack: true } } } }
 
-/** Each section open. The previews draw sample data, since no chart has drawn this panel's own. */
+/** The previews draw sample data, since no chart has drawn this panel's own. */
 export const Opened: Story = {
     ...Closed,
     play: async ({ canvasElement }) => {

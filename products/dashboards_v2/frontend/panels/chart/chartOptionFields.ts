@@ -11,7 +11,6 @@ function optionLabel(key: string, field: z.ZodType): string {
     return field.meta()?.title ?? field.description ?? key.charAt(0).toUpperCase() + key.slice(1)
 }
 
-/** A control for each option a kind of chart declares: a switch for a boolean, a choice for an enum. */
 export function chartOptionFields(viz: VizSpec): ChartOptionField[] {
     if (!(viz.optionsSchema instanceof z.ZodObject)) {
         return []
@@ -35,7 +34,6 @@ export function choiceLabel(choice: string): string {
     return choice.charAt(0).toUpperCase() + choice.slice(1)
 }
 
-/** The options a person has set, in a few words: the switches that are on and the choices picked. */
 export function chartOptionsSummary(fields: ChartOptionField[], values: Record<string, unknown>): string {
     return fields
         .flatMap((field) => {

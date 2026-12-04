@@ -16,7 +16,6 @@ function sectionsOf(vizTypes: VizDefinition[]): { label: string; vizTypes: VizDe
         .filter((section) => section.vizTypes.length > 0)
 }
 
-/** The kinds of chart a tile can switch to, one section at a time. It starts on the section of the tile's own kind. */
 export function ChartTypePicker({
     vizTypes,
     current,

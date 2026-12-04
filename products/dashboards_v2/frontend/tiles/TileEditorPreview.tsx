@@ -12,15 +12,11 @@ const FLIGHT = { duration: 250, easing: 'cubic-bezier(0.215, 0.61, 0.355, 1)' }
 
 const MOST_GROWTH = 1.5
 
-/** How much bigger the lifted copy is than its tile: as much as the room allows, and smaller when the tile does not fit. */
 function liftedScale(tile: DOMRect, room: DOMRect): number {
     return Math.min(MOST_GROWTH, room.width / tile.width, room.height / tile.height)
 }
 
-/**
- * The tile being edited, lifted above the dimmed dashboard and held beside the panel. It is a second copy in the
- * tile's shape, drawn bigger where there is room, and its cell in the grid hides while the copy is up.
- */
+/** A second copy of the tile being edited, above the dimmed dashboard. Its cell in the grid hides while the copy is up. */
 export function TileEditorPreview({
     tileId,
     panel,
