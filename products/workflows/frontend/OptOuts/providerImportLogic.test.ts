@@ -336,6 +336,7 @@ describe('providerImportLogic', () => {
             [200, [importRun('completed')]],
         ]
         retrieved = importRun('running')
+        const toastSuccess = jest.spyOn(lemonToast, 'success')
         const banner = providerImportBannerLogic()
 
         await expectLogic(logic, () => {
@@ -350,9 +351,11 @@ describe('providerImportLogic', () => {
         await expectLogic(logic).toDispatchActions(['loadImportRunsSuccess', 'importRunFinished'])
         expect(banner.values.activeImportRuns).toEqual([])
         expect(banner.values.finishedImportRuns.map((run) => run.status)).toEqual(['completed'])
+        expect(toastSuccess).not.toHaveBeenCalled()
 
-        banner.actions.dismissFinishedImportRun('run-1')
+        logic.actions.selectProvider('customerio')
         expect(banner.values.finishedImportRuns).toEqual([])
+        toastSuccess.mockRestore()
         banner.unmount()
     })
 
@@ -381,6 +384,7 @@ describe('providerImportLogic', () => {
         expect(toastSuccess).toHaveBeenCalledWith('Customer.io import finished.')
         logic.actions.closeImportModal()
         expect(banner.values.finishedImportRuns).toEqual([])
+        toastSuccess.mockRestore()
         banner.unmount()
     })
 

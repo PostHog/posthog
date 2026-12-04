@@ -40,10 +40,11 @@ export function importNextActions({
     const templateUrls = [...new Set(urlsOfImportedItems.filter((url) => TEMPLATE_PATH.test(url)))]
     const cohortUrl = urlsOfImportedItems.find((url) => COHORT_PATH.test(url))
     const actions: ImportNextAction[] = []
-    // Until every imported domain's status loads, a verified one can't be told from one that still needs work.
-    if (domainSenders.every(({ integrationId }) => !!domainStatuses?.[integrationId])) {
+    // Until the statuses load, a verified domain can't be told from one that still needs work. A domain whose status
+    // read failed, such as one deleted since the import, gets no action.
+    if (domainSenders.length === 0 || domainStatuses !== null) {
         const unverifiedSenders = domainSenders.filter(
-            ({ integrationId }) => !domainStatuses?.[integrationId]?.verified
+            ({ integrationId }) => domainStatuses?.[integrationId] && !domainStatuses[integrationId].verified
         )
         if (unverifiedSenders.length === 1) {
             actions.push({

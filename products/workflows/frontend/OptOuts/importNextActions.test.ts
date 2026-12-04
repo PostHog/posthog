@@ -61,15 +61,23 @@ describe('importNextActions', () => {
             ],
         },
         {
-            name: 'holds back the domain action until every imported domain has a status',
+            name: 'holds back the domain action until the statuses load',
             items: [],
-            domainSenders: [
-                { domain: 'mail.example.com', integrationId: 3 },
-                { domain: 'news.example.com', integrationId: 4 },
-            ],
-            domainStatuses: { 3: status(false) },
+            domainSenders: [{ domain: 'mail.example.com', integrationId: 3 }],
+            domainStatuses: null,
             hasVerifiedSender: false,
             expected: [],
+        },
+        {
+            name: 'skips a domain whose status could not be read',
+            items: [],
+            domainSenders: [
+                { domain: 'gone.example.com', integrationId: 3 },
+                { domain: 'news.example.com', integrationId: 4 },
+            ],
+            domainStatuses: { 4: status(false) },
+            hasVerifiedSender: true,
+            expected: [{ key: 'verify-domain', to: '/workflows/channels/email/4' }],
         },
         {
             name: 'offers nothing for verified domains, failed items, or senders that are still loading',

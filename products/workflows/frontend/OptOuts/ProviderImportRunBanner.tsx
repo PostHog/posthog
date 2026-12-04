@@ -19,10 +19,6 @@ export function ProviderImportRunBanner({ entryPoint }: { entryPoint: ImportEntr
         useValues(providerImportBannerLogic)
     const { dismissFinishedImportRun } = useActions(providerImportBannerLogic)
     const { openImportModal } = useActions(providerImportLogic)
-    const openResults = (run: ProviderImportRunApi): void => {
-        dismissFinishedImportRun(run.id)
-        openImportModal(run.provider, entryPoint, true)
-    }
 
     if (isImportModalOpen || (activeImportRuns.length === 0 && finishedImportRuns.length === 0)) {
         return null
@@ -56,7 +52,7 @@ export function ProviderImportRunBanner({ entryPoint }: { entryPoint: ImportEntr
                             onClose={() => dismissFinishedImportRun(run.id)}
                             action={{
                                 children: 'See results',
-                                onClick: () => openResults(run),
+                                onClick: () => openImportModal(run.provider, entryPoint, true),
                                 'data-attr': `${run.provider}-import-banner-see-results`,
                             }}
                         >
@@ -70,7 +66,7 @@ export function ProviderImportRunBanner({ entryPoint }: { entryPoint: ImportEntr
                             onClose={() => dismissFinishedImportRun(run.id)}
                             action={{
                                 children: 'See what failed',
-                                onClick: () => openResults(run),
+                                onClick: () => openImportModal(run.provider, entryPoint, true),
                                 'data-attr': `${run.provider}-import-banner-see-failures`,
                             }}
                         >
