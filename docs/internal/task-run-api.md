@@ -167,7 +167,9 @@ It is `null` for a caller who cannot read the latest run's analytics context.
 
 A done task refuses new runs, cloud resumes, and follow-up messages with `409`.
 `POST /api/projects/{team_id}/tasks/{task_id}/close/` moves an idle task to done.
-A task becomes done when every pull request it opened is merged or closed.
+A task becomes done when every pull request it opened is merged or closed, unless its profile turns off `done_when_pull_requests_close`.
+Chat tasks on the `user`, `posthog_ai`, `slack` and `signals.inbox` profiles, and the profiles derived from them, stay open so the person can keep working in the same thread.
+Merged and closed pull requests are still recorded on every task.
 A task on one of these profiles also becomes done when a run completes: `review_hog`, `conversations.support_reply`, `signals.scout_suggestions`, `signals.scout`, `signals.scout_full_network`, `signals.first_report_scout` or `signals.first_report_scout_full_network`.
 A task with no profile never becomes done.
 
