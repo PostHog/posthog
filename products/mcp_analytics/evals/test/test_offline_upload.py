@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.test import SimpleTestCase
 
 import httpx
@@ -146,6 +147,13 @@ class TestUploadGradedRun(SimpleTestCase):
                 Verdict(grader="judge", passed=None, score=None, rationale="mcp_error: infrastructure failure"),
                 {"status": "error", "error_code": "task_error"},
                 {"error_message": "mcp_error"},
+            ),
+            (
+                "a_failed_model_call_is_an_error_not_a_fail",
+                _trial(outcome="model_error", error="overloaded CANARY"),
+                Verdict(grader="judge", passed=None, score=None, rationale="model_error: infrastructure failure"),
+                {"status": "error", "error_code": "task_error"},
+                {"error_message": "model_error"},
             ),
         ]
     )
@@ -301,10 +309,11 @@ class TestUploadEntryPoint(SimpleTestCase):
         self,
         respond: Callable[[httpx.Request], httpx.Response],
         env: dict[str, str],
-        graded: GradedReport,
+        graded: GradedReport | None,
         *flags: str,
     ) -> tuple[int, str, str]:
-        (self.directory / "graded.json").write_text(json.dumps(graded.to_dict()))
+        if graded:
+            (self.directory / "graded.json").write_text(json.dumps(graded.to_dict()))
         stdout, stderr = StringIO(), StringIO()
         with (
             patch.dict("os.environ", env, clear=True),
@@ -316,13 +325,20 @@ class TestUploadEntryPoint(SimpleTestCase):
             code = main([*paths, *flags])
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_a_graded_run_read_from_disk_is_uploaded_and_linked(self) -> None:
+    def test_a_run_graded_by_the_command_is_uploaded_and_linked(self) -> None:
         server = OfflineServer()
+        files = {"report": self.directory / "run.json", "out": self.directory / "graded.json"}
+        call_command("grade_mcp_evals", graders="tool_errors", stdout=StringIO(), **files)
 
-        code, stdout, _ = self._main(server.respond, {KEY_ENV: "test-only-token"}, self.graded)
+        code, stdout, _ = self._main(
+            server.respond, {KEY_ENV: "test-only-token"}, None, "--server-version", "my-branch"
+        )
 
         self.assertEqual((0, "completed"), (code, server.status))
         self.assertEqual({"tool_errors"}, set(_stored_results(server)))
+        self.assertEqual(
+            ("flags on my-branch", "my-branch"), (server.experiment["name"], server.experiment["application_version"])
+        )
         self.assertIn(f"/project/2/ai-evals/evaluations/offline/experiments/{server.experiment['id']}", stdout)
 
     @parameterized.expand(

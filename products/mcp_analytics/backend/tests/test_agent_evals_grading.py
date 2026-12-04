@@ -141,6 +141,7 @@ class TestGradeTrial(SimpleTestCase):
         [
             ("answered_reaches_the_grader", "answered", Verdict(grader="g", passed=True, score=1.0, rationale="ok")),
             ("mcp_error_is_not_gradable", "mcp_error", Verdict(grader="g", passed=None, score=None, rationale="mcp_error: infrastructure failure")),
+            ("model_error_is_not_gradable", "model_error", Verdict(grader="g", passed=None, score=None, rationale="model_error: infrastructure failure")),
             ("turn_limit_fails", "turn_limit", Verdict(grader="g", passed=False, score=None, rationale="turn_limit")),
         ]
     )  # fmt: skip
@@ -153,7 +154,7 @@ class TestGradeTrial(SimpleTestCase):
         [
             ("clean_calls_pass_without_an_answer", "turn_limit", (_call("flag-list"),), True),
             ("an_errored_call_fails_without_an_answer", "truncated", (_call("flag-list", is_error=True),), False),
-            ("no_calls_is_not_graded", "model_error", (), None),
+            ("no_calls_is_not_graded", "refused", (), None),
         ]
     )
     def test_tool_errors_grades_the_calls_whatever_the_outcome(

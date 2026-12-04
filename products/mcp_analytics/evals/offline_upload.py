@@ -26,7 +26,7 @@ from uuid import UUID, uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
-from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
+from products.mcp_analytics.backend.agent_evals.agent_loop import INFRASTRUCTURE_FAILURES, AgentTrial
 from products.mcp_analytics.backend.agent_evals.grading import GradedReport, TrialGrade, Verdict
 from products.mcp_analytics.backend.agent_evals.runner import AgentRunReport
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
@@ -66,13 +66,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Upload scenarios drafted from recorded usage. "
         "Pass it only when that usage was recorded in the project the upload goes to.",
     )
+    parser.add_argument(
+        "--server-version",
+        help="What to call the server under test, such as a branch or a commit. Defaults to its origin, "
+        "which cannot tell two builds served from the same address apart.",
+    )
     options = parser.parse_args(argv)
     try:
         run, run_digest = _read(AgentRunReport, options.report)
         report, _ = _read(GradedReport, options.graded)
         if report.run_digest != run_digest:
             raise UploadFailed(f"{options.graded} does not grade {options.report} as it is now. Grade it again.")
-        url = upload_graded_run(run, report, allow_recorded_scenarios=options.allow_recorded_scenarios)
+        url = upload_graded_run(
+            run,
+            report,
+            allow_recorded_scenarios=options.allow_recorded_scenarios,
+            server_version=options.server_version,
+        )
     except UploadFailed as failed:
         sys.stderr.write(f"not uploaded: {failed}\n")
         return 1
@@ -94,7 +104,11 @@ def _read[Report](kind: type[Report], path: Path) -> tuple[Report, str]:
 
 
 def upload_graded_run(
-    run: AgentRunReport, report: GradedReport, *, allow_recorded_scenarios: bool = False
+    run: AgentRunReport,
+    report: GradedReport,
+    *,
+    allow_recorded_scenarios: bool = False,
+    server_version: str | None = None,
 ) -> str | None:
     """Return the experiment's URL, or None when no upload key is configured."""
     recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
@@ -107,19 +121,19 @@ def upload_graded_run(
     if graded != [(trial.scenario_id, trial.trial, trial.outcome) for trial in run.trials]:
         raise UploadFailed("the graded report does not list the run's trials in the run's order. Grade it again.")
     try:
-        return _upload(run, report)
+        return _upload(run, report, server_version or run.server_origin)
     except (OfflineUploadError, ValueError) as rejected:
         # ValueError: the report holds something an experiment cannot, such as a start time with no timezone.
         raise UploadFailed(str(rejected)) from None
 
 
-def _upload(run: AgentRunReport, report: GradedReport) -> str | None:
-    suite = _suite(run, report)
+def _upload(run: AgentRunReport, report: GradedReport, server_version: str) -> str | None:
+    suite = _suite(run, report, server_version)
     settings = OfflineEvalSettings.from_env(suite)
     if settings is None:
         return None
     publisher = OfflineEvalPublisher(settings, suite)
-    name = f"{run.suite} on {run.server_origin}"
+    name = f"{run.suite} on {server_version}"
     scenarios = {scenario.id: scenario for scenario in run.scenarios}
     upload = publisher.prepare(
         experiment_id=str(uuid4()),
@@ -151,7 +165,7 @@ def _upload(run: AgentRunReport, report: GradedReport) -> str | None:
     return asyncio.run(publish())
 
 
-def _suite(run: AgentRunReport, report: GradedReport) -> OfflineEvalSuite:
+def _suite(run: AgentRunReport, report: GradedReport, server_version: str) -> OfflineEvalSuite:
     suite = OfflineEvalSuite.from_scorers(
         key=f"mcp_analytics/agent_evals::{run.suite}",
         project_id=2,
@@ -162,7 +176,7 @@ def _suite(run: AgentRunReport, report: GradedReport) -> OfflineEvalSuite:
         suite,
         experiment_options={
             # The server is what an eval compares, so it is the version under test.
-            "application_version": run.server_origin,
+            "application_version": server_version,
             "dataset_source": "local",
             "dataset_revision_identifier": report.scenarios_digest,
         },
@@ -184,9 +198,8 @@ def _case(scenario: Scenario, trial: AgentTrial, grade: TrialGrade) -> CaseResul
         scores={},
         scorer_results={verdict.grader: _scorer_result(verdict) for verdict in grade.verdicts},
         metadata={"turns": trial.turns, "duration_ms": trial.duration_ms, "usage": dataclasses.asdict(trial.usage)},
-        # The server never answered, so no grader had a trial to grade. The failure text stays in the
-        # local report, because a server can quote a credential back in it.
-        error=trial.outcome if trial.outcome == "mcp_error" else None,
+        # The failure text stays in the local report, because a server can quote a credential back in it.
+        error=trial.outcome if trial.outcome in INFRASTRUCTURE_FAILURES else None,
         trial_index=trial.trial,
     )
 
