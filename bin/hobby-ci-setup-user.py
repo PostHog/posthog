@@ -43,6 +43,7 @@ minted = mint_personal_api_key(
         "session_recording:read",
         "tracing:read",
         "feature_flag:write",
+        "person:write",
     ],
     teams=AccessibleTeams.all_for(user),
 )

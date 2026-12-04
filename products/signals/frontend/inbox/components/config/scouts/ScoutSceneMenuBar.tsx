@@ -51,7 +51,10 @@ function ScoutSceneMenuBarInner({ config }: { config: SignalScoutConfig }): JSX.
         canEditRubrics,
         noteDisabledReason,
         runNoteDisabledReason,
+        spendLimitRunDisabledReason,
     } = useValues(logic)
+    const runNowDisabledReason = running ? 'Starting a run' : spendLimitRunDisabledReason
+    const runWithNoteDisabledReason = spendLimitRunDisabledReason ?? runNoteDisabledReason
     const { runNow, leaveNote, setEnabled, setRunNoteOpen, publish, openDialog, confirmDelete } = useActions(logic)
 
     return (
@@ -93,8 +96,8 @@ function ScoutSceneMenuBarInner({ config }: { config: SignalScoutConfig }): JSX.
             <SceneMenuBarMenu label="Edit" dataAttr={`${RESOURCE_TYPE}-menubar-edit`}>
                 <SceneMenuBarItem
                     onClick={runNow}
-                    disabled={running}
-                    tooltip={running ? 'Starting a run' : undefined}
+                    disabled={!!runNowDisabledReason}
+                    tooltip={runNowDisabledReason}
                     data-attr={`${RESOURCE_TYPE}-menubar-run-now`}
                 >
                     <IconRefresh />
@@ -102,8 +105,8 @@ function ScoutSceneMenuBarInner({ config }: { config: SignalScoutConfig }): JSX.
                 </SceneMenuBarItem>
                 <SceneMenuBarItem
                     onClick={() => setRunNoteOpen(true)}
-                    disabled={!!runNoteDisabledReason}
-                    tooltip={runNoteDisabledReason}
+                    disabled={!!runWithNoteDisabledReason}
+                    tooltip={runWithNoteDisabledReason}
                     opensFloatingUi
                     data-attr={`${RESOURCE_TYPE}-menubar-run-with-note`}
                 >

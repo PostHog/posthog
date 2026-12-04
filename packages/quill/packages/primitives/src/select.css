@@ -62,8 +62,8 @@
         border-radius: var(--radius-md);
         box-shadow: var(--shadow-md);
         transition:
-            opacity 150ms cubic-bezier(0.215, 0.61, 0.355, 1),
-            transform 150ms cubic-bezier(0.215, 0.61, 0.355, 1);
+            opacity var(--quill-popup-duration, 150ms) cubic-bezier(0.215, 0.61, 0.355, 1),
+            transform var(--quill-popup-duration, 150ms) cubic-bezier(0.215, 0.61, 0.355, 1);
         transform-origin: var(--transform-origin);
     }
 

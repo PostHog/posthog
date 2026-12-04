@@ -161,7 +161,7 @@ def docs_pull_request(
         "created_at": created_at,
         "user": {"login": author_login},
         "author_association": author_association,
-        "head": {"ref": "docs/flags", "repo": {"full_name": "PostHog/posthog.com"}},
+        "head": {"ref": "knowledge-writer/0123456789ab", "repo": {"full_name": "PostHog/posthog.com"}},
         "title": "Document the flag banner",
         "body": f"{body}\n{source_reference}",
     }

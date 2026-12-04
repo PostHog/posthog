@@ -58,6 +58,7 @@ import {
     marketingAnalyticsTilesLogic,
 } from './marketingAnalyticsTilesLogic'
 import { activeColumnView, columnsForView, marketingTableDimensionColumns } from './marketingTableColumnViews'
+import { TEST_SOURCE_ROLLOUT_FLAG, gateNativeSourceForTest } from './nativeSourceGateTestUtils'
 import { externalTableTypeLabel } from './utils'
 
 jest.mock('posthog-js')
@@ -998,7 +999,6 @@ describe('marketingAnalyticsLogic', () => {
         logic = marketingAnalyticsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true })
         const sources = ['outdated', 'current'].map(
             (id) =>
                 ({
@@ -1029,9 +1029,6 @@ describe('marketingAnalyticsLogic', () => {
             })
             expect(sourcesWithStatus.find((source) => source.id === 'current')?.status).toBe('Completed')
         }
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: false })
-        expect(logic.values.allAvailableSourcesWithStatus).toEqual([])
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true })
         errors = {}
         await expectLogic(logic, () => logic.actions.reloadAll()).toFinishAllListeners()
         for (const sourcesWithStatus of [
@@ -1335,12 +1332,10 @@ describe('marketingAnalyticsLogic', () => {
         await expectLogic(logic).toMatchValues({ dateFilter: expect.objectContaining(expected) })
     })
 
-    it.each([
-        ['AppleSearchAds', FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS],
-        ['OpenAIAds', FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
-    ] as const)(
-        'removes %s from connected sources and mapping menus when its flag turns off',
-        async (sourceType, flag) => {
+    it('removes a gated source from connected sources and mapping menus when its flag turns off', async () => {
+        const sourceType = 'AppleSearchAds'
+        const restoreGates = gateNativeSourceForTest(sourceType)
+        try {
             logic = marketingAnalyticsLogic()
             logic.mount()
             await expectLogic(logic).toFinishAllListeners()
@@ -1369,7 +1364,7 @@ describe('marketingAnalyticsLogic', () => {
                 joins: [],
             })
             for (const enabled of [false, true, false]) {
-                featureFlagLogic.actions.setFeatureFlags([], { [flag]: enabled })
+                featureFlagLogic.actions.setFeatureFlags([], { [TEST_SOURCE_ROLLOUT_FLAG]: enabled })
                 expect(logic.values.nativeSources.map((source) => source.source_type)).toEqual(
                     enabled ? [sourceType, 'GoogleAds'] : ['GoogleAds']
                 )
@@ -1377,6 +1372,8 @@ describe('marketingAnalyticsLogic', () => {
                     enabled ? `${sourceType}_${campaignSchema}` : undefined
                 )
             }
+        } finally {
+            restoreGates()
         }
-    )
+    })
 })

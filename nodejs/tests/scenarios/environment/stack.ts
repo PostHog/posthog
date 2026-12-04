@@ -92,7 +92,20 @@ export const FIRST_START_TIMEOUT_S = 3600
 
 const STACK_UNITS = {
     intents: ['product_analytics', 'workflows'],
-    exclude_units: ['nodejs', 'frontend', 'ingestion', 'ngrok'],
+    exclude_units: [
+        'nodejs',
+        'frontend',
+        'ingestion-analytics-processor',
+        'ingestion-heatmaps-processor',
+        'ingestion-clientwarnings-processor',
+        'ingestion-analytics-main-consumer',
+        'ingestion-analytics-historical-consumer',
+        'ingestion-analytics-overflow-consumer',
+        'ingestion-heatmaps-consumer',
+        'ingestion-clientwarnings-consumer',
+        'ingestion-ai',
+        'ngrok',
+    ],
 }
 
 const COMPOSE_BASE = String.raw`docker compose -p (?<project>[\w.-]+) -f docker-compose\.dev\.yml -f docker-compose\.profiles\.yml(?: --profile [\w-]+)*`

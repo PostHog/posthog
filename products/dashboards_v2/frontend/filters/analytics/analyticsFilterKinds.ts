@@ -1,3 +1,5 @@
+import { createElement } from 'react'
+
 import { ApiConfig } from 'lib/api'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 
@@ -7,18 +9,21 @@ import { performQuery } from '~/queries/query'
 import { type HogQLQuery, NodeKind } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 
-import { BreakdownFilter } from '../breakdown/BreakdownFilter'
+import { BreakdownFilter, type BreakdownSearch } from '../breakdown/BreakdownFilter'
 import {
     type BreakdownFilterConfig,
     type BreakdownFilterValue,
     breakdownFilterSpec,
 } from '../breakdown/breakdownFilterSpec'
-import { type FilterDefinition, defineFilter } from '../filterDefinition'
+import { CompareFilter } from '../compare/CompareFilter'
+import { COMPARE_FILTER_SPEC, type CompareFilterConfig, type CompareTo } from '../compare/compareFilterSpec'
+import { type FilterControlProps, type FilterDefinition, defineFilter } from '../filterDefinition'
 import { createPropertyFilter } from '../property/createPropertyFilter'
 import type { FeaturedProperty, PropertyValues } from '../property/propertyFilterSpec'
 import { createTimeFilter } from '../time/createTimeFilter'
 import { createVariableFilter } from '../variable/createVariableFilter'
 import type { VariableOptionsLoader } from '../variable/VariableFilter'
+import { PROPERTY_KINDS, loadPropertyValues, pickerVariant } from './propertySuggestions'
 
 /**
  * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
@@ -41,7 +46,13 @@ const eventPropertyValues: PropertyValues = async ({ key, source }, search, sign
 
 const LIMIT = 30
 
-/** The project's event and person properties whose name matches, with an event property first when both share a name. */
+function propertyLabel(key: string, source: string): string {
+    const group =
+        source === 'person' ? TaxonomicFilterGroupType.PersonProperties : TaxonomicFilterGroupType.EventProperties
+    return getCoreFilterDefinition(key, group)?.label ?? key
+}
+
+/** The project's event and person properties whose name matches. A name both have is listed twice, labeled by source. */
 async function searchProjectProperties(search: string, signal: AbortSignal): Promise<FeaturedProperty[]> {
     const projectId = String(ApiConfig.getCurrentProjectId())
     const [events, persons] = await Promise.all(
@@ -49,31 +60,15 @@ async function searchProjectProperties(search: string, signal: AbortSignal): Pro
             propertyDefinitionsList(projectId, { type, search, limit: LIMIT, exclude_hidden: true }, { signal })
         )
     )
-    const seen = new Set<string>()
-    const pick = (
-        names: string[],
-        source: FeaturedProperty['source'],
-        group: TaxonomicFilterGroupType
-    ): FeaturedProperty[] =>
-        names.flatMap((key) => {
-            if (seen.has(key)) {
-                return []
-            }
-            seen.add(key)
-            return [{ key, source, label: getCoreFilterDefinition(key, group)?.label ?? key }]
+    const eventNames = events.results.map((property) => property.name)
+    const personNames = persons.results.map((property) => property.name)
+    const shared = new Set(eventNames.filter((name) => personNames.includes(name)))
+    const pick = (names: string[], source: 'event' | 'person'): FeaturedProperty[] =>
+        names.map((key) => {
+            const label = propertyLabel(key, source)
+            return { key, source, label: shared.has(key) ? `${label} (${source})` : label }
         })
-    return [
-        ...pick(
-            events.results.map((property) => property.name),
-            'event',
-            TaxonomicFilterGroupType.EventProperties
-        ),
-        ...pick(
-            persons.results.map((property) => property.name),
-            'person',
-            TaxonomicFilterGroupType.PersonProperties
-        ),
-    ]
+    return [...pick(eventNames, 'event'), ...pick(personNames, 'person')]
 }
 
 const PROPERTY_FILTER = createPropertyFilter({
@@ -83,9 +78,29 @@ const PROPERTY_FILTER = createPropertyFilter({
         { key: '$device_type', label: 'Device type' },
         { key: '$geoip_country_name', label: 'Country' },
     ],
-    search: { label: 'More properties', load: searchProjectProperties },
+    search: {
+        label: 'More properties',
+        load: searchProjectProperties,
+        taxonomy: {
+            kinds: PROPERTY_KINDS,
+            variant: pickerVariant,
+            values: loadPropertyValues,
+            namespace: () => String(ApiConfig.getCurrentProjectId()),
+        },
+    },
     values: eventPropertyValues,
 })
+
+const BREAKDOWN_SEARCH: BreakdownSearch = {
+    label: 'More properties',
+    labelOf: ({ type, key }) => propertyLabel(key, type),
+    load: async (search, signal) =>
+        (await searchProjectProperties(search, signal)).map(({ key, label, source = 'event' }) => ({
+            type: source,
+            key,
+            label,
+        })),
+}
 
 const BREAKDOWN_FILTER = defineFilter<BreakdownFilterConfig, BreakdownFilterValue>({
     ...breakdownFilterSpec([
@@ -94,7 +109,8 @@ const BREAKDOWN_FILTER = defineFilter<BreakdownFilterConfig, BreakdownFilterValu
         { type: 'event', key: '$device_type', label: 'Device type' },
         { type: 'event', key: '$geoip_country_name', label: 'Country' },
     ]),
-    Control: BreakdownFilter,
+    Control: (props: FilterControlProps<BreakdownFilterConfig, BreakdownFilterValue>) =>
+        createElement(BreakdownFilter, { ...props, search: BREAKDOWN_SEARCH }),
 })
 
 /** A `query` variable's options: the first column of a HogQL query, in its order, without repeats. */
@@ -107,6 +123,8 @@ const hogqlVariableOptions: VariableOptionsLoader = async ({ query }, signal) =>
     return [...new Set((response.results ?? []).map((row: unknown[]) => String(row[0])))]
 }
 
+const COMPARE_FILTER = defineFilter<CompareFilterConfig, CompareTo>({ ...COMPARE_FILTER_SPEC, Control: CompareFilter })
+
 const VARIABLE_FILTER = createVariableFilter({
     loadOptions: hogqlVariableOptions,
     queryHint: 'A HogQL query. Its first column holds the options.',
@@ -114,5 +132,5 @@ const VARIABLE_FILTER = createVariableFilter({
 
 /** Keep the result stable between renders: each call makes a new time filter control. */
 export function analyticsFilterKinds({ timezone }: { timezone?: string } = {}): FilterDefinition[] {
-    return [createTimeFilter({ timezone }), PROPERTY_FILTER, BREAKDOWN_FILTER, VARIABLE_FILTER]
+    return [createTimeFilter({ timezone }), PROPERTY_FILTER, BREAKDOWN_FILTER, COMPARE_FILTER, VARIABLE_FILTER]
 }

@@ -9,6 +9,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.property import property_to_expr
+from posthog.hogql.property_metadata import get_restricted_query_properties
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.restricted_properties import key_read_overlaps_restriction
 
@@ -28,6 +29,7 @@ from products.feature_flags.backend.user_blast_radius import (
 from products.workflows.backend.services.batch_audience_cohorts import (
     is_static_cohort,
     reject_excluded_cohort_without_members,
+    reject_uncalculated_cohorts,
 )
 from products.workflows.backend.services.batch_audience_test_accounts import with_person_test_account_filters
 
@@ -37,10 +39,15 @@ SUPPORTED_DEDUPE_KEYS = (EMAIL_DEDUPE_KEY,)
 
 def can_read_email(user: Optional[User], team_id: int) -> bool:
     """Email dedupe and the audience cards both group people by email, so they need to read it."""
-    restrictions = access_control_api.get_restricted_properties_with_group_type_index_for_team(
-        user=user, team_id=team_id
+    restrictions = (
+        get_restricted_query_properties(team_id=team_id, user=user)
+        if user is not None
+        else access_control_api.get_restricted_properties_with_group_type_index_for_team(user=None, team_id=team_id)
     )
-    return EMAIL_DEDUPE_KEY not in access_control_api.split_restricted_property_names(restrictions).person
+    return (
+        restrictions is not None
+        and EMAIL_DEDUPE_KEY not in access_control_api.split_restricted_property_names(restrictions).person
+    )
 
 
 def person_audience_page_size() -> int:
@@ -176,7 +183,13 @@ def get_batch_audience_person_ids_snapshot(
     """
     reject_unusable_audience_conditions(team, filters)
     with unevaluable_filters_as_validation_errors():
-        cleaned_filter = replace_proxy_properties(team, with_person_test_account_filters(team, filters))
+        audience_filters = with_person_test_account_filters(team, filters)
+        # The expansion reads each cohort's state again, so one check alone misses a change made during the expansion.
+        # A cohort that finishes its first calculation during the expansion would pass a check placed only after it.
+        # A static cohort that turns dynamic during the expansion would pass a check placed only before it.
+        reject_uncalculated_cohorts(team.project_id, audience_filters)
+        cleaned_filter = replace_proxy_properties(team, audience_filters)
+        reject_uncalculated_cohorts(team.project_id, audience_filters)
         reject_excluded_cohort_without_members(team.project_id, cleaned_filter)
         select_query = _build_audience_person_query(team, cleaned_filter, dedupe_key=dedupe_key, limit=limit)
 
