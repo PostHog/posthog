@@ -770,7 +770,6 @@ services:
             service: objectstorage
         ports:
             - '19000:19000'
-            - '19001:19001'
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:

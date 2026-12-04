@@ -719,6 +719,19 @@ services:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
+        # Hobby moves to a newer SeaweedFS separately from dev and CI, after testing on existing
+        # volumes, so it keeps this release and command until then.
+        image: chrislusf/seaweedfs:4.29
+        command:
+            [
+                'server',
+                '-master.port=19001',
+                '-s3',
+                '-s3.port=19000',
+                '-dir=/data',
+                '-volume.max=1000',
+                '-master.volumePreallocate=false',
+            ]
         restart: unless-stopped
         logging: *default-logging
         # The dev/CI bootstrap this replaces also registers an `anonymous` identity with
@@ -777,6 +790,9 @@ services:
         extends:
             file: docker-compose.base.yml
             service: seaweedfs
+        # Pinned for the same reason as objectstorage above.
+        image: chrislusf/seaweedfs:4.29
+        command: ['server', '-s3', '-s3.port=8333', '-dir=/data', '-volume.max=1000']
         container_name: '${SEAWEEDFS_DOCKER_NAME:-seaweedfs-main}'
         restart: unless-stopped
         logging: *default-logging
