@@ -1,11 +1,12 @@
 import re
 import html
+import contextlib
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import time_machine
 from posthog.test.base import BaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.core import mail
 from django.core.mail import EmailMultiAlternatives
@@ -14,10 +15,12 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
+import requests
 import posthoganalytics
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
+from posthog.email import _send_email_now
 from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
 
 from products.access_control.backend.facade.testing import create_access_control
@@ -26,7 +29,10 @@ from products.workflows.backend.facade.contracts import MessagingFailure
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.messaging_failure_digest import send_due_digests
-from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
+from products.workflows.backend.services.messaging_failure_notices import (
+    MESSAGING_FAILURE_NOTICES_FLAG,
+    MESSAGING_FAILURE_SWEEP_FLAG,
+)
 
 
 @override_settings(EMAIL_HOST="localhost", SITE_URL="https://app.example.com")
@@ -43,7 +49,7 @@ class TestMessagingFailureDigest(BaseTest):
                     self.flag_on and self.flag_only_for in (None, args[0])
                     if key == MESSAGING_FAILURE_NOTICES_FLAG
                     else True
-                    if key == "real-time-notifications"
+                    if key in (MESSAGING_FAILURE_SWEEP_FLAG, "real-time-notifications")
                     else evaluate(key, *args, **kwargs)
                 ),
             )
@@ -342,3 +348,48 @@ class TestMessagingFailureDigest(BaseTest):
 
         assert send_a_day_with(3, day=5) == one
         assert len(self.emails_to_admin()) == 3
+
+    @parameterized.expand(
+        [
+            ("transport error is retried next run", requests.ConnectionError("reset"), 2),
+            ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1),
+        ]
+    )
+    def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_only_after_a_transport_error(
+        self, _name: str, first_answer: Exception | tuple[int, dict], expected_attempts: int
+    ) -> None:
+        self.report("Welcome")
+        accepted = MagicMock(status_code=202, text="", json=MagicMock(return_value={"message_id": "m1"}))
+        answers = [first_answer, accepted]
+
+        def workflows(url: str, **kwargs) -> MagicMock:
+            if kwargs["json"].get("template_key") != "messaging_failure_digest":
+                return accepted
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            if isinstance(answer, tuple):
+                return MagicMock(status_code=answer[0], text="error", json=MagicMock(return_value=answer[1]))
+            return answer
+
+        # Tests run Celery eagerly, so this broker holds a queued email until the run ends, as a real worker would.
+        queued: list[dict] = []
+        with (
+            self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"),
+            patch("posthog.email.requests.post", side_effect=workflows) as post,
+            patch("posthog.email._send_email.apply_async", side_effect=lambda kwargs: queued.append(kwargs)),
+        ):
+            for run_at in ("2026-12-03T15:07:00Z", "2026-12-03T16:07:00Z", "2026-12-04T16:07:00Z"):
+                self.clock.move_to(run_at)
+                send_due_digests(timezone.now())
+                while queued:
+                    with contextlib.suppress(Exception):
+                        _send_email_now(**queued.pop(0))
+
+        digest_sends = [
+            call
+            for call in post.call_args_list
+            if call.kwargs["json"].get("template_key") == "messaging_failure_digest"
+        ]
+        assert len(digest_sends) == expected_attempts
+        assert all(call.kwargs["json"]["to"] == "admin@example.com" for call in digest_sends)

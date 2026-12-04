@@ -14,7 +14,12 @@ from posthog.models import Team, User
 
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models.messaging_notices import MessagingFailureDigest, MessagingFailureDigestEntry
-from products.workflows.backend.services.messaging_failure_notices import DIGEST_CUTOFF, notice_text, still_wanted
+from products.workflows.backend.services.messaging_failure_notices import (
+    DIGEST_CUTOFF,
+    notice_text,
+    still_wanted,
+    sweep_enabled,
+)
 from products.workflows.backend.services.proposal_notifications import defanged
 
 logger = structlog.get_logger(__name__)
@@ -23,7 +28,7 @@ TEMPLATE_NAME = "messaging_failure_digest"
 
 
 def send_due_digests(now: datetime) -> int:
-    if not is_email_available(with_absolute_urls=True):
+    if not sweep_enabled() or not is_email_available(with_absolute_urls=True):
         return 0
     utc = now.astimezone(UTC)
     due = Q(digest_date__lt=utc.date()) | (Q(digest_date=utc.date()) if utc.time() >= DIGEST_CUTOFF else Q())
@@ -50,14 +55,15 @@ def send_due_digests(now: datetime) -> int:
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
-                # Claimed before the send, so the only write after the broker takes the email is the commit.
+                # Claimed before the send, so the only write after the provider takes the email is the commit.
                 MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
                     sent_at=now
                 )
                 if _send_digest(user_id, digests):
                     sent += 1
         except Exception:
-            # The claim rolls back, so the next run tries these digests again.
+            # The claim rolls back, so the next run tries these digests again. A retry reuses the campaign key, whose
+            # idempotency key stops Workflows from sending an email it already took.
             capture_exception()
             logger.exception("messaging_failure_digest_send_failed", user_id=user_id)
     return sent
@@ -94,8 +100,10 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
         track_clicks=True,
     )
     message.add_user_recipient(user)
-    message.send()
-    return True
+    # Sent inside the claim's transaction, so a transport error rolls the claim back. The provider refuses an
+    # address only for good, such as after a hard bounce, so a refused email keeps its claim and is not retried.
+    refused = message.send(send_async=False, retry=False)
+    return not refused
 
 
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:

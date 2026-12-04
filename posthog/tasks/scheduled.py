@@ -1360,7 +1360,8 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         expires_seconds=30 * 60,
     )
 
-    # Behind the messaging-failure-notices flag, which each report and each digest checks per team.
+    # Both return at once until the messaging-failure-sweep flag is on. Each report and each digest then checks the
+    # messaging-failure-notices flag per team.
     add_periodic_task_with_expiry(
         sender,
         crontab(minute="45"),
