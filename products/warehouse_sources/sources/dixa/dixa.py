@@ -9,7 +9,12 @@ import requests
 from structlog.types import FilteringBoundLogger
 from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
-from products.warehouse_sources.sources.dixa.settings import DIXA_ENDPOINTS, DixaEndpointConfig, DixaFanoutConfig
+from products.warehouse_sources.sources.dixa.settings import (
+    DIXA_ENDPOINTS,
+    DIXA_FLOW_CHANNELS,
+    DixaEndpointConfig,
+    DixaFanoutConfig,
+)
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
@@ -230,6 +235,30 @@ def _main_start_url(
     return url
 
 
+def _iter_main_rows(
+    fetch: Callable[..., Any],
+    config: DixaEndpointConfig,
+    logger: FilteringBoundLogger,
+    start_url: str,
+    resumable_source_manager: ResumableSourceManager[DixaResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    if config.name == "conversation_flows":
+        for channel in DIXA_FLOW_CHANNELS:
+            channel_url = f"{start_url}?{urlencode({'channel': channel})}"
+            for items, _ in _iter_main_pages(fetch, logger, channel_url):
+                if items:
+                    yield items
+                else:
+                    resumable_source_manager.safe_point()
+        return
+
+    for items, next_url in _iter_main_pages(fetch, logger, start_url):
+        if items:
+            yield _normalize_datetime_fields(items, config.datetime_fields)
+        if next_url is not None:
+            resumable_source_manager.save_state(DixaResumeConfig(next_url=next_url))
+
+
 def _iter_fanout_parents(
     fetch: Callable[..., Any],
     parent: DixaEndpointConfig,
@@ -282,6 +311,7 @@ def _fan_out_rows(
             child_url = f"{DIXA_MAIN_BASE_URL}{config.path.format(quote(str(parent_id), safe=''))}"
             for items, _ in _iter_main_pages(fetch_child, logger, child_url):
                 if not items:
+                    resumable_source_manager.safe_point()
                     continue
                 rows = [{**item, **injected} for item in items]
                 yield _normalize_datetime_fields(rows, config.datetime_fields)
@@ -363,11 +393,7 @@ def get_rows(
     start_url = _main_start_url(
         config, resume_config, logger, should_use_incremental_field, db_incremental_field_last_value
     )
-    for items, next_url in _iter_main_pages(fetch, logger, start_url):
-        if items:
-            yield _normalize_datetime_fields(items, config.datetime_fields)
-        if next_url is not None:
-            resumable_source_manager.save_state(DixaResumeConfig(next_url=next_url))
+    yield from _iter_main_rows(fetch, config, logger, start_url, resumable_source_manager)
 
 
 def dixa_source(
