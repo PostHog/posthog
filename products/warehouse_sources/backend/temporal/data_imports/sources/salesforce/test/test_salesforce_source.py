@@ -123,7 +123,6 @@ def test_targeted_describe_reports_only_usable_cursors(
     salesforce_connection: SalesforceSource, filterable: bool
 ) -> None:
     describe_path = f"{_SOBJECTS_PATH}/{_CUSTOM_OBJECT}/describe"
-    listing = ScriptedResponse(json={"sobjects": [{"name": _CUSTOM_OBJECT, "queryable": True, "custom": True}]})
     description = ScriptedResponse(
         json={
             "name": _CUSTOM_OBJECT,
@@ -135,10 +134,13 @@ def test_targeted_describe_reports_only_usable_cursors(
             ],
         }
     )
-    with scripted_network(route({_SOBJECTS_PATH: [listing], describe_path: [description]})) as network:
-        [schema] = salesforce_connection.get_schemas(_CONFIG, _TEAM_ID, names=[_CUSTOM_OBJECT], api_version="v61.0")
+    with scripted_network(route({describe_path: [description]})) as network:
+        legacy_schema, schema = salesforce_connection.get_schemas(
+            _CONFIG, _TEAM_ID, names=["Account", _CUSTOM_OBJECT], api_version="v61.0"
+        )
 
-    assert describe_path in {request.path for request in network.requests_log}
+    assert [request.path for request in network.requests_log] == [describe_path]
+    assert legacy_schema.name == "Account"
     assert schema.name == _CUSTOM_OBJECT
     assert schema.supports_incremental is filterable
     assert [field["field"] for field in schema.incremental_fields] == (["LastModifiedDate"] if filterable else [])
@@ -158,12 +160,14 @@ def test_incomplete_catalog_fails_discovery(
         salesforce_connection.get_schemas(_CONFIG, _TEAM_ID, api_version="v61.0")
 
 
-def test_legacy_schema_lookup_does_not_require_discovery() -> None:
-    with scripted_network([]):
-        [schema] = SalesforceSource().get_schemas(_CONFIG, _TEAM_ID, names=["Account"])
+@pytest.mark.parametrize("names", [["Account"], []])
+def test_schema_lookup_does_not_require_discovery_for_legacy_or_empty_selection(names: list[str]) -> None:
+    with scripted_network([]) as network:
+        schemas = SalesforceSource().get_schemas(_CONFIG, _TEAM_ID, names=names)
 
-    assert schema.name == "Account"
-    assert schema.supports_incremental
+    assert [schema.name for schema in schemas] == names
+    assert all(schema.supports_incremental for schema in schemas)
+    assert not network.requests_log
 
 
 @pytest.mark.parametrize(
