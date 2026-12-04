@@ -25,6 +25,7 @@ import type {
     ConversationsMacrosListParams,
     ConversationsTicketsAiHandoffCountsRetrieveParams,
     ConversationsTicketsAttachmentsCreateBody,
+    ConversationsTicketsExternalIssueSearchRetrieveParams,
     ConversationsTicketsListParams,
     ConversationsTicketsMessagesListParams,
     ConversationsTicketsTagsListParams,
@@ -39,6 +40,7 @@ import type {
     EmailSetTrustedRelayApi,
     EmailStatusResponseApi,
     EmailVerifyDomainResponseApi,
+    ExternalIssueSearchResponseApi,
     IntercomImportJobApi,
     IntercomImportStartApi,
     PaginatedTicketListApi,
@@ -57,6 +59,8 @@ import type {
     TicketAiHandoffCountsResponseApi,
     TicketApi,
     TicketAttachmentApi,
+    TicketExternalReferenceApi,
+    TicketExternalReferenceCreateRequestApi,
     TicketFullEmailApi,
     TicketMacroApi,
     TicketMessageApi,
@@ -649,6 +653,9 @@ export const getConversationsTicketsPartialUpdateUrl = (projectId: string, id: s
     return `/api/projects/${projectId}/conversations/tickets/${id}/`
 }
 
+/**
+ * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+ */
 export const conversationsTicketsPartialUpdate = async (
     projectId: string,
     id: string,
@@ -766,6 +773,70 @@ export const conversationsTicketsAttachmentsCreate = async (
         ...options,
         method: 'POST',
         body: formData,
+    })
+}
+
+export const getConversationsTicketsExternalReferencesListUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/`
+}
+
+/**
+ * List the GitHub, GitLab, Linear and Jira issues linked to a ticket, oldest first.
+ */
+export const conversationsTicketsExternalReferencesList = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi[]> => {
+    return apiMutator<TicketExternalReferenceApi[]>(getConversationsTicketsExternalReferencesListUrl(projectId, id), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getConversationsTicketsExternalReferencesCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/`
+}
+
+/**
+ * Create a new issue in a tracker and link it to the ticket, or link an issue that already exists.
+ *
+ * A new issue gets a link back to the ticket. Customer messages are not copied into the issue.
+ */
+export const conversationsTicketsExternalReferencesCreate = async (
+    projectId: string,
+    id: string,
+    ticketExternalReferenceCreateRequestApi: TicketExternalReferenceCreateRequestApi,
+    options?: RequestInit
+): Promise<TicketExternalReferenceApi> => {
+    return apiMutator<TicketExternalReferenceApi>(getConversationsTicketsExternalReferencesCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(ticketExternalReferenceCreateRequestApi),
+    })
+}
+
+export const getConversationsTicketsExternalReferencesDestroyUrl = (
+    projectId: string,
+    id: string,
+    referenceId: string
+) => {
+    return `/api/projects/${projectId}/conversations/tickets/${id}/external_references/${referenceId}/`
+}
+
+/**
+ * Unlink an issue from the ticket. The issue in the tracker is not changed.
+ */
+export const conversationsTicketsExternalReferencesDestroy = async (
+    projectId: string,
+    id: string,
+    referenceId: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getConversationsTicketsExternalReferencesDestroyUrl(projectId, id, referenceId), {
+        ...options,
+        method: 'DELETE',
     })
 }
 
@@ -1055,6 +1126,42 @@ export const conversationsTicketsComposeCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(composeTicketApi),
     })
+}
+
+export const getConversationsTicketsExternalIssueSearchRetrieveUrl = (
+    projectId: string,
+    params: ConversationsTicketsExternalIssueSearchRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/external_issue_search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/external_issue_search/`
+}
+
+/**
+ * Search a GitHub, GitLab, Linear or Jira integration for issues to link to a ticket.
+ */
+export const conversationsTicketsExternalIssueSearchRetrieve = async (
+    projectId: string,
+    params: ConversationsTicketsExternalIssueSearchRetrieveParams,
+    options?: RequestInit
+): Promise<ExternalIssueSearchResponseApi> => {
+    return apiMutator<ExternalIssueSearchResponseApi>(
+        getConversationsTicketsExternalIssueSearchRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getConversationsTicketsSendTestCreateUrl = (projectId: string) => {

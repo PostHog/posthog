@@ -38720,7 +38720,7 @@ export namespace Schemas {
      * Optional run-time overrides. The whole body may be omitted; a metric runs by its URL name.
      */
     export interface DataCatalogMetricRunRequest {
-      /** Override the start of the query window (e.g. '-7d'). Rejected for HogQLQuery metrics, whose window is fixed in SQL. */
+      /** Override the start of the query window (e.g. '-7d'). A HogQLQuery metric accepts date overrides only when its {filters} applies the date range. There, a date_from replaces the stored window, so an omitted date_to means up to today. A date_to alone keeps the stored start. */
       date_from?: string;
       /** Override the end of the query window. */
       date_to?: string;
@@ -58453,6 +58453,83 @@ export namespace Schemas {
     export interface ExternalDataSourceSyncState {
       /** Opaque digest of the sync state the sources list shows: each source's status and last completed run, and each table's status, sync toggle, error, last sync and row count. It changes when that state changes. Compare it with an earlier value; do not parse it. */
       fingerprint: string;
+    }
+
+    export interface ExternalIssueCreateConfig {
+      /**
+         * Title (Jira: summary) of the new issue.
+         * @maxLength 500
+         */
+      title: string;
+      /**
+         * GitHub and GitLab: the issue body in markdown. A link back to the ticket is added to it.
+         * @maxLength 20000
+         */
+      body?: string;
+      /**
+         * Linear and Jira: the issue description. Jira gets a link back to the ticket in it; Linear gets the link as an attachment.
+         * @maxLength 20000
+         */
+      description?: string;
+      /**
+         * GitHub only: the repository name to create the issue in, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * Linear only: the ID of the Linear team.
+         * @maxLength 100
+         */
+      team_id?: string;
+      /**
+         * Jira only: the key of the Jira project.
+         * @maxLength 100
+         */
+      project_key?: string;
+    }
+
+    export interface ExternalIssueIdentifiers {
+      /**
+         * GitHub only: the repository name, without the owner.
+         * @maxLength 100
+         */
+      repository?: string;
+      /**
+         * GitHub only: the issue number.
+         * @minimum 1
+         */
+      number?: number;
+      /**
+         * GitLab only: the issue's number in the project (iid).
+         * @minimum 1
+         */
+      issue_id?: number;
+      /**
+         * Linear only: the issue identifier, such as 'ENG-42'.
+         * @maxLength 100
+         */
+      id?: string;
+      /**
+         * Jira only: the issue key, such as 'PROJ-7'.
+         * @maxLength 100
+         */
+      key?: string;
+    }
+
+    export interface ExternalIssueSearchResult {
+      /** The issue's identifier in the tracker. */
+      id: string;
+      /** The issue title. */
+      title: string;
+      /** Link to the issue in the tracker. */
+      url: string;
+      /** Pass this as existing_issue to link the issue. */
+      external_context: ExternalIssueIdentifiers;
+    }
+
+    export interface ExternalIssueSearchResponse {
+      /** Matching issues, best match first. */
+      results: ExternalIssueSearchResult[];
     }
 
     export type ExternalQueryErrorCode = typeof ExternalQueryErrorCode[keyof typeof ExternalQueryErrorCode];
@@ -135205,6 +135282,61 @@ export namespace Schemas {
       error_type?: string;
     }
 
+    /**
+     * * `github` - GitHub
+     * * `gitlab` - GitLab
+     * * `linear` - Linear
+     * * `jira` - Jira
+     */
+    export type TicketExternalReferenceProviderEnum = typeof TicketExternalReferenceProviderEnum[keyof typeof TicketExternalReferenceProviderEnum];
+
+
+    export const TicketExternalReferenceProviderEnum = {
+      Github: 'github',
+      Gitlab: 'gitlab',
+      Linear: 'linear',
+      Jira: 'jira',
+    } as const;
+
+    export interface TicketExternalReference {
+      /** UUID of the link between the ticket and the issue. */
+      readonly id: string;
+      /** The tracker the issue is in.
+       *
+       * * `github` - GitHub
+       * * `gitlab` - GitLab
+       * * `linear` - Linear
+       * * `jira` - Jira */
+      readonly provider: TicketExternalReferenceProviderEnum;
+      /** The issue's identifier in the tracker, such as 'repo#123', 'ENG-42' or 'PROJ-7'. */
+      readonly external_id: string;
+      /** Link to the issue in the tracker. */
+      readonly url: string;
+      /** The issue title when it was linked. Can be empty. */
+      readonly title: string;
+      /** When the issue was linked to the ticket. */
+      readonly created_at: string;
+    }
+
+    export interface TicketExternalReferenceCreateRequest {
+      /** ID of the project's GitHub, GitLab, Linear or Jira integration to use. */
+      integration_id: number;
+      /** Create a new issue with these fields. Send either new_issue or existing_issue, not both. */
+      new_issue?: ExternalIssueCreateConfig;
+      /** Link an issue that already exists, identified by these fields. Send either new_issue or existing_issue, not both. */
+      existing_issue?: ExternalIssueIdentifiers;
+      /**
+         * With existing_issue: the issue title to show on the ticket.
+         * @maxLength 500
+         */
+      title?: string;
+    }
+
+    export interface TicketExternalReferenceError {
+      /** Why the request failed. */
+      detail: string;
+    }
+
     export interface TicketFullEmail {
       /** Full inbound email body in Markdown. */
       readonly content: string;
@@ -149920,6 +150052,24 @@ export namespace Schemas {
       Teams: 'teams',
       Widget: 'widget',
     } as const;
+
+    export type ConversationsTicketsExternalIssueSearchRetrieveParams = {
+    /**
+     * ID of the integration to search.
+     */
+    integration_id: number;
+    /**
+     * GitHub only, and required there: the repository name to search, without the owner.
+     * @minLength 1
+     * @maxLength 100
+     */
+    repository?: string;
+    /**
+     * Text or issue identifier to search for.
+     * @maxLength 200
+     */
+    search?: string;
+    };
 
     export type ConversationsTicketsTagsListParams = {
     /**
