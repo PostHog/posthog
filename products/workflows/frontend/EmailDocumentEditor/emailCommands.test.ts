@@ -125,4 +125,17 @@ describe('emailCommands', () => {
         expect(() => editor.state.doc.check()).not.toThrow()
         editor.destroy()
     })
+    it("keeps a social block's icons and links through copy and paste, which go through html", () => {
+        const icons = [
+            { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
+            { network: 'email', url: 'hello@example.com' },
+        ]
+        const social = { type: 'emailSocial', attrs: { icons, iconStyle: 'squared', iconSize: 40, spacing: 12 } }
+        const copied = new Editor({ extensions: buildEmailExtensions(''), content: { type: 'doc', content: [social] } })
+        const pasted = new Editor({ extensions: buildEmailExtensions(''), content: copied.getHTML() })
+
+        expect(pasted.getJSON().content?.[0].attrs).toMatchObject(social.attrs)
+        copied.destroy()
+        pasted.destroy()
+    })
 })

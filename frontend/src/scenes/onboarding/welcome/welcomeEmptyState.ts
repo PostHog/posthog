@@ -15,7 +15,7 @@ const EMPTY_STATE_IMPORTS: Record<keyof AvailableOnboardingProducts, () => Promi
     [ProductKey.WEB_ANALYTICS]: async () =>
         (await import('products/web_analytics/frontend/emptyState/webAnalyticsEmptyState')).webAnalyticsEmptyState,
     [ProductKey.SESSION_REPLAY]: async () =>
-        (await import('products/replay/frontend/emptyState/sessionReplayEmptyState')).sessionReplayEmptyState,
+        (await import('products/session_replay/frontend/emptyState/sessionReplayEmptyState')).sessionReplayEmptyState,
     [ProductKey.AI_OBSERVABILITY]: async () =>
         (await import('products/ai_observability/frontend/emptyState/aiObservabilityEmptyState'))
             .aiObservabilityEmptyState,

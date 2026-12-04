@@ -1,7 +1,7 @@
 import json
 from collections.abc import Callable
 from contextlib import nullcontext
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 from uuid import UUID, uuid4
 
@@ -25,6 +25,8 @@ from structlog.testing import capture_logs
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
+from posthog.kafka_client.client import KafkaProducerForTests
+from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
@@ -579,6 +581,132 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.json()["code"] == expected_code
         assert response.json()["type"] == "invalid_request"
         mock_post.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("template_send_to_a_disabled_workflow", "template", "disable", "transactional_email_paused", True),
+            ("code_send_to_a_disabled_workflow", "code", "disable", "transactional_email_paused", True),
+            ("code_send_from_an_unverified_domain", "code", "unverified_from", "sender_not_verified", True),
+            ("template_send_to_a_deleted_workflow", "template", "delete", "transactional_email_paused", False),
+            (
+                "code_send_from_an_unverified_domain_under_a_key_an_earlier_code_send_registered",
+                "known_code_key",
+                "unverified_from",
+                "sender_not_verified",
+                True,
+            ),
+            (
+                "code_send_from_an_unverified_domain_under_a_new_key",
+                "new_key",
+                "unverified_from",
+                "sender_not_verified",
+                False,
+            ),
+            (
+                "code_send_from_an_unverified_domain_under_a_push_templates_key",
+                "code",
+                "unverified_from_push_key",
+                "sender_not_verified",
+                False,
+            ),
+        ]
+    )
+    def test_a_refused_send_shows_in_the_log_only_under_a_workflow_that_exists(
+        self, mock_post, _flag, _capture, _name, form, refusal, expected_code, logged
+    ):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        if refusal == "disable":
+            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).update(status="draft")
+        elif refusal == "delete":
+            HogFlow.objects.filter(team=self.team, id=self.hog_flow_id).delete()
+        elif refusal == "unverified_from_push_key":
+            MessageTemplate.objects.filter(id=self.template.id).update(type="push")
+        if form == "known_code_key":
+            TransactionalEmailKey.objects.for_team(self.team.id, canonical=True).create(
+                team=self.team, key="welcome", hog_flow_id=self.hog_flow_id
+            )
+        fields = {"from": "security@example.org"} if refusal.startswith("unverified_from") else {}
+        if form == "template":
+            client, url, body = self.client, self.url, self.body
+        else:
+            key = "password-reset" if form == "code" else "welcome"
+            client = self._psak_client(["hog_flow:write"])
+            url, body = self.send_email_url, self._code_send(template_key=key, **fields)
+        messages: list[tuple[bytes | None, list[dict[str, Any]]]] = []
+        refused_at = datetime(2026, 1, 3, 10, 0, 0, 123000, tzinfo=UTC)
+
+        with (
+            patch.object(
+                KafkaProducerForTests,
+                "produce",
+                lambda _producer, topic, value, key=None, **_kwargs: (
+                    messages.append((key, [json.loads(row) for row in value.splitlines()]))
+                    if topic == KAFKA_EMAIL_STATUS
+                    else None
+                ),
+            ),
+            time_machine.travel(refused_at, tick=False),
+        ):
+            response = client.post(url, body, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["code"] == expected_code
+        mock_post.assert_not_called()
+        if not logged:
+            assert messages == []
+            return
+        message_id = messages[0][1][0]["message_id"]
+        assert int(message_id.replace("-", "")[:12], 16) == int(refused_at.timestamp() * 1000)
+        assert messages == [
+            (
+                message_id.encode(),
+                [
+                    {
+                        "team_id": self.team.id,
+                        "message_id": message_id,
+                        "status": status_name,
+                        "version": str(rank * 2**48 + int(refused_at.timestamp() * 1000)),
+                        "created_at": "2026-01-03 10:00:00.123000",
+                        "status_at": "2026-01-03 10:00:00.123000",
+                        "reason": reason,
+                        "recipient": "user@example.com",
+                        "function_id": str(self.hog_flow_id),
+                        "sending_domain": "",
+                    }
+                    for status_name, rank, reason in (("failed", 2, expected_code), ("queued", 0, ""))
+                ],
+            )
+        ]
+
+    @parameterized.expand([("kafka_refuses_the_rows",), ("workflow_lookup_fails",)])
+    def test_a_refused_send_answers_as_before_whatever_happens_to_its_log_rows(self, mock_post, _flag, _capture, fault):
+        MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
+        rows: list[dict[str, Any]] = []
+
+        def take_rows(_producer: KafkaProducerForTests, topic: str, value: bytes, **_kwargs: object) -> None:
+            if topic != KAFKA_EMAIL_STATUS:
+                return
+            if fault == "kafka_refuses_the_rows":
+                raise BufferError("Local: Queue full")
+            rows.extend(json.loads(row) for row in value.splitlines())
+
+        with (
+            patch.object(KafkaProducerForTests, "produce", take_rows),
+            patch(
+                "products.messaging.backend.services.transactional_email.get_workflow_summary",
+                side_effect=OperationalError("canceling statement due to statement timeout"),
+            )
+            if fault == "workflow_lookup_fails"
+            else nullcontext(),
+        ):
+            response = self._psak_client(["hog_flow:write"]).post(
+                self.send_email_url,
+                self._code_send(template_key="password-reset", **{"from": "security@example.org"}),
+                format="json",
+            )
+
+        assert (response.status_code, response.json()["code"]) == (400, "sender_not_verified")
+        assert rows == []
 
     @parameterized.expand(
         [

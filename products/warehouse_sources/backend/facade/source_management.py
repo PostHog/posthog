@@ -147,6 +147,7 @@ _LAZY = {
     "RedshiftSource": "sources.redshift.source",
     "SnowflakeSource": "sources.snowflake.source",
     "MANAGED_WAREHOUSE_TRINO_SOURCE_TYPE": "sources.trino.trino",
+    "TRINO_QUERY_CANCELED_ERROR": "sources.trino.trino",
     "connect_trino": "sources.trino.trino",
     "is_posthog_managed_trino_host": "sources.trino.trino",
     "trino_error_to_message": "sources.trino.trino",

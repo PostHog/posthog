@@ -1,12 +1,13 @@
 # Alerts noop workers
 
-The alerts platform registers three queues through `products/alerts_platform/backend/facade/temporal.py` and the shared `start_temporal_worker` command:
+The alerts platform registers four queues through `products/alerts_platform/backend/facade/temporal.py` and the shared `start_temporal_worker` command:
 
-| Setting in `posthog/settings/temporal.py`         | Queue                                             | Workflow                      |
-| ------------------------------------------------- | ------------------------------------------------- | ----------------------------- |
-| `ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE` | `alerts-platform-shared-orchestration-task-queue` | `alerts-platform-orchestrate` |
-| `ALERTS_PLATFORM_EVALUATION_TASK_QUEUE`           | `alerts-platform-evaluation-task-queue`           | `alerts-platform-evaluate`    |
-| `ALERTS_PLATFORM_DELIVERY_TASK_QUEUE`             | `alerts-platform-delivery-task-queue`             | `alerts-platform-deliver`     |
+| Setting in `posthog/settings/temporal.py`         | Queue                                             | Workflow                               |
+| ------------------------------------------------- | ------------------------------------------------- | -------------------------------------- |
+| `ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE` | `alerts-platform-shared-orchestration-task-queue` | `alerts-platform-orchestrate`          |
+| `ALERTS_PLATFORM_EVALUATION_TASK_QUEUE`           | `alerts-platform-evaluation-task-queue`           | `alerts-platform-evaluate`             |
+| `ALERTS_PLATFORM_DELIVERY_TASK_QUEUE`             | `alerts-platform-delivery-task-queue`             | `alerts-platform-deliver`              |
+| `ALERTS_PLATFORM_REGISTRAR_TASK_QUEUE`            | `alerts-platform-registrar-task-queue`            | `alerts-platform-register-occurrences` |
 
 These queue names are hardcoded and stay separate even with `DEBUG=True`.
 Shared orchestration registers the orchestration workflow, the source dispatcher and a synthetic demand-discovery activity.
@@ -19,6 +20,7 @@ Start one worker for each queue:
 python manage.py start_temporal_worker --task-queue alerts-platform-shared-orchestration-task-queue --metrics-port 8104
 python manage.py start_temporal_worker --task-queue alerts-platform-evaluation-task-queue --metrics-port 8102
 python manage.py start_temporal_worker --task-queue alerts-platform-delivery-task-queue --metrics-port 8103
+python manage.py start_temporal_worker --task-queue alerts-platform-registrar-task-queue --metrics-port 8105
 ```
 
 Give every worker its own `--metrics-port`.
@@ -365,6 +367,9 @@ The check input and the read API show each instance the later of the two.
 `POST /api/projects/:id/platform_alerts/:id/snooze_group/` sets or clears an instance's snooze on a grouped alert the platform owns.
 Unlike a snooze of the whole alert, it leaves the group's firing open and the schedule alone, so the group's incident edges still go out.
 `record_outcomes` reads each instance's mute again when it writes a verdict, so a check that was already running when a snooze landed records its fire or resolve as muted instead of announcing it.
+A configuration with `send_resolved` false sends no message when a firing ends, whatever the source's policy says.
+`record_outcomes` records its resolve as a check, and clears a resolve a mute held, so no message destination hears it.
+The state and the firing still end, and an incident destination still gets its resolve, because the delivery decides that from the states.
 
 A configuration's `grouping` holds `max_instances` (100 by default), the most instance rows it keeps.
 A source calls `check.admit(keys)` with its groups in priority order: a group that already has an instance is always admitted, so it can resolve, and new groups fill the remaining room front first.
@@ -624,6 +629,36 @@ While it builds, it holds an evaluation worker's activity slot, for up to `SHADO
 It runs once, so a worker that shuts down loses only that comparison.
 Watch the evaluation workers' activity slots when the flag widens.
 
+Serving stored series values to checks is a separate rollout, behind the `series-values-serve` flag.
+Product analytics owns both flags and decides for each check whether it is served, compared or run on events only.
+The alert code does what that decision says.
+A check is served only when the flag is on for its project and the flag's payload lists every filter kind its query uses.
+The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "settled_hours": 6}`.
+A stored day is read only when it was built at least that many hours after it ended.
+A check whose range holds a day built sooner runs on events, with the reason `not_settled`.
+A check whose range reaches today reads the day that ended at the last midnight UTC.
+That day ended less than 24 hours ago, so a value of 24 or more serves no such check.
+With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
+The check can then be served until the next midnight UTC.
+A payload without `kinds` or without `settled_hours` serves nothing.
+Do not add `event_property_filters` to `kinds` yet.
+A stored count keeps the property types it was built with, so after a property's type changes it can differ from the count on events.
+Serving that kind is safe once a stored count's identity covers the types of the properties it filters on.
+Serving never builds stored values.
+Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
+A served check is not compared.
+It records the outcome `served` on the comparison event.
+A check that was not served although serving is on records the reason in `not_served_reason`.
+A check answered from the serving cache records the outcome of the check that filled the cache.
+When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
+The comparison event is recorded when either flag is on for the project.
+When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
+Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
+A served check reads a stored day as it was last built.
+Events that arrive after that build are missing from the count until the day is rebuilt.
+Events deleted after that build stay in the count until then.
+Choose `settled_hours` from how late events arrive, and keep it below 24.
+
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
 3. Watch scheduler lag for `source=insight`, and the `capacity` skip reason on the platform's skipped-check counter. Capacity skips mean ClickHouse refused the query for load.
@@ -696,6 +731,24 @@ More slots do not raise these limits:
 3. Add the cap to the sum of slot-holding pools, and check that every region still fits. Add pods before raising a cap past the free slots.
 4. Give the source its own queue if its checks hold a slot for minutes.
 5. Watch `alerts_platform_checks_deferred_total` and scheduler lag for the source while its share grows.
+
+## Occurrence registrar
+
+Appearance alerts read the occurrence registry, `PlatformOccurrence`, and never a source's own store.
+A source that detects new identities itself pushes facts with `record_occurrence`.
+A source that only reports what it saw registers a feed, and the registrar records what the feed saw.
+
+`alerts-platform-register-occurrences-schedule` starts `alerts-platform-register-occurrences` on the registrar queue every minute.
+It uses SKIP overlap, a one-minute catchup window, a ten-minute execution timeout and one workflow attempt.
+The workflow lists each source with a feed and each project with an enabled appearance alert on it, then reads up to eight projects at once.
+Each project's activity reads span after span for up to 60 seconds, so a project that is far behind, such as one seeding its lookback, catches up over several runs.
+
+The registrar runs on a worker of its own because a feed read is a ClickHouse scan that can take its whole query budget.
+On the evaluation queue, that scan would hold a slot a check needs.
+A read the feed cannot finish halves the span the project's cursor keeps, down to five minutes, and a read that finishes doubles it back.
+So a busy project still advances, and a failed run records nothing but leaves the next run a smaller read.
+
+A check reads facts by when the registrar recorded them, not by when they happened, so a fact recorded late is still read by the next check.
 
 ## Held deliveries
 
