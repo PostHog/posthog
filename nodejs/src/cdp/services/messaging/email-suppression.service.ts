@@ -164,14 +164,18 @@ const LEGACY_HARD_BOUNCE_REASONS = [
  */
 export type SuppressionWriteOptions = { throwOnFailure?: boolean }
 
+type RetryWindow = { outage: number; endsAt: number }
+
 export class EmailSuppressionService {
     private readonly threshold: number
     private readonly globalHardBounceEnforce: boolean
     private readonly stampsSoftBounceWithEventTime: ValueMatcher<number>
     private readonly writeRetry: NonNullable<EmailSuppressionConfig['writeRetry']>
-    // One retry window per outage, shared by every write. A transient failure after a quiet budget opens a new one.
-    private outageEndsAt = 0
+    // Each outage gives each kind of write one retry window. A transient failure after a quiet budget starts a new outage.
+    private outage = 0
     private lastTransientFailureAt = -Infinity
+    private readonly feedbackRetry: RetryWindow = { outage: 0, endsAt: 0 }
+    private readonly deliveryRetry: RetryWindow = { outage: 0, endsAt: 0 }
     // A key's active suppression, or false when it has none.
     private readonly lazyLoader: LazyLoader<SuppressionEntry | false>
 
@@ -389,10 +393,14 @@ export class EmailSuppressionService {
         }
     }
 
-    // A dropped bounce or complaint never comes back, so a brief outage must not drop it. A caller that takes the
-    // error owns the retry. Writes retry only inside the shared outage window, so an outage holds the shared SES
-    // feedback consumer for at most the budget and one try, also when some writes still land.
-    private async retryBeforeDropping<T>(throwOnFailure: boolean, write: () => Promise<T>): Promise<T> {
+    // A dropped suppression write never comes back, so a brief outage must not drop it. A caller that takes the
+    // error owns the retry. Writes retry only inside their outage window, so an outage holds the shared SES feedback
+    // consumer for at most one budget per window and one try, also when some writes still land.
+    private async retryBeforeDropping<T>(
+        throwOnFailure: boolean,
+        write: () => Promise<T>,
+        retryWindow: RetryWindow = this.feedbackRetry
+    ): Promise<T> {
         let delayMs = this.writeRetry.initialDelayMs
         // Fixed at the write's first failure, so neither its own slow retries nor another write's window can extend it.
         let deadline: number | undefined
@@ -406,10 +414,14 @@ export class EmailSuppressionService {
                 }
                 const now = performance.now()
                 if (deadline === undefined) {
-                    if (now - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
-                        this.outageEndsAt = now + this.writeRetry.budgetMs
+                    if (triedAt - this.lastTransientFailureAt >= this.writeRetry.budgetMs) {
+                        this.outage++
                     }
-                    deadline = Math.min(this.outageEndsAt, triedAt + this.writeRetry.budgetMs)
+                    if (retryWindow.outage !== this.outage) {
+                        retryWindow.outage = this.outage
+                        retryWindow.endsAt = now + this.writeRetry.budgetMs
+                    }
+                    deadline = Math.min(retryWindow.endsAt, triedAt + this.writeRetry.budgetMs)
                 }
                 this.lastTransientFailureAt = now
                 const remainingMs = deadline - now
@@ -652,11 +664,16 @@ export class EmailSuppressionService {
               AND (last_bounce_at IS NULL OR ($3::timestamptz IS NOT NULL AND last_bounce_at < $3::timestamptz))
         `
         try {
-            await this.postgres.query(
-                PostgresUse.COMMON_WRITE,
-                query,
-                [teamId, identifiers, deliveryTimestamp ?? null],
-                'resetBounceCounts'
+            await this.retryBeforeDropping(
+                throwOnFailure,
+                () =>
+                    this.postgres.query(
+                        PostgresUse.COMMON_WRITE,
+                        query,
+                        [teamId, identifiers, deliveryTimestamp ?? null],
+                        'resetBounceCounts'
+                    ),
+                this.deliveryRetry
             )
             this.lazyLoader.markForRefresh(identifiers.map((identifier) => toKey(teamId, identifier)))
         } catch (error) {
@@ -674,27 +691,32 @@ export class EmailSuppressionService {
         // The row keeps the delivery time instead of being deleted, so an older bounce processed later cannot block
         // the address again. `previous` locks each row first, so concurrent deliveries count a cleared entry once.
         try {
-            const result = await this.postgres.query<{ cleared: boolean }>(
-                PostgresUse.COMMON_WRITE,
-                `UPDATE posthog_emailhardbounce AS entry
-                 SET last_delivered_at = $2::timestamptz
-                 FROM (
-                     SELECT email, last_bounced_at, last_delivered_at
-                     FROM posthog_emailhardbounce
-                     WHERE email = ANY($1)
-                     -- Byte order, the same as the sorted identifiers in recordGlobalHardBounces.
-                     ORDER BY email COLLATE "C"
-                     FOR UPDATE
-                 ) AS previous
-                 WHERE previous.email = entry.email
-                   AND entry.email = ANY($1)
-                   AND $2::timestamptz IS NOT NULL
-                   AND (entry.last_delivered_at IS NULL OR entry.last_delivered_at < $2::timestamptz)
-                 RETURNING entry.last_bounced_at < $2::timestamptz
-                     AND (previous.last_delivered_at IS NULL OR previous.last_delivered_at <= previous.last_bounced_at)
-                     AS cleared`,
-                [identifiers, deliveryTimestamp ?? null],
-                'clearGlobalHardBounces'
+            const result = await this.retryBeforeDropping(
+                throwOnFailure,
+                () =>
+                    this.postgres.query<{ cleared: boolean }>(
+                        PostgresUse.COMMON_WRITE,
+                        `UPDATE posthog_emailhardbounce AS entry
+                     SET last_delivered_at = $2::timestamptz
+                     FROM (
+                         SELECT email, last_bounced_at, last_delivered_at
+                         FROM posthog_emailhardbounce
+                         WHERE email = ANY($1)
+                         -- Byte order, the same as the sorted identifiers in recordGlobalHardBounces.
+                         ORDER BY email COLLATE "C"
+                         FOR UPDATE
+                     ) AS previous
+                     WHERE previous.email = entry.email
+                       AND entry.email = ANY($1)
+                       AND $2::timestamptz IS NOT NULL
+                       AND (entry.last_delivered_at IS NULL OR entry.last_delivered_at < $2::timestamptz)
+                     RETURNING entry.last_bounced_at < $2::timestamptz
+                         AND (previous.last_delivered_at IS NULL OR previous.last_delivered_at <= previous.last_bounced_at)
+                         AS cleared`,
+                        [identifiers, deliveryTimestamp ?? null],
+                        'clearGlobalHardBounces'
+                    ),
+                this.deliveryRetry
             )
             const cleared = result.rows.filter((row) => row.cleared).length
             if (cleared) {
