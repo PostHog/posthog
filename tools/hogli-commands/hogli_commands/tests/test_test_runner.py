@@ -107,6 +107,7 @@ class TestDetectTestType:
         [
             "products/ai_observability/frontend/utils.test.ts",
             "products/llm_analytics/frontend/scenes/Trace.test.tsx",
+            "common/esbuilder/entryStylesheets.test.ts",
         ]
     )
     def test_product_frontend_jest_routes_to_frontend(self, file_path: str) -> None:

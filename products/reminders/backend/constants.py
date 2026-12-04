@@ -3,14 +3,13 @@ from collections.abc import Callable
 from django.apps import apps
 from django.db import models
 
-from posthog.session_recordings.models.session_recording import SessionRecording
-
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.dashboards.backend.facade import api as dashboards_api
 from products.experiments.backend.facade import reminders as experiments_reminders
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.facade import api as session_replay_api
 from products.surveys.backend.models import Survey
 
 FacadeLookup = Callable[[int, str], ObjectAccessRef | None]
@@ -43,7 +42,7 @@ RESOURCE_LOOKUPS: dict[str, tuple[tuple[type[models.Model], str] | FacadeLookup,
     "feature_flag": ((FeatureFlag, "pk"), "feature_flags"),
     "survey": ((Survey, "pk"), "surveys"),
     "notebook": ((Notebook, "short_id"), "notebooks"),
-    "replay": ((SessionRecording, "session_id"), "replay"),
+    "replay": (session_replay_api.recording_access_ref, "replay"),
     "error_tracking": ((apps.get_model("error_tracking", "ErrorTrackingIssue"), "pk"), "error_tracking"),
 }
 
