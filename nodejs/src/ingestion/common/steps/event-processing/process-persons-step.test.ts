@@ -4,6 +4,7 @@ import { DateTime } from 'luxon'
 import { PersonHogPersonWriteRepository } from '~/common/personhog/personhog-person-write-repository'
 import { PersonhogUnprocessablePersonError } from '~/common/personhog/persons'
 import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
+import { BatchBoundPersonsStore } from '~/ingestion/common/persons/persons-store-for-batch'
 import { PipelineResultType } from '~/ingestion/framework/results'
 import { withStepRetry } from '~/ingestion/framework/retry'
 import { PluginEvent } from '~/plugin-scaffold'
@@ -29,7 +30,6 @@ describe('createProcessPersonsStep with the personhog store', () => {
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
         PERSON_MERGE_RESEND_WAIT_MS: 0,
-        PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
         PERSON_PROPERTIES_UPDATE_ALL: false,
         FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: '*',
         FLAG_CALLED_PERSONLESS_EXCLUDED_TEAMS: '',
@@ -107,7 +107,7 @@ describe('createProcessPersonsStep with the personhog store', () => {
             normalizedEvent,
             team: { id: TEAM_ID } as Team,
             timestamp: DateTime.fromISO(TIMESTAMP),
-            personsStoreForBatch: store.forBatch(0),
+            personsStoreForBatch: new BatchBoundPersonsStore(store, 0),
             mergeFold: { type: 'immediate' },
         }
         const step = withStepRetry(

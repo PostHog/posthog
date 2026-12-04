@@ -16,6 +16,7 @@ win the take, and a wake that never comes costs the timed retry it replaces.
 
 import time
 import random
+import threading
 from typing import Final
 from uuid import uuid4
 
@@ -31,20 +32,26 @@ _RETRY_SECONDS: Final = (0.1, 0.3)
 # Far below the default, so a stalled Redis costs a token wait or a lane about this long and not the
 # whole batch budget.
 _REDIS_TIMEOUT_SECONDS: Final = 1.0
+_DROP_SLOTS: Final = threading.BoundedSemaphore(4)
 
 # Drops lapsed tokens and their team counts, then admits the request when the pool has room and no
 # other waiting team holds fewer tokens. A refused team is recorded as wanting for
 # `wanting_seconds`, so a team that frees a token cannot take it back ahead of one that holds fewer.
 # Times come from the Redis server clock, in whole milliseconds, so workers whose clocks disagree
 # cannot lapse each other's tokens, and a release matches its token's expiry exactly. Returns the
-# token's expiry, or 0 when refused.
+# token's expiry, or 0 when refused. A take whose caller gave up and dropped it before it ran is
+# refused without counting its team as waiting.
 _TAKE_SCRIPT = """
-local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
+local inflight, counts, wanting, dropped = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local limit = tonumber(ARGV[1])
 local expires_at = now + tonumber(ARGV[2])
 local member, team = ARGV[3], ARGV[4]
+redis.call('ZREMRANGEBYSCORE', dropped, '-inf', now)
+if redis.call('ZREM', dropped, member) == 1 then
+    return 0
+end
 for _, lapsed in ipairs(redis.call('ZRANGEBYSCORE', inflight, '-inf', now)) do
     local owner = string.match(lapsed, '^([^|]+)|')
     if owner and redis.call('HINCRBY', counts, owner, -1) <= 0 then
@@ -75,19 +82,27 @@ return expires_at
 # Only the holder whose expiry is still on the member may remove it, because a lapsed token may
 # already have been dropped and counted down by a later take. Returns the waiting team that holds
 # the fewest tokens, the one the take script admits next, or nil when nothing was released or no
-# team waits. Ties go to the team whose want lapses first, the one that has waited longest.
+# team waits. Ties go to the team whose want lapses first, the one that has waited longest. A take
+# that raised passes no expiry, so its token is dropped and a late reply does not hold it until its
+# lease ends. Its member is a fresh uuid, so a member that is present is always that take's. When
+# the member is absent, the take may not have reached Redis yet, so the drop records it for a lease
+# and the take refuses it on arrival.
 _RELEASE_SCRIPT = """
-local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
+local inflight, counts, wanting, dropped = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local current = redis.call('ZSCORE', inflight, ARGV[1])
-if not current or tonumber(current) ~= tonumber(ARGV[2]) then
+if ARGV[2] == '' and not current then
+    redis.call('ZADD', dropped, now + tonumber(ARGV[4]), ARGV[1])
+    return false
+end
+if not current or (ARGV[2] ~= '' and tonumber(current) ~= tonumber(ARGV[2])) then
     return false
 end
 redis.call('ZREM', inflight, ARGV[1])
 if redis.call('HINCRBY', counts, ARGV[3], -1) <= 0 then
     redis.call('HDEL', counts, ARGV[3])
 end
-local clock = redis.call('TIME')
-local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local next_team, fewest = false, nil
 for _, team in ipairs(redis.call('ZRANGEBYSCORE', wanting, '(' .. now, '+inf')) do
     local held = tonumber(redis.call('HGET', counts, team) or '0')
@@ -121,6 +136,10 @@ class FairSharePool:
     def wanting_key(self) -> str:
         return f"{self.key}:wanting"
 
+    @property
+    def dropped_key(self) -> str:
+        return f"{self.key}:dropped"
+
     def wake_key(self, team_id: int) -> str:
         return f"{self.key}:wake:{team_id}"
 
@@ -136,20 +155,25 @@ class PoolToken:
 def take_token(pool: FairSharePool, team_id: int) -> PoolToken | None:
     """One attempt at a token. None when the pool is full or a waiting team holds fewer tokens."""
     member = f"{team_id}|{uuid4().hex}"
-    held_until = int(
-        _client().eval(
-            _TAKE_SCRIPT,
-            3,
-            pool.inflight_key,
-            pool.teams_key,
-            pool.wanting_key,
-            pool.limit,
-            int(pool.lease_seconds * 1000),
-            member,
-            team_id,
-            int(pool.wanting_seconds * 1000),
+    try:
+        held_until = int(
+            _client().eval(
+                _TAKE_SCRIPT,
+                4,
+                pool.inflight_key,
+                pool.teams_key,
+                pool.wanting_key,
+                pool.dropped_key,
+                pool.limit,
+                int(pool.lease_seconds * 1000),
+                member,
+                team_id,
+                int(pool.wanting_seconds * 1000),
+            )
         )
-    )
+    except Exception:
+        _drop_later(pool, member, team_id)
+        raise
     return PoolToken(team_id=team_id, member=member, held_until=held_until) if held_until else None
 
 
@@ -158,16 +182,55 @@ def release_token(pool: FairSharePool, token: PoolToken) -> None:
     try:
         next_team = _client().eval(
             _RELEASE_SCRIPT,
-            3,
+            4,
             pool.inflight_key,
             pool.teams_key,
             pool.wanting_key,
+            pool.dropped_key,
             token.member,
             token.held_until,
             token.team_id,
+            0,
         )
     except Exception:
         logger.exception("alerts_platform.pool_token_release_failed", team_id=token.team_id)
+        return
+    if next_team is not None:
+        _wake(pool, int(next_team))
+
+
+def _drop_later(pool: FairSharePool, member: str, team_id: int) -> None:
+    """Drops on another thread, so a stalled Redis does not cost the caller a second timeout. When
+    the drops in flight are at their cap, the token lapses with its lease instead."""
+    if not _DROP_SLOTS.acquire(blocking=False):
+        logger.warning("alerts_platform.pool_token_drop_skipped", team_id=team_id)
+        return
+
+    def drop() -> None:
+        try:
+            _drop(pool, member, team_id)
+        finally:
+            _DROP_SLOTS.release()
+
+    threading.Thread(target=drop, name="pool-token-drop", daemon=True).start()
+
+
+def _drop(pool: FairSharePool, member: str, team_id: int) -> None:
+    try:
+        next_team = _client().eval(
+            _RELEASE_SCRIPT,
+            4,
+            pool.inflight_key,
+            pool.teams_key,
+            pool.wanting_key,
+            pool.dropped_key,
+            member,
+            "",
+            team_id,
+            int(pool.lease_seconds * 1000),
+        )
+    except Exception:
+        logger.exception("alerts_platform.pool_token_drop_failed", team_id=team_id)
         return
     if next_team is not None:
         _wake(pool, int(next_team))

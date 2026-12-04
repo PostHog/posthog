@@ -1,9 +1,10 @@
 import { DateTime } from 'luxon'
 
-import { AsyncOutput } from '~/common/outputs'
+import { AsyncOutput, IngestionWarningsOutput } from '~/common/outputs'
+import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { PersonhogUnprocessablePersonError } from '~/common/personhog/persons'
 import { logger } from '~/common/utils/logger'
-import { PersonContext, PersonOutputs } from '~/ingestion/common/persons/person-context'
+import { PersonContext } from '~/ingestion/common/persons/person-context'
 import { PersonEventProcessor } from '~/ingestion/common/persons/person-event-processor'
 import type { MergeFoldDecision } from '~/ingestion/common/persons/person-merge-fold'
 import { PersonMergeService } from '~/ingestion/common/persons/person-merge-service'
@@ -39,7 +40,7 @@ export type ProcessPersonsOutput = {
 
 export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
     options: EventPipelineRunnerOptions,
-    personOutputs: PersonOutputs
+    outputs: IngestionOutputs<IngestionWarningsOutput>
 ): ProcessingStep<TInput, TInput & ProcessPersonsOutput, AsyncOutput> {
     const mergeMode = determineMergeMode(
         options.PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT,
@@ -63,10 +64,8 @@ export function createProcessPersonsStep<TInput extends ProcessPersonsInput>(
             team,
             String(normalizedEvent.distinct_id),
             timestamp,
-            true,
-            personOutputs,
+            outputs,
             personsStoreForBatch,
-            options.PERSON_JSONB_SIZE_ESTIMATE_ENABLE,
             mergeMode,
             options.PERSON_PROPERTIES_UPDATE_ALL,
             shouldUpdateLastSeenAt,
