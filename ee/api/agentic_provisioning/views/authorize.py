@@ -68,6 +68,15 @@ def _claim_pending_auth_code(
     return None
 
 
+def _claim_or_roll_back(pending: dict[str, Any], pending_key: str, *, user_id: int, team: Team) -> str | None:
+    code = _claim_pending_auth_code(
+        pending, pending_key, user_id=user_id, org_id=str(team.organization_id), team_id=team.id
+    )
+    if code is None:
+        transaction.set_rollback(True)
+    return code
+
+
 def _partner_deactivated_redirect(pending_key: str) -> HttpResponseRedirect:
     provisioning_cache.delete(pending_key)
     capture_provisioning_event("authorize", "partner_deactivated")
@@ -337,11 +346,7 @@ class AuthorizeConfirmView(APIView):
                     )
                     success_properties["partner_organization"] = "created" if created else "reused"
 
-                code = _claim_pending_auth_code(
-                    pending, pending_key, user_id=user.id, org_id=str(team.organization_id), team_id=team.id
-                )
-                if code is None:
-                    transaction.set_rollback(True)
+                code = _claim_or_roll_back(pending, pending_key, user_id=user.id, team=team)
         except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
             return _partner_team_refused_response(confirm_partner, refused)
 
