@@ -39,7 +39,6 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
         tags,
         snoozedUntil,
         ticketUpdating,
-        ticketDeleting,
         deleteDisabledReason,
         setStatus,
         setPriority,
@@ -105,7 +104,7 @@ export function TicketSidebar({ ticketId, sendDisabledReason, className }: Ticke
                         tooltip="Delete ticket"
                         aria-label="Delete ticket"
                         onClick={() => deleteTicket()}
-                        disabledReason={deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined)}
+                        disabledReason={deleteDisabledReason}
                         data-attr="ticket-delete"
                     />
                 </div>

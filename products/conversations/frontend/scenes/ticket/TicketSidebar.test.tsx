@@ -8,7 +8,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { initKeaTests } from '~/test/init'
 
 import { TicketSidebar } from './TicketSidebar'
-import { useTicketSidebar } from './useTicketSidebar'
+import { type TicketSidebarState, useTicketSidebar } from './useTicketSidebar'
 
 jest.mock('lib/hooks/useFeatureFlag', () => ({ useFeatureFlag: jest.fn() }))
 jest.mock('./useTicketSidebar', () => ({ useTicketSidebar: jest.fn() }))
@@ -18,7 +18,7 @@ jest.mock('../../components/SupportTicketSidebarWidgets/SupportTicketSidebarWidg
 
 const deleteTicket = jest.fn()
 
-function sidebarState(): ReturnType<typeof useTicketSidebar> {
+function sidebarState(): TicketSidebarState {
     return {
         ticket: null,
         status: 'new',
@@ -27,8 +27,7 @@ function sidebarState(): ReturnType<typeof useTicketSidebar> {
         tags: [],
         snoozedUntil: null,
         ticketUpdating: false,
-        ticketDeleting: false,
-        deleteDisabledReason: null,
+        deleteDisabledReason: undefined,
         setStatus: jest.fn(),
         setPriority: jest.fn(),
         setAssignee: jest.fn(),
@@ -36,7 +35,7 @@ function sidebarState(): ReturnType<typeof useTicketSidebar> {
         setSnoozedUntil: jest.fn(),
         deleteTicket,
         user: null,
-    } as unknown as ReturnType<typeof useTicketSidebar>
+    }
 }
 
 describe('TicketSidebar', () => {

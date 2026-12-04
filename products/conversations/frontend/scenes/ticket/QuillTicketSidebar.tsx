@@ -175,10 +175,7 @@ export function QuillTicketSidebar({ ticketId, sendDisabledReason, className }: 
                                     variant="destructive"
                                     aria-label="Delete ticket"
                                     tooltip="Delete ticket"
-                                    disabledReason={
-                                        sidebar.deleteDisabledReason ??
-                                        (sidebar.ticketDeleting ? 'Deleting ticket…' : undefined)
-                                    }
+                                    disabledReason={sidebar.deleteDisabledReason}
                                     onClick={() => sidebar.deleteTicket()}
                                     data-attr="ticket-delete"
                                 >

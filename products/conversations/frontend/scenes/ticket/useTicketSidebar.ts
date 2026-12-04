@@ -8,17 +8,9 @@ import {
     supportTicketSceneLogic,
 } from './supportTicketSceneLogic'
 
-type TicketSidebarState = Pick<
+export type TicketSidebarState = Pick<
     supportTicketSceneLogicValues,
-    | 'ticket'
-    | 'status'
-    | 'priority'
-    | 'assignee'
-    | 'tags'
-    | 'snoozedUntil'
-    | 'ticketUpdating'
-    | 'ticketDeleting'
-    | 'deleteDisabledReason'
+    'ticket' | 'status' | 'priority' | 'assignee' | 'tags' | 'snoozedUntil' | 'ticketUpdating' | 'deleteDisabledReason'
 > &
     Pick<
         supportTicketSceneLogicType['actions'],
@@ -51,8 +43,7 @@ export function useTicketSidebar(ticketId: string): TicketSidebarState {
         tags,
         snoozedUntil,
         ticketUpdating,
-        ticketDeleting,
-        deleteDisabledReason,
+        deleteDisabledReason: deleteDisabledReason ?? (ticketDeleting ? 'Deleting ticket…' : undefined),
         setStatus,
         setPriority,
         setAssignee,
