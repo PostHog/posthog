@@ -284,6 +284,17 @@ describe('unlayerToEmailDocument', () => {
         expect(renderEmailHtml(conversion.document!.doc)).not.toContain('unlayer')
     })
 
+    it("links a video where the old editor's own link setting points, over the video's address", () => {
+        const values = {
+            href: { name: 'web', values: { href: 'https://example.com/watch', target: '_blank' } },
+            video: { url: 'https://youtu.be/aqz-KE-bpKQ', type: 'youtube', videoId: 'aqz-KE-bpKQ' },
+        }
+
+        const block = unlayerToEmailDocument(design([content('video', values)])).document?.doc.content?.[0]
+
+        expect(block).toMatchObject({ type: 'emailVideo', attrs: { url: 'https://example.com/watch' } })
+    })
+
     it("hands a video to the old editor as its own video and gets YouTube's preview back as following the link", () => {
         const old = emailDocumentToUnlayer({
             type: 'doc',

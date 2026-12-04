@@ -700,7 +700,8 @@ function nativeSocialIcons(values: Record<string, any>): JSONContent | null {
  * doesn't add another. YouTube's own preview, which "Use old editor" hands over, goes back to following the link.
  */
 function videoBlock(values: Record<string, any>): JSONContent {
-    const url = linkUrl(values.action) || String(values.video?.url || values.videoUrl?.url || '')
+    const url =
+        linkUrl(values.href) || linkUrl(values.action) || String(values.video?.url || values.videoUrl?.url || '')
     const stored = String(values.video?.thumbnail ?? '')
     const thumbnail = stored === providerThumbnail(url) ? '' : stored
     return {

@@ -142,18 +142,21 @@ describe('renderEmailHtml', () => {
         expect(renderEmailText(video)).toEqual('Intro')
     })
 
-    it('sends a thumbnail that has its own play button as a linked image, and drops an unsafe video link', () => {
-        const html = renderEmailHtml(
-            doc({
-                type: 'emailVideo',
-                attrs: { url: 'javascript:alert(1)', thumbnail: 'https://example.com/thumb.png', playButton: false },
-            })
-        )
+    it.each([false, true])(
+        'sends a thumbnail as a plain image with no play button when its video link is unsafe (play button %s)',
+        (playButton) => {
+            const html = renderEmailHtml(
+                doc({
+                    type: 'emailVideo',
+                    attrs: { url: 'javascript:alert(1)', thumbnail: 'https://example.com/thumb.png', playButton },
+                })
+            )
 
-        expect(html).toContain('<img src="https://example.com/thumb.png" alt=""')
-        expect(html).not.toContain('javascript:')
-        expect(html).not.toContain('play.png')
-    })
+            expect(html).toContain('<img src="https://example.com/thumb.png" alt=""')
+            expect(html).not.toContain('javascript:')
+            expect(html).not.toContain('play.png')
+        }
+    )
 
     it('colors a spacer, ignoring a color that could break out of the attribute', () => {
         const spacer = (backgroundColor: string): JSONContent => ({

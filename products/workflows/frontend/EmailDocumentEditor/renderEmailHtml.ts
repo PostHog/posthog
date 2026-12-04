@@ -643,7 +643,8 @@ function renderVideo(node: JSONContent, ctx: RenderContext): string {
             ? `<a href="${escapeAttribute(href)}" target="_blank"${linkCss ? ` style="${linkCss}"` : ''}>${inner}</a>`
             : inner
     let inner: string
-    if (!attrs.playButton) {
+    // A play button that opens nothing would look broken, so without a link the thumbnail goes out as a plain image.
+    if (!attrs.playButton || !href) {
         const imageCss = css({
             display: 'block',
             width: '100%',
