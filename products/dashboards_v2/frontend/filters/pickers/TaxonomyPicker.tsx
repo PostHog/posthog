@@ -24,6 +24,7 @@ import {
     type TaxonomyItem,
     type TaxonomyKind,
     type TaxonomyPick,
+    type TaxonomyPickerVariant,
     type TaxonomyValue,
     type TaxonomyValueType,
     type TaxonomyValuesLoader,
@@ -33,9 +34,6 @@ import {
     rankKind,
 } from './taxonomy'
 import { useTaxonomy } from './useTaxonomy'
-
-/** Looks to compare while the design settles, not a setting a person changes. */
-export type TaxonomyPickerVariant = 'sections' | 'compact' | 'split'
 
 export type TaxonomyPickerProps = {
     kinds: TaxonomyKind[]
