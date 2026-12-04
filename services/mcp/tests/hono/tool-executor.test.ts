@@ -1287,24 +1287,33 @@ describe('ToolExecutor', () => {
         )
 
         it.each([
-            { project: 'a project with no events', ingestedEvent: false, hasEvents: false, hogPrompt: setupPrompt },
+            {
+                project: 'a project with no events',
+                ingestedEvent: false,
+                hasEvents: false,
+                hogPrompt: setupPrompt,
+                promptInText: true,
+            },
             {
                 project: 'a project that received its first event',
                 ingestedEvent: true,
                 hasEvents: true,
                 hogPrompt: setupPrompt,
+                promptInText: false,
             },
             {
                 project: 'a project that only has LLM analytics or error tracking data',
                 orgFreshness: [{ team_id: 7, freshness: 'live' }],
                 hasEvents: true,
                 hogPrompt: setupPrompt,
+                promptInText: false,
             },
             {
                 project: 'a project whose data check fails',
                 orgFreshness: null,
                 hasEvents: false,
                 hogPrompt: setupPrompt,
+                promptInText: false,
             },
             {
                 project: 'a project on EU Cloud with no events',
@@ -1312,10 +1321,18 @@ describe('ToolExecutor', () => {
                 ingestedEvent: false,
                 hasEvents: false,
                 hogPrompt: 'Set up PostHog with https://posthog.com/install.sh. My PostHog account is on the EU cloud.',
+                promptInText: true,
             },
         ])(
-            'answers the card arm on $project with the text arm steps and the card data in app-only metadata',
-            async ({ apiHost = 'https://us.i.posthog.com', ingestedEvent, orgFreshness, hasEvents, hogPrompt }) => {
+            'answers the card arm on $project with the text arm steps, the setup prompt in its text: $promptInText, and the card data in app-only metadata',
+            async ({
+                apiHost = 'https://us.i.posthog.com',
+                ingestedEvent,
+                orgFreshness,
+                hasEvents,
+                hogPrompt,
+                promptInText,
+            }) => {
                 const cardArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'card',
@@ -1338,10 +1355,16 @@ describe('ToolExecutor', () => {
                     { name: 'get-started', arguments: {} },
                     textArm
                 )) as any
+                const text: string = result.content[0].text
+                const quotedPrompt = `\`${hogPrompt}\``
                 const card = result._meta?.[APP_DATA_META_KEY]
 
                 expect({
-                    text: result.content[0].text,
+                    textWithoutPrompt: text
+                        .split('\n\n')
+                        .filter((paragraph) => !paragraph.includes(quotedPrompt))
+                        .join('\n\n'),
+                    promptInText: text.includes(quotedPrompt),
                     structuredContent: result.structuredContent,
                     hasEvents: card?.has_events,
                     issuedAtIsDate: !Number.isNaN(Date.parse(card?.issued_at)),
@@ -1351,7 +1374,8 @@ describe('ToolExecutor', () => {
                     snippetHasToken: card?.snippet.includes("posthog.init('phc_example', {"),
                     snippetHasHost: card?.snippet.includes(`api_host: '${apiHost}'`),
                 }).toEqual({
-                    text: textArmResult.content[0].text,
+                    textWithoutPrompt: textArmResult.content[0].text,
+                    promptInText,
                     structuredContent: undefined,
                     hasEvents,
                     issuedAtIsDate: true,
