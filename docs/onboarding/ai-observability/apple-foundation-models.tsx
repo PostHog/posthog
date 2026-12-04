@@ -183,6 +183,49 @@ export const getAppleFoundationModelsSteps = (ctx: OnboardingComponentsContext):
             ),
         },
         {
+            title: 'Use other models',
+            badge: 'optional',
+            content: (
+                <>
+                    <Markdown>
+                        {dedent`
+                            Tracking works with any model that runs through \`LanguageModelSession\`. On iOS 27, any type
+                            that conforms to Apple's \`LanguageModel\` protocol can back a session – pass it as \`model:\`,
+                            and set \`postHogModelOverride\` and \`postHogProviderOverride\`:
+                        `}
+                    </Markdown>
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'swift',
+                                file: 'Swift',
+                                code: dedent`
+                                    let session = LanguageModelSession(
+                                        model: MyProviderModel(),
+                                        postHog: .shared,
+                                        postHogModelOverride: "gpt-5",
+                                        postHogProviderOverride: "openai"
+                                    )
+                                `,
+                            },
+                        ]}
+                    />
+                    <Markdown>
+                        {dedent`
+                            - Without the overrides, the model is reported by its Swift type name with no provider, so
+                              PostHog can't calculate its cost.
+                            - Token counts appear only if the model reports its usage.
+                            - Tool spans need a model that supports tool calling.
+
+                            Models you call outside \`LanguageModelSession\`, such as through a provider's own SDK, aren't
+                            captured automatically. Send those events yourself with
+                            [\`captureAi\`](https://posthog.com/docs/ai-observability/large-events).
+                        `}
+                    </Markdown>
+                </>
+            ),
+        },
+        {
             title: 'Choose what to send',
             badge: 'optional',
             content: (
