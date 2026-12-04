@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import urljoin
 
 import httpx
@@ -19,7 +20,7 @@ from ..adapters.docs_feedback import (
     SCOUT_TAG,
     DocsFeedbackAdapter,
     DocsFeedbackFinding,
-    DocsFeedbackFindings,
+    DocsFeedbackRecord,
 )
 from ..facade.contracts import DocsRequest
 from ..feature_flags import docs_feedback_flag_state
@@ -73,7 +74,7 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str, enqueue: Callable[[Do
     if record is None or record.run_id != run_id:
         raise DocsFeedbackRecordNotReady(run_id)
     try:
-        findings = DocsFeedbackFindings.model_validate(record.payload).findings
+        raw_findings = DocsFeedbackRecord.model_validate(record.payload).findings
     except ValidationError as error:
         capture_exception(DocsFeedbackRecordInvalid(run_id), {"team_id": team_id, "errors": error.errors()})
         return []
@@ -84,10 +85,16 @@ def run_docs_feedback_intake(*, team_id: int, run_id: str, enqueue: Callable[[Do
     tree_paths, _ = read_docs_tree(github, writer.docs_repository, "HEAD")
     source_path_by_page_key = docs_source_path_by_page_key(tree_paths, docs_folders_of(writer, None))
     outcomes = [
-        take_finding(
-            finding, writer, github, source_path_by_page_key, team_id=team_id, check_id=record.run_id, enqueue=enqueue
+        take_raw_finding(
+            raw_finding,
+            writer,
+            github,
+            source_path_by_page_key,
+            team_id=team_id,
+            check_id=record.run_id,
+            enqueue=enqueue,
         )
-        for finding in findings
+        for raw_finding in raw_findings
     ]
     if "deferred" in outcomes:
         raise DocsFeedbackFindingsDeferred(run_id)
@@ -102,6 +109,26 @@ def docs_source_path_by_page_key(tree_paths: list[str], docs_folders: tuple[str,
             if page_key is not None:
                 source_path_by_page_key.setdefault(page_key, path)
     return source_path_by_page_key
+
+
+def take_raw_finding(
+    raw_finding: dict[str, Any],
+    writer: WriterSettings,
+    github: GitHubReader,
+    source_path_by_page_key: dict[str, str],
+    *,
+    team_id: int,
+    check_id: str,
+    enqueue: Callable[[DocsRequest], None],
+) -> str:
+    try:
+        finding = DocsFeedbackFinding.model_validate(raw_finding)
+    except ValidationError as error:
+        capture_exception(DocsFeedbackRecordInvalid(check_id), {"team_id": team_id, "errors": error.errors()})
+        return "invalid"
+    return take_finding(
+        finding, writer, github, source_path_by_page_key, team_id=team_id, check_id=check_id, enqueue=enqueue
+    )
 
 
 def take_finding(

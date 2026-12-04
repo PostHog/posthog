@@ -19,7 +19,11 @@ class DocsFeedbackFinding(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     page_path: str = Field(
-        max_length=300, description="The docs page path, such as /docs/feature-flags/best-practices."
+        max_length=300,
+        description=(
+            "The docs page path, such as /docs/feature-flags/best-practices. "
+            "Start it with /docs/, with no domain, no trailing slash, no query and no #anchor."
+        ),
     )
     verdict: Literal["wrong", "right", "unclear"] = Field(
         description="wrong only when the PostHog source code shows the page is wrong or missing something."
@@ -41,10 +45,18 @@ class DocsFeedbackFinding(BaseModel):
         return page_path
 
 
-class DocsFeedbackFindings(BaseModel):
+class FindingsEnvelope[FindingT](BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    findings: list[DocsFeedbackFinding] = Field(max_length=20)
+    findings: list[FindingT] = Field(max_length=20)
+
+
+class DocsFeedbackFindings(FindingsEnvelope[DocsFeedbackFinding]):
+    pass
+
+
+class DocsFeedbackRecord(FindingsEnvelope[dict[str, Any]]):
+    pass
 
 
 def findings_schema() -> dict[str, Any]:
