@@ -1,3 +1,4 @@
+import uuid
 import dataclasses
 from collections.abc import Iterator
 
@@ -119,7 +120,7 @@ class TestInjectFreshTokensOnResumeActivity:
         # repository is set here because that is the case a repo-pinned Signals scout resumes in.
         context = TaskProcessingContext(
             task_id=str(test_task.id),
-            run_id="run-id",
+            run_id=str(uuid.uuid4()),
             team_id=test_task.team_id,
             team_uuid=str(test_task.team.uuid),
             organization_id=str(test_task.team.organization_id),
@@ -169,7 +170,7 @@ class TestInjectFreshTokensOnResumeActivity:
     def test_clears_stale_github_credentials_when_integration_missing(self, activity_environment, test_task, sandbox):
         context = TaskProcessingContext(
             task_id=str(test_task.id),
-            run_id="run-id",
+            run_id=str(uuid.uuid4()),
             team_id=test_task.team_id,
             team_uuid=str(test_task.team.uuid),
             organization_id=str(test_task.team.organization_id),
