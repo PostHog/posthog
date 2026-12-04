@@ -1,3 +1,8 @@
+from datetime import timedelta
+
+from django.db.models import F, Q
+from django.utils import timezone
+
 from posthog.schema import (
     CachedTeamTaxonomyQueryResponse,
     TeamTaxonomyItem,
@@ -13,6 +18,8 @@ from posthog.clickhouse.query_tagging import Product, tags_context
 from posthog.hogql_queries.ai.utils import TaxonomyCacheMixin
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
+
+from products.event_definitions.backend.models.event_definition import EventDefinition
 
 try:
     from posthog.taxonomy.taxonomy import (
@@ -68,6 +75,16 @@ class TeamTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[TeamTaxon
             TeamTaxonomyItem(event=event, count=count) for event, count in self.paginator.results
         ]
 
+        # The counts only see the lookback window, so an event the project defined but did not send in
+        # that window has no row at all, and a caller reads it as an event that does not exist. Append
+        # those definitions to the last page at count 0, so the caller can tell "not sent recently"
+        # apart from "never defined".
+        if not self.paginator.has_more():
+            listed_events = {item.event for item in results}
+            results.extend(
+                TeamTaxonomyItem(event=name, count=0) for name in self._event_names_not_seen_recently(listed_events)
+            )
+
         # Pad with the well-known events the project never sent, so a caller can tell "this project
         # does not use it" apart from "the tool did not list it". Only a response that covers the
         # whole taxonomy can make that claim: on a later page `found_events` holds that page alone,
@@ -93,8 +110,24 @@ class TeamTaxonomyQueryRunner(TaxonomyCacheMixin, AnalyticsQueryRunner[TeamTaxon
             # When the shape of the results changes, increment this version to invalidate the cache.
             # A cached response outlives the deploy that changed how it is built, so without this a
             # caller keeps reading the old shape until the entry goes stale.
-            "schema_version": 2,
+            "schema_version": 3,
         }
+
+    def _event_names_not_seen_recently(self, listed_events: set[str]) -> list[str]:
+        # Filter on `last_seen_at` instead of on the counted names: on a later page, `listed_events`
+        # holds that page alone, so an event that an earlier page counted is not in it. Ingestion sets
+        # `last_seen_at` when it receives an event, so a definition seen before the cutoff has no event
+        # in the window. The cap keeps a project with many dormant definitions from turning the last
+        # page into an unbounded one, and the order keeps the most recently seen definitions.
+        cutoff = timezone.now() - timedelta(days=LOOKBACK_DAYS)
+        names = (
+            EventDefinition.objects.filter(team_id=self.team.pk)
+            .filter(Q(last_seen_at__isnull=True) | Q(last_seen_at__lt=cutoff))
+            .exclude(name__in=IGNORED_EVENT_NAMES)
+            .order_by(F("last_seen_at").desc(nulls_last=True), "name")
+            .values_list("name", flat=True)[: self.paginator.limit + len(listed_events)]
+        )
+        return [name for name in names if name not in listed_events][: self.paginator.limit]
 
     def to_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         query = parse_select(
