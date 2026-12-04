@@ -33,11 +33,6 @@ const fullCtx: InstructionsContext = {
     renderUiEnabled: true,
 }
 
-/** A cli client whose cached schema predates the inline routing lines still reads them here. */
-const cliAnalyticsGuide = (formatter: InstructionsFormatter, tools: InstructionsContext['tools']): string =>
-    formatter.buildExecLearnGuides({ ...fullCtx, tools, cliLearnLayout: true }).find(({ id }) => id === 'analytics')!
-        .content
-
 const waitingSentence = (reports: string): string =>
     ` The user has ${reports} waiting there, personalized for them and their work.`
 const fullNudge = (ref: string, waiting = ''): string =>
@@ -382,7 +377,6 @@ describe('InstructionsFormatter', () => {
             for (const rendered of [
                 formatter.buildToolsInstructions({ ...fullCtx, tools }),
                 formatter.buildExecCommandReference({ ...fullCtx, tools }),
-                cliAnalyticsGuide(formatter, tools),
             ]) {
                 expect(rendered.includes('use Replay Vision instead of SQL over the replay tables')).toBe(expected)
                 expect(rendered.includes('{replay_vision}')).toBe(false)
@@ -403,7 +397,6 @@ describe('InstructionsFormatter', () => {
             for (const rendered of [
                 formatter.buildToolsInstructions({ ...fullCtx, tools }),
                 formatter.buildExecCommandReference({ ...fullCtx, tools }),
-                cliAnalyticsGuide(formatter, tools),
             ]) {
                 expect(rendered.includes('Create it with `endpoint-create` only after they agree')).toBe(expected)
                 expect(rendered.includes('{endpoints_routing}')).toBe(false)

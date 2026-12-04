@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
-import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
+import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
@@ -192,43 +192,56 @@ describe('the cli command reference', () => {
         SQL: ['activity', 'artifacts'],
     }
 
-    it("keeps every product's tool-gated text from the full reference, or puts it in the guide named for its task", async () => {
-        const builder = new InstructionsBuilder('some guidelines')
-        const roster = Object.keys(getToolDefinitions()).map((name) => ({ name }))
-        const state = (tools: { name: string }[], mcpConsumer?: string): ResolvedState =>
-            makeToolExecutorState(tools, {
-                clientProfile: new MCPClientProfile({}),
-                requestContext: { mcpConsumer } as ResolvedState['requestContext'],
-                toolFeatureFlags: { [MCP_INBOX_FIRST_FLAG]: true, [MCP_SELF_DRIVING_NUDGE_FLAG]: true },
+    it.each([
+        { skills: false, renderUi: false },
+        { skills: true, renderUi: false },
+        { skills: false, renderUi: true },
+        { skills: true, renderUi: true },
+    ])(
+        "keeps every product's tool-gated text from the full reference, or puts it in the guide named for its task (skills $skills, render-ui $renderUi)",
+        async ({ skills, renderUi }) => {
+            const builder = new InstructionsBuilder('some guidelines')
+            const roster = Object.keys(getToolDefinitions()).map((name) => ({ name }))
+            const state = (tools: { name: string }[], mcpConsumer?: string): ResolvedState =>
+                makeToolExecutorState(tools, {
+                    clientProfile: new MCPClientProfile({}),
+                    renderUiEnabled: renderUi,
+                    requestContext: { mcpConsumer } as ResolvedState['requestContext'],
+                    toolFeatureFlags: {
+                        [MCP_INBOX_FIRST_FLAG]: true,
+                        [MCP_SELF_DRIVING_NUDGE_FLAG]: true,
+                        [MCP_EXEC_SKILLS_FEATURE_FLAG]: skills,
+                    },
+                })
+            const fullReference = (tools: { name: string }[]): string =>
+                builder.buildExecCommandReference(state(tools, 'posthog-code'))
+            const cliReference = builder.buildExecCommandReference(state(roster))
+            const learn = builder.buildExecLearnCatalog(state(roster), undefined)!
+            const guides = new Map<string, string>()
+            for (const guide of new Set(Object.values(GUIDES_FOR_CATEGORY).flat())) {
+                guides.set(guide, await learn.execute(guide))
+            }
+            // A paragraph that only lists tools is a catalog, which cli clients read through `search` and `info` instead.
+            const isToolList = (paragraph: string): boolean =>
+                paragraph.split('\n').every((line) => /^- `[a-z0-9-]+` — /.test(line))
+            const paragraphs = fullReference(roster)
+                .split('\n\n')
+                .map((paragraph) => paragraph.trim())
+                .filter((paragraph) => paragraph && !isToolList(paragraph))
+
+            const categories = new Set(roster.map(({ name }) => getToolDefinition(name).category))
+            const unreachable = [...categories].flatMap((category) => {
+                const withoutCategory = fullReference(
+                    roster.filter(({ name }) => getToolDefinition(name).category !== category)
+                )
+                const guideText = (GUIDES_FOR_CATEGORY[category] ?? []).map((guide) => guides.get(guide)).join('\n\n')
+                return paragraphs
+                    .filter((paragraph) => !withoutCategory.includes(paragraph))
+                    .filter((paragraph) => !cliReference.includes(paragraph) && !guideText.includes(paragraph))
+                    .map((paragraph) => `${category}: ${paragraph.slice(0, 80)}`)
             })
-        const fullReference = (tools: { name: string }[]): string =>
-            builder.buildExecCommandReference(state(tools, 'posthog-code'))
-        const cliReference = builder.buildExecCommandReference(state(roster))
-        const learn = builder.buildExecLearnCatalog(state(roster), undefined)!
-        const guides = new Map<string, string>()
-        for (const guide of new Set(Object.values(GUIDES_FOR_CATEGORY).flat())) {
-            guides.set(guide, await learn.execute(guide))
+
+            expect(unreachable).toEqual([])
         }
-        // A paragraph that only lists tools is a catalog, which cli clients read through `search` and `info` instead.
-        const isToolList = (paragraph: string): boolean =>
-            paragraph.split('\n').every((line) => /^- `[a-z0-9-]+` — /.test(line))
-        const paragraphs = fullReference(roster)
-            .split('\n\n')
-            .map((paragraph) => paragraph.trim())
-            .filter((paragraph) => paragraph && !isToolList(paragraph))
-
-        const categories = new Set(roster.map(({ name }) => getToolDefinition(name).category))
-        const unreachable = [...categories].flatMap((category) => {
-            const withoutCategory = fullReference(
-                roster.filter(({ name }) => getToolDefinition(name).category !== category)
-            )
-            const guideText = (GUIDES_FOR_CATEGORY[category] ?? []).map((guide) => guides.get(guide)).join('\n\n')
-            return paragraphs
-                .filter((paragraph) => !withoutCategory.includes(paragraph))
-                .filter((paragraph) => !cliReference.includes(paragraph) && !guideText.includes(paragraph))
-                .map((paragraph) => `${category}: ${paragraph.slice(0, 80)}`)
-        })
-
-        expect(unreachable).toEqual([])
-    })
+    )
 })
