@@ -40,12 +40,16 @@ class RealtimeCohortsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     request_dependent_scope_actions = frozenset({"start_join"})
 
     def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
-        # The scope also sets the access level. A join turns realtime on for no cohort, so view access is enough in
-        # the app. A token needs the write scope, so that a read-only token cannot start a join, which resaves cohorts.
+        # The scope also sets the access level that access control requires on cohorts. A `:write` scope requires
+        # editor access, and a `:read` scope requires viewer access. A join turns realtime on for no cohort, so viewer
+        # access is enough in the app. A token needs the write scope, so that a read-only token cannot start a join,
+        # which resaves cohorts.
         if self.action == "start_join" and not isinstance(request.successful_authenticator, SessionAuthentication):
             return ["cohort:write"]
         return ["cohort:read"]
 
+    # No `required_scopes` here, because DRF gives the action's arguments to the mapped POST too, and `required_scopes`
+    # takes precedence over `dangerously_get_required_scopes`. With `cohort:read` here, a read-only token could join.
     @validated_request(
         responses={200: OpenApiResponse(response=RealtimeCohortsJoinStateSerializer)},
         description="Where this project stands in joining the real-time cohorts beta.",
