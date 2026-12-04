@@ -558,11 +558,8 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
             return IssueSeverityInferenceResult(
                 resolved=True, stored_severity="low", skipped_reason=SeverityInferenceSkipReason.SEVERITY_CHANGED
             )
-        if inputs.fingerprint == "severity-unmoved":
-            return IssueSeverityInferenceResult(
-                resolved=True, stored_severity=inputs.issue.severity, jev_tag_answers=TAG_ANSWERS
-            )
-        return IssueSeverityInferenceResult(resolved=True, stored_severity="critical", jev_tag_answers=TAG_ANSWERS)
+        stored_severity = {"severity-unmoved": inputs.issue.severity}.get(inputs.fingerprint, "critical")
+        return IssueSeverityInferenceResult(resolved=True, stored_severity=stored_severity, jev_tag_answers=TAG_ANSWERS)
 
     @activity.defn(name="tag_issue_created_activity")
     async def tag_issue(inputs: IssueCreatedWorkflowInputs) -> None:
@@ -764,7 +761,8 @@ async def test_only_notifies_for_an_issue_that_was_not_merged() -> None:
     assert event_severities[severity_unmoved_inputs.issue_id] == "high"
     # The tag step gets the tag answers that the severity step returned, whether or not the severity moved.
     # It gets none when the severity step did not run, failed, or returned none.
-    assert {issue_id: answers for issue_id, answers in tagged_answers.items() if answers is not None} == {
+    assert tagged_answers == {
+        **dict.fromkeys(notified_issue_ids),
         heuristic_inputs.issue_id: TAG_ANSWERS,
         severity_unmoved_inputs.issue_id: TAG_ANSWERS,
     }
