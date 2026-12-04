@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { buildToolResultPayload, capResponseToBudget } from '@/lib/build-tool-result'
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
+import { byteLength, maxResponseBytes } from '@/lib/response-budget'
 import { GENERATED_TOOLS as BILLING_TOOLS } from '@/tools/generated/billing'
 import { GENERATED_TOOLS as CORE_TOOLS } from '@/tools/generated/core'
 import { GENERATED_TOOLS as LOGS_TOOLS } from '@/tools/generated/logs'
@@ -738,9 +739,12 @@ describe('tool response budgets', () => {
     describe('query-logs', () => {
         const tool = LOGS_TOOLS['query-logs']!()
 
-        async function shapeLogs(response = createLogsQueryResponse(POD_COUNT)): Promise<Record<string, unknown>> {
+        async function shapeLogs(
+            response = createLogsQueryResponse(POD_COUNT),
+            customColumns: string[] = []
+        ): Promise<Record<string, unknown>> {
             const params = tool.schema.parse({
-                query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' } },
+                query: { serviceNames: ['widget-api'], dateRange: { date_from: '-1h' }, customColumns },
             })
             return (await tool.handler(createMockContext(response), params)) as unknown as Record<string, unknown>
         }
@@ -758,6 +762,7 @@ describe('tool response budgets', () => {
             const text = capResponseToBudget(payload, maxTokens)
                 .content.map((part) => part.text)
                 .join('')
+            expect(byteLength(text)).toBeLessThanOrEqual(maxResponseBytes(maxTokens))
             return (format === 'json' ? JSON.parse(text) : decode(text)) as ReturnType<typeof capLogs>
         }
 
@@ -810,13 +815,26 @@ describe('tool response budgets', () => {
             }
         )
 
-        /** The API puts custom columns, at most 50, ahead of the fixed fields, under hashed aliases. */
-        function addCustomColumns(response: Record<string, unknown>, width: number): Record<string, any> {
-            const aliases = Array.from({ length: 50 }, (_, column) => `col_${(0xa1b2c3d4e5f0 + column).toString(16)}`)
-            const rows = response.results as Record<string, unknown>[]
-            rows[0] = { ...Object.fromEntries(aliases.map((alias) => [alias, 'w'.repeat(width)])), ...rows[0] }
+        const CUSTOM_COLUMNS = Array.from({ length: 50 }, (_, column) => `attributes.widget_field_${column}`)
+
+        /** The API returns each requested custom column on every row, ahead of the fixed fields, under a hashed alias. */
+        function addCustomColumns(response: Record<string, unknown>, width: number): void {
+            const aliases = CUSTOM_COLUMNS.map((_, column) => `col_${(0xa1b2c3d4e5f0 + column).toString(16)}`)
+            response.results = (response.results as Record<string, unknown>[]).map((row) => ({
+                ...Object.fromEntries(aliases.map((alias) => [alias, 'w'.repeat(width)])),
+                ...row,
+            }))
             response.columns = aliases
-            return rows[0]
+        }
+
+        function giveFirstRowOwnResource(response: Record<string, unknown>, labelRepeats: number): Record<string, any> {
+            const first = (response.results as Record<string, any>[])[0]!
+            first.resource_fingerprint = '18446744073709551999'
+            first.resource_attributes = {
+                ...createResourceAttributes(0),
+                'k8s.pod.labels': 'app=widget-api,'.repeat(labelRepeats),
+            }
+            return { ...first.resource_attributes, fingerprint: first.resource_fingerprint }
         }
 
         it('shortens a first row with a long body and keeps its message start and full resource', async () => {
@@ -828,38 +846,51 @@ describe('tool response budgets', () => {
 
             expect(capped.results).toHaveLength(1)
             expect(capped.results[0]!.body).toMatch(/^Error: widget render failed\n/)
+            expect(capped.results[0]!.body.length).toBeLessThan(first!.body.length)
             expect(capped.resources).toEqual({ [first!.resource_fingerprint]: createResourceAttributes(0) })
         })
 
         it('keeps the fingerprint and full resource of a first row with wide custom columns', async () => {
             const response = createLogsQueryResponse(POD_COUNT)
-            ;(response.results as Record<string, any>[])[0]!.resource_attributes['k8s.pod.labels'] =
-                'app=widget-api,'.repeat(300)
-            const first = addCustomColumns(response, 400)
-            const resource = { ...first.resource_attributes }
+            const { fingerprint, ...resource } = giveFirstRowOwnResource(response, 300)
+            addCustomColumns(response, 400)
 
-            const capped = capLogs(await shapeLogs(response), 'json', 4_000)
+            const capped = capLogs(await shapeLogs(response, CUSTOM_COLUMNS), 'json', 4_000)
 
-            expect(capped.results.map((row) => row.resource_fingerprint)).toEqual([first.resource_fingerprint])
-            expect(capped.resources).toEqual({ [first.resource_fingerprint]: resource })
+            expect(capped.results.map((row) => row.resource_fingerprint)).toEqual([fingerprint])
+            expect(capped.resources).toEqual({ [fingerprint]: resource })
         })
 
-        it('keeps a wide row whose resource alone fills the cap, and names the omitted resource once', async () => {
-            const response = createLogsQueryResponse(POD_COUNT)
-            ;(response.results as Record<string, any>[])[0]!.resource_attributes['k8s.pod.labels'] =
-                'app=widget-api,'.repeat(2_500)
-            const first = addCustomColumns(response, 400)
+        it.each([
+            { page: 'wide rows', customColumnWidth: 400, rowCount: LOG_ROW_COUNT, minRows: 1 },
+            { page: 'narrow rows', customColumnWidth: 0, rowCount: LOG_ROW_COUNT, minRows: 2 },
+            { page: 'one narrow row', customColumnWidth: 0, rowCount: 1, minRows: 1 },
+        ])(
+            '$page: keeps the first row whose resource alone fills the cap, names the omission once, and keeps filling',
+            async ({ customColumnWidth, rowCount, minRows }) => {
+                const response = createLogsQueryResponse(POD_COUNT)
+                response.results = (response.results as unknown[]).slice(0, rowCount)
+                const { fingerprint } = giveFirstRowOwnResource(response, 2_500)
+                addCustomColumns(response, customColumnWidth)
 
-            const capped = capLogs(await shapeLogs(response), 'json', 4_000) as Record<string, any>
-            const listedCuts = (capped._responseBudget as string).split(/; and \d+ more/)[0]!
+                const capped = capLogs(await shapeLogs(response, CUSTOM_COLUMNS), 'json', 4_000) as Record<string, any>
+                const notice = capped._responseBudget as string
+                const listedCuts = notice.split(/; and \d+ more/)[0]!
+                const [first, ...rest] = capped.results as Record<string, any>[]
 
-            expect(capped.results.map((row: Record<string, unknown>) => row.resource_fingerprint)).toEqual([
-                first.resource_fingerprint,
-            ])
-            expect(capped).not.toHaveProperty('resources')
-            expect(listedCuts).toContain(`resources.${first.resource_fingerprint} omitted`)
-            expect(listedCuts.split('results: kept 1 of').length - 1).toBeLessThanOrEqual(1)
-        })
+                expect(capped.results.length).toBeGreaterThanOrEqual(minRows)
+                expect(first!.resource_fingerprint).toEqual(fingerprint)
+                expect(capped.resources ?? {}).not.toHaveProperty(fingerprint)
+                expect(listedCuts).toContain(`resources.${fingerprint} omitted`)
+                expect(notice.split(`resources.${fingerprint} omitted`)).toHaveLength(2)
+                for (const row of rest) {
+                    const index = Number(row.uuid.split('-').at(-1))
+                    expect(capped.resources[row.resource_fingerprint]).toEqual(
+                        createResourceAttributes(index % POD_COUNT)
+                    )
+                }
+            }
+        )
     })
 
     describe('insights-list', () => {

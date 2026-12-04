@@ -318,30 +318,33 @@ function projectLinkedRows(
             spent += cost
             continue
         }
-        if (keptRows.length === 0) {
-            const rowBudget = budget - spent - linkedCost
-            const withEntry = reference !== undefined && rowBudget >= POINTER_ENTRY_BYTES
-            const cutsBeforeRow = cuts.length
-            const projected = projectRowKeepingReference(
-                row,
-                references.referenceField,
-                reference,
-                withEntry ? rowBudget : budget - spent,
-                `${rowsPath}[0]`,
-                cuts,
-                depth + 1
-            )
-            if (projected !== DROPPED) {
-                keptRows.push(projected)
-                if (withEntry) {
-                    keepEntry(reference)
-                } else if (reference !== undefined) {
-                    // Listed before the row's own field cuts, which can outnumber the cuts the notice names.
-                    cuts.splice(cutsBeforeRow, 0, `${entriesPath}.${reference} omitted`)
-                }
-            }
+        if (keptRows.length > 0) {
+            break
         }
-        break
+        const rowBudget = budget - spent - linkedCost
+        const withEntry = reference !== undefined && rowBudget >= POINTER_ENTRY_BYTES
+        const cutsBeforeRow = cuts.length
+        const projected = projectRowKeepingReference(
+            row,
+            references.referenceField,
+            reference,
+            withEntry ? rowBudget : budget - spent,
+            `${rowsPath}[0]`,
+            cuts,
+            depth + 1
+        )
+        if (projected === DROPPED) {
+            break
+        }
+        keptRows.push(projected)
+        spent += jsonBytes(projected)
+        if (withEntry) {
+            keepEntry(reference)
+            spent += linkedCost
+        } else if (reference !== undefined) {
+            // Listed before the row's own field cuts, which can outnumber the cuts the notice names.
+            cuts.splice(cutsBeforeRow, 0, `${entriesPath}.${reference} omitted`)
+        }
     }
     if (keptRows.length < rows.length) {
         cuts.push(`${rowsPath}: kept ${keptRows.length} of ${rows.length} items`)
