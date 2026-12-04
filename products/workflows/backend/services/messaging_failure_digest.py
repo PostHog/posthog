@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, time
 from functools import partial
 from urllib.parse import urlencode
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Q
@@ -59,14 +60,13 @@ def send_due_digests(now: datetime) -> int:
                     or MessagingFailureDigest.objects.filter(user_id=user_id, sent_at__gte=start_of_day).exists()
                 ):
                     continue
-                MessagingFailureDigest.objects.filter(user_id=user_id, id__in=[digest.id for digest in digests]).update(
-                    sent_at=claimed_at
-                )
+                digest_ids = [digest.id for digest in digests]
+                MessagingFailureDigest.objects.filter(user_id=user_id, id__in=digest_ids).update(sent_at=claimed_at)
                 message = _digest_email(user_id, digests, claimed_at.astimezone(UTC).date())
                 if message is None:
                     continue
                 # Queued only once the claim commits, so a claim that rolls back sends nothing.
-                transaction.on_commit(partial(_queue, message, user_id))
+                transaction.on_commit(partial(_queue, message, user_id, digest_ids, claimed_at))
                 sent += 1
         except Exception:
             # The claim rolls back, so the next run tries these digests again.
@@ -75,11 +75,14 @@ def send_due_digests(now: datetime) -> int:
     return sent
 
 
-def _queue(message: EmailMessage, user_id: int) -> None:
+def _queue(message: EmailMessage, user_id: int, digest_ids: list[UUID], claimed_at: datetime) -> None:
     try:
         message.send()
     except Exception:
-        # The claim is already committed, so these failures are not emailed on a later run.
+        # Releases the claim so the next run sends these digests, unless another run has claimed them since.
+        MessagingFailureDigest.objects.filter(user_id=user_id, id__in=digest_ids, sent_at=claimed_at).update(
+            sent_at=None
+        )
         capture_exception()
         logger.exception("messaging_failure_digest_queue_failed", user_id=user_id)
 
