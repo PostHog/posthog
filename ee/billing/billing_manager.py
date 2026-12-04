@@ -143,17 +143,7 @@ AI_CREDIT_SETTING_KEYS: tuple[Literal["ai_low_balance_threshold_usd"], ...] = ("
 AI_AUTOMATIC_RELOAD_KEY: Literal["ai_automatic_reload_enabled"] = "ai_automatic_reload_enabled"
 
 
-# The UTC days, such as "2026-12-01", from which and up to which the AI gateway decides AI usage.
-AI_DAY_KEYS: tuple[Literal["ai_start_day", "ai_end_day"], ...] = ("ai_start_day", "ai_end_day")
-
-
 SUBSCRIPTION_PAST_DUE_KEY: Literal["subscription_past_due_since"] = "subscription_past_due_since"
-
-
-# Each AI billing product's usage from the old counters that the AI gateway's shadow amounts miss, in micro-dollars.
-# Billing sends it in the billing period that holds the organization's first shadow day, and null outside it. The
-# gateway counts it with its shadow amounts.
-AI_SEED_KEY: Literal["ai_seed_micros"] = "ai_seed_micros"
 
 
 def _billing_status_text(organization: Organization, data: Mapping[str, object], key: str) -> str | None:
@@ -172,14 +162,6 @@ def _ai_credit_setting(organization: Organization, data: Mapping[str, object], k
         return (organization.usage or {}).get(key)
     value = data[key]
     return None if value is None else f"{Decimal(str(value)):.2f}"
-
-
-def _ai_seed_micros(organization: Organization, data: Mapping[str, object]) -> dict[str, int] | None:
-    """The seed from billing's status. A status without the key keeps the known seed, and a null clears it."""
-    if AI_SEED_KEY not in data:
-        return (organization.usage or {}).get(AI_SEED_KEY)
-    value = data[AI_SEED_KEY]
-    return dict(value) if isinstance(value, dict) else None
 
 
 def _ai_automatic_reload_enabled(organization: Organization, data: Mapping[str, object]) -> bool:
@@ -1046,13 +1028,8 @@ class BillingManager:
             for setting_key in AI_CREDIT_SETTING_KEYS:
                 if (setting := _ai_credit_setting(organization, data, setting_key)) is not None:
                     usage_info[setting_key] = setting
-            for day_key in AI_DAY_KEYS:
-                if (day := _billing_status_text(organization, data, day_key)) is not None:
-                    usage_info[day_key] = day
             if (past_due_since := _billing_status_text(organization, data, SUBSCRIPTION_PAST_DUE_KEY)) is not None:
                 usage_info[SUBSCRIPTION_PAST_DUE_KEY] = past_due_since
-            if (seed := _ai_seed_micros(organization, data)) is not None:
-                usage_info[AI_SEED_KEY] = seed
             if _ai_automatic_reload_enabled(organization, data):
                 usage_info[AI_AUTOMATIC_RELOAD_KEY] = True
 
