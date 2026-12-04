@@ -1,5 +1,6 @@
 import json
 import hashlib
+from datetime import UTC, datetime, timedelta
 
 import time_machine
 from posthog.test.base import (
@@ -60,10 +61,12 @@ from posthog.constants import AvailableFeature
 from posthog.errors import InternalCHQueryError
 from posthog.event_usage import EventSource
 from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseQueryTimeOut, ClickHouseUDFTimeOut
+from posthog.hogql_queries.query_failure_handling import build_failure_exception
 from posthog.llm.completions import OpenAICompletion
 from posthog.models import OrganizationMembership, PersonalAPIKey
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import UUIDT, generate_random_token_personal, hash_key_value
+from posthog.query_cache.failures import QueryFailureRecord
 from posthog.query_scan.findings import FindingCause, build_warning
 from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 from posthog.query_scan.test.slots import stored_slot
@@ -214,6 +217,41 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(response.status_code, ClickHouseQueryTimeOut.status_code)
         self.assertNotIn("Retry-After", response)
         self.assertEqual(mock_capture.called, expect_capture)
+
+    @parameterized.expand(
+        [
+            ("without_scan", False, {}),
+            ("with_scan", True, {"cache_key": "cache-key-1", "query_scan": {"id": "scan-1"}}),
+        ]
+    )
+    def test_query_failure_cache_replay_carries_retry_after(self, _name, with_scan, scan_fields):
+        with time_machine.travel("2020-01-10 12:00:00", tick=False):
+            record = QueryFailureRecord(
+                kind="timeout",
+                detail="Query exceeded the time limit.",
+                consecutive_failures=2,
+                last_failed_at=datetime.now(UTC),
+                open_until=datetime.now(UTC) + timedelta(seconds=120),
+                **scan_fields,
+            )
+            with patch(
+                "posthog.api.query.process_query_model",
+                side_effect=build_failure_exception(record, with_scan=with_scan),
+            ):
+                response = self.client.post(
+                    f"/api/environments/{self.team.id}/query/",
+                    {"query": HogQLQuery(query="select 1").model_dump()},
+                )
+        self.assertEqual(response.status_code, status.HTTP_504_GATEWAY_TIMEOUT)
+        self.assertEqual(response.json()["code"], "query_timeout")
+        self.assertEqual(response["Retry-After"], "120")
+        self.assertEqual(
+            response.json()["extra"],
+            {
+                "query_failure_cache": {"kind": "timeout", "consecutive_failures": 2, "retry_after_seconds": 120},
+                **scan_fields,
+            },
+        )
 
     @parameterized.expand(
         [
