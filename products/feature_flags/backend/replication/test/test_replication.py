@@ -15,6 +15,8 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.approvals.backend.models import ApprovalPolicy, ChangeRequest
+from products.approvals.backend.services import ChangeRequestService
 from products.cohorts.backend.models.cohort import Cohort
 from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE, flag_payload_codec
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -123,6 +125,34 @@ class TestFlagReplication(APIBaseTest):
         assert existing.replica_of_id == self.source.id
         assert existing.active is True
         assert existing.filters["groups"][0]["rollout_percentage"] == 40
+
+    @parameterized.expand([("adding a project", "checkout"), ("creating a flag", "checkout-v2")])
+    def test_an_approved_change_request_also_applies_the_projects(self, _enabled: Any, _name: str, key: str) -> None:
+        ApprovalPolicy.objects.create(
+            organization=self.organization,
+            team=self.team,
+            action_key="feature_flag.update",
+            conditions={},
+            approver_config={"quorum": 1, "users": [self.user.id]},
+            created_by=self.user,
+        )
+        data = {"filters": {"groups": [{**EMAIL, "rollout_percentage": 50}]}, "replicate_to": [self.production.id]}
+
+        with patch("products.approvals.backend.decorators._is_approvals_enabled", return_value=True):
+            if key == self.source.key:
+                response = self._patch(self.source, data)
+            else:
+                url = f"/api/projects/{self.team.id}/feature_flags/"
+                response = self.client.post(url, {**data, "key": key}, format="json")
+            assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+            with self.captureOnCommitCallbacks(execute=True):
+                ChangeRequestService(
+                    ChangeRequest.objects.get(id=response.json()["change_request_id"]), self.user
+                ).approve()
+
+        replica = FeatureFlag.objects.get(team=self.production, key=key)
+        assert replica.replica_of_id == FeatureFlag.objects.get(team=self.team, key=key).id
+        assert FeatureFlagReplica.objects.unscoped().get().status == "synced"
 
     @parameterized.expand(
         [
