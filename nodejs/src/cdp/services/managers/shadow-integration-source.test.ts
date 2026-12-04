@@ -475,23 +475,23 @@ describe('ShadowIntegrationSource', () => {
         })
 
         it('bounds pending shadow work across loads and accepts new work after it settles', async () => {
-            const records = recordsOf(...Array.from({ length: 10 }, (_, i) => postgresRecord(i + 1, i + 1)))
+            const records = recordsOf(...Array.from({ length: 12 }, (_, i) => postgresRecord(i + 1, i + 1)))
             const h = harness(records)
             const evaluation = Promise.withResolvers<Record<string, ShadowFlagValue>>()
             h.evaluateFlags.mockImplementation(() => evaluation.promise)
 
             const result = await h.source.load(Object.keys(records))
-            await h.source.load(['10'])
+            await h.source.load(['11', '12'])
 
             expect(result).toEqual(records)
-            expect(h.evaluateFlags.mock.calls.map(([team]) => team.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+            expect(h.evaluateFlags.mock.calls.map(([team]) => team.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
             evaluation.resolve({})
             await h.source.settled()
 
-            await h.source.load(['10'])
+            await h.source.load(['11', '12'])
             await h.source.settled()
 
-            expect(h.evaluateFlags.mock.calls.at(-1)?.[0].id).toBe(10)
+            expect(h.evaluateFlags.mock.calls.slice(10).map(([team]) => team.id)).toEqual([11, 12])
         })
 
         it('shares a flag evaluation that stays pending past the cache lifetime', async () => {
