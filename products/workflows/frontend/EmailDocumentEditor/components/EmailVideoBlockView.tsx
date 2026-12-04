@@ -7,12 +7,12 @@ import { IconPlay } from '@posthog/icons'
 
 import { EmailBlockStyle } from '../emailDocument'
 import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from '../emailVideo'
-import { safeImage } from '../renderEmailHtml'
+import { safeEmailLink, safeImage } from '../renderEmailHtml'
 
 export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle
     const attrs = safeVideoAttrs(node.attrs)
-    // The email leaves out a thumbnail it can't link to, so the canvas does too.
+    // The email leaves out a thumbnail that isn't a safe image link, so the canvas does too.
     const thumbnail = safeImage(videoThumbnail(attrs))
     // A thumbnail with Liquid in it only becomes an address when the email is sent, so the canvas can't load it.
     const liquid = /\{[{%]/.test(thumbnail)
@@ -55,7 +55,7 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                                       : 'Add a video link in the block’s settings'}
                         </span>
                     </div>
-                ) : attrs.playButton ? (
+                ) : attrs.playButton && safeEmailLink(attrs.url) ? (
                     <div
                         className="email-canvas-video-frame"
                         style={{

@@ -410,9 +410,13 @@ describe('unlayerToEmailDocument', () => {
             video: { url: 'https://youtu.be/aqz-KE-bpKQ', type: 'youtube', videoId: 'aqz-KE-bpKQ' },
         }
 
-        const block = unlayerToEmailDocument(design([content('video', values)])).document?.doc.content?.[0]
+        const doc = unlayerToEmailDocument(design([content('video', values)])).document?.doc
 
-        expect(block).toMatchObject({ type: 'emailVideo', attrs: { url: 'https://example.com/watch' } })
+        expect(doc?.content?.[0]).toMatchObject({ type: 'emailVideo', attrs: { url: 'https://example.com/watch' } })
+        const html = renderEmailHtml(doc ?? {})
+        expect(html).toContain('<a href="https://example.com/watch"')
+        expect(html).toContain('https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg')
+        expect(html).toContain('play.png')
     })
 
     it("hands a video to the old editor as its own video and gets YouTube's preview back as following the link", () => {
