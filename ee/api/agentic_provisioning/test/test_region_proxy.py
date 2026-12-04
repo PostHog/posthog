@@ -25,7 +25,7 @@ from ee.api.agentic_provisioning.test.base import (
     UnreachableCache,
     planted_redis_value,
 )
-from ee.api.agentic_provisioning.throttling import RegionProxyThrottle
+from ee.api.agentic_provisioning.throttling import PROCESS_FORWARDING_BUDGET, RegionProxyThrottle
 
 factory = APIRequestFactory()
 
@@ -325,6 +325,26 @@ class TestRegionProxyThrottle(ProvisioningTestBase):
     def setUp(self):
         super().setUp()
         cache.clear()
+        PROCESS_FORWARDING_BUDGET.clear()
+
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch.object(RegionProxyThrottle, "rate", "1/minute")
+    @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")
+    def test_redis_outage_still_forwards_codes_under_the_cap(self, mock_proxy):
+        mock_proxy.return_value = JsonResponse({"access_token": "pha_from_the_other_region"})
+        exchange = {"grant_type": "authorization_code", "code": "code_minted_in_the_other_region"}
+
+        with (
+            patch("ee.api.agentic_provisioning.region_proxy.provisioning_cache", UnreachableCache()),
+            patch.object(RegionProxyThrottle, "cache", UnreachableCache()),
+        ):
+            forwarded = self._post_api("/api/agentic/oauth/token", data=exchange)
+            mock_proxy.reset_mock()
+            capped = self._post_api("/api/agentic/oauth/token", data=exchange)
+
+        assert forwarded.json()["access_token"] == "pha_from_the_other_region"
+        assert capped.status_code == 429
+        assert not mock_proxy.called
 
     @parameterized.expand(
         [

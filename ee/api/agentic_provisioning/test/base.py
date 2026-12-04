@@ -190,7 +190,7 @@ class ConcurrentRedeemAfterRead:
 
 
 class UnreachableCache:
-    def get(self, key: str) -> Any:
+    def get(self, key: str, default: Any = None) -> Any:
         raise ConnectionInterrupted("redis is down")
 
     def set(self, key: str, value: Any, timeout: int | None = None) -> None:

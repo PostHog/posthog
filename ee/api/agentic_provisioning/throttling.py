@@ -21,6 +21,7 @@ from typing import ClassVar, cast
 from urllib.parse import urlparse
 
 from django.core.cache import cache
+from django.core.cache.backends.locmem import LocMemCache
 from django.http import HttpRequest
 
 import structlog
@@ -47,6 +48,10 @@ from ee.api.agentic_provisioning.constants import (
 )
 
 logger = structlog.get_logger(__name__)
+
+# The forwarding cap falls back to this per-process count when Redis fails, so a Redis outage neither stops a
+# forward to the healthy region nor lifts the cap.
+PROCESS_FORWARDING_BUDGET = LocMemCache("agentic-region-proxy-forwarding", {})
 
 
 def _fixed_window_count(cache_key: str, window_seconds: int) -> int:
@@ -96,7 +101,12 @@ class RegionProxyThrottle(IPThrottle):
         The key comes from the IP alone, so the plain Django request carries
         everything this throttle reads, and the view argument goes unused.
         """
-        return self.allow_request(cast(Request, request), cast(APIView, None))
+        try:
+            return self.allow_request(cast(Request, request), cast(APIView, None))
+        except (RedisError, ConnectionInterrupted):
+            logger.warning("provisioning.proxy.forwarding_budget_cache_unavailable")
+            self.cache = PROCESS_FORWARDING_BUDGET
+            return self.allow_request(cast(Request, request), cast(APIView, None))
 
 
 class ClientRegistrationThrottle(BaseThrottle):
