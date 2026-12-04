@@ -159,7 +159,7 @@ export function HogRoutinePage(props: WorkProps & { routine: Routine }): JSX.Ele
     useEffect(() => {
         let active = true
         const update = (): void => {
-            void hogFlowsInvocationResultsRetrieve(String(project), routine.external_id, { limit: 10 })
+            void hogFlowsInvocationResultsRetrieve(String(project), routine.external_id, { limit: 10, after: '-30d' })
                 .then((rows) => {
                     if (active) {
                         setHistory(rows)
