@@ -3,9 +3,12 @@ from typing import TYPE_CHECKING, Optional, cast
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import connection, models
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 
 import structlog
 
+from posthog.caching.scim_token_verification import evict_scim_token_verification
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.helpers.encrypted_fields import EncryptedJSONField
@@ -353,3 +356,10 @@ class IdentityProviderConfig(ModelActivityMixin, UUIDModel):
         Returns whether ID-JAG (XAA) is configured.
         """
         return bool(self.id_jag_issuer_url)
+
+
+@receiver(post_delete, sender=IdentityProviderConfig)
+def evict_deleted_idp_scim_verification(
+    sender: type[IdentityProviderConfig], instance: IdentityProviderConfig, using: str, **kwargs: object
+) -> None:
+    evict_scim_token_verification(instance.id, instance.scim_bearer_token, using=using)

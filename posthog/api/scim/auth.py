@@ -1,15 +1,19 @@
+import json
 import secrets
 from dataclasses import dataclass, field
 from typing import Optional
 from uuid import UUID
 
+from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
+from django.core.signing import BadSignature, TimestampSigner
+from django.utils.crypto import constant_time_compare, salted_hmac
 
 from rest_framework import exceptions
 from rest_framework.authentication import BaseAuthentication
 from rest_framework.request import Request
 
-from posthog.api.scim.token_verification_cache import SCIMTokenVerificationCache
+from posthog.caching.scim_token_verification import SCIM_TOKEN_VERIFICATION_TTL_SECONDS, SCIMTokenVerificationCache
 from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.models.activity_logging.utils import ActivityCredentialMixin
@@ -17,14 +21,37 @@ from posthog.models.identity_provider_config import IdentityProviderConfig
 from posthog.models.utils import hash_key_value
 
 
-def _verify_bearer_token(config_id: UUID, token: str, encoded_token: str) -> bool:
-    verification_cache = SCIMTokenVerificationCache(config_id, token, encoded_token)
-    if verification_cache.is_verified():
+def _proof_matches(signer: TimestampSigner, proof: str | None, fingerprints: list[str]) -> bool:
+    if proof is None:
+        return False
+    try:
+        fingerprint = signer.unsign(proof, max_age=SCIM_TOKEN_VERIFICATION_TTL_SECONDS)
+    except BadSignature:
+        return False
+    return any(constant_time_compare(fingerprint, expected) for expected in fingerprints)
+
+
+def _verify_bearer_token(config_id: UUID, token: str, encoded_token: str, *, digest_matches: bool) -> bool:
+    keys = settings.SCIM_TOKEN_CACHE_SIGNING_KEYS
+    if not digest_matches or not keys:
+        return check_password(token, encoded_token)
+
+    cache = SCIMTokenVerificationCache(config_id, encoded_token)
+    signer = TimestampSigner(key=keys[0], salt="posthog.scim.token_verification.proof.v1", fallback_keys=keys[1:])
+    # A proof only applies to the supplied token under the current credential and hasher policy.
+    credential = json.dumps((str(config_id), token, encoded_token, settings.PASSWORD_HASHERS), separators=(",", ":"))
+    fingerprints = [
+        salted_hmac(
+            "posthog.scim.token_verification.credential.v1", credential, secret=key, algorithm="sha256"
+        ).hexdigest()
+        for key in keys
+    ]
+    if _proof_matches(signer, cache.get(), fingerprints):
         return True
     if not check_password(token, encoded_token):
         return False
 
-    verification_cache.remember_verified()
+    cache.set(signer.sign(fingerprints[0]))
     return True
 
 
@@ -84,14 +111,16 @@ class SCIMBearerTokenAuthentication(ActivityCredentialMixin, BaseAuthentication)
         if not config.organization.is_feature_available(AvailableFeature.SCIM):
             raise exceptions.AuthenticationFailed("Your organization does not have the required license to use SCIM")
 
-        if not _verify_bearer_token(config.id, token, hashed_token):
+        # The stored lookup digest can only be established by a fresh password check.
+        digest = hash_key_value(token)
+        digest_matches = constant_time_compare(config.scim_token_digest or "", digest)
+        if not _verify_bearer_token(config.id, token, hashed_token, digest_matches=digest_matches):
             raise exceptions.AuthenticationFailed("Invalid bearer token")
 
         # Tokens issued before `scim_token_digest` existed can only be resolved by slug (the stored
         # hash is salted, the plaintext shown once), so backfill the digest from this verified request
         # rather than making every customer rotate their token.
-        digest = hash_key_value(token)
-        if config.scim_token_digest != digest:
+        if not digest_matches:
             # A concurrent token rotation or disable must not restore the old token's digest.
             IdentityProviderConfig.objects.filter(pk=config.pk, scim_bearer_token=hashed_token).update(
                 scim_token_digest=digest
