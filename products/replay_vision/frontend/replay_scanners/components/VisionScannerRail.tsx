@@ -68,7 +68,7 @@ function MoreScannersMenu({ entries }: { entries: ScannerRailEntry[] }): JSX.Ele
             <LemonButton
                 fullWidth
                 size="small"
-                className="min-h-12"
+                className="min-h-10"
                 sideIcon={<IconChevronDown />}
                 data-attr="vision-home-rail-more-scanners"
             >
@@ -134,13 +134,16 @@ export function VisionScannerRail({
                                 <MoreScannersMenu entries={overflow} />
                             </li>
                         )}
-                        <li>
-                            <CreateScannerButton
-                                acceptedLabel="New scanner"
-                                dataAttr="vision-home-rail-new-scanner"
-                                fullWidth
-                            />
-                        </li>
+                        {/* Past the limit the header's New scanner is enough, and the rail stays a list of scanners. */}
+                        {overflow.length === 0 && (
+                            <li>
+                                <CreateScannerButton
+                                    acceptedLabel="New scanner"
+                                    dataAttr="vision-home-rail-new-scanner"
+                                    fullWidth
+                                />
+                            </li>
+                        )}
                     </ul>
                 )}
                 <LemonDivider className="my-2" />
