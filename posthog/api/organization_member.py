@@ -407,7 +407,6 @@ class OrganizationMemberViewSet(
         methods=["get"],
         url_path="in_other_organizations",
         required_scopes=["organization_member:read"],
-        pagination_class=None,
         permission_classes=[OrganizationAdminReadPermissions],
     )
     def in_other_organizations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -423,9 +422,10 @@ class OrganizationMemberViewSet(
                     )
                 )
             )
-            .order_by("email")
+            .order_by("email", "id")
         )
-        return Response(UserBasicSerializer(users, many=True).data)
+        page = self.paginate_queryset(users)
+        return self.get_paginated_response(UserBasicSerializer(page, many=True).data)
 
     @extend_schema(
         operation_id="members_offboarding_preview_retrieve", responses=MemberOffboardingResourceSerializer(many=True)

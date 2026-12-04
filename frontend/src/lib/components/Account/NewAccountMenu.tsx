@@ -45,7 +45,7 @@ import { keyBinds } from '../Shortcuts/shortcuts'
 import { upgradeModalLogic } from '../UpgradeModal/upgradeModalLogic'
 import { newAccountMenuLogic } from './newAccountMenuLogic'
 import { OrgModal } from './OrgModal'
-import { OrgSwitcher } from './OrgSwitcher'
+import { EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON, OrgSwitcher } from './OrgSwitcher'
 import { pendingInvitesLogic } from './pendingInvitesLogic'
 import { ProjectLogo } from './ProjectLogo'
 import { PendingInviteDot } from './ProjectMenu'
@@ -272,10 +272,14 @@ export function NewAccountMenu({
 
                                 <Label intent="menu" className="px-2 mt-2 relative">
                                     Organization
-                                    {preflight?.can_create_org && user?.can_create_organization !== false && (
+                                    {preflight?.can_create_org && (
                                         <ButtonPrimitive
                                             iconOnly
                                             tooltip="Create a new organization"
+                                            disabledReasons={{
+                                                [EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON]:
+                                                    user?.can_create_organization === false,
+                                            }}
                                             size="xs"
                                             className="absolute right-0 -top-1 p-0"
                                             data-attr="new-account-menu-create-organization-icon-button"

@@ -649,6 +649,15 @@ export interface MemberScopedApiKeysApi {
     keys: MemberScopedApiKeyApi[]
 }
 
+export interface PaginatedUserBasicListApi {
+    count: number
+    /** @nullable */
+    next?: string | null
+    /** @nullable */
+    previous?: string | null
+    results: UserBasicApi[]
+}
+
 export interface OrganizationPersonalAPIKeyOwnerApi {
     /** First name of the key's owner. */
     readonly first_name: string
@@ -1651,6 +1660,17 @@ export type MembersListParams = {
      * Match against member `first_name`, `last_name`, and `email`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`. Capped at 200 characters.
      */
     search?: string
+}
+
+export type MembersInOtherListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
 }
 
 export type PersonalApiKeysListParams = {

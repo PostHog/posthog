@@ -886,13 +886,21 @@ class TestUserAPI(APIBaseTest):
 
         self.assertEqual(User.objects.count(), count)
 
-    @parameterized.expand([("unrestricted", False, True), ("exclusive_membership", True, False)])
-    def test_retrieve_current_user_can_create_organization(self, _name, exclusive, expected):
+    @parameterized.expand(
+        [
+            ("unrestricted", False, False, True),
+            ("exclusive_membership", True, False, False),
+            ("exclusive_membership_organization_scoped_key", True, True, None),
+        ]
+    )
+    def test_retrieve_current_user_can_create_organization(self, _name, exclusive, scoped_key, expected):
         self.organization.available_product_features = [
             {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
         ]
         self.organization.enforce_exclusive_membership = exclusive
         self.organization.save()
+        if scoped_key:
+            self._authenticate_with_scoped_key(scoped_organizations=[str(self.organization.id)])
 
         with self.is_cloud(True):
             response = self.client.get("/api/users/@me/")

@@ -406,12 +406,12 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.is_ai_data_processing_approved, expected_approved)
 
-    def test_update_from_a_stale_instance_keeps_a_new_ai_data_processing_lock(self):
+    def test_update_from_a_stale_instance_keeps_newer_locked_settings(self):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
         stale = Organization.objects.get(id=self.organization.id)
         Organization.objects.filter(id=self.organization.id).update(
-            is_ai_data_processing_locked=True, is_ai_data_processing_approved=False
+            is_ai_data_processing_locked=True, is_ai_data_processing_approved=False, enforce_exclusive_membership=True
         )
 
         with patch.object(OrganizationViewSet, "get_object", return_value=stale):
@@ -422,6 +422,7 @@ class TestOrganizationAPI(APIBaseTest):
         self.assertEqual(self.organization.name, "Renamed")
         self.assertTrue(self.organization.is_ai_data_processing_locked)
         self.assertFalse(self.organization.is_ai_data_processing_approved)
+        self.assertTrue(self.organization.enforce_exclusive_membership)
 
     def test_locking_in_the_organization_admin_turns_ai_data_processing_off(self):
         form = OrganizationAdminForm(instance=self.organization)
@@ -1159,6 +1160,7 @@ class TestOrganizationAPI(APIBaseTest):
             ("enable_with_entitlement", True, False, True, status.HTTP_200_OK, True),
             ("enable_without_entitlement", False, False, True, status.HTTP_400_BAD_REQUEST, False),
             ("disable_without_entitlement", False, True, False, status.HTTP_200_OK, False),
+            ("resubmit_unchanged", True, True, True, status.HTTP_200_OK, True),
         ]
     )
     def test_update_enforce_exclusive_membership(
@@ -1172,7 +1174,7 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.enforce_exclusive_membership = initial_value
         self.organization.save()
 
-        with patch("posthoganalytics.capture") as mock_capture:
+        with patch("posthoganalytics.capture") as mock_capture, self.captureOnCommitCallbacks(execute=True):
             response = self.client.patch(
                 f"/api/organizations/{self.organization.id}/", {"enforce_exclusive_membership": new_value}
             )
@@ -1180,18 +1182,28 @@ class TestOrganizationAPI(APIBaseTest):
         self.assertEqual(response.status_code, expected_status, response.json())
         if expected_status == status.HTTP_400_BAD_REQUEST:
             self.assertEqual(response.json()["code"], "payment_required")
-        else:
-            mock_capture.assert_any_call(
-                "organization exclusive membership toggled",
-                distinct_id=self.user.distinct_id,
-                properties={
-                    "enabled": new_value,
-                    "organization_id": str(self.organization.id),
-                    "organization_name": self.organization.name,
-                    "user_role": OrganizationMembership.Level.ADMIN,
-                },
-                groups={"instance": ANY, "organization": str(self.organization.id)},
-            )
+        toggled_events = [
+            captured.kwargs
+            for captured in mock_capture.call_args_list
+            if captured.args == ("organization exclusive membership toggled",)
+        ]
+        expected_events = (
+            [
+                {
+                    "distinct_id": self.user.distinct_id,
+                    "properties": {
+                        "enabled": new_value,
+                        "organization_id": str(self.organization.id),
+                        "organization_name": self.organization.name,
+                        "user_role": OrganizationMembership.Level.ADMIN,
+                    },
+                    "groups": {"instance": ANY, "organization": str(self.organization.id)},
+                }
+            ]
+            if expected_value != initial_value
+            else []
+        )
+        self.assertEqual(toggled_events, expected_events)
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.enforce_exclusive_membership, expected_value)
 

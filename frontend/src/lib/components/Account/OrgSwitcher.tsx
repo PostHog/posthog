@@ -25,6 +25,9 @@ import { AvailableFeature, OrganizationBasicType } from '~/types'
 import { newAccountMenuLogic } from './newAccountMenuLogic'
 import { pendingInvitesLogic, PendingInviteForCurrentUser } from './pendingInvitesLogic'
 
+export const EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON =
+    "An organization you belong to doesn't let its members create other organizations"
+
 interface OrgListItem {
     type: 'org'
     id: string
@@ -362,7 +365,7 @@ export function OrgSwitcher({ dialog = true }: { dialog?: boolean }): JSX.Elemen
                                                         !instanceAllowsNewOrg
                                                             ? 'You do not have permission to create an organization'
                                                             : !membershipAllowsNewOrg
-                                                              ? "An organization you belong to doesn't let its members create other organizations"
+                                                              ? EXCLUSIVE_MEMBERSHIP_CREATE_ORGANIZATION_REASON
                                                               : undefined
                                                     }
                                                     tooltipPlacement="right"

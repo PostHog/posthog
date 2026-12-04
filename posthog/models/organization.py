@@ -5,6 +5,7 @@ from functools import cache as functools_cache
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, Optional, Self, TypedDict, Union
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.cache import cache
@@ -863,7 +864,7 @@ def exclusive_membership_conflict(user_id: int, organization: Organization | Non
     other_memberships = OrganizationMembership.objects.filter(user_id=user_id)
     restricted_organizations = Organization.objects.filter(
         membership__user_id=user_id, enforce_exclusive_membership=True
-    )
+    ).exclude(is_active=False)
     if organization is not None:
         other_memberships = other_memberships.exclude(organization_id=organization.id)
         restricted_organizations = restricted_organizations.exclude(id=organization.id)
@@ -940,9 +941,15 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
             raise exceptions.ValidationError(
                 {"level": "Service accounts can only have the member level."}, code="service_account_level"
             )
-        if self._state.adding and (conflict := exclusive_membership_conflict(self.user_id, self.organization)):
-            raise conflict
-        super().save(*args, **kwargs)
+        if not self._state.adding:
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic():
+            # Serializes one user's new memberships, so two concurrent joins cannot both pass the check.
+            get_user_model().objects.select_for_update(no_key=True).only("pk").get(pk=self.user_id)
+            if conflict := exclusive_membership_conflict(self.user_id, self.organization):
+                raise conflict
+            super().save(*args, **kwargs)
 
     @property
     def effective_level(self) -> Level:

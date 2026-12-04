@@ -127,6 +127,7 @@ rules:
           - '/organization/*.test.*'
           - '/project/*.test.*'
           - '/settings/organization/Approvals/*.test.*'
+          - '/settings/organization/exclusiveMembership*.test.*'
           - '/settings/user/passkeys/*.test.*'
           - '/settings/user/PersonalAPIKeys.test.tsx'
       owners: team-platform-features

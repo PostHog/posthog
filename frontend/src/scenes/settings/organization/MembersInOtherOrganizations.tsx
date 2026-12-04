@@ -1,12 +1,18 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, Spinner } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { exclusiveMembershipLogic } from './exclusiveMembershipLogic'
 
 export function MembersInOtherOrganizations(): JSX.Element {
-    const { membersInOtherOrganizations, loadFailed } = useValues(exclusiveMembershipLogic)
-    const { loadMembersInOtherOrganizations } = useActions(exclusiveMembershipLogic)
+    const {
+        membersInOtherOrganizations,
+        hasMoreMembersInOtherOrganizations,
+        loadedMembersInOtherOrganizationsLoading,
+        loadFailed,
+    } = useValues(exclusiveMembershipLogic)
+    const { loadMembersInOtherOrganizations, loadMoreMembersInOtherOrganizations } =
+        useActions(exclusiveMembershipLogic)
 
     if (loadFailed) {
         return (
@@ -47,6 +53,19 @@ export function MembersInOtherOrganizations(): JSX.Element {
                     </li>
                 ))}
             </ul>
+            {hasMoreMembersInOtherOrganizations ? (
+                <div>
+                    <LemonButton
+                        type="secondary"
+                        size="small"
+                        loading={loadedMembersInOtherOrganizationsLoading}
+                        onClick={loadMoreMembersInOtherOrganizations}
+                        data-attr="org-exclusive-membership-load-more"
+                    >
+                        Load more
+                    </LemonButton>
+                </div>
+            ) : null}
         </div>
     )
 }

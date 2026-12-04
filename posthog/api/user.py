@@ -646,6 +646,9 @@ class UserSerializer(serializers.ModelSerializer):
     def get_can_create_organization(self, instance: User) -> bool | None:
         if not self._is_self_request(instance):
             return None
+        # The exclusivity check reads every membership, so a credential limited to some organizations gets no answer.
+        if get_request_reachable_organization_ids(self.context.get("request")) is not None:
+            return None
         return get_can_create_org(instance) and exclusive_membership_conflict(instance.id, None) is None
 
     @tracer.start_as_current_span("user_serializer.is_organization_first_user")

@@ -5,8 +5,14 @@ import { Button, Item, ItemActions, ItemContent, ItemDescription, Skeleton, Text
 import { exclusiveMembershipLogic } from './exclusiveMembershipLogic'
 
 export function QuillMembersInOtherOrganizations(): JSX.Element {
-    const { membersInOtherOrganizations, loadFailed } = useValues(exclusiveMembershipLogic)
-    const { loadMembersInOtherOrganizations } = useActions(exclusiveMembershipLogic)
+    const {
+        membersInOtherOrganizations,
+        hasMoreMembersInOtherOrganizations,
+        loadedMembersInOtherOrganizationsLoading,
+        loadFailed,
+    } = useValues(exclusiveMembershipLogic)
+    const { loadMembersInOtherOrganizations, loadMoreMembersInOtherOrganizations } =
+        useActions(exclusiveMembershipLogic)
 
     if (loadFailed) {
         return (
@@ -61,6 +67,18 @@ export function QuillMembersInOtherOrganizations(): JSX.Element {
                     </li>
                 ))}
             </ul>
+            {hasMoreMembersInOtherOrganizations ? (
+                <div>
+                    <Button
+                        variant="outline"
+                        disabled={loadedMembersInOtherOrganizationsLoading}
+                        onClick={loadMoreMembersInOtherOrganizations}
+                        data-attr="org-exclusive-membership-load-more"
+                    >
+                        Load more
+                    </Button>
+                </div>
+            ) : null}
         </div>
     )
 }

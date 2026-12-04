@@ -1206,6 +1206,7 @@ def process_social_invite_signup(
     if user:
         try:
             invite.validate(user=user, email=email)
+            invite.use(user, prevalidated=True)
         except ExclusiveMembershipError as error:
             # Refusing the login here could lock the user out of the organization they must leave first.
             logger.info(
@@ -1214,7 +1215,6 @@ def process_social_invite_signup(
                 reason=error.reason,
             )
             return user
-        invite.use(user, prevalidated=True)
         if is_delegation:
             strategy.session_set("next", DELEGATED_ONBOARDING_NEXT)
         return user
@@ -1326,16 +1326,17 @@ def process_social_domain_jit_provisioning_signup(
             # Auto-join because JIT provisioning is enabled
             # SCIM (if enabled) will update roles/groups after they join
             if not user.organizations.filter(pk=domain_instance.organization_id).exists():
-                # Refusing the login here could lock the user out of the organization they must leave first.
-                if conflict := exclusive_membership_conflict(user.id, domain_instance.organization):
+                try:
+                    user.join(organization=domain_instance.organization)
+                except ExclusiveMembershipError as error:
+                    # Refusing the login here could lock the user out of the organization they must leave first.
                     logger.info(
                         "process_social_domain_jit_provisioning_join_refused_exclusive_membership",
                         domain=domain,
                         organization=domain_instance.organization_id,
-                        reason=conflict.reason,
+                        reason=error.reason,
                     )
                     return user
-                user.join(organization=domain_instance.organization)
                 logger.info(
                     f"process_social_domain_jit_provisioning_join_existing",
                     domain=domain,

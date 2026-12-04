@@ -3732,7 +3732,8 @@ class TestInviteSignupAPI(APIBaseTest):
         )
         self.assertIsNone(result)
 
-    def test_process_social_invite_signup_skips_a_join_that_exclusive_membership_refuses(self):
+    @parameterized.expand([("organization_invite", False), ("legacy_team_signup_token", True)])
+    def test_process_social_invite_signup_skips_a_join_that_exclusive_membership_refuses(self, _name, legacy_token):
         # The login goes on without the join, the same as a refused domain auto-join.
         other_organization = Organization.objects.create(name="Other org")
         other_organization.available_product_features = [
@@ -3742,9 +3743,18 @@ class TestInviteSignupAPI(APIBaseTest):
         other_organization.save()
         user = User.objects.create_and_join(organization=other_organization, email="joiner@example.com", password=None)
         invite = OrganizationInvite.objects.create(target_email=user.email, organization=self.organization)
+        invite_id = str(invite.id)
+        if legacy_token:
+            invite_id = self.team.signup_token = "legacy-signup-token"
+            self.team.save()
 
         result = process_social_invite_signup(
-            mock.MagicMock(), str(invite.id), user.email, "Joiner", user, backend=mock.MagicMock()
+            mock.MagicMock(),
+            invite_id,
+            user.email,
+            "Joiner",
+            user,
+            backend=mock.MagicMock(),
         )
 
         self.assertEqual(result, user)

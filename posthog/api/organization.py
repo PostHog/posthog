@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, Literal, Union, cast
 from uuid import UUID
 
@@ -432,17 +432,29 @@ class OrganizationSerializer(
         ip_restrictions = validated_data.pop("ip_restrictions", None)
         ip_restrictions_enabled = validated_data.pop("ip_restrictions_enabled", None)
         with transaction.atomic():
-            # Support can lock AI off while this request is in flight. Read the stored consent under a row
-            # lock so an approval cannot slip past the lock, and so saving the stale instance cannot undo it.
-            instance.is_ai_data_processing_locked, instance.is_ai_data_processing_approved = (
+            # Support can lock AI off, and another admin can toggle exclusive membership, while this request
+            # is in flight. Read the stored values under a row lock so an approval cannot slip past the lock,
+            # and so saving the stale instance cannot undo either change.
+            (
+                instance.is_ai_data_processing_locked,
+                instance.is_ai_data_processing_approved,
+                instance.enforce_exclusive_membership,
+            ) = (
                 # nosemgrep: hot-parent-row-select-for-update -- the organization row is the resource being changed
                 Organization.objects.select_for_update()
                 .filter(pk=instance.pk)
-                .values_list("is_ai_data_processing_locked", "is_ai_data_processing_approved")
+                .values_list(
+                    "is_ai_data_processing_locked", "is_ai_data_processing_approved", "enforce_exclusive_membership"
+                )
                 .get()
             )
             self.validate_is_ai_data_processing_approved(validated_data.get("is_ai_data_processing_approved"))
+            was_exclusive = instance.enforce_exclusive_membership
+            if "enforce_exclusive_membership" in validated_data:
+                self.validate_enforce_exclusive_membership(validated_data["enforce_exclusive_membership"])
             instance = super().update(instance, validated_data, *args, **kwargs)
+            if instance.enforce_exclusive_membership != was_exclusive:
+                transaction.on_commit(partial(self._capture_exclusive_membership_toggled, instance))
             if ip_restrictions is not None or ip_restrictions_enabled is not None:
                 defaults: dict[str, Any] = {}
                 if ip_restrictions is not None:
@@ -465,6 +477,20 @@ class OrganizationSerializer(
                         setattr(config, key, value)
                     config.save(update_fields=[*defaults, "updated_at"])
         return instance
+
+    def _capture_exclusive_membership_toggled(self, organization: Organization) -> None:
+        user = cast(User, self.context["request"].user)
+        posthoganalytics.capture(
+            "organization exclusive membership toggled",
+            distinct_id=str(user.distinct_id),
+            properties={
+                "enabled": organization.enforce_exclusive_membership,
+                "organization_id": str(organization.id),
+                "organization_name": organization.name,
+                "user_role": self.get_membership_level(organization),
+            },
+            groups=groups(organization),
+        )
 
     @tracer.start_as_current_span("organization_serializer.membership_level")
     def get_membership_level(self, organization: Organization) -> OrganizationMembership.Level | None:
@@ -964,7 +990,6 @@ class OrganizationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     def _capture_organization_setting_events(self, request: Request) -> None:
         setting_events = [
             ("enforce_2fa", "organization 2fa enforcement toggled"),
-            ("enforce_exclusive_membership", "organization exclusive membership toggled"),
             ("is_ai_data_processing_approved", "organization ai data processing consent toggled"),
             ("is_ai_training_opted_in", "organization ai training opt-in toggled"),
         ]

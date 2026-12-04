@@ -634,17 +634,16 @@ class TestBillingManager(BaseTest):
 
     def test_update_org_details_ignores_empty_feature_list(self):
         """A partial or error-path billing response must not downgrade the org or reset retention."""
-        organization = self.organization
-        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
-        organization.save()
-        self.team.logs_settings = {"retention_days": 30}
-        self.team.save()
-
         license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
             key="key123::key123",
             plan="enterprise",
             valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
         )
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+        self.team.logs_settings = {"retention_days": 30}
+        self.team.save()
 
         billing_status: dict[str, Any] = {"customer": {"available_product_features": []}}
 
@@ -656,6 +655,21 @@ class TestBillingManager(BaseTest):
             {"key": "logs_retention_30d", "name": "30-day logs retention"}
         ]
         assert self.team.logs_settings == {"retention_days": 30}
+
+    def test_update_org_details_keeps_settings_changed_since_the_organization_loaded(self):
+        stale = Organization.objects.get(id=self.organization.id)
+        Organization.objects.filter(id=self.organization.id).update(enforce_exclusive_membership=True)
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+
+        BillingManager(license).update_org_details(stale, cast(BillingStatus, {"customer": {"never_drop_data": True}}))
+
+        self.organization.refresh_from_db()
+        assert self.organization.never_drop_data is True
+        assert self.organization.enforce_exclusive_membership is True
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_update_available_product_features_resets_revoked_logs_retention(self, mock_get: MagicMock):

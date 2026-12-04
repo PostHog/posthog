@@ -2,7 +2,7 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.api.scim.auth import generate_scim_token
-from posthog.api.scim.views import MAX_ITEMS_PER_PAGE
+from posthog.api.scim.views import EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL, MAX_ITEMS_PER_PAGE
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, User
 from posthog.models.identity_provider_config import IdentityProviderConfig
@@ -427,7 +427,7 @@ class TestSCIMUsersAPI(APILicensedTest):
                 )
 
         assert response.status_code == status.HTTP_409_CONFLICT, response.json()
-        assert "Other Org" not in response.json()["detail"]
+        assert response.json()["detail"] == EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL
         assert not OrganizationMembership.objects.filter(user=existing_user, organization=self.organization).exists()
 
     def test_existing_user_is_added_to_org(self):

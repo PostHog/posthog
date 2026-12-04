@@ -28,6 +28,7 @@ import type {
     ListParams,
     MemberOffboardingResourceApi,
     MemberScopedApiKeysApi,
+    MembersInOtherListParams,
     MembersListParams,
     OrganizationAIAccessRequestResponseApi,
     OrganizationApi,
@@ -47,6 +48,7 @@ import type {
     PaginatedOrganizationPersonalAPIKeyListApi,
     PaginatedRoleListApi,
     PaginatedRoleMembershipListApi,
+    PaginatedUserBasicListApi,
     PatchedApprovalPolicyApi,
     PatchedCommentApi,
     PatchedOrganizationApi,
@@ -64,7 +66,6 @@ import type {
     RolesListParams,
     RolesRoleMembershipsListParams,
     SendCommentToSlackApi,
-    UserBasicApi,
     UserFacetSettingsApi,
     UserFacetSettingsPartialUpdateParams,
     UserFacetSettingsRetrieveParams,
@@ -366,15 +367,31 @@ export const membersScopedApiKeysRetrieve = async (
     })
 }
 
-export const getMembersInOtherListUrl = (organizationId: string) => {
-    return `/api/organizations/${organizationId}/members/in_other_organizations/`
+export const getMembersInOtherListUrl = (organizationId: string, params?: MembersInOtherListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/organizations/${organizationId}/members/in_other_organizations/?${stringifiedParams}`
+        : `/api/organizations/${organizationId}/members/in_other_organizations/`
 }
 
 /**
  * Members of this organization who also belong to at least one other organization. Admins and owners only, on plans with member governance.
  */
-export const membersInOtherList = async (organizationId: string, options?: RequestInit): Promise<UserBasicApi[]> => {
-    return apiMutator<UserBasicApi[]>(getMembersInOtherListUrl(organizationId), {
+export const membersInOtherList = async (
+    organizationId: string,
+    params?: MembersInOtherListParams,
+    options?: RequestInit
+): Promise<PaginatedUserBasicListApi> => {
+    return apiMutator<PaginatedUserBasicListApi>(getMembersInOtherListUrl(organizationId, params), {
         ...options,
         method: 'GET',
     })

@@ -522,15 +522,22 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         )
         self.organization.save()
         other_organization = Organization.objects.create(name="Other org")
-        in_both = User.objects.create_and_join(self.organization, "both@posthog.com", None)
-        in_both.join(organization=other_organization)
+        for email in ("both-a@posthog.com", "both-b@posthog.com"):
+            User.objects.create_and_join(self.organization, email, None).join(organization=other_organization)
         User.objects.create_and_join(self.organization, "only@posthog.com", None)
 
-        response = self.client.get("/api/organizations/@current/members/in_other_organizations/")
+        response = self.client.get("/api/organizations/@current/members/in_other_organizations/?limit=1")
 
         self.assertEqual(response.status_code, expected_status, response.json())
         if expected_status == status.HTTP_200_OK:
-            self.assertEqual([user["email"] for user in response.json()], ["both@posthog.com"])
+            first_page = response.json()
+            second_page = self.client.get(first_page["next"]).json()
+            self.assertEqual(first_page["count"], 2)
+            self.assertEqual(
+                [user["email"] for user in first_page["results"] + second_page["results"]],
+                ["both-a@posthog.com", "both-b@posthog.com"],
+            )
+            self.assertIsNone(second_page["next"])
             self.assertNotIn("Other org", response.content.decode())
 
     @override_settings(CLOUD_DEPLOYMENT="US")

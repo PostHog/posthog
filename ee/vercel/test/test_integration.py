@@ -363,8 +363,15 @@ class TestVercelIntegration(TestCase):
 
         mock_report.assert_not_called()
 
-    def test_upsert_installation_refuses_a_member_of_an_exclusive_organization_without_naming_it(self):
-        # The contact email can belong to someone other than the person installing.
+    @parameterized.expand(
+        [
+            ("installer_is_the_contact", EXISTING_USER_EMAIL, ["exclusive_membership"]),
+            ("installer_is_someone_else", "installer@example.com", {"validation_error": "unique"}),
+        ]
+    )
+    def test_upsert_installation_refuses_a_member_of_an_exclusive_organization_without_naming_it(
+        self, _name, token_email, expected_codes
+    ):
         exclusive_organization = Organization.objects.create(name="Exclusive Org")
         exclusive_organization.available_product_features = [
             {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
@@ -375,11 +382,13 @@ class TestVercelIntegration(TestCase):
         self.payload["account"]["contact"]["email"] = EXISTING_USER_EMAIL
         claims = self._create_user_claims("existing_user_789")
         claims.installation_id = self.NEW_INSTALLATION_ID
+        claims.user_email = token_email
 
         with self.assertRaises(exceptions.ValidationError) as ctx:
             VercelIntegration.upsert_installation(self.NEW_INSTALLATION_ID, self.payload, claims)
 
         assert "Exclusive Org" not in str(ctx.exception.detail)
+        assert ctx.exception.get_codes() == expected_codes
         assert not OrganizationIntegration.objects.filter(integration_id=self.NEW_INSTALLATION_ID).exists()
 
     @patch("ee.vercel.integration.report_user_signed_up")

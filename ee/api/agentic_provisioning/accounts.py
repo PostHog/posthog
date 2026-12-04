@@ -19,7 +19,7 @@ from posthog.event_usage import report_user_signed_up
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.models.oauth import OAuthApplication
-from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization import Organization, OrganizationMembership, exclusive_membership_conflict
 from posthog.models.organization_provisioning import OrganizationProvisioning, get_billing_lock_partner
 from posthog.models.team.team import Team
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
@@ -302,6 +302,8 @@ def get_or_create_partner_organization_team(
                 TeamProvisioningConfig.objects.create(team=team, application=partner)
             return team, False
 
+        if conflict := exclusive_membership_conflict(locked_user.id, None):
+            raise conflict
         previous_organization_id = locked_user.current_organization_id
         previous_team_id = locked_user.current_team_id
         organization, _, team = Organization.objects.bootstrap(

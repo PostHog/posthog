@@ -42,7 +42,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.models import User
 from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, log_activity
 from posthog.models.identity_provider_config import IdentityProviderConfig
-from posthog.models.organization import ExclusiveMembershipError, ExclusiveMembershipReason
+from posthog.models.organization import ExclusiveMembershipError
 from posthog.models.scim_provisioned_user import SCIMProvisionedUser
 from posthog.models.scim_request_log import SCIMRequestLog
 
@@ -338,14 +338,17 @@ class PostHogGroupFilterQuery(GroupFilterQuery):
         ).order_by("id")
 
 
-def _exclusive_membership_conflict_response(error: ExclusiveMembershipError) -> Response:
-    # The other reason names an organization the identity provider's admin is not a member of.
-    if error.reason == ExclusiveMembershipReason.TARGET_RESTRICTED:
-        detail = error.message
-    else:
-        detail = "This user can't join this organization."
+EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL = (
+    "This user belongs to another organization, and exclusive membership prevents adding them. "
+    "Ask them to leave their other organizations, then try again."
+)
+
+
+def _exclusive_membership_conflict_response() -> Response:
+    # One message for both reasons, so the identity provider learns only that the user has another membership,
+    # not which organization restricts them.
     return Response(
-        {"schemas": [constants.SchemaURI.ERROR], "status": 409, "detail": detail},
+        {"schemas": [constants.SchemaURI.ERROR], "status": 409, "detail": EXCLUSIVE_MEMBERSHIP_CONFLICT_DETAIL},
         status=status.HTTP_409_CONFLICT,
     )
 
@@ -407,8 +410,8 @@ class SCIMUsersView(SCIMBaseView):
                 {"schemas": [constants.SchemaURI.ERROR], "status": 409, "detail": "User already exists"},
                 status=status.HTTP_409_CONFLICT,
             )
-        except ExclusiveMembershipError as error:
-            return _exclusive_membership_conflict_response(error)
+        except ExclusiveMembershipError:
+            return _exclusive_membership_conflict_response()
         except ValueError as e:
             capture_exception(
                 e,
@@ -467,8 +470,8 @@ class SCIMUserDetailView(SCIMBaseView):
                 request=request,
             )
             return Response(scim_user.to_dict())
-        except ExclusiveMembershipError as error:
-            return _exclusive_membership_conflict_response(error)
+        except ExclusiveMembershipError:
+            return _exclusive_membership_conflict_response()
         except ValueError as e:
             capture_exception(
                 e,
@@ -500,8 +503,8 @@ class SCIMUserDetailView(SCIMBaseView):
                 request=request,
             )
             return Response(scim_user.to_dict())
-        except ExclusiveMembershipError as error:
-            return _exclusive_membership_conflict_response(error)
+        except ExclusiveMembershipError:
+            return _exclusive_membership_conflict_response()
         except Exception as e:
             capture_exception(
                 e,

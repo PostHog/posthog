@@ -1,11 +1,13 @@
+import threading
 from contextlib import suppress
 from datetime import datetime, timedelta
 
-from posthog.test.base import BaseTest, count_organization_access_cache_round_trips
+from posthog.test.base import BaseTest, NonAtomicBaseTest, count_organization_access_cache_round_trips
 from unittest import mock
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection, transaction
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -26,6 +28,7 @@ from posthog.organization_caching import (
 )
 from posthog.plugins.test.mock import mocked_plugin_github_request, mocked_plugin_requests_get
 from posthog.plugins.test.plugin_archives import HELLO_WORLD_PLUGIN_GITHUB_ZIP
+from posthog.test.waiting import wait_until
 
 from products.cdp.backend.models.plugin import Plugin
 
@@ -804,17 +807,19 @@ class TestExclusiveMembership(BaseTest):
 
     @parameterized.expand(
         [
-            ("neither_restricted", False, False, True, None),
-            ("target_restricted", True, False, True, ExclusiveMembershipReason.TARGET_RESTRICTED),
-            ("current_restricted", False, True, True, ExclusiveMembershipReason.MEMBER_OF_RESTRICTED),
-            ("restricted_without_entitlement", True, True, False, None),
+            ("neither_restricted", False, False, True, True, None),
+            ("target_restricted", True, False, True, True, ExclusiveMembershipReason.TARGET_RESTRICTED),
+            ("current_restricted", False, True, True, True, ExclusiveMembershipReason.MEMBER_OF_RESTRICTED),
+            ("current_restricted_but_deactivated", False, True, True, False, None),
+            ("restricted_without_entitlement", True, True, False, True, None),
         ]
     )
-    def test_join_rule(self, _name, restrict_target, restrict_current, entitled, expected_reason):
+    def test_join_rule(self, _name, restrict_target, restrict_current, entitled, current_active, expected_reason):
         if restrict_target:
             self._restrict(self.other_organization, entitled=entitled)
         if restrict_current:
             self._restrict(self.organization, entitled=entitled)
+        Organization.objects.filter(pk=self.organization.pk).update(is_active=current_active)
 
         if expected_reason is None:
             self.user.join(organization=self.other_organization)
@@ -854,3 +859,46 @@ class TestExclusiveMembership(BaseTest):
 
         membership.refresh_from_db()
         self.assertEqual(membership.level, OrganizationMembership.Level.ADMIN)
+
+
+def another_connection_waits_on_this_one() -> bool:
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))"
+        )
+        return cursor.fetchone()[0]
+
+
+class TestExclusiveMembershipConcurrentJoins(NonAtomicBaseTest):
+    def test_join_that_overlaps_another_join_sees_it_once_committed(self):
+        restricted = Organization.objects.create(name="Restricted org")
+        Organization.objects.filter(pk=restricted.pk).update(
+            enforce_exclusive_membership=True,
+            available_product_features=[{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}],
+        )
+        unrestricted = Organization.objects.create(name="Open org")
+        newcomer = User.objects.create(email="newcomer@example.com")
+        errors: list[BaseException] = []
+
+        def join_restricted() -> None:
+            try:
+                User.objects.get(pk=newcomer.pk).join(organization=Organization.objects.get(pk=restricted.pk))
+            except BaseException as error:
+                errors.append(error)
+            finally:
+                connection.close()
+
+        concurrent_join = threading.Thread(target=join_restricted)
+        with transaction.atomic():
+            newcomer.join(organization=unrestricted)
+            concurrent_join.start()
+            wait_until(
+                lambda: not concurrent_join.is_alive() or another_connection_waits_on_this_one(),
+                timeout=10,
+                message="the concurrent join neither finished nor waited on this one",
+            )
+        concurrent_join.join(timeout=10)
+
+        assert not concurrent_join.is_alive()
+        assert [type(error) for error in errors] == [ExclusiveMembershipError]
+        assert list(newcomer.organizations.values_list("name", flat=True)) == ["Open org"]
