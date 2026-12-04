@@ -39,20 +39,25 @@ Colors are hex (`#1d4aff`), `rgb()`/`rgba()`, or a color name.
 
 `doc.content` is a list of blocks. A block may carry `attrs.emailStyle` (its style) and `attrs.emailVisibility` (who sees it).
 
-| Type                        | Holds                                      | Its own attrs                                                 |
-| --------------------------- | ------------------------------------------ | ------------------------------------------------------------- |
-| `paragraph`                 | Inline content                             |                                                               |
-| `heading`                   | Inline content                             | `level`: 1, 2 or 3                                            |
-| `bulletList`, `orderedList` | `listItem` blocks, each holding paragraphs |                                                               |
-| `blockquote`                | Paragraphs                                 |                                                               |
-| `horizontalRule`            | Nothing                                    |                                                               |
-| `emailButton`               | Inline text, the label                     | `href`                                                        |
-| `emailImage`                | Nothing                                    | `src` (https), `alt`, `href`, `naturalWidth`, `naturalHeight` |
-| `emailSpacer`               | Nothing                                    | `height` in px, `backgroundColor`                             |
-| `emailHtml`                 | Nothing                                    | `html`, raw markup for something the other blocks can't do    |
-| `emailColumns`              | Two or more `emailColumn` blocks           |                                                               |
-| `emailColumn`               | Blocks                                     | `ratio`, its share of the width (default 1)                   |
-| `emailSection`              | Blocks, columns included                   | A colored box around them. Sections don't nest.               |
+| Type                        | Holds                                      | Its own attrs                                                                                                              |
+| --------------------------- | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `paragraph`                 | Inline content                             |                                                                                                                            |
+| `heading`                   | Inline content                             | `level`: 1, 2 or 3                                                                                                         |
+| `bulletList`, `orderedList` | `listItem` blocks, each holding paragraphs |                                                                                                                            |
+| `blockquote`                | Paragraphs                                 |                                                                                                                            |
+| `horizontalRule`            | Nothing                                    |                                                                                                                            |
+| `emailButton`               | Inline text, the label                     | `href`                                                                                                                     |
+| `emailImage`                | Nothing                                    | `src` (https), `alt`, `href`, `naturalWidth`, `naturalHeight`                                                              |
+| `emailSocial`               | Nothing                                    | `icons`: list of `{network, url}`, `iconStyle`, `iconSize`, `spacing` in px                                                |
+| `emailMenu`                 | Nothing                                    | `items`: list of `{text, url}`, `layout`: `horizontal` or `vertical`, `separator` (up to 10 characters, side by side only) |
+| `emailSpacer`               | Nothing                                    | `height` in px, `backgroundColor`                                                                                          |
+| `emailHtml`                 | Nothing                                    | `html`, raw markup for something the other blocks can't do                                                                 |
+| `emailColumns`              | Two or more `emailColumn` blocks           |                                                                                                                            |
+| `emailColumn`               | Blocks                                     | `ratio`, its share of the width (default 1)                                                                                |
+| `emailSection`              | Blocks, columns included                   | A colored box around them. Sections don't nest.                                                                            |
+
+A social `network` is one of `facebook`, `instagram`, `linkedin`, `x`, `twitter`, `youtube`, `tiktok`, `discord`, `github`, `reddit`, `whatsapp`, `pinterest`, `medium`, `spotify`, `slack`, `dribbble`, `behance` or `email`.
+`iconStyle` is one of `circle`, `circle-black`, `circle-white`, `rounded`, `rounded-black`, `squared` or `squared-black`.
 
 Inline content is `text` nodes (`{"type": "text", "text": "Hi", "marks": [...]}`), `hardBreak`, and `variable`.
 A `variable` renders Liquid output: `{"type": "variable", "attrs": {"expression": "person.properties.first_name", "fallback": "there"}}` renders `{{ person.properties.first_name | default: 'there' }}`.
