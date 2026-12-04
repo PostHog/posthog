@@ -1629,27 +1629,33 @@ _PERSON_APPROVED = {
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 @pytest.mark.parametrize(
-    "earlier_trigger,earlier_verdict,pr_reviews,expect_silent",
+    "earlier_trigger,earlier_verdict,pr_reviews,clean_review_switch,head_repo,expect_silent",
     [
-        ("manual", ReviewVerdict.APPROVED, [], False),
-        ("label", ReviewVerdict.REFUSED, [], True),
-        ("reviewhog_clean", ReviewVerdict.APPROVED, [], True),
-        ("manual", ReviewVerdict.APPROVED, [_PERSON_APPROVED], None),
-        ("all", ReviewVerdict.APPROVED, [], None),
+        ("manual", ReviewVerdict.APPROVED, [], False, REPO, False),
+        ("label", ReviewVerdict.REFUSED, [], False, REPO, True),
+        ("reviewhog_clean", ReviewVerdict.APPROVED, [], True, REPO, True),
+        ("reviewhog_clean", ReviewVerdict.APPROVED, [], False, REPO, None),
+        ("manual", ReviewVerdict.APPROVED, [_PERSON_APPROVED], False, REPO, None),
+        ("manual", ReviewVerdict.APPROVED, [], False, "someone/widgets-fork", None),
+        ("all", ReviewVerdict.APPROVED, [], False, REPO, None),
     ],
     ids=[
         "requested_approval_follows_up_visibly",
         "refusal_follows_up_silently",
         "silent_approval_follows_up_silently",
+        "clean_review_switch_off_ends_the_request",
         "person_approval_ends_the_request",
+        "fork_head_needs_a_fresh_request",
         "unrequested_run_skips",
     ],
 )
 def test_label_mode_push_follows_up_an_earlier_request(
-    team, repo_config, earlier_trigger, earlier_verdict, pr_reviews, expect_silent
+    team, repo_config, earlier_trigger, earlier_verdict, pr_reviews, clean_review_switch, head_repo, expect_silent
 ):
     with team_scope(team.id):
-        StamphogRepoConfig.objects.filter(id=repo_config.id).update(review_mode=ReviewMode.LABEL)
+        StamphogRepoConfig.objects.filter(id=repo_config.id).update(
+            review_mode=ReviewMode.LABEL, review_on_clean_external_review=clean_review_switch
+        )
         pr_obj = PullRequest.objects.create(team_id=team.id, repo_config=repo_config, pr_number=42)
         earlier = ReviewRun.objects.create(
             team_id=team.id,
@@ -1662,7 +1668,7 @@ def test_label_mode_push_follows_up_an_earlier_request(
 
     with patch("products.stamphog.backend.tasks.tasks.dismiss_stale_approvals_for_head", return_value=0) as dismiss:
         mock_execute = _run_task(
-            _pr_payload(action="synchronize", head_sha="sha-2"),
+            _pr_payload(action="synchronize", head_sha="sha-2", head_repo=head_repo),
             f"delivery-follow-up-{uuid.uuid4()}",
             team.id,
             pr_reviews=pr_reviews,
@@ -1677,7 +1683,11 @@ def test_label_mode_push_follows_up_an_earlier_request(
         return
     assert follow_up is not None
     assert follow_up.output["review_trigger"] == "follow_up"
-    assert follow_up.output["follow_up"] == {"silent": expect_silent, "after_run_id": str(earlier.id)}
+    assert follow_up.output["follow_up"] == {
+        "silent": expect_silent,
+        "after_run_id": str(earlier.id),
+        "origin": earlier_trigger,
+    }
     assert follow_up.is_silent is expect_silent
     mock_execute.assert_called_once_with(review_run_id=str(follow_up.id), team_id=team.id)
 
@@ -1702,7 +1712,7 @@ def test_failed_follow_up_lookup_retracts_the_approval_before_retrying(team, rep
         pytest.raises(requests.ConnectionError),
     ):
         _run_task(
-            _pr_payload(action="synchronize", head_sha="sha-2"),
+            _pr_payload(action="synchronize", head_sha="sha-2", head_repo=REPO),
             f"delivery-follow-up-error-{uuid.uuid4()}",
             team.id,
             pr_reviews=requests.ConnectionError("github down"),

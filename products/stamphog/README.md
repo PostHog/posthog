@@ -62,7 +62,9 @@ Marking a draft ready and a base retarget count as a push too.
 After a visible approval, a `WAIT` or a failure the follow-up is visible.
 After a refusal it is silent: the PR saw the refusal once, and the follow-up posts only an approval.
 A follow-up of a silent run stays silent.
-The request ends, and a push gets no review, after a refusal that names the changed paths alone, an escalation, or a gate denial, once a person approved the PR or requested changes on it, and after five silent follow-ups in a row that did not approve.
+The request ends, and a push gets no review, after a refusal that names the changed paths alone, an escalation, or a gate denial, once a person approved the PR or requested changes on it, and after five silent follow-ups in a row that did not approve or failed.
+A request that a clean PostHog Review started also ends when the `review_on_clean_external_review` switch is off.
+A PR from a fork never gets a follow-up review, so each of its pushes needs a new request.
 Asking again starts a new request.
 
 A repository can also let a clean PostHog Review run start a review, with the `review_on_clean_external_review` switch on the repo config API (off by default, `manager` level to change, reset when a placeholder row binds).

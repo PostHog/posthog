@@ -61,7 +61,13 @@ from products.stamphog.backend.logic.broadcast_requests import (
 )
 from products.stamphog.backend.logic.broadcast_settings import broadcast_channel
 from products.stamphog.backend.logic.decision_fingerprint import WITHHELD_RUN_OUTPUT_KEY
-from products.stamphog.backend.logic.follow_up import FOLLOW_UP_HISTORY_RUNS, FollowUp, follow_up_after, person_decided
+from products.stamphog.backend.logic.follow_up import (
+    FOLLOW_UP_HISTORY_RUNS,
+    FollowUp,
+    follow_up_after,
+    follow_up_origin,
+    person_decided,
+)
 from products.stamphog.backend.logic.github_client import StamphogGitHubClient
 from products.stamphog.backend.logic.installations import (
     delete_installation,
@@ -73,7 +79,7 @@ from products.stamphog.backend.logic.merge_approval import approving_run_at_head
 from products.stamphog.backend.logic.rerun_evidence import evidence_fingerprint
 from products.stamphog.backend.logic.review_trigger import FOLLOW_UP_OUTPUT_KEY, derive_review_trigger, is_silent_output
 from products.stamphog.backend.logic.reviewer import parse_reviewer_output
-from products.stamphog.backend.logic.routing.service import ROUTING_SAFETY_NET_SECONDS, RoutingBusy
+from products.stamphog.backend.logic.routing.service import ROUTING_SAFETY_NET_SECONDS, RoutingBusy, is_fork
 from products.stamphog.backend.logic.routing.triggers import (
     FinishedReview,
     ReviewPath,
@@ -419,6 +425,8 @@ def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *
     Raises on a DB or GitHub error, so the caller can retract the approval and retry.
     """
     pr_number: int = pr["number"]
+    if is_fork(pr, repo_config.repository):
+        return None
     runs = list(
         ReviewRun.objects.for_team(repo_config.team_id)
         .using(router.db_for_write(ReviewRun))
@@ -427,6 +435,9 @@ def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *
     )
     follow_up = follow_up_after(runs, head_sha=(pr.get("head") or {}).get("sha") or "", base_moved=base_moved)
     if follow_up is None:
+        return None
+    # The switch gates every review that a clean PostHog Review starts, the follow-ups of one included.
+    if follow_up.origin == ReviewTrigger.REVIEWHOG_CLEAN and not repo_config.review_on_clean_external_review:
         return None
     reviews = StamphogGitHubClient(repo_config.installation_id).get_pr_reviews(repo_config.repository, pr_number)
     if person_decided(reviews, (pr.get("user") or {}).get("login") or ""):
@@ -1613,6 +1624,8 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
         return
     except Exception as e:
         logger.exception("stamphog_pr_event_create_run_failed", repo=repo, pr_number=pr_number, error=str(e))
+        if follow_up is not None:
+            _retract_before_follow_up_retry(repo_config, pr, action)
         raise cast(Any, process_pull_request_event).retry(exc=e)
 
     # Arm the cooldown only once a label-triggered run actually queued, so a skipped or failed
@@ -2427,7 +2440,7 @@ def _rereview_waiting_run(
         return
     silent = is_silent_output(previous_output)
     # A manager may have turned the switch off since this run started, and the silent trigger checks it too.
-    started_by_clean_review = previous_output.get("review_trigger") == ReviewTrigger.REVIEWHOG_CLEAN
+    started_by_clean_review = follow_up_origin(previous_output) == ReviewTrigger.REVIEWHOG_CLEAN
     if started_by_clean_review and not repo_config.review_on_clean_external_review:
         return
     # The head is unchanged, so the admission the waiting run was created with still holds. The new

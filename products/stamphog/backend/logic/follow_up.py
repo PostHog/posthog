@@ -1,7 +1,8 @@
 """Decide whether a push continues an earlier request for a review.
 
 A request is a review that someone asked for: the trigger label, a manual request, or a silent review
-that approved. In label mode a push to a PR without the trigger label starts no review of its own. When
+that approved. A pushed head from a fork never continues one, because a person without write access to
+the base repository can push to a fork. In label mode a push to a PR without the trigger label starts no review of its own. When
 the PR's latest run answered a request, the push gets a follow-up review instead, so the author does not
 have to ask again after every push.
 
@@ -47,13 +48,24 @@ _PATH_DENY_GATES = frozenset({"deny-list", "tier"})
 
 @frozen
 class FollowUp:
-    """A follow-up review of a pushed head, and the run whose request it continues."""
+    """A follow-up review of a pushed head, and the run whose request it continues.
+
+    ``origin`` is the trigger that started the request, carried along the whole chain of follow-ups,
+    so a switch that gates that trigger still holds for every later push.
+    """
 
     silent: bool
     after_run_id: str
+    origin: str
 
     def as_output(self) -> dict[str, Any]:
-        return {FOLLOW_UP_OUTPUT_KEY: {"silent": self.silent, "after_run_id": self.after_run_id}}
+        return {FOLLOW_UP_OUTPUT_KEY: {"silent": self.silent, "after_run_id": self.after_run_id, "origin": self.origin}}
+
+
+def follow_up_origin(output: dict[str, Any] | None) -> str:
+    """The trigger that started the request a run belongs to."""
+    output = output or {}
+    return str((output.get(FOLLOW_UP_OUTPUT_KEY) or {}).get("origin") or output.get("review_trigger") or "")
 
 
 def deny_categories(parsed: ReviewerVerdict) -> list:
@@ -74,20 +86,18 @@ def only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
 
 
 def _quiet_misses(runs: Sequence[ReviewRun]) -> int:
-    """How many silent follow-ups in a row, newest first, reviewed the PR and did not approve it.
+    """How many silent follow-ups in a row, newest first, ended without an approval.
 
-    A superseded or failed run reviewed nothing, so it neither counts nor ends the row.
+    A failed one counts, because it can cost as much as a review. A superseded run, or one still in
+    flight, neither counts nor ends the row.
     """
     misses = 0
     for run in runs:
-        if run.status in (ReviewRunStatus.SUPERSEDED, ReviewRunStatus.FAILED):
+        if run.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED, ReviewRunStatus.FAILED):
             continue
         if FOLLOW_UP_OUTPUT_KEY not in (run.output or {}) or not run.is_silent:
             break
-        if (
-            run.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED)
-            or run.verdict == ReviewVerdict.APPROVED
-        ):
+        if run.verdict == ReviewVerdict.APPROVED:
             break
         misses += 1
     return misses
@@ -95,29 +105,35 @@ def _quiet_misses(runs: Sequence[ReviewRun]) -> int:
 
 def _request_continues(latest: ReviewRun, *, head_sha: str, base_moved: bool) -> FollowUp | None:
     output = latest.output or {}
-    if output.get("review_trigger") not in REQUEST_TRIGGERS:
+    trigger = output.get("review_trigger")
+    if trigger not in REQUEST_TRIGGERS:
         return None
+    # A clean PostHog Review starts a silent run that nobody asked for. Only its approval makes a request.
+    if trigger == ReviewTrigger.REVIEWHOG_CLEAN and latest.verdict != ReviewVerdict.APPROVED:
+        return None
+    origin = follow_up_origin(output)
     if latest.head_sha == head_sha and not base_moved:
         # A follow-up whose workflow never started is still QUEUED at this head. A retry of its
         # delivery must reach the code that restarts it, so the request still holds.
         stranded = latest.status == ReviewRunStatus.QUEUED and FOLLOW_UP_OUTPUT_KEY in output
         if not stranded:
             return None
-        return FollowUp(silent=latest.is_silent, after_run_id=str(output[FOLLOW_UP_OUTPUT_KEY].get("after_run_id", "")))
+        after_run_id = str(output[FOLLOW_UP_OUTPUT_KEY].get("after_run_id", ""))
+        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
     after_run_id = str(latest.id)
     if latest.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED):
         # A run in flight, one a base retarget superseded, or one that failed gave no verdict, so
         # the request carries on as it was.
-        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id)
+        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
     if latest.status == ReviewRunStatus.GATED:
         return None
     if latest.verdict in (ReviewVerdict.APPROVED, ReviewVerdict.WAIT):
-        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id)
+        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
     if latest.verdict != ReviewVerdict.REFUSED:
         return None
     if only_a_human_can_approve(parse_reviewer_output(output.get("reviewer_raw", ""))):
         return None
-    return FollowUp(silent=True, after_run_id=after_run_id)
+    return FollowUp(silent=True, after_run_id=after_run_id, origin=origin)
 
 
 def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: bool = False) -> FollowUp | None:

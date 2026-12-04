@@ -656,8 +656,8 @@ def _run(
     return ReviewRun(head_sha=head_sha, status=status, verdict=verdict, output={"review_trigger": trigger, **output})
 
 
-def _quiet_miss(verdict: str = ReviewVerdict.REFUSED) -> ReviewRun:
-    return _run("follow_up", verdict=verdict, follow_up={"silent": True, "after_run_id": "x"})
+def _quiet_miss(verdict: str | None = ReviewVerdict.REFUSED, status: str = ReviewRunStatus.COMPLETED) -> ReviewRun:
+    return _run("follow_up", status=status, verdict=verdict, follow_up={"silent": True, "after_run_id": "x"})
 
 
 class FollowUpTests(SimpleTestCase):
@@ -667,6 +667,12 @@ class FollowUpTests(SimpleTestCase):
             ("visible_approval", [_run()], False, False),
             ("label_approval", [_run("label")], False, False),
             ("silent_approval_stays_silent", [_run("reviewhog_clean")], False, True),
+            (
+                "unapproved_clean_review_is_no_request",
+                [_run("reviewhog_clean", verdict=ReviewVerdict.REFUSED)],
+                False,
+                None,
+            ),
             ("visible_wait", [_run(verdict=ReviewVerdict.WAIT)], False, False),
             ("failed_run", [_run(status=ReviewRunStatus.FAILED, verdict=None)], False, False),
             ("run_in_flight", [_run(status=ReviewRunStatus.REVIEWING, verdict=None)], False, False),
@@ -688,6 +694,12 @@ class FollowUpTests(SimpleTestCase):
             (
                 "quiet_waits_count_toward_the_cap",
                 [_quiet_miss(ReviewVerdict.WAIT)] * QUIET_FOLLOW_UPS_PER_PR,
+                False,
+                None,
+            ),
+            (
+                "quiet_failures_count_toward_the_cap",
+                [_quiet_miss(None, ReviewRunStatus.FAILED)] * QUIET_FOLLOW_UPS_PER_PR,
                 False,
                 None,
             ),
@@ -728,6 +740,12 @@ class FollowUpTests(SimpleTestCase):
         follow_up = follow_up_after([stranded], head_sha="head2")
         assert follow_up is not None
         assert follow_up.after_run_id == "anchor"
+
+    def test_a_chain_keeps_the_trigger_that_started_it(self) -> None:
+        hop = _run("follow_up", follow_up={"silent": True, "after_run_id": "x", "origin": "reviewhog_clean"})
+        follow_up = follow_up_after([hop], head_sha="head2")
+        assert follow_up is not None
+        assert follow_up.origin == "reviewhog_clean"
 
     @parameterized.expand(
         [

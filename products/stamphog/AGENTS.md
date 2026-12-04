@@ -313,7 +313,9 @@ Then `_follow_up_of_request` lets the push through the main path as a `follow_up
 - A follow-up whose workflow start failed is still QUEUED at the pushed head, and the lookup keeps the request for it, so the retry reaches `_resume_existing_delivery_run`.
 - A follow-up bypasses `review_mode` and nothing else: every gate after the mode check, the author write check and approval retention included, still runs. Its run enters the workflow through `dismiss_stale_approvals` like every other run.
 - A follow-up after a refusal, or of a silent run, is silent through `follow_up.silent`, which `is_silent_output` reads. Every SQL filter for unpublished silent runs (`_UNPUBLISHED_SILENT_RUN`) matches that key as well as the `reviewhog_clean` stamp, or a visible request treats a quiet refusal as covering the head.
-- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that did not approve, WAITs included, because nobody sees what they cost. Superseded and failed runs neither count nor reset it.
+- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that ended without an approval, WAITs and failures included, because nobody sees what they cost. A superseded run, or one in flight, neither counts nor resets it.
+- A `reviewhog_clean` run starts a request only when it approved, because nobody asked for it. Every follow-up stores the trigger that started its chain (`follow_up.origin`), and a chain that a clean PostHog Review started stops when `review_on_clean_external_review` is off, on a push and on a WAIT wake alike.
+- A fork head never gets a follow-up (`is_fork`). A person without write access to the base repository can push to a fork, so a fork head needs a fresh request.
 - The engine has no invocation line for `follow_up`, like `manual`, so the reviewer is told nothing it could weigh as assurance.
 
 ## External review evidence
