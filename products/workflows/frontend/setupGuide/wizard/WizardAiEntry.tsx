@@ -34,6 +34,7 @@ export function WizardAiEntry(): JSX.Element {
                 value={aiDescription}
                 onChange={setAiDescription}
                 placeholder={PLACEHOLDER}
+                aria-label="Describe your workflow"
                 minRows={3}
                 maxLength={AI_DESCRIPTION_MAX_LENGTH}
                 data-attr="workflows-onboarding-wizard-ai-description"
