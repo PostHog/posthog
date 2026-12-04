@@ -98,7 +98,7 @@ const MOBILE_SNIPPETS = {
     ExperimentImplementationSnippet,
 }
 
-// SSR Framework snippets (Next.js, Remix, Nuxt, Svelte)
+// SSR Framework snippets (Remix, Nuxt, Svelte)
 const SSR_FRAMEWORK_SNIPPETS = {
     JSEventCapture,
     BooleanFlagSnippet,
@@ -194,7 +194,6 @@ const ExperimentsRNInstructionsWrapper = withMobileReplay({
 // SSR Frameworks (with wizard support where available)
 const ExperimentsNextJSInstructionsWrapper = withOnboardingDocsWrapper({
     Installation: NextJSInstallation,
-    snippets: SSR_FRAMEWORK_SNIPPETS,
     wizardIntegrationName: 'Next.js',
 })
 const ExperimentsSvelteInstructionsWrapper = withOnboardingDocsWrapper({

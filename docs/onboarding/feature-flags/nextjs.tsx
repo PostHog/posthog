@@ -1,15 +1,13 @@
 import { OnboardingComponentsContext, createInstallation } from 'scenes/onboarding/shared/OnboardingDocsContentWrapper'
 
-import { getNextJSSteps as getNextJSStepsPA } from '../product-analytics/nextjs'
+import { getNextJSInstallSteps } from '../product-analytics/nextjs'
 import { StepDefinition } from '../steps'
 
 export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition[] => {
-    const { CodeBlock, Markdown, dedent, snippets } = ctx
-    const BooleanFlag = snippets?.BooleanFlagSnippet
-    const MultivariateFlag = snippets?.MultivariateFlagSnippet
+    const { CodeBlock, Markdown, Tab, dedent } = ctx
 
     // Get installation steps from product-analytics
-    const installationSteps = getNextJSStepsPA(ctx)
+    const installationSteps = getNextJSInstallSteps(ctx)
 
     // Add flag implementation steps
     const flagSteps: StepDefinition[] = [
@@ -18,46 +16,173 @@ export const getNextJSSteps = (ctx: OnboardingComponentsContext): StepDefinition
             badge: 'required' as const,
             content: (
                 <>
+                    <Markdown>
+                        Use `useFeatureFlag` from `@posthog/next` in client components to read boolean flags, variants,
+                        and payloads:
+                    </Markdown>
                     <Markdown>**Basic flag implementation**</Markdown>
-                    {BooleanFlag && <BooleanFlag language="typescript" />}
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'typescript',
+                                file: 'app/components/MyFeature.tsx',
+                                code: dedent`
+                                    'use client'
+
+                                    import { useFeatureFlag } from '@posthog/next'
+
+                                    export function MyFeature() {
+                                        const flag = useFeatureFlag('flag-key')
+                                        return flag?.enabled ? <NewFeature /> : <OldFeature />
+                                    }
+                                `,
+                            },
+                        ]}
+                    />
                     <Markdown>**Multivariate flags**</Markdown>
-                    {MultivariateFlag && <MultivariateFlag language="typescript" />}
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'typescript',
+                                file: 'app/components/MyVariantFeature.tsx',
+                                code: dedent`
+                                    'use client'
+
+                                    import { useFeatureFlag } from '@posthog/next'
+
+                                    export function MyVariantFeature() {
+                                        const flag = useFeatureFlag('flag-key')
+
+                                        if (flag?.variant === 'variant-key') {
+                                            return <VariantFeature payload={flag.payload} />
+                                        }
+
+                                        return <DefaultFeature />
+                                    }
+                                `,
+                            },
+                        ]}
+                    />
                 </>
             ),
         },
         {
             title: 'Server-side rendering',
-            badge: 'required' as const,
+            badge: 'optional' as const,
             content: (
                 <>
                     <Markdown>
-                        Use `posthog-node` to evaluate feature flags on the server. The server-side SDK uses an async
-                        API and requires a `distinct_id` for each user. Initialize PostHog in your API route or server
-                        action:
+                        Use `getPostHog()` from the `lib/posthog.ts` module created in the server-side setup step above
+                        to evaluate feature flags on the server. It reads the request's identity automatically (or uses
+                        your configured `getDistinctId` resolver):
                     </Markdown>
-                    <CodeBlock
-                        blocks={[
-                            {
-                                language: 'typescript',
-                                file: 'app/api/example/route.ts',
-                                code: dedent`
-                                    import { PostHog } from 'posthog-node'
+                    <Tab.Group tabs={['App router', 'Pages router']}>
+                        <Tab.List>
+                            <Tab>App router</Tab>
+                            <Tab>Pages router</Tab>
+                        </Tab.List>
+                        <Tab.Panels>
+                            <Tab.Panel>
+                                <Markdown>**Basic flag implementation**</Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'app/api/example/route.ts',
+                                            code: dedent`
+                                                import { getPostHog } from '@/lib/posthog'
 
-                                    const client = new PostHog(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
-                                        host: process.env.NEXT_PUBLIC_POSTHOG_HOST
-                                    })
-                                `,
-                            },
-                        ]}
-                    />
-                    <Markdown>
-                        Then use the client to check flags. Note that server-side flag evaluation is async and requires
-                        a `distinct_id`:
-                    </Markdown>
-                    <Markdown>**Basic flag implementation**</Markdown>
-                    {BooleanFlag && <BooleanFlag language="node.js" />}
-                    <Markdown>**Multivariate flags**</Markdown>
-                    {MultivariateFlag && <MultivariateFlag language="node.js" />}
+                                                export async function GET() {
+                                                    const posthog = await getPostHog()
+                                                    const flags = await posthog.evaluateFlags({ flagKeys: ['flag-key'] })
+
+                                                    return Response.json({ enabled: flags.isEnabled('flag-key') })
+                                                }
+                                            `,
+                                        },
+                                    ]}
+                                />
+                                <Markdown>**Multivariate flags**</Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'app/api/variant/route.ts',
+                                            code: dedent`
+                                                import { getPostHog } from '@/lib/posthog'
+
+                                                export async function GET() {
+                                                    const posthog = await getPostHog()
+                                                    const flags = await posthog.evaluateFlags({ flagKeys: ['flag-key'] })
+                                                    const variant = flags.getFlag('flag-key')
+                                                    const payload = flags.getFlagPayload('flag-key')
+
+                                                    return Response.json({ variant, payload })
+                                                }
+                                            `,
+                                        },
+                                    ]}
+                                />
+                            </Tab.Panel>
+                            <Tab.Panel>
+                                <Markdown>
+                                    Pass `ctx` to `getPostHog(ctx)` in `getServerSideProps`, or `getPostHog(req, res)`
+                                    in Pages router API routes (`pages/api/*.ts`).
+                                </Markdown>
+                                <Markdown>**Basic flag implementation**</Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'pages/dashboard.tsx',
+                                            code: dedent`
+                                                import type { GetServerSideProps } from 'next'
+                                                import { getPostHog } from '@/lib/posthog'
+
+                                                export const getServerSideProps: GetServerSideProps = async (ctx) => {
+                                                    const posthog = await getPostHog(ctx)
+                                                    const flags = await posthog.evaluateFlags({ flagKeys: ['flag-key'] })
+
+                                                    return {
+                                                        props: {
+                                                            enabled: flags.isEnabled('flag-key'),
+                                                        },
+                                                    }
+                                                }
+                                            `,
+                                        },
+                                    ]}
+                                />
+                                <Markdown>**Multivariate flags**</Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'pages/variant.tsx',
+                                            code: dedent`
+                                                import type { GetServerSideProps } from 'next'
+                                                import { getPostHog } from '@/lib/posthog'
+
+                                                export const getServerSideProps: GetServerSideProps = async (ctx) => {
+                                                    const posthog = await getPostHog(ctx)
+                                                    const flags = await posthog.evaluateFlags({ flagKeys: ['flag-key'] })
+                                                    const variant = flags.getFlag('flag-key') ?? null
+                                                    const payload = flags.getFlagPayload('flag-key') ?? null
+
+                                                    return {
+                                                        props: {
+                                                            variant,
+                                                            payload,
+                                                        },
+                                                    }
+                                                }
+                                            `,
+                                        },
+                                    ]}
+                                />
+                            </Tab.Panel>
+                        </Tab.Panels>
+                    </Tab.Group>
                 </>
             ),
         },

@@ -89,7 +89,6 @@ export const SDK_CONFIGS: { [key in SDKKey]?: SDKConfig } = {
     },
     [SDKKey.NEXT_JS]: {
         Installation: NextJSInstallation,
-        snippets: JS_WEB_SNIPPETS,
         wizardIntegrationName: 'Next.js',
         name: 'Next.js',
         docsLink: 'https://posthog.com/docs/libraries/next-js',

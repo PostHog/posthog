@@ -12,35 +12,35 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
             badge: 'required',
             content: (
                 <>
-                    <Markdown>Install the PostHog JavaScript library using your package manager:</Markdown>
+                    <Markdown>Install `@posthog/next` using your package manager:</Markdown>
                     <CodeBlock
                         blocks={[
                             {
                                 language: 'bash',
                                 file: 'npm',
                                 code: dedent`
-                                    npm install posthog-js@1
+                                    npm install @posthog/next@1
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'yarn',
                                 code: dedent`
-                                    yarn add posthog-js@1
+                                    yarn add @posthog/next@1
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'pnpm',
                                 code: dedent`
-                                    pnpm add posthog-js@1
+                                    pnpm add @posthog/next@1
                                 `,
                             },
                             {
                                 language: 'bash',
                                 file: 'bun',
                                 code: dedent`
-                                    bun add posthog-js@1
+                                    bun add @posthog/next@1
                                 `,
                             },
                         ]}
@@ -55,7 +55,7 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
                 <>
                     <Markdown>
                         Add your PostHog project token and host to your `.env.local` file and to your hosting provider
-                        (e.g. Vercel, Netlify). These values need to start with `NEXT_PUBLIC_` to be accessible on the
+                        (e.g., Vercel, Netlify). These values need to start with `NEXT_PUBLIC_` to be accessible on the
                         client-side.
                     </Markdown>
                     <CodeBlock
@@ -74,82 +74,21 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
             ),
         },
         {
-            title: 'Initialize PostHog',
+            title: 'Wrap your app with PostHogProvider',
             badge: 'required',
             content: (
                 <>
-                    <Markdown>Choose the integration method based on your Next.js version and router type.</Markdown>
+                    <Markdown>Choose the integration method based on your router type.</Markdown>
 
-                    <Tab.Group tabs={['Next.js 15.3+', 'App router', 'Pages router']}>
+                    <Tab.Group tabs={['App router', 'Pages router']}>
                         <Tab.List>
-                            <Tab>Next.js 15.3+</Tab>
                             <Tab>App router</Tab>
                             <Tab>Pages router</Tab>
                         </Tab.List>
                         <Tab.Panels>
                             <Tab.Panel>
                                 <Markdown>
-                                    If you're using Next.js 15.3+, you can use `instrumentation-client.ts` for a
-                                    lightweight, fast integration:
-                                </Markdown>
-                                <CodeBlock
-                                    blocks={[
-                                        {
-                                            language: 'typescript',
-                                            file: 'instrumentation-client.ts',
-                                            code: dedent`
-                                                import posthog from 'posthog-js'
-
-                                                posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
-                                                    api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-                                                    defaults: '${SDK_DEFAULTS_DATE}'
-                                                })
-                                            `,
-                                        },
-                                    ]}
-                                />
-                            </Tab.Panel>
-                            <Tab.Panel>
-                                <Markdown>
-                                    For the App router, create a `providers.tsx` file in your `app` folder. The
-                                    `posthog-js` library needs to be initialized on the client-side using the `'use
-                                    client'` directive:
-                                </Markdown>
-                                <CodeBlock
-                                    blocks={[
-                                        {
-                                            language: 'typescript',
-                                            file: 'app/providers.tsx',
-                                            code: dedent`
-                                                'use client'
-
-                                                import { usePathname, useSearchParams } from "next/navigation"
-                                                import { useEffect } from "react"
-
-                                                import posthog from 'posthog-js'
-                                                import { PostHogProvider as PHProvider } from '@posthog/react'
-
-                                                export function PostHogProvider({ children }: { children: React.ReactNode }) {
-                                                  useEffect(() => {
-                                                    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN as string, {
-                                                      api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-                                                      defaults: '${SDK_DEFAULTS_DATE}'
-                                                    })
-                                                  }, [])
-
-                                                  return (
-                                                    <PHProvider client={posthog}>
-                                                      {children}
-                                                    </PHProvider>
-                                                  )
-                                                }
-                                            `,
-                                        },
-                                    ]}
-                                />
-                                <Markdown>
-                                    Then import the `PostHogProvider` component in your `app/layout.tsx` and wrap your
-                                    app with it:
+                                    Add `PostHogProvider` and `PostHogPageView` to your `app/layout.tsx`:
                                 </Markdown>
                                 <CodeBlock
                                     blocks={[
@@ -158,18 +97,23 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
                                             file: 'app/layout.tsx',
                                             code: dedent`
                                                 import './globals.css'
-                                                import { PostHogProvider } from './providers'
+                                                import { PostHogProvider, PostHogPageView } from '@posthog/next'
 
                                                 export default function RootLayout({ children }: { children: React.ReactNode }) {
-                                                  return (
-                                                    <html lang="en">
-                                                      <body>
-                                                        <PostHogProvider>
-                                                          {children}
-                                                        </PostHogProvider>
-                                                      </body>
-                                                    </html>
-                                                  )
+                                                    return (
+                                                        <html lang="en">
+                                                            <body>
+                                                                <PostHogProvider
+                                                                    clientOptions={{
+                                                                        defaults: '${SDK_DEFAULTS_DATE}',
+                                                                    }}
+                                                                >
+                                                                    <PostHogPageView />
+                                                                    {children}
+                                                                </PostHogProvider>
+                                                            </body>
+                                                        </html>
+                                                    )
                                                 }
                                             `,
                                         },
@@ -178,7 +122,7 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
                             </Tab.Panel>
                             <Tab.Panel>
                                 <Markdown>
-                                    For the Pages router, integrate PostHog at the root of your app in `pages/_app.tsx`:
+                                    For the Pages router, import from `@posthog/next/pages` in `pages/_app.tsx`:
                                 </Markdown>
                                 <CodeBlock
                                     blocks={[
@@ -186,29 +130,22 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
                                             language: 'typescript',
                                             file: 'pages/_app.tsx',
                                             code: dedent`
-                                                import { useEffect } from 'react'
-                                                import { Router } from 'next/router'
-                                                import posthog from 'posthog-js'
-                                                import { PostHogProvider } from '@posthog/react'
                                                 import type { AppProps } from 'next/app'
+                                                import { PostHogProvider, PostHogPageView } from '@posthog/next/pages'
 
                                                 export default function App({ Component, pageProps }: AppProps) {
-
-                                                  useEffect(() => {
-                                                    posthog.init(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN as string, {
-                                                      api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
-                                                      defaults: '${SDK_DEFAULTS_DATE}',
-                                                      loaded: (posthog) => {
-                                                        if (process.env.NODE_ENV === 'development') posthog.debug()
-                                                      }
-                                                    })
-                                                  }, [])
-
-                                                  return (
-                                                    <PostHogProvider client={posthog}>
-                                                      <Component {...pageProps} />
-                                                    </PostHogProvider>
-                                                  )
+                                                    return (
+                                                        <PostHogProvider
+                                                            projectToken={process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!}
+                                                            clientOptions={{
+                                                                api_host: process.env.NEXT_PUBLIC_POSTHOG_HOST,
+                                                                defaults: '${SDK_DEFAULTS_DATE}',
+                                                            }}
+                                                        >
+                                                            <PostHogPageView />
+                                                            <Component {...pageProps} />
+                                                        </PostHogProvider>
+                                                    )
                                                 }
                                             `,
                                         },
@@ -228,78 +165,112 @@ export const getNextJSSetupSteps = (ctx: OnboardingComponentsContext): StepDefin
                 </>
             ),
         },
+        {
+            title: 'Add the proxy file',
+            badge: 'recommended',
+            content: (
+                <>
+                    <Markdown>
+                        Create `proxy.ts` in your project root (`middleware.ts` on Next.js 15 and earlier) to keep
+                        client and server identity in sync and proxy PostHog requests through `/ingest`:
+                    </Markdown>
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'typescript',
+                                file: 'proxy.ts',
+                                code: dedent`
+                                    import { postHogMiddleware } from '@posthog/next'
+
+                                    export default postHogMiddleware({ proxy: true })
+
+                                    export const config = {
+                                        matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
+                                    }
+                                `,
+                            },
+                        ]}
+                    />
+                    <Markdown>
+                        Add `skipTrailingSlashRedirect: true` to `next.config.ts` so Next.js doesn't redirect PostHog
+                        API requests before the proxy forwards them:
+                    </Markdown>
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'typescript',
+                                file: 'next.config.ts',
+                                code: dedent`
+                                    import type { NextConfig } from 'next'
+
+                                    const nextConfig: NextConfig = {
+                                        skipTrailingSlashRedirect: true,
+                                    }
+
+                                    export default nextConfig
+                                `,
+                            },
+                        ]}
+                    />
+                    <Markdown>
+                        Then set `api_host: '/ingest'` in `PostHogProvider`'s `clientOptions` so browser requests go
+                        through your proxy (`PostHogProvider` derives `ui_host` automatically from
+                        `NEXT_PUBLIC_POSTHOG_HOST`):
+                    </Markdown>
+                    <CodeBlock
+                        blocks={[
+                            {
+                                language: 'typescript',
+                                file: 'PostHogProvider',
+                                code: dedent`
+                                    <PostHogProvider
+                                        clientOptions={{
+                                            api_host: '/ingest',
+                                            defaults: '${SDK_DEFAULTS_DATE}',
+                                        }}
+                                    >
+                                `,
+                            },
+                        ]}
+                    />
+                </>
+            ),
+        },
     ]
 }
 
 export const getNextJSClientAccessStep = (ctx: OnboardingComponentsContext): StepDefinition => {
-    const { CodeBlock, Markdown, Tab, dedent } = ctx
+    const { CodeBlock, Markdown, dedent } = ctx
 
     return {
         title: 'Accessing PostHog on the client',
         badge: 'recommended',
         content: (
             <>
-                <Tab.Group tabs={['Next.js 15.3+', 'App/Pages router']}>
-                    <Tab.List>
-                        <Tab>Next.js 15.3+</Tab>
-                        <Tab>App/Pages router</Tab>
-                    </Tab.List>
-                    <Tab.Panels>
-                        <Tab.Panel>
-                            <Markdown>
-                                Once initialized in `instrumentation-client.ts`, import `posthog` from `posthog-js`
-                                anywhere and call the methods you need:
-                            </Markdown>
-                            <CodeBlock
-                                blocks={[
-                                    {
-                                        language: 'typescript',
-                                        file: 'app/checkout/page.tsx',
-                                        code: dedent`
-                                                'use client'
+                <Markdown>Use the `usePostHog` hook from `@posthog/next` in client components:</Markdown>
+                <CodeBlock
+                    blocks={[
+                        {
+                            language: 'typescript',
+                            file: 'app/checkout/page.tsx',
+                            code: dedent`
+                                'use client'
 
-                                                import posthog from 'posthog-js'
+                                import { usePostHog } from '@posthog/next'
 
-                                                export default function CheckoutPage() {
-                                                    function handlePurchase() {
-                                                        posthog.capture('purchase_completed', { amount: 99 })
-                                                    }
+                                export default function CheckoutPage() {
+                                    const posthog = usePostHog()
 
-                                                    return <button onClick={handlePurchase}>Complete purchase</button>
-                                                }
-                                            `,
-                                    },
-                                ]}
-                            />
-                        </Tab.Panel>
-                        <Tab.Panel>
-                            <Markdown>Use the `usePostHog` hook to access PostHog in client components:</Markdown>
-                            <CodeBlock
-                                blocks={[
-                                    {
-                                        language: 'typescript',
-                                        file: 'app/checkout/page.tsx',
-                                        code: dedent`
-                                                'use client'
+                                    function handlePurchase() {
+                                        posthog.capture('purchase_completed', { amount: 99 })
+                                    }
 
-                                                import { usePostHog } from '@posthog/react'
-
-                                                export default function CheckoutPage() {
-                                                    const posthog = usePostHog()
-
-                                                    function handlePurchase() {
-                                                        posthog.capture('purchase_completed', { amount: 99 })
-                                                    }
-
-                                                    return <button onClick={handlePurchase}>Complete purchase</button>
-                                                }
-                                            `,
-                                    },
-                                ]}
-                            />
-                        </Tab.Panel>
-                    </Tab.Panels>
-                </Tab.Group>
+                                    return <button onClick={handlePurchase}>Complete purchase</button>
+                                }
+                            `,
+                        },
+                    ]}
+                />
             </>
         ),
     }
@@ -319,42 +290,9 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
             badge: 'optional',
             content: (
                 <>
-                    <Markdown>To capture events from API routes or server actions, install `posthog-node`:</Markdown>
-                    <CodeBlock
-                        blocks={[
-                            {
-                                language: 'bash',
-                                file: 'npm',
-                                code: dedent`
-                                    npm install posthog-node@6
-                                `,
-                            },
-                            {
-                                language: 'bash',
-                                file: 'yarn',
-                                code: dedent`
-                                    yarn add posthog-node@6
-                                `,
-                            },
-                            {
-                                language: 'bash',
-                                file: 'pnpm',
-                                code: dedent`
-                                    pnpm add posthog-node@6
-                                `,
-                            },
-                            {
-                                language: 'bash',
-                                file: 'bun',
-                                code: dedent`
-                                    bun add posthog-node@6
-                                `,
-                            },
-                        ]}
-                    />
                     <Markdown>
-                        Then, initialize PostHog in your API route or server action. Choose the method based on your
-                        router type:
+                        Use `createPostHog()` from `@posthog/next` to capture events and evaluate feature flags on the
+                        server without manual client lifecycle management. Choose the method based on your router type:
                     </Markdown>
 
                     <Tab.Group tabs={['App router', 'Pages router']}>
@@ -365,35 +303,44 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
                         <Tab.Panels>
                             <Tab.Panel>
                                 <Markdown>
-                                    For the App router, you can use PostHog in API routes or server actions. Create a
-                                    new PostHog client instance for each request, or reuse a singleton instance across
-                                    requests:
+                                    Create a shared server module in `lib/posthog.ts` and call `getPostHog()` in Route
+                                    Handlers, Server Actions, or Server Components:
                                 </Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'lib/posthog.ts',
+                                            code: dedent`
+                                                import { createPostHog } from '@posthog/next'
+
+                                                export const { getPostHog } = createPostHog()
+                                            `,
+                                        },
+                                    ]}
+                                />
                                 <CodeBlock
                                     blocks={[
                                         {
                                             language: 'typescript',
                                             file: 'app/api/example/route.ts',
                                             code: dedent`
-                                                import { PostHog } from 'posthog-node'
+                                                import { getPostHog } from '@/lib/posthog'
 
-                                                export async function POST(request: Request) {
-                                                    const posthog = new PostHog(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
-                                                        host: process.env.NEXT_PUBLIC_POSTHOG_HOST
-                                                    })
+                                                export async function POST() {
+                                                    const posthog = await getPostHog()
 
                                                     posthog.capture({
-                                                        distinctId: 'distinct_id_of_the_user',
-                                                        event: 'event_name'
+                                                        event: 'event_name',
                                                     })
 
-                                                    await posthog.shutdown()
+                                                    return Response.json({ success: true })
                                                 }
                                             `,
                                         },
                                     ]}
                                 />
-                                <Markdown>You can also use PostHog in server actions:</Markdown>
+                                <Markdown>You can also use `getPostHog()` in server actions:</Markdown>
                                 <CodeBlock
                                     blocks={[
                                         {
@@ -402,19 +349,14 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
                                             code: dedent`
                                                 'use server'
 
-                                                import { PostHog } from 'posthog-node'
+                                                import { getPostHog } from '@/lib/posthog'
 
                                                 export async function myServerAction() {
-                                                    const posthog = new PostHog(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
-                                                        host: process.env.NEXT_PUBLIC_POSTHOG_HOST
-                                                    })
+                                                    const posthog = await getPostHog()
 
                                                     posthog.capture({
-                                                        distinctId: 'distinct_id_of_the_user',
-                                                        event: 'server_action_completed'
+                                                        event: 'server_action_completed',
                                                     })
-
-                                                    await posthog.shutdown()
                                                 }
                                             `,
                                         },
@@ -422,30 +364,62 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
                                 />
                             </Tab.Panel>
                             <Tab.Panel>
-                                <Markdown>For the Pages router, use PostHog in your API routes:</Markdown>
+                                <Markdown>
+                                    For the Pages router, import `createPostHog` from `@posthog/next/pages`, then call
+                                    `getPostHog(ctx)` in `getServerSideProps` or `getPostHog(req, res)` in API routes:
+                                </Markdown>
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'lib/posthog.ts',
+                                            code: dedent`
+                                                import { createPostHog } from '@posthog/next/pages'
+
+                                                export const { getPostHog } = createPostHog()
+                                            `,
+                                        },
+                                    ]}
+                                />
+                                <CodeBlock
+                                    blocks={[
+                                        {
+                                            language: 'typescript',
+                                            file: 'pages/dashboard.tsx',
+                                            code: dedent`
+                                                import type { GetServerSideProps } from 'next'
+                                                import { getPostHog } from '@/lib/posthog'
+
+                                                export const getServerSideProps: GetServerSideProps = async (ctx) => {
+                                                    const posthog = await getPostHog(ctx)
+
+                                                    const flags = await posthog.evaluateFlags({ flagKeys: ['new-dashboard'] })
+                                                    return {
+                                                        props: {
+                                                            showNewDashboard: flags.isEnabled('new-dashboard'),
+                                                        },
+                                                    }
+                                                }
+                                            `,
+                                        },
+                                    ]}
+                                />
+                                <Markdown>You can also use `getPostHog(req, res)` in Pages router API routes:</Markdown>
                                 <CodeBlock
                                     blocks={[
                                         {
                                             language: 'typescript',
                                             file: 'pages/api/example.ts',
                                             code: dedent`
-                                                import { PostHog } from 'posthog-node'
                                                 import type { NextApiRequest, NextApiResponse } from 'next'
+                                                import { getPostHog } from '@/lib/posthog'
 
-                                                export default async function handler(
-                                                    req: NextApiRequest,
-                                                    res: NextApiResponse
-                                                ) {
-                                                    const posthog = new PostHog(process.env.NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN!, {
-                                                        host: process.env.NEXT_PUBLIC_POSTHOG_HOST
-                                                    })
+                                                export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+                                                    const posthog = await getPostHog(req, res)
 
                                                     posthog.capture({
-                                                        distinctId: 'distinct_id_of_the_user',
-                                                        event: 'event_name'
+                                                        event: 'event_name',
                                                     })
-
-                                                    await posthog.shutdown()
 
                                                     res.status(200).json({ success: true })
                                                 }
@@ -457,11 +431,12 @@ export const getNextJSServerSteps = (ctx: OnboardingComponentsContext): StepDefi
                         </Tab.Panels>
                     </Tab.Group>
 
-                    <CalloutBox type="fyi" title="Important">
+                    <CalloutBox type="fyi" title="Automatic flushing and trusted identity">
                         <Markdown>
-                            Always call `await posthog.shutdown()` when you're done with the client to ensure all events
-                            are flushed before the request completes. For better performance, consider creating a
-                            singleton PostHog instance that you reuse across requests.
+                            On Vercel, `@posthog/next` automatically detects `waitUntil` from `@vercel/functions` so
+                            events flush without manual `shutdown()` calls. Pass a `getDistinctId` callback to
+                            `createPostHog()` when you want server events and flags to use your authenticated session ID
+                            by default.
                         </Markdown>
                     </CalloutBox>
                 </>
@@ -475,13 +450,31 @@ export const getNextJSInstallSteps = (ctx: OnboardingComponentsContext): StepDef
     ...getNextJSServerSteps(ctx),
 ]
 
-export const getNextJSEventStep = (ctx: OnboardingComponentsContext): StepDefinition => {
-    const JSEventCapture = ctx.snippets?.JSEventCapture
+export const getNextJSEventStep = (
+    ctx: OnboardingComponentsContext,
+    options?: { includeServer?: boolean }
+): StepDefinition => {
+    const { Markdown, dedent } = ctx
+    const includeServer = options?.includeServer ?? true
 
     return {
         title: 'Send events',
         badge: 'recommended',
-        content: <>{JSEventCapture && <JSEventCapture />}</>,
+        content: (
+            <>
+                <Markdown>
+                    {dedent`
+                        Click around and view a couple of pages to generate events. \`PostHogPageView\` and \`PostHogProvider\` automatically capture pageviews, clicks, and other interactions for you.
+
+                        ${
+                            includeServer
+                                ? "To capture custom events, call `posthog.capture('my_custom_event', { property: 'value' })` with the client returned by `usePostHog()` in client components, or `posthog.capture({ event: 'my_custom_event' })` with `getPostHog()` on the server."
+                                : "To capture custom events, call `posthog.capture('my_custom_event', { property: 'value' })` with the client returned by `usePostHog()` in client components."
+                        }
+                    `}
+                </Markdown>
+            </>
+        ),
     }
 }
 
