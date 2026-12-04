@@ -2284,7 +2284,7 @@ class TicketViewSet(
         parser_classes=[MultiPartParser],
         throttle_classes=[ComposeTicketBurstThrottle, ComposeTicketSustainedThrottle],
     )
-    def attachments(self, request, *args, **kwargs):
+    def attachments(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Upload a file to put in a reply to this ticket.
 
         Images are validated and shown inline. Other files are stored as they are and
