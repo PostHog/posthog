@@ -237,6 +237,8 @@ Its notebook context and `create_notebook` tool share the same instructions for 
 Inline AI insertion also converts plain, `md`, or `markdown` code fences containing only valid `<Widget>` tags into widget blocks. Fences containing other code, malformed tags, or an explicit language such as `text` remain code examples.
 The user clicks **Generate widget** in the inserted block's settings to start generation.
 SQLV2 and PythonV2 cells use the notebook's access and query permissions.
+Before an asynchronous Python or DuckDB cell runs, its user and API credential must have read access to every tracked resource already cached by the selected kernel.
+This also applies to whole-notebook runs.
 
 The MCP tools `notebooks-widget-generate`, `notebooks-widget-status`, and `notebooks-widget-cancel` are available to authenticated users with their required notebook and query scopes.
 Generation also requires the organization's AI data processing consent and the `notebook:write` and `query:read` scopes.

@@ -10,6 +10,7 @@ import threading
 import urllib.error
 import email.message
 import urllib.request
+from dataclasses import replace
 from datetime import timedelta
 from http.server import ThreadingHTTPServer
 from types import SimpleNamespace
@@ -83,6 +84,7 @@ from products.notebooks.backend.sql_v2_direct import (
 )
 from products.notebooks.backend.sql_v2_dispatch import NodeRunRequest, dispatch_node_run
 from products.notebooks.backend.sql_v2_runs import finish_node_run, touch_run_progress
+from products.notebooks.backend.temporal.notebook_run import NotebookRunCellInput, dispatch_notebook_cell_activity
 from products.notebooks.backend.temporal.sql_v2 import (
     SQLV2RunInput,
     dispatch_sql_v2_run_activity,
@@ -651,7 +653,10 @@ class TestSQLV2Run(APIBaseTest):
 
     @patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow")
     @patch("products.notebooks.backend.sql_v2_dispatch.enqueue_direct_run")
-    def test_a_run_abandoned_in_running_stops_blocking_its_notebook(self, _mock_enqueue, _mock_start):
+    @time_machine.travel("2026-07-01T00:00:00Z", tick=False)
+    def test_a_run_abandoned_in_running_stops_blocking_its_notebook(
+        self, _mock_enqueue: Mock, _mock_start: Mock
+    ) -> None:
         # A direct (hogql) run only turns terminal when a client polls it, and nothing sweeps
         # one server-side. Left RUNNING for good, it would block its notebook for good — a
         # permanent outage rather than a wait — so a row past every watchdog budget must stop
@@ -2047,6 +2052,85 @@ class TestSQLV2Activities(APIBaseTest):
     def _reload(self, run: NotebookNodeRun) -> NotebookNodeRun:
         return NotebookNodeRun.objects.for_team(self.team.id).get(id=run.id)
 
+    @parameterized.expand(
+        [
+            ("cell_restricted_key", False, ["tracing"], "viewer", False, False),
+            ("notebook_restricted_key", True, ["tracing"], "viewer", False, False),
+            ("unknown_history", False, None, "viewer", False, False),
+            ("cell_access_revoked", False, ["tracing"], "none", True, False),
+            ("notebook_access_revoked", True, ["tracing"], "none", True, False),
+            ("cell_allowed", False, ["tracing"], "viewer", True, True),
+            ("notebook_allowed", True, ["tracing"], "viewer", True, True),
+            ("clean_kernel", False, [], "viewer", False, True),
+        ]
+    )
+    def test_async_dispatch_authorizes_the_cached_kernel(
+        self,
+        _name: str,
+        whole_notebook: bool,
+        read_scopes: list[str] | None,
+        access_level: str,
+        tracing_scope: bool,
+        allowed: bool,
+    ) -> None:
+        self.notebook.content = {
+            "type": "doc",
+            "content": [
+                {"type": "ph-markdown-notebook", "attrs": {"markdown": '<PythonV2 nodeId="py" code="result = 1" />'}}
+            ],
+        }
+        self.notebook.save(update_fields=["content"])
+        KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            status=KernelRuntime.Status.RUNNING,
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id="sandbox-1",
+            server_url="http://kernel.example.com",
+            read_scopes=read_scopes,
+        )
+        key = generate_random_token_personal()
+        scopes = ["notebook:write", "query:read"] + (["tracing:read"] if tracing_scope else [])
+        PersonalAPIKey.objects.create(
+            label="notebook run", user=self.user, secure_value=hash_key_value(key), scopes=scopes
+        )
+        queued: list[SQLV2RunInput] = []
+        with (
+            patch("products.notebooks.backend.sql_v2_dispatch.start_sql_v2_run_workflow", side_effect=queued.append),
+            patch("products.notebooks.backend.presentation.views.notebook.start_notebook_run_workflow"),
+        ):
+            endpoint = "runs" if whole_notebook else "sql_v2/run"
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/{endpoint}/",
+                data={} if whole_notebook else {"node_id": "py", "node_type": "python", "code": "result = 1"},
+                format="json",
+                headers={"Authorization": f"Bearer {key}"},
+            )
+            assert response.status_code == 200, response.content
+            if whole_notebook:
+                dispatch_notebook_cell_activity(
+                    NotebookRunCellInput(notebook_run_id=response.json()["run_id"], team_id=self.team.id, index=0)
+                )
+
+        _set_tracing_access(self, access_level)
+        with (
+            patch(
+                "products.notebooks.backend.sql_v2.requests.get",
+                return_value=Mock(status_code=200, json=lambda: {"version": kernel_package_bytes_and_hash()[1]}),
+            ),
+            patch("products.notebooks.backend.sql_v2.requests.post") as post,
+        ):
+            dispatch_sql_v2_run_activity(queued[0])
+            if allowed:
+                assert post.call_args.args[0] == "http://kernel.example.com/run"
+                assert post.call_args.kwargs["json"]["node"]["code"] == "result = 1"
+            else:
+                assert post.call_args_list == []
+                run = NotebookNodeRun.objects.for_team(self.team.id).get(id=queued[0].run_id)
+                assert run.status == NotebookNodeRun.Status.FAILED
+
     @patch("products.notebooks.backend.temporal.sql_v2.dispatch_sql_v2_run")
     @patch("products.notebooks.backend.temporal.sql_v2.get_kernel_runtime")
     def test_dispatch_activity_provisions_kernel_when_missing(self, mock_get_runtime, mock_dispatch):
@@ -2109,6 +2193,39 @@ class TestSQLV2Activities(APIBaseTest):
         # Without it the kernel sends no heartbeat, and the watchdog fails any cell that runs past its budget.
         self.assertIn("/api/notebooks/sandbox/heartbeat/", payload["heartbeat_url"])
         self.assertEqual(self._reload(run).status, NotebookNodeRun.Status.RUNNING)
+
+    @parameterized.expand([("user_denied", "none", []), ("credential_denied", None, ["tracing"])])
+    @patch("products.notebooks.backend.sql_v2._server_version")
+    @patch("products.notebooks.backend.sql_v2.requests.post")
+    def test_dispatch_activity_withholds_code_from_a_kernel_holding_unreadable_data(
+        self,
+        _name: str,
+        access_level: str | None,
+        credential_denied: list[str],
+        mock_post: Mock,
+        mock_version: Mock,
+    ) -> None:
+        mock_version.return_value = kernel_package_bytes_and_hash()[1]
+        if access_level:
+            _set_tracing_access(self, access_level)
+        run = self._create_run()
+        run.credential_denied_scopes = credential_denied
+        run.save(update_fields=["credential_denied_scopes"])
+        KernelRuntime.objects.create(
+            team=self.team,
+            notebook=self.notebook,
+            notebook_short_id=self.notebook.short_id,
+            user=self.user,
+            status=KernelRuntime.Status.RUNNING,
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id="sbx-1",
+            server_url="http://localhost:12345",
+            server_connect_token="connect-tok",
+            read_scopes=["tracing"],
+        )
+        dispatch_sql_v2_run_activity(replace(self._run_input(run), node_type="python"))
+        mock_post.assert_not_called()
+        self.assertEqual(self._reload(run).status, NotebookNodeRun.Status.FAILED)
 
     def test_mark_failed_activity(self):
         run = self._create_run()
