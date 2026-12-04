@@ -1442,8 +1442,10 @@ class TestTracesQueryRunner(ClickhouseTestMixin, BaseTest):
             event_uuid=event_id,
             properties={"$ai_parent_id": trace_id},
         )
+        # Another distinct_id gives this copy its own sort key, so ClickHouse keeps both rows at insert
+        # instead of collapsing them, and the runner reads the same event twice.
         _create_ai_generation_event(
-            distinct_id="person1",
+            distinct_id="person2",
             trace_id=trace_id,
             team=self.team,
             timestamp=datetime(2024, 12, 1, 0, 0),
