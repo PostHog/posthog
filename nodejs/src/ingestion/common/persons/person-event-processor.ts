@@ -40,9 +40,8 @@ export class PersonEventProcessor {
         if (personFromMerge && needsPersonUpdate) {
             // Try to shortcut if we have the person from identify or alias
             try {
-                const [updatedPerson, updateKafkaAck] =
-                    await this.propertyService.updatePersonProperties(personFromMerge)
-                return ok(updatedPerson, [identifyOrAliasKafkaAck, updateKafkaAck])
+                const updatedPerson = await this.propertyService.updatePersonProperties(personFromMerge)
+                return ok(updatedPerson, [identifyOrAliasKafkaAck])
             } catch (error) {
                 // Shortcut didn't work, swallow the error and try normal retry loop below
                 logger.debug('🔁', `failed update after adding distinct IDs, retrying`, { error })
@@ -54,8 +53,8 @@ export class PersonEventProcessor {
         }
 
         // Handle regular property updates
-        const [updatedPerson, updateKafkaAck] = await this.propertyService.handleUpdate()
-        return ok(updatedPerson, [identifyOrAliasKafkaAck, updateKafkaAck])
+        const updatedPerson = await this.propertyService.handleUpdate()
+        return ok(updatedPerson, [identifyOrAliasKafkaAck])
     }
 
     getContext(): PersonContext {

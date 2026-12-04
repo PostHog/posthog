@@ -1,5 +1,4 @@
 import { Code, ConnectError } from '@connectrpc/connect'
-import { DateTime } from 'luxon'
 import pLimit from 'p-limit'
 import { Counter } from 'prom-client'
 
@@ -21,20 +20,23 @@ import {
     PersonhogPropertiesSizeError,
 } from '~/common/personhog/persons'
 import { personResolveKeysPerCallHistogram } from '~/common/persons/metrics'
-import { PersonMessage } from '~/common/persons/person-message'
 import { PersonClaimedByLifecycleOpError } from '~/common/persons/repositories/person-repository'
-import { CreatePersonResult } from '~/common/utils/db/db'
 import { logger } from '~/common/utils/logger'
 import { NoRowsUpdatedError } from '~/common/utils/utils'
 import { BatchWritingStoreFlushStats } from '~/ingestion/common/stores/batch-writing-store'
-import { Properties } from '~/plugin-scaffold'
 import { InternalPerson, ValueMatcher } from '~/types'
 
 import { MergeMode, PersonMergeCallFailedError, PersonMergeNotAppliedError } from './person-merge-types'
-import { EventOps, applyEventPropertyUpdates, computeOpsScalarUpdates, foldOps, refineEventOps } from './person-update'
+import { EventOps, foldOps, projectEventOps } from './person-update'
 import { mergeOpIdFromRequest } from './person-uuid'
-import { FlushResult, MergePersonsRequest, MergePersonsResult, PersonsStore, isFoldRequest } from './persons-store'
-import { BatchBoundPersonsStore, PersonsStoreForBatch } from './persons-store-for-batch'
+import {
+    CreatePersonRequest,
+    CreatePersonResult,
+    MergePersonsRequest,
+    MergePersonsResult,
+    PersonsStore,
+    isFoldRequest,
+} from './persons-store'
 
 export const personhogStoreFlushCounter = new Counter({
     name: 'personhog_store_flush_ops_total',
@@ -76,12 +78,6 @@ export const personhogStorePrefetchOverlappingKeysCounter = new Counter({
     help: 'Distinct ids a prefetch sent while an earlier prefetch covering them had not settled',
 })
 
-export const personhogStoreUnsupportedFieldCounter = new Counter({
-    name: 'personhog_store_unsupported_field_total',
-    help: 'Direct updates refused because they carried a field this backend cannot write, by field',
-    labelNames: ['field'],
-})
-
 export const personhogStoreMergeCallFailedCounter = new Counter({
     name: 'personhog_store_merge_call_failed_total',
     help: 'Merge calls that failed with no verdict, retried and then given up, by error class',
@@ -103,7 +99,6 @@ export const personhogStoreSamePersonMergeCounter = new Counter({
 export interface PersonhogPersonsStoreOptions {
     /** Bounds concurrent RPC fan-out. */
     maxConcurrentUpdates: number
-    updateAllProperties: boolean
     /** The saga's per-source move guard for SYNC mode, which carries no limit of its own. */
     syncMergeMoveLimit: number
     /** The injected repository's per-request timeout; the flush's lane wait derives from it. */
@@ -123,7 +118,6 @@ export interface PersonhogPersonsStoreOptions {
 
 const DEFAULT_OPTIONS: PersonhogPersonsStoreOptions = {
     maxConcurrentUpdates: 10,
-    updateAllProperties: false,
     syncMergeMoveLimit: 10_000,
     requestTimeoutMs: 3_000,
     mergeTimeoutMs: 35_000,
@@ -144,17 +138,6 @@ function moveLimitFor(mergeMode: MergeMode, syncMergeMoveLimit: number): number 
 
 /** The event name stamped on creation calls; per-event names are consumed at fold time. */
 export const CREATE_EVENT_NAME = '$create_person'
-
-/** The event name stamped on direct diff updates, which carry no originating event. */
-const DIRECT_UPDATE_EVENT_NAME = '$direct_update'
-
-/** A person field the leader's update RPC cannot express; failing loudly beats silent divergence. */
-export class PersonhogUnsupportedFieldError extends Error {
-    constructor(fields: string[]) {
-        super(`PersonhogPersonsStore cannot write person field(s): ${fields.join(', ')}`)
-        this.name = 'PersonhogUnsupportedFieldError'
-    }
-}
 
 /** Redirect re-entries one write pass spends chasing a merge chain before failing to redelivery. */
 const REDIRECT_MAX_ATTEMPTS = 3
@@ -253,23 +236,22 @@ export class PersonhogPersonsStore implements PersonsStore {
     // lanes as raw ops for the leader), and `resolutions` is tri-state
     // (person key, null for known-absent, missing for never-resolved).
 
-    /** ↔ distinctIdToPersonId. `${teamId}:${distinctId}` to a person key, or null for known-absent. */
+    /** `${teamId}:${distinctId}` to a person key, or null for known-absent. */
     private resolutions: Map<string, string | null> = new Map()
     /**
-     * ↔ personUpdateCache. The projected person per `${teamId}:${personId}`:
+     * The projected person per `${teamId}:${personId}`:
      * the last update-grade service answer with the lanes' folded ops
      * applied in place.
      */
     private projections: Map<string, InternalPerson> = new Map()
     /**
-     * ↔ personCheckCache, keyed by person rather than distinct id.
      * Identity-resolve documents for repeat checking reads, kept apart so
      * the update path never trusts a document that lags the leader.
      */
     private personCheckCache: Map<string, InternalPerson> = new Map()
-    /** ↔ batchDistinctKeys. Distinct keys each open batch referenced. */
+    /** Distinct keys each open batch referenced. */
     private batchDistinctKeys: Map<number, Set<string>> = new Map()
-    /** ↔ distinctKeyRefCount. Batches per distinct key; zero at release evicts the key. */
+    /** Batches per distinct key; zero at release evicts the key. */
     private distinctKeyRefCount: Map<string, number> = new Map()
     private purgeSeq = 0
     private nextRead = 0
@@ -335,10 +317,6 @@ export class PersonhogPersonsStore implements PersonsStore {
         // merge call's timeout already outlasts one saga drive, so a fenced
         // lane waits as long as a merge caller does.
         this.fenceWaitBudgetMs = Math.max(this.flushWaitBudgetMs, this.options.mergeTimeoutMs)
-    }
-
-    forBatch(batchId: number): PersonsStoreForBatch {
-        return new BatchBoundPersonsStore(this, batchId)
     }
 
     private beginRead(): number {
@@ -695,46 +673,22 @@ export class PersonhogPersonsStore implements PersonsStore {
         }
     }
 
-    private purgeExtraDistinctIds(teamId: number, extraDistinctIds: { distinctId: string }[] | undefined): void {
-        if (!extraDistinctIds?.length) {
-            return
-        }
-        for (const { distinctId } of extraDistinctIds) {
-            this.removeDistinctIdFromCache(teamId, distinctId, 'extra_distinct_id')
-        }
-        this.fencePurge(
-            extraDistinctIds.map(({ distinctId }) => `${teamId}:${distinctId}`),
-            []
-        )
-    }
-
-    async createPerson(
-        createdAt: DateTime,
-        properties: Properties,
-        teamId: number,
-        _isUserId: number | null,
-        isIdentified: boolean,
-        _uuid: string,
-        primaryDistinctId: { distinctId: string; version?: number },
-        extraDistinctIds: { distinctId: string; version?: number }[] | undefined,
-        batchId: number
-    ): Promise<CreatePersonResult> {
+    async createPerson(request: CreatePersonRequest, batchId: number): Promise<CreatePersonResult> {
+        const { teamId, distinctId } = request
         const read = this.beginRead()
         try {
             const createResult = await this.repository.getOrCreatePersonByDistinctId(
                 {
                     teamId,
-                    distinctId: primaryDistinctId.distinctId,
-                    extraDistinctIds: extraDistinctIds?.map(({ distinctId }) => distinctId),
+                    distinctId,
                     eventName: CREATE_EVENT_NAME,
-                    setProperties: properties,
-                    createdAtMs: createdAt.toMillis(),
-                    isIdentified,
+                    setProperties: request.properties,
+                    createdAtMs: request.createdAt.toMillis(),
+                    isIdentified: request.isIdentified,
                 },
                 CALLER_TAG
             )
             const { created } = createResult
-            this.purgeExtraDistinctIds(teamId, extraDistinctIds)
             let person: InternalPerson
             if (createResult.created) {
                 person = createResult.person
@@ -745,16 +699,15 @@ export class PersonhogPersonsStore implements PersonsStore {
                 const leaderDoc = await this.repository.fetchPersonById(teamId, identity.id, CALLER_TAG)
                 if (leaderDoc === null) {
                     this.clearPersonCacheForPersonId(`${teamId}:${identity.id}`, 'stale_write_answer')
-                    return { success: true, person: this.identityDocument(identity), messages: [], created }
+                    return { person: this.identityDocument(identity), created }
                 }
                 person = leaderDoc
             }
-            const recorded = this.cacheFetchedPerson(teamId, primaryDistinctId.distinctId, person, batchId, {
+            const recorded = this.cacheFetchedPerson(teamId, distinctId, person, batchId, {
                 grade: 'update',
                 read,
             })
-            // No messages: the identity service publishes its own on creation.
-            return { success: true, person: recorded ?? this.snapshot(person), messages: [], created }
+            return { person: recorded ?? this.snapshot(person), created }
         } finally {
             this.endRead(read)
         }
@@ -765,11 +718,11 @@ export class PersonhogPersonsStore implements PersonsStore {
         ops: EventOps,
         distinctId: string,
         batchId: number
-    ): Promise<[InternalPerson, PersonMessage[]]> {
+    ): Promise<InternalPerson> {
         // The denylist gates property writes only: a denied op still
         // advances identity and last-seen.
         if (ops.denied && ops.isIdentified === undefined && ops.lastSeenAtMs === undefined) {
-            return [person, []]
+            return person
         }
         const read = this.beginRead()
         try {
@@ -802,13 +755,10 @@ export class PersonhogPersonsStore implements PersonsStore {
         distinctId: string,
         batchId: number,
         read: number
-    ): [InternalPerson, PersonMessage[]] {
+    ): InternalPerson {
         // The caller's view; the leader's application at flush is the
         // authoritative one.
-        const refined = refineEventOps(ops, person.properties ?? {}, this.options.updateAllProperties, false)
-        const [projected] = applyEventPropertyUpdates(refined, person)
-        const scalarUpdates = computeOpsScalarUpdates(ops, projected)
-        Object.assign(projected, scalarUpdates)
+        const projected = projectEventOps(ops, person)
 
         const personKey = `${person.team_id}:${person.id}`
         this.referenceEntry(batchId, personKey)
@@ -831,7 +781,7 @@ export class PersonhogPersonsStore implements PersonsStore {
             this.setDistinctIdToPersonId(`${person.team_id}:${distinctId}`, personKey)
             this.trackBatchEntry(batchId, `${person.team_id}:${distinctId}`)
         }
-        return [this.snapshot(projected), []]
+        return this.snapshot(projected)
     }
 
     private appendSegment(entry: OpsLaneEntry, ops: EventOps): void {
@@ -855,7 +805,7 @@ export class PersonhogPersonsStore implements PersonsStore {
      * whose ids already share one person is answered here and purges
      * nothing.
      */
-    async mergePersons(request: MergePersonsRequest, _batchId: number): Promise<MergePersonsResult> {
+    async mergePersons(request: MergePersonsRequest): Promise<MergePersonsResult> {
         const { teamId } = request
         const moveLimit = moveLimitFor(request.mergeMode, this.options.syncMergeMoveLimit)
         const opId = mergeOpIdFromRequest(
@@ -1221,77 +1171,11 @@ export class PersonhogPersonsStore implements PersonsStore {
         }
     }
 
-    /** The leader enforces the size ceiling at admission; there is nothing to measure here. */
-    personPropertiesSize(_personId: string, _teamId: number): Promise<number> {
-        return Promise.resolve(0)
-    }
-
     getFlushStats(): BatchWritingStoreFlushStats {
         return {
             dirtyEntryCount: [...this.entries.values()].filter((entry) => entry.segments.length > 0).length,
             referencedBatchCount: this.batchEntryKeys.size,
             cacheEntryCount: this.projections.size,
-        }
-    }
-
-    /**
-     * A direct diff update mapped onto the leader's folded-update RPC;
-     * fields with no RPC counterpart fail loudly rather than dropping. This
-     * path buffers nothing; a race with a merge bounces on the leader's
-     * fence and the batch redelivers.
-     */
-    async updatePersonWithPropertiesDiffForUpdate(
-        person: InternalPerson,
-        propertiesToSet: Properties,
-        propertiesToUnset: string[],
-        otherUpdates: Partial<InternalPerson>,
-        distinctId: string,
-        batchId: number,
-        forceUpdate?: boolean
-    ): Promise<[InternalPerson, PersonMessage[], boolean]> {
-        const unsupported = Object.keys(otherUpdates).filter((key) => key !== 'is_identified' && key !== 'last_seen_at')
-        if (unsupported.length > 0) {
-            // One count per field bounds the label by the schema.
-            for (const field of unsupported) {
-                personhogStoreUnsupportedFieldCounter.labels({ field }).inc()
-            }
-            throw new PersonhogUnsupportedFieldError(unsupported)
-        }
-        const read = this.beginRead()
-        try {
-            const { person: updated, updated: applied } = await this.repository.updatePersonProperties(
-                {
-                    teamId: person.team_id,
-                    personId: person.id,
-                    eventName: DIRECT_UPDATE_EVENT_NAME,
-                    setProperties: propertiesToSet,
-                    setOnceProperties: {},
-                    unsetProperties: propertiesToUnset,
-                    isIdentified: otherUpdates.is_identified === true ? true : undefined,
-                    lastSeenAtMs: otherUpdates.last_seen_at?.toMillis(),
-                    forceUpdate: forceUpdate ?? false,
-                },
-                CALLER_TAG
-            )
-            const personKey = `${person.team_id}:${person.id}`
-            const distinctKey = `${person.team_id}:${distinctId}`
-            if (!updated) {
-                // A null document with the write applied means the leader moved
-                // past what we held; without an applied write it is a no-op.
-                if (applied) {
-                    this.clearPersonCacheForPersonId(personKey, 'stale_write_answer')
-                }
-                return [person, [], false]
-            }
-            if (!this.purgedSince(read, distinctKey, personKey)) {
-                this.setDistinctIdToPersonId(distinctKey, personKey)
-                this.trackBatchEntry(batchId, distinctKey)
-                this.setCachedPersonForUpdate(personKey, updated)
-            }
-            // No ClickHouse message: the leader's changelog is the person feed.
-            return [this.snapshot(updated), [], false]
-        } finally {
-            this.endRead(read)
         }
     }
 
@@ -1406,7 +1290,7 @@ export class PersonhogPersonsStore implements PersonsStore {
      * cannot succeed on retry. A lane fenced by a lifecycle op waits for the
      * fence to clear. Anything else fails the flush. Passes serialize.
      */
-    async flush(): Promise<FlushResult[]> {
+    async flush(): Promise<void> {
         const run = this.flushChain.then(() => this.flushPass())
         this.flushChain = run.then(
             () => undefined,
@@ -1415,7 +1299,7 @@ export class PersonhogPersonsStore implements PersonsStore {
         return run
     }
 
-    private async flushPass(): Promise<FlushResult[]> {
+    private async flushPass(): Promise<void> {
         // Success lets the batch ack, so the pass must not return while any
         // lane holds unwritten segments: claimed lanes are waited out and
         // rewritten, or the pass fails and the batch redelivers.
@@ -1431,9 +1315,7 @@ export class PersonhogPersonsStore implements PersonsStore {
                 retryBudget.transportRecovered = true
             }
             if (pass.deferrals === 0 && pass.transientFailures === 0) {
-                // No FlushResults: the leader's changelog is the person
-                // feed, so a flush publishes nothing.
-                return []
+                return
             }
             if (pass.transientFailures > 0 && this.transientBudgetExpired(retryBudget)) {
                 personhogStoreFlushCounter.inc({ outcome: 'transient_exhausted' })
