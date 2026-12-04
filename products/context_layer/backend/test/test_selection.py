@@ -618,8 +618,8 @@ class TestSelection(SimpleTestCase):
         self.assertEqual(properties["posthog_skill_count"], 41 if enabled else 0)
         self.assertEqual(properties["source_errors"].get("posthog_skill"), "TimeoutError" if fails else None)
         self.assertEqual(
-            [c["ref"] for c in properties["candidates"] if c["kind"] == "posthog_skill"],
-            ["how-to-07"] if enabled and not fails else [],
+            [c.get("ref") for c in properties["candidates"] if c["kind"] == "posthog_skill"],
+            [None] if enabled and not fails else [],
         )
         if enabled and not fails:
             self.assertEqual(len(ranked), 41)

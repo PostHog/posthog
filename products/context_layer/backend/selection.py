@@ -670,8 +670,7 @@ class ContextSelector:
             entry: dict[str, object] = {"kind": candidate.kind, "score": round(score, 4)}
             if candidate.kind == "skill" and candidate.id in self.explicit:
                 entry["explicit"] = True
-            # A PostHog skill's name is public, so privacy mode has nothing to hide in it.
-            if not privacy_mode or candidate.kind == "posthog_skill":
+            if not privacy_mode:
                 entry["ref"] = self.candidate_ref(candidate)
             candidates.append(entry)
         posthoganalytics.capture(
