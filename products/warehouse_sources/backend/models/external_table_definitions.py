@@ -1705,15 +1705,19 @@ def resolve_external_table_fields(
         is_string_mismatch = field.name in physical_strings and not isinstance(
             field, (StringDatabaseField, StringJSONDatabaseField)
         )
-        if is_masked or is_string_mismatch:
+        if is_masked:
             masked_keys.add(key)
             if type(field) is not StringDatabaseField:
                 degraded[key] = StringDatabaseField(name=field.name, hidden=field.hidden)
+        elif is_string_mismatch:
+            # All-null columns (e.g. Stripe `ended_at`, `voided_at`) sync as Nullable(String);
+            # match the physical String type without dropping their unmasked ExpressionFields.
+            degraded[key] = StringDatabaseField(name=field.name, hidden=field.hidden)
 
     overrides = _MOVED_COLUMN_FIELDS.get(table_name_without_prefix, {})
     blocked_for_expressions = dropped | masked_keys
 
-    if not dropped and not masked_keys:
+    if not dropped and not masked_keys and not degraded:
         return {**fields, **overrides}
 
     resolved: dict[str, DatabaseField] = {}

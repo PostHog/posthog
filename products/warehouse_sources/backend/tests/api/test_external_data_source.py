@@ -10758,6 +10758,7 @@ class TestExternalDataSource(APIBaseTest):
         assert config.enabled is False
 
         charge_table.refresh_from_db()
+        assert charge_table.columns is not None
         charge_table.columns["amount_captured"] = {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}
         charge_table.save(update_fields=["columns"])
 

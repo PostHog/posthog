@@ -148,9 +148,18 @@ class TestResolveExternalTableFields:
         )
         assert resolved is not None
         assert type(resolved["amount"]) is StringDatabaseField
-        # Unmasked JSON columns are physically String in ClickHouse and must keep JSON typing.
         assert type(resolved["metadata"]) is StringJSONDatabaseField
-        assert "created_at" not in resolved
+        assert type(resolved["__created"]) is StringDatabaseField
+        assert "created_at" in resolved
+
+        subscription = resolve_external_table_fields(
+            "stripe_subscription",
+            _plain_columns("stripe_subscription"),
+            string_columns={"ended_at"},
+        )
+        assert subscription is not None
+        assert type(subscription["__ended_at"]) is StringDatabaseField
+        assert "ended_at" in subscription
 
 
 class TestDataWarehouseTableSyncedColumnsAndMasking(BaseTest):
