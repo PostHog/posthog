@@ -1,5 +1,6 @@
 """Sends each person's daily email of the messaging failures they were notified about."""
 
+import hashlib
 from datetime import UTC, datetime, time
 from urllib.parse import urlencode
 
@@ -9,7 +10,7 @@ from django.utils import timezone
 
 import structlog
 
-from posthog.email import EmailMessage, WorkflowsEmailError, is_email_available, single_line
+from posthog.email import EmailMessage, is_email_available, single_line
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
@@ -65,8 +66,7 @@ def send_due_digests(now: datetime) -> int:
                 if _send_digest(user_id, digests):
                     sent += 1
         except Exception:
-            # The claim rolls back, so the next run tries these digests again. A retry of the same digests reuses the
-            # campaign key, whose idempotency key stops Workflows from sending an email it already took.
+            # The claim rolls back, so the next run tries these digests again.
             capture_exception()
             logger.exception("messaging_failure_digest_send_failed", user_id=user_id)
     return sent
@@ -76,13 +76,13 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
     user = User.objects.filter(id=user_id, is_active=True).first()
     if user is None:
         return False
-    latest = {
-        entry.episode_id: entry
-        for entry in MessagingFailureDigestEntry.objects.unscoped()
+    all_entries = list(
+        MessagingFailureDigestEntry.objects.unscoped()
         .filter(digest__in=digests)
         .select_related("episode")
         .order_by("created_at")
-    }
+    )
+    latest = {entry.episode_id: entry for entry in all_entries}
     entries = sorted(latest.values(), key=lambda entry: entry.created_at)
     teams = Team.objects.select_related("organization", "project").in_bulk({entry.team_id for entry in entries})
     wanted = still_wanted(user, teams.values(), {entry.episode.resource_id for entry in entries})
@@ -95,7 +95,9 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
         return False
     items = [_item(entry, project_name) for entry, project_name in kept]
     message = EmailMessage(
-        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{digests[-1].digest_date.isoformat()}",
+        # Workflows replays a key it already took, so a retry with the same entries never sends twice, and an entry a
+        # report adds between attempts gets a new key and its own email instead of a replay that leaves it out.
+        campaign_key=f"{TEMPLATE_NAME}_{user.id}_{_entries_key(all_entries)}",
         template_name=TEMPLATE_NAME,
         # SMTP refuses a subject with a line break, which a saved workflow name can hold.
         subject=single_line(items[0]["title"] if len(items) == 1 else f"{items[0]['title']} and {len(items) - 1} more"),
@@ -103,30 +105,13 @@ def _send_digest(user_id: int, digests: list[MessagingFailureDigest]) -> bool:
         track_clicks=True,
     )
     message.add_user_recipient(user)
-    # Sent inside the claim's transaction, so a transport error rolls the claim back. The provider refuses an
-    # address only for good, such as after a hard bounce, so a refused email keeps its claim and is not retried.
-    try:
-        refused = message.send(send_async=False, retry=False)
-    except WorkflowsEmailError as err:
-        if not _is_permanent(err):
-            raise
-        # Sending the same email again would fail again, and the hourly retries would hold back every later digest.
-        capture_exception(err)
-        logger.warning("messaging_failure_digest_rejected", user_id=user_id, code=err.code, status_code=err.status_code)
-        return False
-    return not refused
+    # Sent inside the claim's transaction, so a transport error or any refusal rolls the claim back and the next run
+    # retries. Only an address Workflows refuses as undeliverable keeps its claim, since it would be refused again.
+    return not message.send(send_async=False, retry=False)
 
 
-# Refusals Workflows answers with a 400 although they lift once someone fixes the sending project's settings.
-SETTINGS_REFUSALS = frozenset(
-    {"transactional_email_paused", "sender_not_verified", "sender_unavailable", "sender_required"}
-)
-
-
-def _is_permanent(err: WorkflowsEmailError) -> bool:
-    # Only a malformed or oversized request fails the same way again. Other refusals, such as paused sending or the
-    # quota, can lift before the next run.
-    return err.status_code in (400, 413) and err.code not in SETTINGS_REFUSALS
+def _entries_key(entries: list[MessagingFailureDigestEntry]) -> str:
+    return hashlib.sha256(",".join(sorted(str(entry.id) for entry in entries)).encode()).hexdigest()[:16]
 
 
 def _item(entry: MessagingFailureDigestEntry, project_name: str) -> dict[str, str]:

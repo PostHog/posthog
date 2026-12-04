@@ -363,13 +363,12 @@ class TestMessagingFailureDigest(BaseTest):
         [
             ("transport error is retried next run", requests.ConnectionError("reset"), 2, 1),
             ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1, 0),
-            ("permanent rejection is not retried", (413, {"code": "payload_too_large"}), 1, 0),
+            ("oversized email is retried next run", (413, {"code": "payload_too_large"}), 2, 1),
             ("paused sending is retried next run", (422, {"code": "sending_paused"}), 2, 1),
-            ("paused transactional email is retried next run", (400, {"code": "transactional_email_paused"}), 2, 1),
             ("a missing default sender is retried next run", (400, {"code": "sender_required"}), 2, 1),
         ]
     )
-    def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_only_after_a_transport_error(
+    def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_unless_the_address_is_refused(
         self, _name: str, first_answer: Exception | tuple[int, dict], expected_attempts: int, expected_queued: int
     ) -> None:
         self.report("Welcome")
@@ -388,6 +387,18 @@ class TestMessagingFailureDigest(BaseTest):
 
         assert fake.attempts == 2
         assert sum("Welcome" in html for html in fake.queued.values()) == 1
+
+    def test_a_failure_added_to_the_digest_after_a_lost_response_is_still_emailed(self) -> None:
+        self.report("Welcome")
+        fake = FakeWorkflows([LOST_RESPONSE])
+        self.send_runs_through_workflows(fake, ["2026-12-03T15:07:00Z"])
+
+        # A report that chose today's digest before the cutoff and commits after the lost send.
+        self.clock.move_to("2026-12-03T14:59:00Z")
+        self.report("Nurture")
+        self.send_runs_through_workflows(fake, ["2026-12-03T16:07:00Z"])
+
+        assert any("Nurture" in html for html in fake.queued.values())
 
     def test_a_run_that_reaches_a_person_after_midnight_counts_as_that_days_email(self) -> None:
         self.report("Welcome")
