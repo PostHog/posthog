@@ -8,7 +8,6 @@ import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/no
 
 import { notebookCodeCellLogic } from 'products/notebooks/frontend/notebookCodeCellLogic'
 
-import { notebookJupyterLogic } from '../Notebook/notebookJupyterLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
 import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
@@ -23,6 +22,7 @@ import { countTextLines, initialSizedRunId, outputHeightForShape } from './noteb
 import type { NotebookNodeSQLV2Result } from './NotebookNodeSQLV2'
 import { SQL_V2_DEFAULT_PAGE_SIZE } from './notebookNodeSQLV2Logic'
 import { NotebookDataframeResult } from './pythonExecution'
+import { useNotebookCodeCellRun } from './useNotebookCodeCellRun'
 
 // The revamped Python cell: code runs in the notebook's sandbox kernel via the SQLV2 run
 // path, with sibling SQLV2 frames materialized as pandas frames. A separate node type from
@@ -65,8 +65,8 @@ const Component = ({
     const nodeLogic = useMountedLogic(notebookNodeLogic)
     const { nodeId, notebookLogic, expanded, isEditable } = useValues(nodeLogic)
 
-    const dataLogic = notebookCodeCellLogic(nodeId, notebookLogic, attributes, updateAttributes)
     const {
+        dataLogic,
         isRunning,
         runError,
         isRestoringResult,
@@ -77,11 +77,12 @@ const Component = ({
         pageLoading,
         operationBlockReason,
         pendingKernelStart,
-        result: runResult,
-    } = useValues(dataLogic)
-    const { setPage, setPageSize } = useActions(dataLogic)
-    const isJupyterMode = !!useNotebookJupyterCommands()
-    const { executionCounts } = useValues(notebookJupyterLogic({ shortId: notebookLogic.props.shortId }))
+        runResult,
+        setPage,
+        setPageSize,
+        isJupyterMode,
+        executionCount,
+    } = useNotebookCodeCellRun(nodeId, notebookLogic, attributes, updateAttributes)
 
     const result = runResult ?? attributes.result ?? null
     const dataframeResult = useMemo(() => {
@@ -161,7 +162,7 @@ const Component = ({
                             ? 'Loading saved output…'
                             : null
                 }
-                executionCount={executionCounts[nodeId] ?? null}
+                executionCount={executionCount}
                 returnVariable={attributes.returnVariable ?? ''}
                 onReturnVariableChange={(returnVariable) => updateAttributes({ returnVariable })}
                 isEditable={isEditable}

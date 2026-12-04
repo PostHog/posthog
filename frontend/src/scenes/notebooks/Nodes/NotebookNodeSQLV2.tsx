@@ -2,7 +2,6 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
-import { useNotebookJupyterCommands } from 'lib/components/MarkdownNotebook/jupyterMode'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
 import type { NotebookNodeRunTerminalStatus } from 'scenes/notebooks/Notebook/notebookNodeStalenessLogic'
@@ -17,7 +16,6 @@ import { notebookCodeCellLogic } from 'products/notebooks/frontend/notebookCodeC
 import { savedSqlResultTables, sqlResultMenu } from 'products/notebooks/frontend/sqlResultMenu'
 import type { SavedSqlResultTable } from 'products/notebooks/frontend/sqlResultSnapshot'
 
-import { notebookJupyterLogic } from '../Notebook/notebookJupyterLogic'
 import { NotebookNodeAttributeProperties, NotebookNodeProps, NotebookNodeType } from '../types'
 import { NotebookCellMessage } from './components/NotebookCellMessage'
 import { NotebookCellOutputHeader } from './components/NotebookCellOutputHeader'
@@ -37,6 +35,7 @@ import { notebookNodeLogic } from './notebookNodeLogic'
 import { initialSizedRunId, outputHeightForShape } from './notebookNodeOutputHeight'
 import { SQL_V2_DEFAULT_PAGE_SIZE } from './notebookNodeSQLV2Logic'
 import { NotebookDataframeResult } from './pythonExecution'
+import { useNotebookCodeCellRun } from './useNotebookCodeCellRun'
 
 export type NotebookNodeSQLV2Media = { mime_type: string; data: string }
 
@@ -164,8 +163,8 @@ const Component = ({
     const { currentTeamId } = useValues(teamLogic)
     const notebookShortId = notebookLogic.props.shortId
 
-    const dataLogic = notebookCodeCellLogic(nodeId, notebookLogic, attributes, updateAttributes)
     const {
+        dataLogic,
         isRunning,
         runError,
         isRestoringResult,
@@ -176,11 +175,12 @@ const Component = ({
         pageLoading,
         operationBlockReason,
         pendingKernelStart,
-        result: runResult,
-    } = useValues(dataLogic)
-    const { setPage, setPageSize } = useActions(dataLogic)
-    const isJupyterMode = !!useNotebookJupyterCommands()
-    const { executionCounts } = useValues(notebookJupyterLogic({ shortId: notebookShortId }))
+        runResult,
+        setPage,
+        setPageSize,
+        isJupyterMode,
+        executionCount,
+    } = useNotebookCodeCellRun(nodeId, notebookLogic, attributes, updateAttributes)
 
     const usageLabel = (nodeIndex: number | undefined, title: string): string =>
         title.trim() || getCellLabel(nodeIndex) || 'SQL'
@@ -374,7 +374,7 @@ const Component = ({
                             ? 'Loading saved output…'
                             : null
                 }
-                executionCount={executionCounts[nodeId] ?? null}
+                executionCount={executionCount}
                 returnVariable={returnVariable}
                 onReturnVariableChange={(returnVariable) => updateAttributes({ returnVariable })}
                 isEditable={isEditable}
