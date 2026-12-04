@@ -142,9 +142,15 @@ export function EmailMenuFields({
                         size="small"
                         fullWidth
                         value={separator}
-                        maxLength={MENU_SEPARATOR_MAX_LENGTH}
                         placeholder="None"
-                        onChange={(value) => setBlockAttribute(editor, pos, 'separator', value)}
+                        onChange={(value) =>
+                            setBlockAttribute(
+                                editor,
+                                pos,
+                                'separator',
+                                Array.from(value).slice(0, MENU_SEPARATOR_MAX_LENGTH).join('')
+                            )
+                        }
                         data-attr="email-editor-menu-separator"
                     />
                 </EmailFieldRow>
