@@ -50,11 +50,10 @@ services:
 
     objectstorage:
         # SeaweedFS, S3-compatible object storage on objectstorage:19000.
-        # The bootstrap loop registers the canonical dev credentials plus an anonymous
-        # identity — SeaweedFS's POST-policy handler rejects presigned POST uploads when
-        # no identities exist. See docker-compose.base.yml `objectstorage` for full
-        # rationale (incl. the >= 4.05 Content-Encoding and >= 4.49 gRPC pins, and why only
-        # S3 listens on the network).
+        # The bootstrap loop registers the canonical dev credentials and deletes the
+        # anonymous identity earlier versions registered, so unsigned requests are refused.
+        # See docker-compose.base.yml `objectstorage` for full rationale (incl. the >= 4.05
+        # Content-Encoding and >= 4.49 gRPC pins, and why only S3 listens on the network).
         image: chrislusf/seaweedfs:4.54
         restart: on-failure
         ports:
@@ -65,14 +64,14 @@ services:
             - |
                 (
                     while true; do
-                        printf 's3.configure -access_key=object_storage_root_user -secret_key=object_storage_root_password -user=posthog -actions=Admin -apply\ns3.configure -user=anonymous -actions=Admin -apply\ns3.bucket.create -name capture\ns3.bucket.create -name posthog\n' \
+                        printf 's3.configure -access_key=object_storage_root_user -secret_key=object_storage_root_password -user=posthog -actions=Admin -apply\ns3.configure -user=anonymous -delete -apply\ns3.bucket.create -name capture\ns3.bucket.create -name posthog\n' \
                                 | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1 || true
                         BUCKETS=$$(echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                         IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                         if echo "$$BUCKETS" | grep -q capture \
                                 && echo "$$BUCKETS" | grep -q posthog \
                                 && echo "$$IDENTITIES" | grep -q object_storage_root_user \
-                                && echo "$$IDENTITIES" | grep -q anonymous; then
+                                && ! echo "$$IDENTITIES" | grep -q anonymous; then
                             touch /tmp/objectstorage-ready
                             echo "Objectstorage SeaweedFS ready with required buckets and identities"
                             break

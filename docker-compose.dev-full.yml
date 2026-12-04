@@ -82,8 +82,10 @@ services:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
+        # Loopback only: the dev keys are public, so any client that reaches the port can
+        # read and write the store. Containers use objectstorage:19000.
         ports:
-            - '19000:19000'
+            - '127.0.0.1:19000:19000'
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:
