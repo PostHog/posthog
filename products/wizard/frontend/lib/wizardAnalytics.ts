@@ -25,3 +25,7 @@ export function wizardRunEventProperties(run: WizardRunApi): Record<string, stri
         status: run.status,
     }
 }
+
+export function wizardOnboardingVariantProperties(reuseActiveRun?: boolean): { onboarding_variant?: 'new-01' } {
+    return reuseActiveRun ? { onboarding_variant: 'new-01' } : {}
+}

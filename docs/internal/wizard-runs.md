@@ -79,7 +79,7 @@ Run details load only tasks into shared state and use the dialog's existing arti
 
 ### Onboarding state
 
-The boolean flag `wizard-onboarding-cloud-runs-enabled` adds cloud and local tabs to both the standard and simple installation steps.
+The boolean flag `wizard-onboarding-cloud-runs-enabled` adds cloud and local tabs to the standard, simple, and `new-01` installation steps.
 Cloud setup also requires `wizard_cloud_run_available` and a Cloud or development instance.
 Users connect GitHub, select a repository, and start the `posthog-integration` program through the Wizard Runs API.
 GitHub authorization returns to the active installation step.
@@ -96,10 +96,16 @@ The start time is stored in `<project_id>.<user_id>.onboarding_wizard_started_at
 Returning to onboarding restores that run in any status; a newer eligible run supersedes it.
 Status updates to an older run do not make it a new installation.
 
+The `onboarding-flow-selector=new-01` variant keeps setup in six skippable chapters.
+Its Analytics chapter restores the saved run first, then the newest active `posthog-integration` run for the same project and user, including runs started before onboarding.
+It does not select an unrelated historical terminal run.
+GitHub authorization returns to `chapter=analytics`, and setup agent activity stays visible across chapters when a run exists.
+Leaving or skipping a chapter does not cancel a run or mark installation as verified.
+
 Users can continue onboarding while the setup agent runs.
 Failed runs show the reported error, and local success asks users to review their local changes.
 Failed and canceled runs keep the install command and manual setup available.
-Once a run starts, onboarding keeps its original installation content on the left and shows progress and results on the right.
+Once a run starts, the standard and simple flows keep their original installation content on the left and show progress and results on the right.
 The columns stack when the installation container is narrow.
 Dedicated program steps, such as AI observability, do not use the base integration run to replace their instructions or enable Continue.
 Cloud success lists the artifacts and links to the first pull request for review.

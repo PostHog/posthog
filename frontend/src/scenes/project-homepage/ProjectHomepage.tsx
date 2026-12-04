@@ -5,9 +5,12 @@ import { Suspense } from 'react'
 
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner'
 import { lazyWithRetry } from 'lib/utils/retryImport'
+import { New01OnboardingResume } from 'scenes/onboarding/flows/new-01/New01OnboardingResume'
 import { projectHomepageLogic } from 'scenes/project-homepage/projectHomepageLogic'
 import { SceneContentFallback } from 'scenes/SceneContentFallback'
 import { SceneExport } from 'scenes/sceneTypes'
+import { teamLogic } from 'scenes/teamLogic'
+import { userLogic } from 'scenes/userLogic'
 
 import { importAiFirstHomepage, importTodayHome } from './importProjectHomepage'
 
@@ -21,8 +24,13 @@ export const scene: SceneExport = {
 
 export function ProjectHomepage(): JSX.Element {
     const { todayHomeEnabled } = useValues(projectHomepageLogic)
+    const { currentTeam } = useValues(teamLogic)
+    const { user } = useValues(userLogic)
     return (
         <div className="flex-1 min-h-0">
+            {user?.organization && currentTeam && (
+                <New01OnboardingResume userId={user.id} organizationId={user.organization.id} teamId={currentTeam.id} />
+            )}
             <Suspense
                 fallback={
                     <SceneContentFallback>

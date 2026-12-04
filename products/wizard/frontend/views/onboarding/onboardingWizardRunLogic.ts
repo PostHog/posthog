@@ -15,14 +15,15 @@ import {
 import posthog from 'posthog-js'
 
 import type { WizardRunApi, WizardRunArtifactApi } from '../../generated/api.schemas'
-import { wizardRunEventProperties } from '../../lib/wizardAnalytics'
+import { wizardOnboardingVariantProperties, wizardRunEventProperties } from '../../lib/wizardAnalytics'
 import { loadWizardOnboardingStartTime } from '../../lib/wizardApi'
-import { selectWizardInstallRun } from '../../lib/wizardRunDisplay'
+import { selectWizardInstallRun, wizardRunIsActive } from '../../lib/wizardRunDisplay'
 import { wizardRunSyncLogic } from '../../logics/wizardRunSyncLogic'
 
 interface OnboardingWizardRunProps {
     projectId: string
     userId: number
+    reuseActiveRun?: boolean
 }
 
 type SavedOnboardingWizardRun = Pick<WizardRunApi, 'id' | 'created_at'>
@@ -57,7 +58,7 @@ export type onboardingWizardRunLogicType = MakeLogicType<
 
 export const onboardingWizardRunLogic: LogicWrapper<onboardingWizardRunLogicType> = kea<onboardingWizardRunLogicType>([
     props({} as OnboardingWizardRunProps),
-    key(({ projectId, userId }) => `${projectId}.${userId}`),
+    key(({ projectId, userId, reuseActiveRun }) => `${projectId}.${userId}${reuseActiveRun ? '.reuse-active' : ''}`),
     path((key) => ['products', 'wizard', 'onboardingWizardRunLogic', key]),
     connect(({ projectId }: OnboardingWizardRunProps) => ({
         values: [wizardRunSyncLogic({ projectId }), ['userRuns']],
@@ -103,17 +104,27 @@ export const onboardingWizardRunLogic: LogicWrapper<onboardingWizardRunLogicType
                 runs: WizardRunApi[],
                 startedAt: string | null,
                 savedRun: SavedOnboardingWizardRun | null
-            ): WizardRunApi | null =>
-                startedAt && props.projectId && props.userId
-                    ? selectWizardInstallRun(
-                          runs.filter((run) => run.created_by_id === props.userId),
-                          startedAt,
-                          savedRun
-                      )
-                    : null,
+            ): WizardRunApi | null => {
+                if (!props.projectId || !props.userId) {
+                    return null
+                }
+                const userRuns = runs.filter((run) => run.created_by_id === props.userId)
+                if (!props.reuseActiveRun) {
+                    return startedAt ? selectWizardInstallRun(userRuns, startedAt, savedRun) : null
+                }
+                const installations = userRuns.filter(
+                    (run) => run.team_id === Number(props.projectId) && run.program.id === 'posthog-integration'
+                )
+                return (
+                    installations.find((run) => run.id === savedRun?.id) ??
+                    installations.filter(wizardRunIsActive).reduce<WizardRunApi | null>((newest, run) => {
+                        return !newest || Date.parse(run.created_at) > Date.parse(newest.created_at) ? run : newest
+                    }, null)
+                )
+            },
         ],
     })),
-    listeners(({ actions, values, props: { projectId }, cache }) => ({
+    listeners(({ actions, values, props: { projectId, reuseActiveRun }, cache }) => ({
         initializeOnboarding: async (_, breakpoint) => {
             const timestamp = await loadWizardOnboardingStartTime(projectId)
             await breakpoint()
@@ -124,6 +135,7 @@ export const onboardingWizardRunLogic: LogicWrapper<onboardingWizardRunLogicType
             if (values.run) {
                 posthog.capture('wizard onboarding state artifact clicked', {
                     ...wizardRunEventProperties(values.run),
+                    ...wizardOnboardingVariantProperties(reuseActiveRun),
                     artifact_type: artifact.artifact_type,
                     artifact_id: artifact.id,
                     click_source: clickSource,
@@ -134,7 +146,7 @@ export const onboardingWizardRunLogic: LogicWrapper<onboardingWizardRunLogicType
         [wizardRunSyncLogic({ projectId }).actionTypes.runUpdated]: () => actions.syncRun(),
         syncRun: () => {
             const run = values.run
-            actions.watchRuns('onboarding', run ? [run.id] : [])
+            actions.watchRuns(reuseActiveRun ? 'onboarding-reuse-active' : 'onboarding', run ? [run.id] : [])
             if (!run) {
                 return
             }
@@ -143,7 +155,10 @@ export const onboardingWizardRunLogic: LogicWrapper<onboardingWizardRunLogicType
             }
             if (cache.shownState !== `${run.id}:${run.status}`) {
                 cache.shownState = `${run.id}:${run.status}`
-                posthog.capture('wizard onboarding run shown', wizardRunEventProperties(run))
+                posthog.capture('wizard onboarding run shown', {
+                    ...wizardRunEventProperties(run),
+                    ...wizardOnboardingVariantProperties(reuseActiveRun),
+                })
             }
             actions.loadRunData(run)
         },
@@ -157,7 +172,7 @@ export const onboardingWizardRunLogic: LogicWrapper<onboardingWizardRunLogicType
         }
         cache.disposables.add(() => {
             actions.syncRun()
-            return () => actions.watchRuns('onboarding', [])
+            return () => actions.watchRuns(props.reuseActiveRun ? 'onboarding-reuse-active' : 'onboarding', [])
         }, 'onboarding-run-watch')
     }),
 ])

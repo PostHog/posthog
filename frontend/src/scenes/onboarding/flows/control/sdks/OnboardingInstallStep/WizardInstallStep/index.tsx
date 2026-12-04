@@ -15,6 +15,7 @@ import { WizardOnboardingCloudRun } from 'products/wizard/frontend/views/onboard
 import { useWizardCommand } from '../../../../../../../lib/onboarding/useWizardCommand'
 import { WizardCommandBlock } from '../../../../../../../lib/onboarding/wizard-command/WizardCommandBlock'
 import { WizardFrameworkBadges } from '../../../../../../../lib/onboarding/wizard-command/WizardModeShell'
+import { onboardingLogic } from '../../../onboardingLogic'
 import { OnboardingStep } from '../../../OnboardingStep'
 import { AdblockWarning, RealtimeCheckIndicator } from '../../RealtimeCheckIndicator'
 import { SDKGrid } from '../SDKGrid'
@@ -27,6 +28,7 @@ import { WizardInstallIntro } from './WizardInstallIntro'
 function OnboardingInstallOptions({ wizardOverrides }: { wizardOverrides?: WizardOverrides }): JSX.Element {
     const { isCloudOrDev } = useWizardCommand()
     const { cloudRunProps } = useValues(wizardInstallStepLogic)
+    const { installStepReturnUrl } = useValues(onboardingLogic)
     const { subcommand, description, supports } = wizardOverrides ?? {}
     const localBlock = <WizardCommandBlock subcommand={subcommand} description={description} />
     return (
@@ -37,7 +39,9 @@ function OnboardingInstallOptions({ wizardOverrides }: { wizardOverrides?: Wizar
                 </div>
             )}
             {!subcommand && cloudRunProps ? (
-                <WizardOnboardingCloudRun {...cloudRunProps}>{localBlock}</WizardOnboardingCloudRun>
+                <WizardOnboardingCloudRun {...cloudRunProps} returnUrl={installStepReturnUrl}>
+                    {localBlock}
+                </WizardOnboardingCloudRun>
             ) : (
                 localBlock
             )}

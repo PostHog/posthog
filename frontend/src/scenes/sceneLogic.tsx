@@ -31,6 +31,7 @@ import { getAppContext } from 'lib/utils/getAppContext'
 import { isChunkLoadError } from 'lib/utils/isChunkLoadError'
 import { addProjectIdIfMissing, getProjectIdentifierInPath, removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { handleLoginRedirect } from 'lib/utils/loginRedirect'
+import { hasStartedNew01Onboarding } from 'lib/utils/new01OnboardingProgress'
 import { retryImport } from 'lib/utils/retryImport'
 import { isStableChunkBuild, reloadAfterChunkLoadError } from 'lib/utils/stableChunks'
 import { identifierToHuman } from 'lib/utils/strings'
@@ -208,6 +209,15 @@ function isFirstProjectWithoutData(user: UserType): boolean {
         !currentTeam.ingested_event &&
         // The access denied page must show, else the link silently opens the onboarding of the user's own project.
         !isRefusedProjectPath(router.values.location.pathname)
+    )
+}
+
+function hasStartedGuidedOnboarding(user: UserType): boolean {
+    const teamId = teamLogic.values.currentTeamId
+    return !!(
+        teamId &&
+        user.organization &&
+        hasStartedNew01Onboarding({ userId: user.id, organizationId: user.organization.id, teamId })
     )
 }
 
@@ -1039,6 +1049,7 @@ export const sceneLogic = kea<sceneLogicType>([
                         // If the delegation invite is cancelled or expires, the backend clears
                         // onboarding_delegated_to_invite and the redirect re-fires.
                         !isOnboardingRedirectSuppressed(user) &&
+                        !hasStartedGuidedOnboarding(user) &&
                         !isOnboardingNotRequiredForPath(location.pathname)
                     ) {
                         const nextUrl = getOnboardingRedirectNextPath(params.searchParams.next, location)
@@ -1054,6 +1065,7 @@ export const sceneLogic = kea<sceneLogicType>([
                         return
                     } else if (
                         isFirstProjectWithoutData(user) &&
+                        !hasStartedGuidedOnboarding(user) &&
                         user.onboarding_skipped_reason === 'connector' &&
                         user.onboarding_skipped_organization_id === user.organization?.id &&
                         // Only the homepage redirects, so a deep link the connecting assistant hands out still opens.

@@ -11,14 +11,20 @@ import { WizardInstallSyncView } from './WizardInstallSyncView'
 
 export function WizardInstallSync({
     projectId,
+    reuseActiveRun,
     children,
 }: {
     projectId: string | null
+    reuseActiveRun?: boolean
     children: ReactNode
 }): JSX.Element {
     const { user } = useValues(userLogic)
     const scopedProjectId = projectId ?? ''
-    const onboardingLogic = onboardingWizardRunLogic({ projectId: scopedProjectId, userId: user?.id ?? 0 })
+    const onboardingLogic = onboardingWizardRunLogic({
+        projectId: scopedProjectId,
+        userId: user?.id ?? 0,
+        reuseActiveRun,
+    })
     const { run } = useValues(onboardingLogic)
     const { clickArtifact } = useActions(onboardingLogic)
     const syncLogic = wizardRunSyncLogic({ projectId: scopedProjectId })
