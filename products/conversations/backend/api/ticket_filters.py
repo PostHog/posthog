@@ -532,7 +532,7 @@ def apply_ticket_filters(queryset: QuerySet, filters: Mapping[str, Any], *, team
 
     ai_handoff_reasons = filters.get("aiHandoff") or []
     if ai_handoff_reasons:
-        queryset = filter_ai_handoffs(queryset, ai_handoff_reasons)
+        queryset = filter_ai_handoffs(queryset, team=team, reasons=ai_handoff_reasons)
 
     assignee_entries = normalize_assignee_filter(filters.get("assignee"))
     if assignee_entries:

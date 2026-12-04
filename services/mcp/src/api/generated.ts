@@ -32845,6 +32845,11 @@ export namespace Schemas {
       url: string;
       /** Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin. */
       can_unlink: boolean;
+      /**
+         * When an existing Slack thread was linked to this discussion. Null when the discussion was sent to Slack from PostHog. The root comment's created_at is the Slack thread's start, not this.
+         * @nullable
+         */
+      linked_at: string | null;
     }
 
     export interface Comment {
@@ -49097,7 +49102,10 @@ export namespace Schemas {
      * Which issues and exceptions the alert announces, in the shape error tracking's destinations use.
      */
     export interface ErrorTrackingPlatformAlertFilters {
-      /** Property filters on the exception event. Every filter must match. */
+      /**
+         * Property filters on the exception event. Every filter must match. At most 20 filters.
+         * @maxItems 20
+         */
       properties?: ErrorTrackingPlatformAlertFiltersPropertiesItem[];
     }
 
@@ -53147,6 +53155,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -53185,6 +53194,7 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       FlagShared: 'flag_shared',
       StaleExperiment: 'stale_experiment',
       ExposureRowsLeftOut: 'exposure_rows_left_out',
@@ -53258,6 +53268,7 @@ export namespace Schemas {
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
      * * `result_ready` - Result Ready
+     * * `secondary_significance` - Secondary Significance
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53294,6 +53305,7 @@ export namespace Schemas {
       EarlySignificance: 'early_significance',
       MetricsNotMatured: 'metrics_not_matured',
       ResultReady: 'result_ready',
+      SecondarySignificance: 'secondary_significance',
       StaleExperiment: 'stale_experiment',
       ZeroExposures: 'zero_exposures',
       TestAccountFilterRemovesExposures: 'test_account_filter_removes_exposures',
@@ -53344,6 +53356,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `flag_shared` - Flag Shared
        * * `stale_experiment` - Stale Experiment
        * * `exposure_rows_left_out` - Exposure Rows Left Out
@@ -53400,6 +53413,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -53445,6 +53459,9 @@ export namespace Schemas {
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
      * * `primary_metric_count` - Primary metrics of the experiment
      * * `secondary_metric_count` - Secondary metrics of the experiment
+     * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+     * * `stats_method` - The statistics method of the results: bayesian or frequentist
+     * * `confidence_level_percentage` - The confidence level of the results
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53527,6 +53544,9 @@ export namespace Schemas {
       OnlyCountMaturedUsers: 'only_count_matured_users',
       PrimaryMetricCount: 'primary_metric_count',
       SecondaryMetricCount: 'secondary_metric_count',
+      SignificantSecondaryMetricCount: 'significant_secondary_metric_count',
+      StatsMethod: 'stats_method',
+      ConfidenceLevelPercentage: 'confidence_level_percentage',
       WaitingMetricCount: 'waiting_metric_count',
       MetricCount: 'metric_count',
       CompletedMetricCount: 'completed_metric_count',
@@ -53633,6 +53653,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53718,6 +53741,9 @@ export namespace Schemas {
        * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
        * * `primary_metric_count` - Primary metrics of the experiment
        * * `secondary_metric_count` - Secondary metrics of the experiment
+       * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
+       * * `stats_method` - The statistics method of the results: bayesian or frequentist
+       * * `confidence_level_percentage` - The confidence level of the results
        * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
        * * `metric_count` - Metrics that the calculation computes
        * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -53832,6 +53858,7 @@ export namespace Schemas {
        * * `early_significance` - Early Significance
        * * `metrics_not_matured` - Metrics Not Matured
        * * `result_ready` - Result Ready
+       * * `secondary_significance` - Secondary Significance
        * * `stale_experiment` - Stale Experiment
        * * `zero_exposures` - Zero Exposures
        * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -88256,6 +88283,7 @@ export namespace Schemas {
      * * `bot_admission` - Bot author
      * * `manual` - Manual
      * * `reviewhog_clean` - Clean PostHog Review
+     * * `follow_up` - Follow-up
      * * `label` - Label
      * * `all` - All
      */
@@ -88267,6 +88295,7 @@ export namespace Schemas {
       BotAdmission: 'bot_admission',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',
+      FollowUp: 'follow_up',
       Label: 'label',
       All: 'all',
     } as const;
@@ -88389,12 +88418,13 @@ export namespace Schemas {
          * @nullable
          */
       readonly delivery_id: string | null;
-      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), the repo's trigger label, or the repo reviewing every PR event.
+      /** What caused this run to exist: self-driving inbox provenance, a manual request through the API, a clean PostHog Review run (a silent review that posts only an approval), a push to a PR whose earlier review someone asked for (silent after a refusal), the repo's trigger label, or the repo reviewing every PR event.
        *
        * * `self_driving` - Self-driving
        * * `bot_admission` - Bot author
        * * `manual` - Manual
        * * `reviewhog_clean` - Clean PostHog Review
+       * * `follow_up` - Follow-up
        * * `label` - Label
        * * `all` - All */
       readonly trigger: ReviewTriggerEnum;
@@ -108297,6 +108327,26 @@ export namespace Schemas {
       grouping_key: string;
       /** The condition the check was evaluated against, as it was then, so its value reads in that condition's unit. Empty for a change. */
       condition: PlatformAlertEventCondition;
+    }
+
+    export interface PlatformAlertSourceKindFacetValue {
+      /** The source kind, as `source_kind` takes it.
+       *
+       * * `logs` - Logs
+       * * `insight` - Insight
+       * * `warehouse_source` - Warehouse source
+       * * `warehouse_destination` - Warehouse destination
+       * * `metrics` - Metrics
+       * * `traces` - Traces
+       * * `error_tracking` - Error tracking */
+      value: PlatformAlertConfigurationSourceKindEnum;
+      /** How many alerts are of this source kind. */
+      count: number;
+    }
+
+    export interface PlatformAlertFacets {
+      /** Each source kind with at least one alert. */
+      source_kinds: PlatformAlertSourceKindFacetValue[];
     }
 
     export interface PlatformAlertGroupSnooze {
@@ -149350,7 +149400,7 @@ export namespace Schemas {
      */
     status?: string;
     /**
-     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
+     * Filter by what caused the run. Leave it unset to include runs from every trigger. 'all' is not a wildcard: it matches only runs in repos that review every pull request event. The other values: 'label' (the repo's trigger label opted the PR in), 'manual' (someone requested the review through the API or MCP), 'reviewhog_clean' (a clean PostHog Review run started a silent review, which posts only an approval), 'follow_up' (a push to a PR whose earlier review someone asked for, silent after a refusal), 'self_driving' (auto-approval reviewed a bot-authored PR from the inbox), and 'bot_admission' (the repo policy names the bot that authored the PR).
      */
     trigger?: CodeReviewApprovalsRunsListTrigger;
     };
@@ -149361,6 +149411,7 @@ export namespace Schemas {
     export const CodeReviewApprovalsRunsListTrigger = {
       All: 'all',
       BotAdmission: 'bot_admission',
+      FollowUp: 'follow_up',
       Label: 'label',
       Manual: 'manual',
       ReviewhogClean: 'reviewhog_clean',

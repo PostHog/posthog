@@ -6434,6 +6434,134 @@
         },
         "feature_flag": "error-tracking-issue-tags"
     },
+    "error-tracking-platform-alerts-create": {
+        "description": "Notify when an issue is created, reopened, or assigned. This creates a platform-backed alert, not a legacy HogFunction notification. First list all pages with error-tracking-platform-alerts-list and check for an alert with the same triggers, filters, and destination. Confirm the user's triggers and destination before creating. In source_config.condition.triggers use issue_created, issue_reopened, or issue_assigned. Optional source_config.filters.properties uses the existing Error tracking property-filter format; all filters must match. Issue description and fingerprint filters are unsupported. Each issue has its own notification state. Spiking and resolution notifications are not supported.\nA new alert notifies nobody until a destination is attached. Follow this call with error-tracking-platform-alerts-destinations-create using the returned id. New alerts default to enabled; enabled=false creates a paused alert. cooldown_minutes is the minimum wait between notifications for the same issue. Do not retry an uncertain create blindly: list alerts and check whether it succeeded first.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "Create an Error tracking platform alert",
+        "title": "Create an Error tracking platform alert",
+        "required_scopes": ["alert:write", "error_tracking:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-delete": {
+        "description": "Permanently delete an Error tracking platform alert and its destinations. Confirm deletion with the user first. To stop notifications temporarily, use error-tracking-platform-alerts-partial-update with enabled=false. Find the configuration ID with error-tracking-platform-alerts-list. This does not delete legacy notifications.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "Delete an Error tracking platform alert",
+        "title": "Delete an Error tracking platform alert",
+        "required_scopes": ["alert:write", "error_tracking:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/platform_alerts/{id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-destinations-create": {
+        "description": "Attach Slack, Microsoft Teams, Discord, or an HTTPS webhook to an Error tracking platform alert. An alert supports at most five direct destinations. First list existing destinations to avoid duplicates and confirm the target with the user. For Slack use integrations-list and integrations-channels-retrieve to select the workspace and channel. For other types use the URL supplied by the user. Do not echo webhook paths or query parameters: they can contain credentials. Email, in-app notifications, PagerDuty, and incident.io are not supported by this tool. Success configures delivery; it does not prove a notification was sent.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "Add an Error tracking alert destination",
+        "title": "Add an Error tracking alert destination",
+        "required_scopes": ["alert:write", "error_tracking:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/{id}/destinations/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-destinations-delete": {
+        "description": "Remove the selected direct destinations from an Error tracking platform alert. The id is the configuration ID; destination_ids are from error-tracking-platform-alerts-destinations-list. Confirm which destinations the user wants removed. Removing the last one leaves the alert without direct notifications. The alert configuration itself is kept. Destinations belonging to another alert cannot be removed through this ID.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "Remove Error tracking alert destinations",
+        "title": "Remove Error tracking alert destinations",
+        "required_scopes": ["alert:write", "error_tracking:write"],
+        "api_operations": ["POST /api/projects/{project_id}/platform_alerts/{id}/destinations/delete/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-destinations-list": {
+        "description": "List the destinations attached directly to an Error tracking platform alert. Pass its configuration ID, not an issue ID or a legacy HogFunction ID. URLs are redacted; saved webhook credentials cannot be recovered. Record destination IDs before removing them. No destinations means this alert has no direct delivery.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "List Error tracking alert destinations",
+        "title": "List Error tracking alert destinations",
+        "required_scopes": ["alert:read", "error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/{id}/destinations/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-list": {
+        "description": "List the current project's platform-backed Error tracking alerts, including enabled state, triggers, filters, cooldown, and destination types. This does not list legacy HogFunction notifications; use error-tracking-alerts-list for those. Follow every page before deciding that an alert does not exist. An empty destination_types means no direct destination is configured. These source-scoped API reads preserve Error tracking permissions and rollout checks; use retrieve for one alert's runtime state.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "List Error tracking platform alerts",
+        "title": "List Error tracking platform alerts",
+        "required_scopes": ["alert:read", "error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-partial-update": {
+        "description": "Enable or pause an existing Error tracking platform alert with enabled=true or enabled=false. Also supports renaming, cooldown changes, and replacing source_config. Omitted settings stay unchanged. When replacing source_config, send the complete triggers and filters to keep; read the alert first. Find its configuration ID with error-tracking-platform-alerts-list. Grouping stays per issue. To change destinations use the error-tracking-platform-alerts-destinations tools. Legacy notifications use error-tracking-alerts-partial-update.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "Update an Error tracking platform alert",
+        "title": "Update an Error tracking platform alert",
+        "required_scopes": ["alert:write", "error_tracking:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/platform_alerts/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
+    "error-tracking-platform-alerts-retrieve": {
+        "description": "Read one Error tracking platform alert by its configuration ID, including settings and per-issue runtime state. Find the ID with error-tracking-platform-alerts-list. A legacy HogFunction ID or an alert from another source is not accepted. Use error-tracking-platform-alerts-destinations-list to inspect delivery.",
+        "category": "Error tracking platform alerts",
+        "feature": "error_tracking",
+        "summary": "Get an Error tracking platform alert",
+        "title": "Get an Error tracking platform alert",
+        "required_scopes": ["alert:read", "error_tracking:read"],
+        "api_operations": ["GET /api/projects/{project_id}/platform_alerts/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "platform-alerts-source-error-tracking"
+    },
     "error-tracking-recommendations-list": {
         "description": "List error tracking recommendations for the current project. Each row is a server-computed suggestion with a fixed `type` and a type-specific `meta` payload.\n\nUse this when the user asks how to improve their error tracking setup, what they should fix, or wants to act on their recommendations.\n\nSurface only the few recommendations that matter — don't dump every row. Skip ones that are already done or dismissed.\n\n# Response envelope (every recommendation)\n\n- `type`: one of `alerts`, `rate_limits`, `source_maps`.\n- `meta`: type-specific payload — see the per-type sections below.\n- `completed`: `true` means the recommended action is already satisfied. Nothing to do — skip it.\n- `dismissed_at`: set if the user dismissed this recommendation. Skip dismissed ones unless the user explicitly asks.\n\nOnly act on recommendations that are not `completed` and not dismissed.\n\n# Recommendation types\n\n- `alerts` — `meta.alerts` is a list of `{ key, enabled }` for the `issue-created`/`issue-reopened`/`issue-spiking` triggers; `enabled: false` means no alert is wired. To act, use the `authoring-error-tracking-alerts` skill (or the `error-tracking-alerts-create` tool).\n- `rate_limits` — `meta.rate_limits` is a list of `{ key, enabled }` for the `project` and `per_issue` ingestion limits; `enabled: false` means it isn't set. To act, check and set them via `error-tracking-settings-get` / `error-tracking-settings-update`.\n- `source_maps` — `meta` carries frame-resolution stats (`unresolved_pct` vs `threshold_pct` over a sample); a high unresolved share means stack traces aren't symbolicated. The fix is uploading source maps from the build via the setup wizard:\n\n  ```sh\n  npx -y @posthog/wizard@latest upload-source-maps\n  ```\n\n  If frames still don't resolve after uploading, use the `diagnosing-stacktrace-symbolication` skill.",
         "category": "Error tracking",
