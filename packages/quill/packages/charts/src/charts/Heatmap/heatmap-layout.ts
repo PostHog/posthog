@@ -1,7 +1,7 @@
-import type { DensityColorScale } from '../../core/density-ramp'
+import type { ShadeScale } from '../../core/color-utils'
 import type { ChartDimensions } from '../../core/types'
 
-export type HeatmapColorScale = DensityColorScale
+export type HeatmapColorScale = ShadeScale
 
 /** Uniform grid layout of the heatmap plot area. Rows index bottom-to-top: row 0 is the
  *  bottom row, matching an ascending value axis (smallest bucket at the bottom). */

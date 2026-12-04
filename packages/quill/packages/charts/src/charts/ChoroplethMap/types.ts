@@ -1,6 +1,6 @@
 import type React from 'react'
 
-import type { DensityColorScale } from '../../core/density-ramp'
+import type { ShadeScale } from '../../core/color-utils'
 import type { ChartTheme, TooltipContext } from '../../core/types'
 
 /** `countries` keys areas by ISO 3166-1 alpha-2 code (`US`), `regions` by ISO 3166-2 (`US-CA`). */
@@ -31,7 +31,7 @@ export type ChoroplethTooltipContext<Meta = unknown> = TooltipContext<Meta> & {
 
 export interface ChoroplethMapConfig {
     /** How values map to fill intensity. Defaults to `auto`, which picks `log` or `linear` from the data. */
-    colorScale?: DensityColorScale
+    colorScale?: ShadeScale
     /** Accent the fill ramps from (hex, rgb, or `var(--…)`). Defaults to the first theme palette color. */
     color?: string
     /** Formats values in the default tooltip. Defaults to `toLocaleString`. */

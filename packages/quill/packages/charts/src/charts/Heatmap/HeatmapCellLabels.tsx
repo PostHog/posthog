@@ -1,8 +1,14 @@
 import React, { useMemo } from 'react'
 
 import { useChartLayout } from '../../core/chart-context'
-import { mixColors, prefersLightText, toSrgbColor } from '../../core/color-utils'
-import { densityAlpha, normalizeDensity, type ResolvedDensityColorScale } from '../../core/density-ramp'
+import {
+    mixColors,
+    prefersLightText,
+    shadeLevel,
+    shadeOpacity,
+    toSrgbColor,
+    type ResolvedShadeScale,
+} from '../../core/color-utils'
 import { FONT_FAMILY, measureLabelWidth } from '../../utils/text-measure'
 import type { HeatmapCellDatum } from './Heatmap'
 import type { HeatmapResolvedCellStyles } from './heatmap-cells'
@@ -46,7 +52,7 @@ export interface HeatmapCellLabelsProps {
     cells: number[][]
     accent: string
     maxValue: number
-    colorScale: ResolvedDensityColorScale
+    colorScale: ResolvedShadeScale
     /** Resolved `config.cellStyle` output, so a label contrasts against the fill its own cell got. */
     styles: HeatmapResolvedCellStyles
     formatter: HeatmapCellLabelFormatter
@@ -88,7 +94,7 @@ export function HeatmapCellLabels({
                 if (!text || measureLabelWidth(text, LABEL_FONT) > maxTextWidth) {
                     continue
                 }
-                // The canvas paints the accent at `densityAlpha` over the plot background, and a
+                // The canvas paints the accent at `shadeOpacity` over the plot background, and a
                 // linear mix by that alpha is exactly that composite, so the text contrasts
                 // against the color the reader sees instead of the accent at full strength.
                 // An outlined cell has no fill, so it contrasts against the background.
@@ -98,7 +104,7 @@ export function HeatmapCellLabels({
                         ? mixColors(
                               background,
                               style?.color ? toSrgbColor(style.color) : fillAccent,
-                              densityAlpha(normalizeDensity(value, maxValue, colorScale))
+                              shadeOpacity(shadeLevel(value, maxValue, colorScale))
                           )
                         : background
                 const rect = cellRect(layout, col, row)

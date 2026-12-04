@@ -4,8 +4,14 @@ import { ChartHoverContext, ChartLayoutContext } from '../../core/chart-context'
 import type { ChartHoverContextValue, ChartLayoutContextValue } from '../../core/chart-context'
 import { ChartShell, useCanvasBounds } from '../../core/chart-shell'
 import { ChartErrorBoundary } from '../../core/ChartErrorBoundary'
-import { dimColor, resolveCssColor, toSrgbColor } from '../../core/color-utils'
-import { createDensityRamp, normalizeDensity, resolveDensityScale } from '../../core/density-ramp'
+import {
+    createShadeColors,
+    dimColor,
+    pickShadeScale,
+    resolveCssColor,
+    shadeLevel,
+    toSrgbColor,
+} from '../../core/color-utils'
 import { useChartCanvas } from '../../core/hooks/useChartCanvas'
 import { useChartDraw } from '../../core/hooks/useChartDraw'
 import { markPaintPending } from '../../core/paint-state'
@@ -113,11 +119,11 @@ function ChoroplethMapInner<Meta = unknown>({
         }
         // Theme colors can be `oklch()`, which `dimColor` can't parse.
         const ink = toSrgbColor(theme.axisColor ?? FALLBACK_INK)
-        const scale = resolveDensityScale(matched.values, requestedColorScale)
-        const ramp = createDensityRamp(accent)
+        const scale = pickShadeScale(matched.values, requestedColorScale)
+        const ramp = createShadeColors(accent)
         return {
             fills: matched.aligned.map((datum) =>
-                datum && datum.value > 0 ? ramp(normalizeDensity(datum.value, matched.max, scale)) : null
+                datum && datum.value > 0 ? ramp(shadeLevel(datum.value, matched.max, scale)) : null
             ),
             landColor: dimColor(ink, LAND_ALPHA),
             borderColor: theme.backgroundColor ?? '#ffffff',
