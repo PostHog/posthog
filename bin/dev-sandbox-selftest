@@ -439,8 +439,10 @@ gc_check "an unreadable include for this repo only is kept" \
     "[includeIf \"gitdir:$(git rev-parse --absolute-git-dir)\"]\\n\\tpath = ~/dotfiles/x.gitconfig\\n" \
     "$gc_from_root; cd '$repo' && git config --list >/dev/null 2>&1; echo \$?" \
     'unset yes 128 '
-gc_check "a config git cannot parse is kept" \
-    '[include]\n\tpath = ~/dotfiles/x.gitconfig\n[broken\n' \
+printf '[gc]\n\tlocked = yes\n' >"$gc_home/dotfiles/locked.gitconfig"
+chmod 000 "$gc_home/dotfiles/locked.gitconfig"
+gc_check "an include git cannot read outside the sandbox either is kept" \
+    '[include]\n\tpath = ~/dotfiles/locked.gitconfig\n' \
     'echo "${GIT_CONFIG_GLOBAL:-unset}"' \
     'unset '
 
