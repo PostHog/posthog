@@ -558,7 +558,7 @@ describe('HogFlowManager', () => {
                                     type: 'function_email',
                                     config: {
                                         template_id: 'template-email',
-                                        inputs: { email: { value: 'not an object' } },
+                                        inputs: { email: { value: ['not an object'] } },
                                     },
                                 },
                                 sandbox: {
@@ -580,7 +580,7 @@ describe('HogFlowManager', () => {
                     undefined,
                     { body: { value: { design: 'customer value' } } },
                     emailInputs,
-                    { email: { value: 'not an object' } },
+                    { email: { value: ['not an object'] } },
                     emailInputs,
                     undefined,
                 ]
