@@ -90,6 +90,17 @@ export interface PaginatedHogFunctionTemplateListApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -133,6 +144,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -287,6 +303,7 @@ export const HogFunctionTypeEnumApi = {
  * * `task_model` - task_model
  * * `task_repository` - task_repository
  * * `task_mcp_installations` - task_mcp_installations
+ * * `task_sandbox_environment` - task_sandbox_environment
  * * `signals_scout` - signals_scout
  * * `posthog_survey` - posthog_survey
  * * `task_skills` - task_skills
@@ -315,6 +332,7 @@ export const InputsSchemaItemTypeEnumApi = {
     TaskModel: 'task_model',
     TaskRepository: 'task_repository',
     TaskMcpInstallations: 'task_mcp_installations',
+    TaskSandboxEnvironment: 'task_sandbox_environment',
     SignalsScout: 'signals_scout',
     PosthogSurvey: 'posthog_survey',
     TaskSkills: 'task_skills',
@@ -377,6 +395,8 @@ export interface HogFunctionFiltersApi {
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
+    /** Log transformations only. An AND/OR tree of log property filters; only matching records are transformed. */
+    filter_group?: unknown
     bytecode_error?: string
     bytecode_contract?: string
 }
@@ -763,6 +783,11 @@ export interface HogFunctionRevisionApi {
 export interface HogFunctionRevisionRestoreRequestApi {
     /** Replace the open staged draft with this revision's config. Without it, restoring while a draft is open returns 409. */
     overwrite?: boolean
+    /**
+     * The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft exists with a different stamp (it was staged or edited since the confirmation was shown), the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally.
+     * @nullable
+     */
+    expected_draft_updated_at?: string | null
 }
 
 export interface HogFunctionMaskedSecretApi {

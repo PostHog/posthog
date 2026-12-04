@@ -27,6 +27,7 @@ import { LiveEventProperties } from './LiveEventProperties'
 import { agoText } from './liveFormat'
 
 interface LiveEventSheetProps {
+    recentEvents?: LiveEventRow[] | null
     visible: boolean
     screenActive: boolean
     /** Stays set while the sheet closes, so its content does not vanish mid-animation. */
@@ -39,6 +40,7 @@ interface LiveEventSheetProps {
 
 export function LiveEventSheet({
     visible,
+    recentEvents,
     screenActive,
     event,
     scope,
@@ -59,6 +61,7 @@ export function LiveEventSheet({
             {event ? (
                 <EventDetails
                     event={event}
+                    recentEvents={recentEvents}
                     scrollGesture={scrollGesture}
                     scope={scope}
                     onClose={onClose}
@@ -70,16 +73,20 @@ export function LiveEventSheet({
     )
 }
 
-function EventDetails({
+export function EventDetails({
     event,
     scrollGesture,
+    expanded = false,
+    recentEvents,
     scope,
     active,
     onClose,
     onNotice,
 }: {
     event: LiveEventRow
-    scrollGesture: ReturnType<typeof Gesture.Native>
+    expanded?: boolean
+    recentEvents?: LiveEventRow[] | null
+    scrollGesture?: ReturnType<typeof Gesture.Native>
     active: boolean
     scope: ProjectScope | null
     onClose: () => void
@@ -133,11 +140,13 @@ function EventDetails({
         onClose()
     }
 
+    const nativeGesture = useMemo(() => Gesture.Native(), [])
+    const sessionEvents = sessionId ? recentEvents?.filter((row) => row.sessionId === sessionId) : null
     const demo = scope === null
     return (
-        <View style={[styles.body, { height: Math.min(400, height * 0.5) }]}>
+        <View style={[styles.body, expanded ? styles.scroll : { height: Math.min(400, height * 0.5) }]}>
             <SheetTitle title={event.label} subtitle={subtitle} onDone={onClose} />
-            <GestureDetector gesture={scrollGesture}>
+            <GestureDetector gesture={scrollGesture ?? nativeGesture}>
                 <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
                     <View style={styles.card}>
                         <View style={styles.row}>
@@ -204,6 +213,22 @@ function EventDetails({
                         <ExternalLinkIcon size={18} color={safePersonUrl ? colors.secondary : colors.disabled} />
                     </Pressable44>
                     <LiveEventProperties event={event} scope={scope} active={active} />
+                    {sessionEvents?.length ? (
+                        <View style={styles.card}>
+                            <Text style={styles.sessionHeading}>Recent events in this session</Text>
+                            {sessionEvents.map((row) => (
+                                <View key={row.id} style={[styles.row, styles.divided]}>
+                                    <Text style={styles.text}>
+                                        {row.label}
+                                        {row.place ? ` · ${row.place}` : ''}
+                                    </Text>
+                                    <Text style={styles.sub}>
+                                        {Number.isFinite(row.at) ? formatClock(new Date(row.at)) : ''}
+                                    </Text>
+                                </View>
+                            ))}
+                        </View>
+                    ) : null}
                 </ScrollView>
             </GestureDetector>
         </View>
@@ -211,6 +236,7 @@ function EventDetails({
 }
 
 const useStyles = createStyles(({ colors }) => ({
+    sessionHeading: { ...type.label, color: colors.ink, paddingVertical: 12 },
     body: { flexShrink: 1 },
     scroll: { flex: 1 },
     content: { paddingBottom: 8 },

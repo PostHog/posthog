@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Starts, stops or shows the PostgreSQL, Redis and ClickHouse that PostHog and its tests expect.
+# ClickHouse gets the configuration of the development stack from docker/clickhouse/ in the checkout.
+# Safe to run more than once.
+set -uo pipefail
+PG_VERSION=$(ls /etc/postgresql | sort -V | tail -n 1)
+pg_up() { pg_isready -q -h 127.0.0.1 -p 5432; }
+redis_up() { redis-cli -h 127.0.0.1 ping >/dev/null 2>&1; }
+keeper_up() { [ "$(timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2181 && printf ruok >&3 && read -r -n 4 -u 3 r && printf %s "$r"' 2>/dev/null)" = imok ]; }
+clickhouse_up() { clickhouse client --host 127.0.0.1 --query "SELECT 1" >/dev/null 2>&1; }
+start() {
+  if ! clickhouse_up; then
+    rm -rf /etc/clickhouse-server/config.xml /etc/clickhouse-server/users.xml /etc/clickhouse-server/config.d
+    mkdir -p /etc/clickhouse-server/config.d
+    cp /src/docker/clickhouse/config.xml /etc/clickhouse-server/config.xml
+    cp /src/docker/clickhouse/users-dev.xml /etc/clickhouse-server/users.xml
+    for name in default dev-memory dev-system-logs dev-idle-polling; do
+      cp "/src/docker/clickhouse/config.d/$name.xml" /etc/clickhouse-server/config.d/
+    done
+    sed -i -E "s#<host>(clickhouse|zookeeper)</host>#<host>127.0.0.1</host>#g; s#kafka:9092#127.0.0.1:9092#g" \
+        /etc/clickhouse-server/config.xml /etc/clickhouse-server/config.d/*.xml
+    # The same files that docker/clickhouse/docker-entrypoint-initdb.d/init-db.sh and the compose volumes provide.
+    cp /src/docker/clickhouse/user_defined_function.xml /etc/clickhouse-server/user_defined_function.xml
+    mkdir -p /var/lib/clickhouse/format_schemas /var/lib/clickhouse/user_scripts
+    cp -r /src/posthog/idl/. /var/lib/clickhouse/format_schemas/
+    cp -r /src/posthog/user_scripts/. /var/lib/clickhouse/user_scripts/
+    rm -f /var/run/clickhouse-server.pid /var/run/clickhouse-keeper.pid
+  fi
+  pg_up || pg_ctlcluster "$PG_VERSION" main start
+  redis_up || redis-server --daemonize yes --save "" --appendonly no --dir /tmp >/dev/null
+  keeper_up || clickhouse keeper --config-file /etc/clickhouse-keeper/keeper_config.xml --daemon \
+      --pid-file /var/run/clickhouse-keeper.pid
+  for _ in $(seq 1 60); do keeper_up && break; sleep 1; done
+  clickhouse_up || (cd /var/lib/clickhouse && clickhouse server --config-file /etc/clickhouse-server/config.xml \
+      --daemon --pid-file /var/run/clickhouse-server.pid)
+  for _ in $(seq 1 120); do
+    if pg_up && redis_up && keeper_up && clickhouse_up; then
+      # Creates the system log tables, such as system.crash_log, that the ClickHouse migrations read.
+      clickhouse client --host 127.0.0.1 --query "SYSTEM FLUSH LOGS"
+      echo "PostgreSQL, Redis and ClickHouse are ready"; return 0
+    fi
+    sleep 1
+  done
+  echo "Timed out. Logs: /var/log/postgresql, /var/log/clickhouse-server, /var/log/clickhouse-keeper" >&2
+  status; return 1
+}
+stop() {
+  for name in server keeper; do
+    pid_file="/var/run/clickhouse-$name.pid"
+    if [ -s "$pid_file" ] && kill "$(cat "$pid_file")" 2>/dev/null; then
+      for _ in $(seq 1 60); do kill -0 "$(cat "$pid_file" 2>/dev/null)" 2>/dev/null || break; sleep 1; done
+    fi
+    rm -f "$pid_file"
+  done
+  redis_up && redis-cli -h 127.0.0.1 shutdown nosave >/dev/null 2>&1
+  pg_up && pg_ctlcluster "$PG_VERSION" main stop
+  return 0
+}
+status() {
+  for name in pg redis keeper clickhouse; do
+    if "${name}_up"; then echo "$name: up"; else echo "$name: down"; fi
+  done
+}
+command=${1:-start}
+case "$command" in
+  start|stop|status) "$command" ;;
+  *) echo "usage: posthog-test-services [start|stop|status]" >&2; exit 2 ;;
+esac

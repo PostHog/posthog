@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.axiom.canonical_descriptions import CANO
 from products.warehouse_sources.sources.axiom.settings import (
     API_VERSION,
     AUTH_ERRORS,
+    DATASET_FIELDS,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
     MONITOR_HISTORY,
@@ -88,7 +89,7 @@ class AxiomSource(ResumableSource[AxiomSourceConfig, AxiomResumeConfig]):
         api_version: str | None = None,
     ) -> list[SourceSchema]:
         return build_endpoint_schemas(
-            [*ENDPOINTS, MONITOR_HISTORY], INCREMENTAL_FIELDS, names, merge_only=[MONITOR_HISTORY]
+            [*ENDPOINTS, MONITOR_HISTORY, DATASET_FIELDS], INCREMENTAL_FIELDS, names, merge_only=[MONITOR_HISTORY]
         )
 
     def validate_credentials(

@@ -5,6 +5,7 @@ export interface SandboxSenderChoice {
     onlySender: boolean
     fromLine: string | null
     onSelect: () => void
+    nextStepNote?: string
 }
 
 export const SandboxSenderChoiceContext = createContext<SandboxSenderChoice | null>(null)

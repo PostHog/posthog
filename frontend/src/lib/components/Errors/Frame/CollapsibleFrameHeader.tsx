@@ -62,13 +62,24 @@ export function CollapsibleFrameHeader({
         }
     }, [functionRef, sourceContent])
 
+    const disabled = !hasRecordContext && !recordLoading
+
     return (
         <div className={cn('flex h-7 w-full bg-surface-popover')}>
+            {/* A div, not a button, because browsers do not let people select text inside a button. */}
             <Collapsible.Trigger
+                render={<div />}
+                nativeButton={false}
                 className={cn('collapsible-frame-header grow max-w-[calc(100%-30px)]', {
                     'cursor-progress': recordLoading,
+                    'hover:bg-fill-button-tertiary-hover': !disabled,
                 })}
-                disabled={!hasRecordContext && !recordLoading}
+                disabled={disabled}
+                onClick={(event) => {
+                    if (isPointerClickEndingTextSelection(event)) {
+                        event.preventBaseUIHandler()
+                    }
+                }}
             >
                 {functionName && (
                     <span ref={functionRef} className="font-medium frame-function" title={functionName}>
@@ -219,6 +230,11 @@ function UnresolvedIcon({ resolve_failure }: { resolve_failure: string | null })
             </p>
         </FrameWarningIcon>
     )
+}
+
+function isPointerClickEndingTextSelection(event: React.MouseEvent): boolean {
+    const isPointerClick = event.detail > 0
+    return isPointerClick && !!window.getSelection()?.toString()
 }
 
 const formatSourceLine = (source: string | null, line: number | null, column: number | null): string | undefined => {

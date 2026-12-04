@@ -4,7 +4,6 @@ import { MouseEvent, useCallback, useMemo } from 'react'
 
 import { LemonSwitch } from '@posthog/lemon-ui'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
@@ -20,6 +19,8 @@ import { ListTable } from '../lists/components/ListTable'
 import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
+import { valueOf } from '../shared/cellLoads'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellDocsUrl, shellHref, shellLinkParams } from '../shell/shellNavigation'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { TRACE_DRAWER_OPEN_ROW_CLASS, hasOwnClickHandler } from '../trace/traceDrawerRows'
@@ -56,8 +57,8 @@ export function PeopleListHost(): JSX.Element {
     )
     const { firstSeen } = useValues(personCellsLogic)
     const { timezone } = useValues(teamLogic)
-    const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { filterTestAccounts } = useValues(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     const { searchParams } = useValues(router)
 
@@ -93,7 +94,7 @@ export function PeopleListHost(): JSX.Element {
                     {
                         id: AiObservabilityPeopleListView.New,
                         label: 'New',
-                        count: newCountLoad.status === 'ready' ? newCountLoad.value : null,
+                        count: valueOf(newCountLoad),
                         countStatus: newCountLoad.status,
                         tooltip:
                             lookbackDays !== null
@@ -141,7 +142,7 @@ export function PeopleListHost(): JSX.Element {
                         data-attr="ai-observability-people-include-anonymous"
                     />
                 }
-                dateRange={<DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />}
+                dateRange={<ShellDateRangeHost />}
                 onReload={reload}
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}

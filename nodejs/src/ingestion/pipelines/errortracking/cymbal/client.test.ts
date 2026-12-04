@@ -1,4 +1,5 @@
 import { parseJSON } from '~/common/utils/json-parse'
+import { IngestionOverflowMode } from '~/ingestion/config'
 
 import { CymbalClient, CymbalResult, DnsResolveFunction, FetchFunction } from './client'
 import { CymbalRequest, CymbalResponse } from './types'
@@ -49,13 +50,14 @@ describe('CymbalClient', () => {
         )
 
     /** Create a client with a single-IP DNS response (no sticky routing). */
-    const createClient = (fetchMock: jest.Mock = mockFetch) => {
+    const createClient = (fetchMock: jest.Mock = mockFetch, overflowMode?: IngestionOverflowMode) => {
         return new CymbalClient({
             baseUrl: 'http://cymbal.example.com:8080',
             timeoutMs: 5000,
             maxBodyBytes: 1_800_000,
             fetch: fetchMock as FetchFunction,
             dnsResolve: jest.fn().mockResolvedValue(['1.2.3.4']) as DnsResolveFunction,
+            overflowMode,
         })
     }
 
@@ -114,6 +116,28 @@ describe('CymbalClient', () => {
                     headers: { 'Content-Type': 'application/json', 'x-posthog-ingestion-response': '1' },
                     body: JSON.stringify(requests),
                     timeoutMs: 5000,
+                })
+            )
+        })
+
+        it.each(['redirect', 'consume'] as const)('tells Cymbal the lane of a %s consumer', async (overflowMode) => {
+            const client = createClient(mockFetch, overflowMode)
+            mockFetch.mockResolvedValueOnce({
+                status: 200,
+                headers: ITEM_RESULTS_HEADERS,
+                json: () => Promise.resolve({ results: toOutcomes([createResponse()]) }),
+            })
+
+            await client.processExceptions(toItems([createRequest()]))
+
+            expect(mockFetch).toHaveBeenCalledWith(
+                'http://1.2.3.4:8080/process',
+                expect.objectContaining({
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-posthog-ingestion-response': '1',
+                        'x-cymbal-overflow-mode': overflowMode,
+                    },
                 })
             )
         })

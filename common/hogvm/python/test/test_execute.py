@@ -1285,6 +1285,390 @@ class TestBytecodeExecute:
         else:
             raise AssertionError("Expected Exception not raised")
 
+    @parameterized.expand(
+        [
+            (
+                "single_try_with_locals",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        let y := 2;
+                        return y;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error('after helper');
+                """,
+                "after helper",
+            ),
+            (
+                "single_try_without_locals",
+                """
+                fun helper() {
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error('after helper');
+                """,
+                "after helper",
+            ),
+            (
+                "nested_try",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        let y := 2;
+                        try {
+                            return 3;
+                        } catch (e) {
+                            return -1;
+                        }
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error('after nested');
+                """,
+                "after nested",
+            ),
+            (
+                "return_from_catch_inside_outer_try",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        try {
+                            throw Error('inner');
+                        } catch (e) {
+                            return 1;
+                        }
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error('after catch return');
+                """,
+                "after catch return",
+            ),
+            (
+                "int_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error(123);
+                """,
+                123,
+            ),
+            (
+                "float_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error(1.5);
+                """,
+                1.5,
+            ),
+            (
+                "bool_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error(true);
+                """,
+                True,
+            ),
+            (
+                "null_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                let err := Error('x');
+                err.message := null;
+                throw err;
+                """,
+                None,
+            ),
+        ]
+    )
+    def test_return_from_try_unwinds_throw_stack(
+        self, _name: str, program: str, expected_message: str | int | float | bool | None
+    ) -> None:
+        with pytest.raises(UncaughtHogVMException) as exc_info:
+            self._run_program(program)
+        assert exc_info.value.type == "Error"
+        assert exc_info.value.message == expected_message
+        assert str(exc_info.value) == f"Error('{expected_message}')"
+
+    @parameterized.expand(
+        [
+            (
+                "oversized_int",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                let n := 10;
+                for (let i := 0; i < 13; i := i + 1) {
+                    n := n * n;
+                }
+                throw Error(n);
+                """,
+                10**8192,
+                "Error('<int>')",
+            ),
+            (
+                "collection_message",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error([1, 2, 3]);
+                """,
+                [1, 2, 3],
+                "Error('<list>')",
+            ),
+        ]
+    )
+    def test_return_from_try_bounds_non_scalar_error_message_formatting(
+        self, _name: str, program: str, expected_message: object, expected_str: str
+    ) -> None:
+        with pytest.raises(UncaughtHogVMException) as exc_info:
+            self._run_program(program)
+        assert exc_info.value.type == "Error"
+        assert exc_info.value.message == expected_message
+        assert str(exc_info.value) == expected_str
+
+    @parameterized.expand(
+        [
+            (
+                "callee_returns_from_try_inside_caller_try",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 42;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                try {
+                    let v := helper();
+                    throw Error('caller');
+                } catch (e) {
+                    return e.message;
+                }
+                """,
+                "caller",
+            ),
+            (
+                "callee_returns_from_nested_try_inside_caller_try",
+                """
+                fun helper() {
+                    try {
+                        try {
+                            return 42;
+                        } catch (e) {
+                            return -1;
+                        }
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                try {
+                    helper();
+                    throw Error('caller');
+                } catch (e) {
+                    return e.message;
+                }
+                """,
+                "caller",
+            ),
+            (
+                "callee_without_try_inside_caller_try",
+                """
+                fun helper() {
+                    return 42;
+                }
+                try {
+                    helper();
+                    throw Error('caller');
+                } catch (e) {
+                    return e.message;
+                }
+                """,
+                "caller",
+            ),
+            (
+                "nested_function_caller_try",
+                """
+                fun inner() {
+                    let x := 1;
+                    try {
+                        return 1;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                fun outer() {
+                    try {
+                        inner();
+                        throw Error('outer');
+                    } catch (e) {
+                        return e.message;
+                    }
+                }
+                return outer();
+                """,
+                "outer",
+            ),
+        ]
+    )
+    def test_return_preserves_caller_try_frame(self, _name: str, program: str, expected: str) -> None:
+        assert self._run_program(program) == expected
+
+    def test_saved_bytecode_return_from_try_unwinds_throw_stack(self) -> None:
+        bytecode: list[Any] = [
+            "_H",
+            1,
+            op.CALLABLE,
+            "helper",
+            0,
+            0,
+            30,
+            op.INTEGER,
+            1,
+            op.TRY,
+            10,
+            op.INTEGER,
+            2,
+            op.GET_LOCAL,
+            1,
+            op.RETURN,
+            op.POP,
+            op.POP_TRY,
+            op.JUMP,
+            14,
+            op.GET_LOCAL,
+            1,
+            op.STRING,
+            "type",
+            op.GET_PROPERTY,
+            op.INTEGER,
+            0,
+            op.RETURN,
+            op.JUMP,
+            2,
+            op.POP,
+            op.THROW,
+            op.POP,
+            op.POP,
+            op.NULL,
+            op.RETURN,
+            op.POP,
+            op.CLOSURE,
+            0,
+            op.GET_LOCAL,
+            0,
+            op.CALL_LOCAL,
+            0,
+            op.POP,
+            op.STRING,
+            "after helper",
+            op.CALL_GLOBAL,
+            "Error",
+            1,
+            op.THROW,
+            op.POP,
+        ]
+        with pytest.raises(UncaughtHogVMException) as exc_info:
+            execute_bytecode(bytecode)
+        assert exc_info.value.type == "Error"
+        assert exc_info.value.message == "after helper"
+
+    def test_imported_chunk_fallthrough_unwinds_only_child_try_frame(self) -> None:
+        result = execute_bytecode(
+            {
+                "root": {
+                    "bytecode": [
+                        "_H",
+                        1,
+                        op.TRY,
+                        15,
+                        op.STRING,
+                        "child",
+                        op.CALL_GLOBAL,
+                        "import",
+                        1,
+                        op.POP,
+                        op.STRING,
+                        "after import",
+                        op.CALL_GLOBAL,
+                        "Error",
+                        1,
+                        op.THROW,
+                        op.POP_TRY,
+                        op.RETURN,
+                        op.STRING,
+                        "message",
+                        op.GET_PROPERTY,
+                        op.RETURN,
+                    ]
+                },
+                "child": {"bytecode": ["_H", 1, op.INTEGER, 1, op.TRY, 1]},
+            }
+        ).result
+        assert result == "after import"
+
     def test_multiple_bytecodes(self):
         ret = lambda string: {"bytecode": ["_H", 1, op.STRING, string, op.RETURN]}
         call = lambda chunk: {"bytecode": ["_H", 1, op.STRING, chunk, op.CALL_GLOBAL, "import", 1, op.RETURN]}

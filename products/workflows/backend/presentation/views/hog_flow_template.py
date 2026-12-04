@@ -35,6 +35,7 @@ from products.workflows.backend.facade.workflows import SUPPORTED_ACTION_TYPES, 
 from products.workflows.backend.presentation.views.hog_flow_fields import (
     HogFlowActionTypeField,
     HogFlowConditionFiltersSerializer,
+    HogFlowFiltersSerializer,
     HogFlowMaskingSerializer,
     HogFlowVariableSerializer,
 )
@@ -87,7 +88,7 @@ class HogFlowTemplateActionSerializer(serializers.Serializer):
     )
     created_at = serializers.IntegerField(required=False)
     updated_at = serializers.IntegerField(required=False)
-    filters = HogFunctionFiltersSerializer(required=False, default=None, allow_null=True)
+    filters = HogFlowFiltersSerializer(required=False, default=None, allow_null=True)
     type = HogFlowActionTypeField(
         choices=SUPPORTED_ACTION_TYPES,
         help_text="One of: " + " | ".join(SUPPORTED_ACTION_TYPES) + ".",
@@ -302,7 +303,7 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
 
         # Load global templates from files
         try:
-            file_templates = list_global_templates()
+            file_templates = list_global_templates(self.team)
         except Exception as e:
             logger.warning("Failed to load global templates from files", error=str(e))
             file_templates = []
@@ -325,7 +326,7 @@ class HogFlowTemplateViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.Gen
         template_id: str = kwargs["pk"]
 
         # Check if it's a global template from files
-        file_template = get_global_template(template_id)
+        file_template = get_global_template(template_id, self.team)
         if file_template:
             return Response(file_template)
 

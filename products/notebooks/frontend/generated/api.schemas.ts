@@ -589,6 +589,17 @@ export interface ReusableWidgetVersionPageApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -632,6 +643,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -733,6 +749,8 @@ export const NotebookAppBlockKindEnumApi = {
 /**
  * * `auto` - Automatic
  * * `select` - Dropdown
+ * * `query_select` - Query dropdown
+ * * `date_range` - Date range
  * * `slider` - Slider
  * * `table` - Editable table
  */
@@ -741,6 +759,8 @@ export type NotebookAppInputKindEnumApi = (typeof NotebookAppInputKindEnumApi)[k
 export const NotebookAppInputKindEnumApi = {
     Auto: 'auto',
     Select: 'select',
+    QuerySelect: 'query_select',
+    DateRange: 'date_range',
     Slider: 'slider',
     Table: 'table',
 } as const
@@ -834,10 +854,17 @@ export interface NotebookAppBlockApi {
      * @maxLength 80
      */
     variable?: string
+    /**
+     * End date variable for a date range.
+     * @maxLength 80
+     */
+    end_variable?: string
     /** Control used for an input.
      *
      * * `auto` - Automatic
      * * `select` - Dropdown
+     * * `query_select` - Query dropdown
+     * * `date_range` - Date range
      * * `slider` - Slider
      * * `table` - Editable table */
     input_kind?: NotebookAppInputKindEnumApi
@@ -847,6 +874,11 @@ export interface NotebookAppBlockApi {
      * @items.maxLength 80
      */
     table_columns?: string[]
+    /**
+     * Column supplying choices for a query dropdown.
+     * @maxLength 256
+     */
+    option_column?: string
     /**
      * Allowed values for a dropdown.
      * @maxItems 100
@@ -1008,6 +1040,29 @@ export interface PatchedNotebookApi {
      */
     app_revision?: number
     _create_in_folder?: string
+}
+
+export interface NotebookAppComputeRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    /** @maxLength 200 */
+    node_id: string
+}
+
+export interface NotebookAppComputeResultApi {
+    text?: string
+    columns?: string[]
+    rows?: unknown[][]
+}
+
+export interface NotebookAppDraftComputeRequestApi {
+    /** @minimum 0 */
+    revision: number
+    variables: NotebookVariableApi[]
+    /** @maxLength 200 */
+    node_id: string
+    layout: NotebookAppLayoutApi
 }
 
 export interface NotebookAppDraftQueryRequestApi {

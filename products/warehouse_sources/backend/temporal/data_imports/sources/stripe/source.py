@@ -1,6 +1,8 @@
 import re
+import dataclasses
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable, Iterator
 from datetime import timedelta
-from typing import TYPE_CHECKING, Optional, cast
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from django.db import close_old_connections, connection
 
@@ -12,6 +14,7 @@ if TYPE_CHECKING:
     from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC
 
 from posthog.exceptions_capture import capture_exception
+from posthog.integrations import IntegrationRecord
 from posthog.models.integration import OauthIntegration
 
 from products.warehouse_sources.backend.facade.source_config import (
@@ -98,22 +101,17 @@ STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
 )
 
 # Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
-# don't cover the endpoint. The user can't grant it on the token: only an accepted app permission
-# update or a restricted API key gives access.
-STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' permission"
-STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = (
-    "If your Stripe dashboard shows a pending permission update for the PostHog app, approve it. "
-    "Otherwise, connect with a restricted API key that has read access to this table."
-)
+# don't cover the endpoint. The user can't add a permission to the app, so a restricted API key is
+# the way to read the table.
+STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' scope"
+STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = "Connect Stripe with a restricted API key that has read access instead."
 STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
     f"The PostHog Stripe app doesn't have access to this table. {STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}"
 )
 # get_non_retryable_errors has no auth method, so this copy also has to hold for an API key.
 STRIPE_READ_ONLY_SCOPE_SYNC_ERROR = (
     "Your Stripe connection doesn't have read access to this table, so syncing for it was turned off. "
-    "If you connected with OAuth and your Stripe dashboard shows a pending permission update for the PostHog app, "
-    "approve it. Otherwise, connect with a restricted API key that has read access to this table. "
-    "Then turn syncing back on."
+    "Connect Stripe with a restricted API key that has read access, then turn syncing back on."
 )
 
 STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN = "Full access secret keys aren't allowed for this API"
@@ -162,6 +160,66 @@ PERMISSIONS = [
 STRIPE_PERMISSION_NAME_PATTERN = re.compile(r"\brak_[a-z0-9_]+")
 
 STRIPE_API_KEYS_URL = f"{STRIPE_BASE_URL}/apikeys/create?name=PostHog&{'&'.join([f'permissions[{i}]={permission}' for i, permission in enumerate(PERMISSIONS)])}"
+
+
+# Stripe's rejections of the access token itself. Each is also a key of `get_non_retryable_errors`.
+STRIPE_TOKEN_REJECTED_PATTERNS = (
+    "401 Client Error: Unauthorized for url: https://api.stripe.com",
+    "Expired API Key provided",
+    "The request does not have valid authentication credentials",
+    "Invalid API Key provided",
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _StripeApiKey:
+    token: str
+    # Stripe refused the refresh token, but the integration is not terminal yet: a later refresh
+    # round can still succeed, so a rejection of this token must stay retryable.
+    refresh_recoverable: bool = False
+
+
+def _stripe_grant_rejected(integration: IntegrationRecord) -> bool:
+    """Whether Stripe refused the refresh token itself, either for good or in the current failure streak."""
+    config = integration.config
+    return bool(config.get("refresh_terminal") or config.get("refresh_invalid_grant_count"))
+
+
+def _retry_token_rejection_until_terminal(
+    items: Callable[[], Iterable[Any] | AsyncIterable[Any]], refresh_recoverable: Callable[[], bool]
+) -> Callable[[], Iterable[Any] | AsyncIterable[Any]]:
+    """Raise Stripe's rejection of the access token as the retryable refresh error while a refresh can still recover.
+
+    The rejection is non-retryable and turns the table off, which no later refresh turns back on.
+    """
+
+    def retryable(error: Exception) -> bool:
+        return refresh_recoverable() and any(pattern in str(error) for pattern in STRIPE_TOKEN_REJECTED_PATTERNS)
+
+    def sync_items(rows: Iterable[Any]) -> Iterator[Any]:
+        try:
+            yield from rows
+        except Exception as e:
+            if retryable(e):
+                raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR) from e
+            raise
+
+    async def async_items(rows: AsyncIterable[Any]) -> AsyncIterator[Any]:
+        try:
+            async for row in rows:
+                yield row
+        except Exception as e:
+            if retryable(e):
+                raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR) from e
+            raise
+
+    def wrapped() -> Iterable[Any] | AsyncIterable[Any]:
+        rows = items()
+        if isinstance(rows, AsyncIterable):
+            return async_items(cast(AsyncIterable[Any], rows))
+        return sync_items(cast(Iterable[Any], rows))
+
+    return wrapped
 
 
 @SourceRegistry.register
@@ -565,40 +623,45 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         }
 
     def _get_api_key(self, config: StripeSourceConfig, team_id: int) -> str:
+        return self._resolve_api_key(config, team_id).token
+
+    def _resolve_api_key(self, config: StripeSourceConfig, team_id: int) -> _StripeApiKey:
         if config.auth_method.selection == "api_key":
             if not config.auth_method.stripe_secret_key:
                 raise ValueError("Missing Stripe API key")
-            return config.auth_method.stripe_secret_key
+            return _StripeApiKey(config.auth_method.stripe_secret_key)
 
         if not config.auth_method.stripe_integration_id:
             raise ValueError("Missing Stripe integration ID")
 
         integration = self.get_oauth_integration(config.auth_method.stripe_integration_id, team_id)
 
-        # A terminal integration has a dead refresh token. Do not refresh it.
-        if integration.config.get("refresh_terminal"):
-            raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
-
+        # Stripe can reject the refresh token while the stored access token still works, so a
+        # rejected grant does not stop the sync. Stripe's own 401 decides when the token is dead.
+        # A terminal integration is not refreshed again.
         oauth_integration = OauthIntegration(integration)
-        if oauth_integration.access_token_expired():
+        if not integration.config.get("refresh_terminal") and oauth_integration.access_token_expired():
             integration = oauth_integration.refresh_access_token()
-            # A failed refresh does not raise. It can make the integration terminal.
-            if integration.config.get("refresh_terminal"):
-                raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
-            # Stripe's 401 for a dead token is non-retryable. Raise a retryable error before it.
-            if OauthIntegration(integration).access_token_expired(time_threshold=timedelta(minutes=1)):
+            # A failed refresh does not raise. A transient failure leaves an expired token, and
+            # Stripe's 401 for it is non-retryable, so raise a retryable error before it.
+            if not _stripe_grant_rejected(integration) and OauthIntegration(integration).access_token_expired(
+                time_threshold=timedelta(minutes=1)
+            ):
                 raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR)
 
         if not integration.access_token:
             raise ValueError("Stripe access token not found")
-        return integration.access_token
+        return _StripeApiKey(
+            integration.access_token,
+            refresh_recoverable=_stripe_grant_rejected(integration) and not integration.config.get("refresh_terminal"),
+        )
 
-    def _get_api_key_closing_connection(self, config: StripeSourceConfig, team_id: int) -> str:
+    def _resolve_api_key_closing_connection(self, config: StripeSourceConfig, team_id: int) -> _StripeApiKey:
         # Runs in a long-lived executor thread outside Django's request cycle, so close the
         # connection an OAuth lookup opens instead of leaving it idle on that thread.
         close_old_connections()
         try:
-            return self._get_api_key(config, team_id)
+            return self._resolve_api_key(config, team_id)
         finally:
             connection.close()
 
@@ -865,9 +928,14 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         inputs: SourceInputs,
     ) -> SourceResponse:
         webhook_source_manager = self.get_webhook_source_manager(inputs)
+        resolved_key: list[_StripeApiKey] = []
 
-        return stripe_source(
-            api_key=lambda: self._get_api_key(config, inputs.team_id),
+        def remember(api_key: _StripeApiKey) -> str:
+            resolved_key[:] = [api_key]
+            return api_key.token
+
+        response = stripe_source(
+            api_key=lambda: remember(self._resolve_api_key(config, inputs.team_id)),
             account_id=config.stripe_account_id,
             endpoint=inputs.schema_name,
             should_use_incremental_field=inputs.should_use_incremental_field,
@@ -884,12 +952,16 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # conversion that declares a parent without threading these silently keeps polling
             # the parent API while the fan-out telemetry reports otherwise.
             use_warehouse_parent=inputs.fanout_warehouse_reuse,
-            api_key_provider=lambda: self._get_api_key_closing_connection(config, inputs.team_id),
+            api_key_provider=lambda: remember(self._resolve_api_key_closing_connection(config, inputs.team_id)),
             include_zero_balance_customers=bool(
                 config.balance_history_all_customers and config.balance_history_all_customers.enabled
             ),
             parent_gated_expand_enabled=lambda: is_team_flag_enabled(inputs.team_id, STRIPE_HAS_PAYMENT_METHOD_FLAG),
         )
+        response.items = _retry_token_rejection_until_terminal(
+            response.items, lambda: bool(resolved_key) and resolved_key[0].refresh_recoverable
+        )
+        return response
 
     def get_required_parent_schemas(self, schema_name: str) -> list[str]:
         # These sweeps run from the SDK rather than a DependentEndpointConfig, so the dependency

@@ -26,6 +26,16 @@ _CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES = (
     f"NOT (scope = 'Canvas' AND item_id NOT IN (SELECT toString(id) FROM {CANVASES_TABLE}))"
 )
 
+# Boards log under the Dashboard scope, marked by `detail.type`. Their rows follow
+# `system._dashboard_v2_boards`, which lists the boards a caller may open, as `restrict_dashboard_v2_activity`
+# does for the REST feeds.
+BOARDS_TABLE = "system._dashboard_v2_boards"
+_BOARD_ROWS = "scope = 'Dashboard' AND JSONExtractString(detail, 'type') = 'dashboard_v2'"
+_BOARD_ROWS_HIDDEN = f"NOT ({_BOARD_ROWS})"
+_BOARD_ROWS_LIMITED_TO_READABLE_BOARDS = (
+    f"NOT ({_BOARD_ROWS} AND item_id NOT IN (SELECT toString(id) FROM {BOARDS_TABLE}))"
+)
+
 # Bumped whenever the compilation shape changes in a way the hashed inputs below cannot see, e.g. a rule
 # key starting to matter, or a predicate gaining a clause that reads a new column.
 _POLICY_SHAPE = 1
@@ -48,15 +58,21 @@ def activity_log_visibility_policy_version() -> str:
         {
             "shape": _POLICY_SHAPE,
             "rules": [[rule["scope"], sorted(rule["activities"])] for rule in activity_visibility_restrictions],
-            "scope_predicates": [_LOOP_ROWS_HIDDEN, _CANVAS_ROWS_HIDDEN, _CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES],
+            "scope_predicates": [
+                _LOOP_ROWS_HIDDEN,
+                _CANVAS_ROWS_HIDDEN,
+                _CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES,
+                _BOARD_ROWS_HIDDEN,
+                _BOARD_ROWS_LIMITED_TO_READABLE_BOARDS,
+            ],
         },
         sort_keys=True,
     )
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
-@lru_cache(maxsize=2)
-def activity_visibility_predicates(canvases_readable: bool) -> tuple[Expr, ...]:
+@lru_cache(maxsize=4)
+def activity_visibility_predicates(canvases_readable: bool, boards_readable: bool) -> tuple[Expr, ...]:
     """HogQL form of the activity-log visibility rules, for the federated `system.activity_logs` read.
 
     A second compiler over the same rule list that `ActivityLogVisibilityManager.build_exclusion_query`
@@ -75,7 +91,8 @@ def activity_visibility_predicates(canvases_readable: bool) -> tuple[Expr, ...]:
     `canvases_readable` says whether `system.canvases` is in the caller's schema. When the canvas
     resource is denied outright the table is removed (see `_apply_system_table_access`), and a
     predicate referencing it would raise rather than filter — so Canvas rows are dropped instead,
-    which is what a caller who may read no canvas would see anyway.
+    which is what a caller who may read no canvas would see anyway. `boards_readable` does the same for
+    v2 board rows and `system._dashboard_v2_boards`.
     """
     # Deferred to keep the ORM off this module's import path, as elsewhere in the schema layer.
     from posthog.models.activity_logging.activity_log import activity_visibility_restrictions  # noqa: PLC0415
@@ -92,4 +109,5 @@ def activity_visibility_predicates(canvases_readable: bool) -> tuple[Expr, ...]:
     ]
     compiled.append(parse_expr(_LOOP_ROWS_HIDDEN))
     compiled.append(parse_expr(_CANVAS_ROWS_LIMITED_TO_READABLE_CANVASES if canvases_readable else _CANVAS_ROWS_HIDDEN))
+    compiled.append(parse_expr(_BOARD_ROWS_LIMITED_TO_READABLE_BOARDS if boards_readable else _BOARD_ROWS_HIDDEN))
     return tuple(compiled)

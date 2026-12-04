@@ -10,6 +10,8 @@ from posthog.hogql.database.lazy_join_tags import (
     DEFINITION_METADATA,
     DEFINITION_TAGS,
     ENDPOINT_CURRENT_VERSION,
+    REPLAY_SCANNER_SWEEP_STATE,
+    SOURCE_SCHEMA_STATUS,
     TASK_LATEST_RUN,
     TICKET_ASSIGNMENT,
     TICKET_TAGS,
@@ -38,15 +40,27 @@ from posthog.hogql.database.models import (
     UUIDDatabaseField,
 )
 from posthog.hogql.database.postgres_table import PostgresTable, build_function_call
-from posthog.hogql.database.schema.activity_log_visibility import CANVASES_TABLE, activity_visibility_predicates
+from posthog.hogql.database.schema.activity_log_visibility import (
+    BOARDS_TABLE,
+    CANVASES_TABLE,
+    activity_visibility_predicates,
+)
+from posthog.hogql.database.schema.definition_usage import (
+    PROPERTY_DEFINITION_TYPES,
+    event_definition_usage,
+    property_definition_usage,
+)
 from posthog.hogql.database.schema.information_schema import information_schema_node
 from posthog.hogql.database.schema.integrations import integrations
 from posthog.hogql.database.schema.tagged_items import TaggedItemsTable
 from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.errors import ResolutionError
 from posthog.hogql.escape_sql import escape_clickhouse_string
+from posthog.hogql.functions.mapping import HOGQL_COMPARISON_MAPPING
+from posthog.hogql.helpers.timestamp_visitor import is_time_or_interval_constant
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property_access_types import RestrictedProperty
+from posthog.hogql.visitor import clone_expr
 
 from posthog.constants import AvailableFeature
 from posthog.scopes.catalog import APIScopeObject
@@ -79,10 +93,14 @@ from products.customer_analytics.backend.facade.hogql import (
     feature_request_product_areas,
     feature_requests,
 )
-from products.dashboards.backend.facade.hogql import dashboard_tiles, dashboards
+from products.dashboards.backend.facade.hogql import dashboard_tiles, dashboard_v2_boards, dashboards
 from products.signals.backend.facade.constants import SIGNAL_USAGE_START
 from products.slack_app.backend.facade.constants import PUBLIC_CHANNEL_CONVERSATION_TYPES
-from products.warehouse_sources.backend.facade.types import DIRECT_ENGINE_BY_SOURCE_TYPE
+from products.warehouse_sources.backend.facade.types import (
+    DIRECT_ENGINE_BY_SOURCE_TYPE,
+    SOURCE_STATUS_BY_SCHEMA_STATUS,
+    SOURCE_STATUS_WITH_NO_ENABLED_SCHEMA,
+)
 
 # Source types that map to a direct-SQL engine, so a source of this type can be live-queried through a
 # connection. Plain strings, not the enum members: these end up in the pickled catalog, which only
@@ -469,12 +487,13 @@ def _platform_instances_table(
             ),
             "state": StringDatabaseField(name="state", description="Platform state of this group."),
             "last_notified_at": DateTimeDatabaseField(name="last_notified_at", nullable=True),
+            "firing_started_at": DateTimeDatabaseField(name="firing_started_at", nullable=True),
         },
     )
 
 
 # The columns that read the instances. A query that reads none of them skips the instance read.
-_RUNTIME_COLUMNS = frozenset({"state", "last_notified_at"})
+_RUNTIME_COLUMNS = frozenset({"state", "last_notified_at", "firing_started_at"})
 
 
 def _without_runtime_reads(
@@ -518,6 +537,8 @@ insight_alert_rows: _InsightReadGatedTable = _InsightReadGatedTable(
         "calculation_interval": StringDatabaseField(name="calculation_interval"),
         "condition": StringJSONDatabaseField(name="condition"),
         "config": StringJSONDatabaseField(name="config"),
+        "detector_config": StringJSONDatabaseField(name="detector_config", nullable=True),
+        "investigation_agent_enabled": BooleanDatabaseField(name="investigation_agent_enabled"),
         "created_at": DateTimeDatabaseField(name="created_at"),
         "last_notified_at": DateTimeDatabaseField(name="last_notified_at"),
         "last_checked_at": DateTimeDatabaseField(name="last_checked_at"),
@@ -547,14 +568,20 @@ platform_insight_alert_instances: PostgresTable = _platform_instances_table(
 
 
 # `calculation_interval` maps each platform interval to the insight cadence it stands for. Keep the mapping in sync
-# with `RECURRENCE` in products/alerts/backend/platform_insight_alert.py.
+# with `RECURRENCE` in products/alerts/backend/platform_insight_alert.py, and the detector and investigation reads in
+# sync with `_row_settings` there.
 def _insight_alerts_select() -> ast.SelectQuery | ast.SelectSetQuery:
     return parse_select(
         """
         SELECT
             toString(id) AS id, name, insight_id, enabled, state, calculation_interval, condition, config,
             created_at, last_notified_at, last_checked_at, next_check_at, snoozed_until, skip_weekend,
-            schedule_restriction
+            schedule_restriction,
+            NULL AS firing_started_at,
+            NULL AS check_status,
+            NULL AS consecutive_failures,
+            coalesce(nullIf(JSONExtractString(detector_config, 'type'), ''), 'threshold') AS detector_type,
+            investigation_agent_enabled
         FROM system._insight_alert_rows
         UNION ALL
         SELECT
@@ -585,14 +612,20 @@ def _insight_alerts_select() -> ast.SelectQuery | ast.SelectSetQuery:
             c.next_check_at AS next_check_at,
             c.snooze_until AS snoozed_until,
             JSONExtractBool(c.source_config, 'skip_weekend') AS skip_weekend,
-            c.schedule_restriction AS schedule_restriction
+            c.schedule_restriction AS schedule_restriction,
+            i.firing_started_at AS firing_started_at,
+            c.check_status AS check_status,
+            c.consecutive_failures AS consecutive_failures,
+            coalesce(nullIf(JSONExtractString(c.source_config, 'condition', 'detector', 'type'), ''), 'threshold') AS detector_type,
+            JSONExtractBool(c.source_config, 'investigation_agent_enabled') AS investigation_agent_enabled
         FROM system._platform_insight_alerts AS c
         LEFT JOIN (
             SELECT
                 configuration_id,
                 max(state = 'firing') AS any_firing,
                 any(state) AS any_state,
-                max(last_notified_at) AS last_notified_at
+                max(last_notified_at) AS last_notified_at,
+                minIf(firing_started_at, state = 'firing') AS firing_started_at
             FROM system._platform_insight_alert_instances
             GROUP BY configuration_id
         ) AS i ON i.configuration_id = c.id
@@ -651,7 +684,11 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
         ),
         "last_checked_at": DateTimeDatabaseField(
             name="last_checked_at",
-            description="When the alert was last evaluated. NULL for an alert the alerts platform evaluates.",
+            nullable=True,
+            description=(
+                "When the alert was last evaluated. NULL for an alert the alerts platform evaluates, because the "
+                "platform keeps its check times in its check history rather than on the alert."
+            ),
         ),
         "next_check_at": DateTimeDatabaseField(
             name="next_check_at", description="When the alert is next scheduled to be evaluated."
@@ -665,6 +702,385 @@ alerts: _InsightAlertsTable = _InsightAlertsTable(
         "schedule_restriction": StringJSONDatabaseField(
             name="schedule_restriction", description="JSON restricting which days/hours the alert may fire."
         ),
+        "firing_started_at": DateTimeDatabaseField(
+            name="firing_started_at",
+            nullable=True,
+            description=(
+                "When the current firing began; for a grouped alert, the earliest start among its firing groups. "
+                "Unlike last_notified_at, it stays the same for every repeat notification of one firing. NULL when "
+                "the alert is not firing, and for an alert the alerts platform does not evaluate."
+            ),
+        ),
+        "check_status": StringDatabaseField(
+            name="check_status",
+            nullable=True,
+            description=(
+                "Whether the alert's checks succeed: 'ok', 'errored' or 'broken'. NULL for an alert the alerts "
+                "platform does not evaluate."
+            ),
+        ),
+        "consecutive_failures": IntegerDatabaseField(
+            name="consecutive_failures",
+            nullable=True,
+            description=(
+                "How many checks in a row have failed; 0 once a check succeeds. NULL for an alert the alerts "
+                "platform does not evaluate."
+            ),
+        ),
+        "detector_type": StringDatabaseField(
+            name="detector_type",
+            description=(
+                "How the alert decides to fire: 'threshold' for a fixed bound, otherwise the anomaly detector's "
+                "type, e.g. 'zscore', 'ensemble', or 'llm' for the AI detector. Never NULL."
+            ),
+        ),
+        "investigation_agent_enabled": BooleanDatabaseField(
+            name="investigation_agent_enabled",
+            description="Whether each firing is sent to the investigation agent, which writes its findings to a notebook.",
+        ),
+    },
+)
+
+
+class _PlatformInsightAlertEventsTable(Table):
+    """The check history of the insight alerts in `system._platform_insight_alerts`, from the alerts platform's
+    ClickHouse table. That table carries the scope gate and the insight read gate, and the predicate keeps only
+    its alerts, so a reader without either gets no rows or an error rather than every check of the team."""
+
+    def get_predicates(self, context: Optional[HogQLContext] = None) -> list[Expr]:
+        # `configuration_id` is the second column of the sort key, so the IN prunes the read.
+        return [parse_expr("configuration_id IN (SELECT id FROM system._platform_insight_alerts)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "platform_alert_events"
+
+    def to_printed_hogql(self) -> str:
+        return "_platform_insight_alert_events"
+
+
+# The labels, the group's key and the source detail stay out, because they hold raw breakdown values. A hidden field
+# would not keep them out, because a query that names a hidden field still reads it.
+platform_insight_alert_events: _PlatformInsightAlertEventsTable = _PlatformInsightAlertEventsTable(
+    description="Internal table of the check history of insight alerts the alerts platform holds; not for direct querying, use `system.alert_checks`.",
+    fields={
+        "team_id": IntegerDatabaseField(name="team_id", nullable=False, hidden=True),
+        "configuration_id": UUIDDatabaseField(name="configuration_id", nullable=False),
+        "alert_id": UUIDDatabaseField(name="alert_id", nullable=False),
+        "evaluation_key": StringDatabaseField(name="evaluation_key", nullable=False),
+        "kind": StringDatabaseField(name="kind", nullable=False),
+        "previous_state": StringDatabaseField(name="previous_state", nullable=False),
+        "state": StringDatabaseField(name="state", nullable=False),
+        "episode_started_at": DateTimeDatabaseField(name="episode_started_at"),
+        "value": FloatDatabaseField(name="value"),
+        "query_duration_ms": IntegerDatabaseField(name="query_duration_ms"),
+        "error_message": StringDatabaseField(name="error_message", nullable=False),
+        "consecutive_failures": IntegerDatabaseField(name="consecutive_failures", nullable=False),
+        "muted_notification": StringDatabaseField(name="muted_notification", nullable=False),
+        "occurred_at": DateTimeDatabaseField(name="occurred_at", nullable=False),
+    },
+)
+
+# The history table has no unique key, so a retried insert can leave two copies of one check. The inner read keeps one
+# row per `(configuration_id, alert_id, evaluation_key)`, the key the platform's own reads deduplicate on. A row with
+# the nil `alert_id` belongs to the whole check rather than to a group, as `CONFIGURATION_ROW_ALERT_ID` defines it.
+_ALERT_CHECKS_SELECT = """
+    SELECT
+        toString(coalesce(c.legacy_configuration_id, c.id)) AS alert_id,
+        if(
+            JSONExtractString(c.grouping, 'mode') = 'single' OR e.alert_id = toUUID('00000000-0000-0000-0000-000000000000'),
+            NULL,
+            toString(e.alert_id)
+        ) AS group_id,
+        e.occurred_at AS checked_at,
+        e.previous_state AS previous_state,
+        e.state AS state,
+        e.episode_started_at AS episode_started_at,
+        e.value AS value,
+        e.error_message AS error_message,
+        e.consecutive_failures AS consecutive_failures,
+        e.muted_notification AS muted_notification,
+        e.query_duration_ms AS query_duration_ms
+    FROM (
+        SELECT
+            configuration_id, alert_id, occurred_at, previous_state, state, episode_started_at, value, error_message,
+            consecutive_failures, muted_notification, query_duration_ms
+        FROM system._platform_insight_alert_events
+        WHERE kind IN {check_kinds}
+        LIMIT 1 BY configuration_id, alert_id, evaluation_key
+    ) AS e
+    INNER JOIN system._platform_insight_alerts AS c ON c.id = e.configuration_id
+"""
+
+
+_RANGE_OPS = frozenset(
+    {ast.CompareOperationOp.Gt, ast.CompareOperationOp.GtEq, ast.CompareOperationOp.Lt, ast.CompareOperationOp.LtEq}
+)
+_FLIPPED_RANGE_OPS = {
+    ast.CompareOperationOp.Gt: ast.CompareOperationOp.Lt,
+    ast.CompareOperationOp.GtEq: ast.CompareOperationOp.LtEq,
+    ast.CompareOperationOp.Lt: ast.CompareOperationOp.Gt,
+    ast.CompareOperationOp.LtEq: ast.CompareOperationOp.GtEq,
+}
+
+
+def _conjuncts(expr: Optional[ast.Expr]) -> list[ast.Expr]:
+    if expr is None:
+        return []
+    if isinstance(expr, ast.And):
+        return [conjunct for inner in expr.exprs for conjunct in _conjuncts(inner)]
+    if isinstance(expr, ast.Call) and expr.name == "and":
+        return [conjunct for inner in expr.args for conjunct in _conjuncts(inner)]
+    return [expr]
+
+
+def _reads_table(table_type: Optional[ast.Type], table: LazyTable) -> bool:
+    while isinstance(table_type, ast.TableAliasType):
+        table_type = table_type.table_type
+    return isinstance(table_type, ast.LazyTableType) and table_type.table is table
+
+
+def _is_column_of(expr: ast.Expr, column: str, table_type: ast.Type) -> bool:
+    if not isinstance(expr, ast.Field | ast.Alias):
+        return False
+    field_type = expr.type
+    while isinstance(field_type, ast.FieldAliasType):
+        field_type = field_type.type
+    return isinstance(field_type, ast.FieldType) and field_type.name == column and field_type.table_type is table_type
+
+
+class _AlertChecksTable(ScopedLazyTable):
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        from products.alerts_platform.backend.facade.api import check_kinds  # noqa: PLC0415
+
+        rows = parse_select(_ALERT_CHECKS_SELECT, placeholders={"check_kinds": ast.Constant(value=list(check_kinds()))})
+        assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None
+        checks = rows.select_from.table
+        assert isinstance(checks, ast.SelectQuery) and checks.where is not None
+        checks.where = ast.And(exprs=[checks.where, *self._checked_at_bounds(node)])
+        return rows
+
+    def _checked_at_bounds(self, node: ast.SelectQuery) -> list[ast.Expr]:
+        """The constant bounds on `checked_at` in the query's top-level conjuncts, as bounds on `occurred_at`. The
+        outer filter cannot pass the deduplication, so without them every read covers the full retention window.
+        Two copies of one check share `occurred_at`, so a bound keeps or drops both and the deduplication is the same.
+        """
+        # The table to add does not say which alias it reads for, and each alias is resolved in turn. A field keeps
+        # the type of the alias it was resolved against, so a bound applies only when one alias of this table is
+        # left and the field is on that alias.
+        if node.type is None:
+            return []
+        unresolved = [table for table in node.type.tables.values() if _reads_table(table, self)]
+        if len(unresolved) != 1:
+            return []
+        bounds: list[ast.Expr] = []
+        for conjunct in _conjuncts(node.where) + _conjuncts(node.prewhere):
+            if isinstance(conjunct, ast.Call) and conjunct.name in HOGQL_COMPARISON_MAPPING and len(conjunct.args) == 2:
+                conjunct = ast.CompareOperation(
+                    op=HOGQL_COMPARISON_MAPPING[conjunct.name], left=conjunct.args[0], right=conjunct.args[1]
+                )
+            if not isinstance(conjunct, ast.CompareOperation) or conjunct.op not in _RANGE_OPS:
+                continue
+            for field, bound, op in (
+                (conjunct.left, conjunct.right, conjunct.op),
+                (conjunct.right, conjunct.left, _FLIPPED_RANGE_OPS[conjunct.op]),
+            ):
+                if _is_column_of(field, "checked_at", unresolved[0]) and is_time_or_interval_constant(bound):
+                    bounds.append(
+                        ast.CompareOperation(
+                            op=op, left=ast.Field(chain=["occurred_at"]), right=clone_expr(bound, clear_types=True)
+                        )
+                    )
+        return bounds
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "alert_checks"
+
+    def to_printed_hogql(self) -> str:
+        return "alert_checks"
+
+
+alert_checks: _AlertChecksTable = _AlertChecksTable(
+    access_scope="alert",
+    description=(
+        "Check history of insight alerts; one row per check, or one per group per check for an alert that groups "
+        "by breakdown. Only alerts the alerts platform evaluates have rows here: an alert its own stack still "
+        "evaluates returns none. Checks are kept for 90 days. Bound `checked_at` with a constant range, such as "
+        "`checked_at > now() - INTERVAL 1 DAY`, so the read skips older checks."
+    ),
+    fields={
+        "alert_id": StringDatabaseField(name="alert_id", description="Alert the check belongs to; joins to alerts.id."),
+        "group_id": StringDatabaseField(
+            name="group_id",
+            nullable=True,
+            description="Id of the breakdown group this row is for, in an alert that groups by breakdown; NULL for a row about the whole alert.",
+        ),
+        "checked_at": DateTimeDatabaseField(name="checked_at", description="When the check ran."),
+        "previous_state": StringDatabaseField(
+            name="previous_state",
+            description="State before the check: 'not_firing', 'firing', 'errored', 'snoozed' or 'broken'.",
+        ),
+        "state": StringDatabaseField(
+            name="state",
+            description="State after the check, with the same values as previous_state. The check changed the state when the two differ.",
+        ),
+        "episode_started_at": DateTimeDatabaseField(
+            name="episode_started_at",
+            nullable=True,
+            description="Start of the firing this check concerns; on the check that resolved it, the firing it ended. NULL for a check that concerns no firing.",
+        ),
+        "value": FloatDatabaseField(
+            name="value", nullable=True, description="Value the check compared against the condition."
+        ),
+        "error_message": StringDatabaseField(
+            name="error_message", description="Why the check failed; empty for a check that succeeded."
+        ),
+        "consecutive_failures": IntegerDatabaseField(
+            name="consecutive_failures", description="Failed checks in a row up to and including this one."
+        ),
+        "muted_notification": StringDatabaseField(
+            name="muted_notification",
+            description="Notification that a snooze or cooldown held back on this check; empty when none was held back.",
+        ),
+        "query_duration_ms": IntegerDatabaseField(
+            name="query_duration_ms", nullable=True, description="How long the insight query took, in milliseconds."
+        ),
+    },
+)
+
+# Every investigation is of a platform evaluation, so an investigation shows exactly when its alert shows in
+# `system.alerts`. The platform alert's predicates carry the insight-read gate.
+insight_alert_investigation_rows: PostgresTable = PostgresTable(
+    name="_insight_alert_investigation_rows",
+    postgres_table_name="alerts_insightalertinvestigation",
+    access_scope="alert",
+    resource_level_access_only=True,
+    push_team_guard_with_predicates=True,
+    predicates=[parse_expr("configuration_id IN (SELECT id FROM system._platform_insight_alerts)")],
+    description="Internal table of insight alert investigations; not for direct querying, use `system.alert_investigations`.",
+    fields={
+        "id": StringDatabaseField(name="id", description="Investigation UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "configuration_id": StringDatabaseField(name="configuration_id", description="Platform configuration UUID."),
+        "evaluation_key": StringDatabaseField(name="evaluation_key"),
+        "episode_started_at": DateTimeDatabaseField(name="episode_started_at", nullable=True),
+        "kind": StringDatabaseField(name="kind"),
+        "status": StringDatabaseField(name="status"),
+        "verdict": StringDatabaseField(name="verdict", nullable=True),
+        "summary": StringDatabaseField(name="summary", nullable=True),
+        # Not nullable, so the notebook join compares it bare: ClickHouse cannot take join keys from the null-safe
+        # comparison a nullable field prints. A row with no notebook still joins none.
+        "notebook_id": StringDatabaseField(name="notebook_id", nullable=False),
+        "created_at": DateTimeDatabaseField(name="created_at"),
+    },
+)
+
+# The alert API shows an investigation's notebook link to anyone who may read the alert, so this reads under the
+# alert's scope and only the notebooks an investigation the reader sees links to.
+alert_investigation_notebooks: PostgresTable = PostgresTable(
+    name="_alert_investigation_notebooks",
+    postgres_table_name="posthog_notebook",
+    access_scope="alert",
+    resource_level_access_only=True,
+    push_team_guard_with_predicates=True,
+    predicates=[parse_expr("id IN (SELECT notebook_id FROM system._insight_alert_investigation_rows)")],
+    description="Internal table of the notebooks alert investigations wrote; not for direct querying, use `system.alert_investigations`.",
+    fields={
+        "id": StringDatabaseField(name="id", description="Notebook UUID."),
+        "team_id": IntegerDatabaseField(name="team_id", hidden=True),
+        "short_id": StringDatabaseField(name="short_id", description="Short id used in notebook links."),
+    },
+)
+
+
+def _alert_investigations_select(table_to_add: LazyTableToAdd) -> ast.SelectQuery:
+    rows = parse_select(
+        """
+        SELECT
+            toString(inv.id) AS id,
+            toString(coalesce(c.legacy_configuration_id, c.id)) AS alert_id,
+            inv.evaluation_key AS evaluation_key,
+            inv.episode_started_at AS episode_started_at,
+            inv.kind AS kind,
+            inv.status AS status,
+            inv.verdict AS verdict,
+            inv.summary AS summary,
+            nullIf(n.short_id, '') AS notebook_short_id,
+            inv.created_at AS created_at
+        FROM system._insight_alert_investigation_rows AS inv
+        INNER JOIN system._platform_insight_alerts AS c ON c.id = inv.configuration_id
+        LEFT JOIN system._alert_investigation_notebooks AS n ON n.id = inv.notebook_id
+        """
+    )
+    assert isinstance(rows, ast.SelectQuery) and rows.select_from is not None and rows.select_from.next_join
+    if "notebook_short_id" not in {chain[0] for chain in table_to_add.fields_accessed.values()}:
+        rows.select_from.next_join.next_join = None
+        rows.select = [
+            ast.Alias(alias=column.alias, expr=ast.Constant(value=None))
+            if isinstance(column, ast.Alias) and column.alias == "notebook_short_id"
+            else column
+            for column in rows.select
+        ]
+    return rows
+
+
+class _AlertInvestigationsTable(ScopedLazyTable):
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        return _alert_investigations_select(table_to_add)
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "alert_investigations"
+
+    def to_printed_hogql(self) -> str:
+        return "alert_investigations"
+
+
+alert_investigations: _AlertInvestigationsTable = _AlertInvestigationsTable(
+    access_scope="alert",
+    description=(
+        "Investigations the investigation agent ran on insight alert firings; one row per investigated evaluation. "
+        "Join to `system.alerts` on alert_id. Rows are kept for 90 days."
+    ),
+    fields={
+        "id": StringDatabaseField(name="id", description="Investigation UUID."),
+        "alert_id": StringDatabaseField(
+            name="alert_id", description="Alert that fired, as `system.alerts.id` shows it; joins to alerts.id."
+        ),
+        "evaluation_key": StringDatabaseField(
+            name="evaluation_key",
+            description="Key of the alert check this investigation belongs to; one investigation per alert and key.",
+        ),
+        "episode_started_at": DateTimeDatabaseField(
+            name="episode_started_at",
+            nullable=True,
+            description="When the firing episode this check belongs to started; NULL for an episode already open when the alerts platform took the alert over.",
+        ),
+        "kind": StringDatabaseField(
+            name="kind", description="'agent' for an investigation agent run, 'metrics' for a metrics-only check."
+        ),
+        "status": StringDatabaseField(
+            name="status",
+            description="Pipeline state: 'pending', 'running', 'done', 'failed', or 'skipped' (refused by the budget or cooldown).",
+        ),
+        "verdict": StringDatabaseField(
+            name="verdict",
+            nullable=True,
+            description="The agent's call on the firing: 'true_positive', 'false_positive', or 'inconclusive'; NULL until it decides.",
+        ),
+        "summary": StringDatabaseField(
+            name="summary",
+            nullable=True,
+            description="Short plain-text summary the agent wrote; NULL until it writes one.",
+        ),
+        "notebook_short_id": StringDatabaseField(
+            name="notebook_short_id",
+            nullable=True,
+            description="Short id of the notebook with the agent's full write-up; joins to notebooks.short_id. NULL when there is none.",
+        ),
+        "created_at": DateTimeDatabaseField(name="created_at", description="When the investigation was requested."),
     },
 )
 
@@ -987,13 +1403,10 @@ experiments: PostgresTable = PostgresTable(
             nullable=True,
             description="JSON statistical settings, e.g. the method (bayesian or frequentist) and its parameters.",
         ),
-        "_deleted": BooleanDatabaseField(name="deleted", nullable=True, hidden=True),
+        "_deleted": BooleanDatabaseField(name="deleted", hidden=True),
         "deleted": ExpressionField(
             name="deleted",
-            expr=ast.Call(
-                name="ifNull",
-                args=[ast.Call(name="toInt", args=[ast.Field(chain=["_deleted"])]), ast.Constant(value=0)],
-            ),
+            expr=ast.Call(name="toInt", args=[ast.Field(chain=["_deleted"])]),
             description="1 if the experiment has been deleted, 0 otherwise.",
         ),
     },
@@ -1063,6 +1476,84 @@ experiment_to_saved_metrics: _ExperimentScopedPostgresTable = _ExperimentScopedP
     },
 )
 
+
+def _enabled_schemas_with_status(status: str | None) -> ast.Expr:
+    should_sync = ast.Field(chain=["should_sync"])
+    if status is None:
+        return ast.Call(name="countIf", args=[should_sync])
+    is_status = ast.CompareOperation(
+        op=ast.CompareOperationOp.Eq, left=ast.Field(chain=["status"]), right=ast.Constant(value=status)
+    )
+    return ast.Call(name="countIf", args=[ast.And(exprs=[should_sync, is_status])])
+
+
+def _source_schema_status_select() -> ast.SelectQuery:
+    # Mirrors `effective_source_status`: only enabled schemas count, the strongest state wins, and a
+    # source with no enabled schema is paused. NULL when no enabled schema has a known state.
+    no_enabled = ast.CompareOperation(
+        op=ast.CompareOperationOp.Eq, left=_enabled_schemas_with_status(None), right=ast.Constant(value=0)
+    )
+    branches: list[ast.Expr] = [no_enabled, ast.Constant(value=str(SOURCE_STATUS_WITH_NO_ENABLED_SCHEMA))]
+    for schema_status, source_status in SOURCE_STATUS_BY_SCHEMA_STATUS:
+        branches.append(
+            ast.CompareOperation(
+                op=ast.CompareOperationOp.Gt,
+                left=_enabled_schemas_with_status(str(schema_status)),
+                right=ast.Constant(value=0),
+            )
+        )
+        branches.append(ast.Constant(value=str(source_status)))
+    branches.append(ast.Constant(value=None))
+    return ast.SelectQuery(
+        select=[
+            ast.Field(chain=["source_id"]),
+            ast.Alias(alias="status", expr=ast.Call(name="multiIf", args=branches)),
+        ],
+        select_from=ast.JoinExpr(table=ast.Field(chain=["system", "source_schemas"])),
+        where=ast.CompareOperation(
+            op=ast.CompareOperationOp.Eq, left=ast.Field(chain=["deleted"]), right=ast.Constant(value=0)
+        ),
+        group_by=[ast.Field(chain=["source_id"])],
+    )
+
+
+class _SourceSchemaStatusTable(LazyTable):
+    description: str = "Internal table backing `system.data_warehouse_sources.status`: each source's schema states."
+    fields: dict[str, FieldOrTable] = {
+        "source_id": StringDatabaseField(name="source_id", description="Source the schemas belong to."),
+        "status": StringDatabaseField(name="status", nullable=True, description="Status derived from the schemas."),
+    }
+
+    def lazy_select(
+        self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
+    ) -> ast.SelectQuery | ast.SelectSetQuery:
+        return _source_schema_status_select()
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        return "source_schema_status"
+
+    def to_printed_hogql(self) -> str:
+        return "source_schema_status"
+
+
+def source_schema_status_join(join_to_add: LazyJoinToAdd, context: HogQLContext, node: ast.SelectQuery) -> ast.JoinExpr:
+    if not join_to_add.fields_accessed:
+        raise ResolutionError("No fields requested from `data_warehouse_sources.schema_status`")
+    return ast.JoinExpr(
+        alias=join_to_add.to_table,
+        table=_source_schema_status_select(),
+        join_type="LEFT JOIN",
+        constraint=ast.JoinConstraint(
+            constraint_type="ON",
+            expr=ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq,
+                left=ast.Field(chain=[join_to_add.from_table, "id"]),
+                right=ast.Field(chain=[join_to_add.to_table, "source_id"]),
+            ),
+        ),
+    )
+
+
 data_warehouse_sources: PostgresTable = PostgresTable(
     name="data_warehouse_sources",
     postgres_table_name="posthog_externaldatasource",
@@ -1081,9 +1572,24 @@ data_warehouse_sources: PostgresTable = PostgresTable(
         "source_type": StringDatabaseField(
             name="source_type", description="Source connector type, e.g. 'Stripe', 'Postgres', 'Hubspot'."
         ),
-        "status": StringDatabaseField(
+        "_status": StringDatabaseField(name="status", hidden=True),
+        "schema_status": LazyJoin(
+            from_field=["id"],
+            join_table=_SourceSchemaStatusTable(),
+            resolver=SOURCE_SCHEMA_STATUS,
+            hidden=True,
+        ),
+        "status": ExpressionField(
             name="status",
-            description="Legacy source-level status, deprecated in favour of per-schema status in source_schemas.status; may be stale.",
+            expr=ast.Call(
+                name="coalesce",
+                args=[ast.Field(chain=["schema_status", "status"]), ast.Field(chain=["_status"])],
+            ),
+            description=(
+                "Source sync status rolled up from its enabled tables in source_schemas: Failed, Billing limits, "
+                "Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is "
+                "disabled. Matches the status the source API reports."
+            ),
         ),
         "access_method": StringDatabaseField(
             name="access_method",
@@ -1922,6 +2428,91 @@ session_recordings: PostgresTable = PostgresTable(
     },
 )
 
+
+def _main_environment_id(context: HogQLContext) -> int:
+    """The team id that project-level rows are stored under: the parent's for a child environment, else the team's own."""
+    if context.team is not None:
+        return int(context.team.parent_team_id or context.team.pk)
+    from posthog.models.scoping.manager import resolve_effective_team_id  # noqa: PLC0415
+
+    assert context.team_id is not None
+    return resolve_effective_team_id(context.team_id)
+
+
+class _ReplayScannerScopedPostgresTable(PostgresTable, DANGEROUS_NoTeamIdCheckTable):
+    """The sweep-state row carries the project's main environment as `team_id`, not the scanner's own team.
+
+    The framework's auto-injected `team_id = X` guard is skipped, because it would drop the rows of scanners
+    in child environments; isolation instead flows from the predicate scoping through `system.replay_scanners`,
+    whose own team_id guard the framework re-applies to the inner reference.
+    """
+
+    predicates: list[Expr] = [parse_expr("scanner_id IN (SELECT id FROM system.replay_scanners)")]
+
+    def to_printed_clickhouse(self, context: HogQLContext) -> str:
+        table = super().to_printed_clickhouse(context)
+        if context.team_id is None:
+            return table
+        # The predicate above runs in ClickHouse, so without this the Postgres read fetches every project's rows.
+        return f"(SELECT * FROM {table} WHERE team_id = {_main_environment_id(context)})"
+
+    def creator_owned_object_ids(
+        self, user_access_control: "UserAccessControl", team_id: Optional[int], candidate_ids: Optional[frozenset[str]]
+    ) -> frozenset[str]:
+        from products.replay_vision.backend.facade.api import scanner_ids_created_by  # noqa: PLC0415
+
+        if team_id is None:
+            raise ValueError("system._replay_scanner_sweep_states needs a team to resolve scanner access")
+        return scanner_ids_created_by(team_id=team_id, user_id=user_access_control.user.pk, scanner_ids=candidate_ids)
+
+
+replay_scanner_sweep_states: _ReplayScannerScopedPostgresTable = _ReplayScannerScopedPostgresTable(
+    name="_replay_scanner_sweep_states",
+    postgres_table_name="replay_vision_replayscannersweepstate",
+    access_scope="replay_scanner",
+    # Child of scanner: object-level access control applies to the parent scanner.
+    access_control_id_field="scanner_id",
+    description="Internal table backing the sweep columns of `system.replay_scanners`; not for direct querying.",
+    fields={
+        "scanner_id": UUIDDatabaseField(
+            name="scanner_id", description="Scanner the row belongs to; joins to `system.replay_scanners.id`."
+        ),
+        "estimated_monthly_observations": IntegerDatabaseField(
+            name="estimated_monthly_observations",
+            nullable=True,
+            description="Last projection of observations per month (NULL before the first estimate).",
+        ),
+        "last_swept_at": DateTimeDatabaseField(
+            name="last_swept_at", nullable=True, description="When the scheduled sweep last ran (NULL before it has)."
+        ),
+    },
+)
+
+
+def replay_scanner_sweep_state_join(
+    join_to_add: LazyJoinToAdd, context: HogQLContext, node: ast.SelectQuery
+) -> ast.JoinExpr:
+    if not join_to_add.fields_accessed:
+        raise ResolutionError("No fields requested from `replay_scanners.sweep_state`")
+    fields: dict[str, list[str | int]] = {**join_to_add.fields_accessed, "scanner_id": ["scanner_id"]}
+    return ast.JoinExpr(
+        table=ast.SelectQuery(
+            select=[ast.Alias(alias=alias, expr=ast.Field(chain=chain)) for alias, chain in fields.items()],
+            select_from=ast.JoinExpr(table=ast.Field(chain=["system", "_replay_scanner_sweep_states"])),
+        ),
+        alias=join_to_add.to_table,
+        join_type="LEFT JOIN",
+        constraint=ast.JoinConstraint(
+            constraint_type="ON",
+            expr=ast.CompareOperation(
+                op=ast.CompareOperationOp.Eq,
+                left=ast.Field(chain=[join_to_add.from_table, "id"]),
+                right=ast.Field(chain=[join_to_add.to_table, "scanner_id"]),
+            ),
+        ),
+    )
+
+
 replay_scanners: PostgresTable = PostgresTable(
     name="replay_scanners",
     postgres_table_name="replay_vision_replayscanner",
@@ -1930,6 +2521,8 @@ replay_scanners: PostgresTable = PostgresTable(
     # Inline scanners are throwaway rows behind one-off scans; REST never lists them either.
     predicates=[parse_expr("origin = 'configured'")],
     description="Replay Vision scanners: standing LLM probes over session recordings; one row per saved scanner.",
+    # `SELECT *` returned these two columns while the scanner row held them.
+    asterisk_traversers=["estimated_monthly_observations", "last_swept_at"],
     fields={
         "id": UUIDDatabaseField(
             name="id",
@@ -1972,13 +2565,20 @@ replay_scanners: PostgresTable = PostgresTable(
             nullable=True,
             description="Per-period credit cap for this scanner (NULL when uncapped).",
         ),
-        "estimated_monthly_observations": IntegerDatabaseField(
-            name="estimated_monthly_observations",
-            nullable=True,
+        "sweep_state": LazyJoin(
+            from_field=["id"],
+            to_field=["scanner_id"],
+            join_table="system._replay_scanner_sweep_states",
+            resolver=REPLAY_SCANNER_SWEEP_STATE,
+            hidden=True,
+        ),
+        "estimated_monthly_observations": FieldTraverser(
+            chain=["sweep_state", "estimated_monthly_observations"],
             description="Last projection of observations per month (NULL before the first estimate).",
         ),
-        "last_swept_at": DateTimeDatabaseField(
-            name="last_swept_at", nullable=True, description="When the scheduled sweep last ran (NULL before it has)."
+        "last_swept_at": FieldTraverser(
+            chain=["sweep_state", "last_swept_at"],
+            description="When the scheduled sweep last ran (NULL before it has).",
         ),
         "created_by_id": IntegerDatabaseField(
             name="created_by_id", nullable=True, description="User who created the scanner (NULL when deleted)."
@@ -2180,7 +2780,11 @@ class _ActivityLogsTable(PostgresTable):
         canvases_readable = (
             context is not None and context.database is not None and context.database.has_table(CANVASES_TABLE)
         )
-        return list(activity_visibility_predicates(canvases_readable))
+        # The board rule reads `system._dashboard_v2_boards`, removed the same way for a caller denied dashboards.
+        boards_readable = (
+            context is not None and context.database is not None and context.database.has_table(BOARDS_TABLE)
+        )
+        return list(activity_visibility_predicates(canvases_readable, boards_readable))
 
     def retention_start(self, team: Optional["Team"], team_id: Optional[int]) -> Optional[datetime]:
         from posthog.models.activity_logging.retention import activity_log_retention_start_for_team  # noqa: PLC0415
@@ -5015,9 +5619,6 @@ event_definitions: PostgresTable = PostgresTable(
 )
 
 
-_PROPERTY_DEFINITION_TYPES: dict[int, str] = {1: "event", 2: "person", 3: "group", 4: "session"}
-
-
 class _PropertyDefinitionsTable(PostgresTable):
     """Hides the properties that property-level access control denies the caller, as the REST list does.
 
@@ -5061,7 +5662,7 @@ property_definitions: _PropertyDefinitionsTable = _PropertyDefinitionsTable(
                 args=[
                     *(
                         arg
-                        for value, label in _PROPERTY_DEFINITION_TYPES.items()
+                        for value, label in PROPERTY_DEFINITION_TYPES.items()
                         for arg in (
                             ast.CompareOperation(
                                 op=ast.CompareOperationOp.Eq,
@@ -5141,12 +5742,23 @@ class SystemTables(TableNode):
         "activity_logs": TableNode(name="activity_logs", table=activity_logs),
         "actions": TableNode(name="actions", table=actions),
         "alerts": TableNode(name="alerts", table=alerts),
+        "alert_investigations": TableNode(name="alert_investigations", table=alert_investigations),
+        "_insight_alert_investigation_rows": TableNode(
+            name="_insight_alert_investigation_rows", table=insight_alert_investigation_rows, hidden=True
+        ),
+        "_alert_investigation_notebooks": TableNode(
+            name="_alert_investigation_notebooks", table=alert_investigation_notebooks, hidden=True
+        ),
         "_insight_alert_rows": TableNode(name="_insight_alert_rows", table=insight_alert_rows, hidden=True),
         "_platform_insight_alerts": TableNode(
             name="_platform_insight_alerts", table=platform_insight_alerts, hidden=True
         ),
         "_platform_insight_alert_instances": TableNode(
             name="_platform_insight_alert_instances", table=platform_insight_alert_instances, hidden=True
+        ),
+        "alert_checks": TableNode(name="alert_checks", table=alert_checks),
+        "_platform_insight_alert_events": TableNode(
+            name="_platform_insight_alert_events", table=platform_insight_alert_events, hidden=True
         ),
         "annotations": TableNode(name="annotations", table=annotations),
         "batch_export_backfills": TableNode(name="batch_export_backfills", table=batch_export_backfills),
@@ -5175,6 +5787,7 @@ class SystemTables(TableNode):
         "data_modeling_endpoints": TableNode(name="data_modeling_endpoints", table=endpoints),
         "data_warehouse_sources": TableNode(name="data_warehouse_sources", table=data_warehouse_sources),
         "data_warehouse_tables": TableNode(name="data_warehouse_tables", table=data_warehouse_tables),
+        "event_definition_usage": TableNode(name="event_definition_usage", table=event_definition_usage),
         "event_definitions": TableNode(name="event_definitions", table=event_definitions),
         "_event_definition_tagged_items": TableNode(
             name="_event_definition_tagged_items", table=event_definition_tagged_items, hidden=True
@@ -5259,6 +5872,7 @@ class SystemTables(TableNode):
         "review_queues": TableNode(name="review_queues", table=review_queues),
         "score_definitions": TableNode(name="score_definitions", table=score_definitions),
         "session_recording_playlists": TableNode(name="session_recording_playlists", table=session_recording_playlists),
+        "property_definition_usage": TableNode(name="property_definition_usage", table=property_definition_usage),
         "property_definitions": TableNode(name="property_definitions", table=property_definitions),
         "_property_definition_tagged_items": TableNode(
             name="_property_definition_tagged_items", table=property_definition_tagged_items, hidden=True
@@ -5267,6 +5881,9 @@ class SystemTables(TableNode):
             name="_property_definition_metadata", table=property_definition_metadata, hidden=True
         ),
         "replay_scanners": TableNode(name="replay_scanners", table=replay_scanners),
+        "_replay_scanner_sweep_states": TableNode(
+            name="_replay_scanner_sweep_states", table=replay_scanner_sweep_states, hidden=True
+        ),
         "revenue_analytics_config": TableNode(name="revenue_analytics_config", table=revenue_analytics_config),
         "scout_configs": TableNode(name="scout_configs", table=scout_configs),
         "scout_run_emissions": TableNode(name="scout_run_emissions", table=scout_run_emissions),
@@ -5286,6 +5903,7 @@ class SystemTables(TableNode):
         "surveys": TableNode(name="surveys", table=surveys),
         "survey_response_archives": TableNode(name="survey_response_archives", table=survey_response_archives),
         "_task_public_channels": TableNode(name="_task_public_channels", table=task_public_channels, hidden=True),
+        "_dashboard_v2_boards": TableNode(name="_dashboard_v2_boards", table=dashboard_v2_boards, hidden=True),
         "_task_public_slack_tasks": TableNode(
             name="_task_public_slack_tasks", table=task_public_slack_tasks, hidden=True
         ),
