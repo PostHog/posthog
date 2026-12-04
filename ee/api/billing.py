@@ -314,6 +314,10 @@ def user_has_billing_usage_spend_read_access(user: User, organization: Organizat
     return _member_billing_usage_spend_read_access_enabled(user, organization)
 
 
+def request_user_has_billing_access(request: Request, organization: Organization) -> bool:
+    return isinstance(request.user, User) and user_has_billing_access(request.user, organization)
+
+
 def is_token_auth_request(request: Request) -> bool:
     return get_authenticator_scopes(getattr(request, "successful_authenticator", None)) is not None
 
@@ -1471,7 +1475,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             raise ValidationError({"detail": "'campaign_slug' must be a string."})
 
         authorizer_actor: Optional[User] = None
-        if not isinstance(request.user, User) or not user_has_billing_access(request.user, organization):
+        if not request_user_has_billing_access(request, organization):
             if not campaign_slug or campaign_slug not in USER_CLAIMABLE_CAMPAIGN_SLUGS:
                 raise BillingRoleDenied(BillingRoleDenialReason.BILLING_ACCESS)
             authorizer_actor = _find_privileged_authorizer(organization)
