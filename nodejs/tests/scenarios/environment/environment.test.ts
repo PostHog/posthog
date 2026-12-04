@@ -291,7 +291,7 @@ describe('scenario environment', () => {
             ],
             [
                 "the workflows stack's ingestion process is not a stranger",
-                [proc(313, 313, 'node tsx watch src/index.ts', modeEnv('ingestion-v2-combined'))],
+                [proc(313, 313, 'node tsx watch src/index.ts', modeEnv('ingestion-v2'))],
                 { groups: [], pids: [], strangers: [] },
             ],
             [

@@ -227,7 +227,7 @@ def _visible_workflows(
     visible_ids = {
         reference.id
         for reference in filter_hog_flow_references_by_access_level(
-            team_id, {"blocking": references}, user_access_control
+            team_id, {"blocking": references}, Subject(user_id=user_access_control.user.pk)
         ).get("blocking", [])
     }
     return [workflow for workflow in workflows if workflow.id in visible_ids]

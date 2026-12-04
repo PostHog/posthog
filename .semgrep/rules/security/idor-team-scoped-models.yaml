@@ -249,6 +249,7 @@ rules:
                               |ExternalDataSourceDestination
                               |FeatureFlag
                               |FeatureFlagCodeAnalysis
+                              |FeatureFlagReplicationLink
                               |FeatureRequest
                               |FeatureRequestAccountLink
                               |FeatureRequestEvidence
@@ -822,6 +823,7 @@ rules:
                         |ExternalDataSource
                         |FeatureFlag
                         |FeatureFlagCodeAnalysis
+                        |FeatureFlagReplicationLink
                         |FeatureRequest
                         |FeatureRequestAccountLink
                         |FeatureRequestEvidence

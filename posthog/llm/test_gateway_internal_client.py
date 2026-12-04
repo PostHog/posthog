@@ -13,8 +13,10 @@ from posthog.llm.gateway_internal_client import (
     AIGatewayInternalError,
     AIGatewayNotConfigured,
     OrgProductSpend,
+    PricingPolicy,
     add_credit,
     get_org_spend,
+    get_pricing_policies,
     get_usage_report,
     get_usage_report_rows,
     get_wallet,
@@ -268,6 +270,70 @@ class TestGetOrgSpend:
         with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
             with pytest.raises(AIGatewayInternalError, match=match):
                 get_org_spend(ORG_ID, date(2026, 3, 1), date(2026, 4, 1))
+
+
+class TestGetPricingPolicies:
+    POLICY = {
+        "product": "alpha_product",
+        "kind": "percentage",
+        "rate_bps": 250,
+        "effective_at": "2026-03-01T00:00:00Z",
+        "version": 2,
+        "updated_by": "staff@example.com",
+        "updated_at": "2026-03-01T00:00:00Z",
+    }
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_reads_the_policies_with_the_internal_token(self, mock_settings):
+        _configured(mock_settings)
+        payload = {"has_backend": True, "policies": [self.POLICY, {"product": "beta_product", "kind": "flat"}]}
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=_response(200, payload)) as mock_get:
+            policies = get_pricing_policies()
+
+        assert mock_get.call_args.args[0] == "http://gw/internal/admin/api/pricing-policies"
+        assert mock_get.call_args.kwargs["headers"]["Authorization"] == "Bearer tok"
+        assert mock_get.call_args.kwargs["trust_env"] is False
+        assert policies == [
+            PricingPolicy(product="alpha_product", kind="percentage", rate_bps=250),
+            PricingPolicy(product="beta_product", kind="flat", rate_bps=None),
+        ]
+
+    @pytest.mark.parametrize(
+        "response,match",
+        [
+            (_response(403, {"error": "forbidden"}), "pricing policies read failed: forbidden"),
+            (_response(500), "pricing policies read failed"),
+            (_response(200, {"has_backend": False}), "no policies"),
+            (_response(200, {"policies": ["alpha_product"]}), "not an object"),
+            (_response(200, {"policies": [{**POLICY, "product": None}]}), "no product"),
+            (_response(200, {"policies": [{**POLICY, "kind": None}]}), "no kind for alpha_product"),
+            (_response(200, {"policies": [{**POLICY, "rate_bps": "250"}]}), "invalid rate_bps for alpha_product"),
+            (_response(200, {"policies": [{**POLICY, "rate_bps": True}]}), "invalid rate_bps for alpha_product"),
+            (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_refusal_or_a_response_it_cannot_read(self, mock_settings, response, match):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError, match=match):
+                get_pricing_policies()
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_on_a_transport_error(self, mock_settings):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", side_effect=httpx.ConnectError("refused")):
+            with pytest.raises(AIGatewayInternalError, match="pricing policies read failed: refused"):
+                get_pricing_policies()
+
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_raises_when_unconfigured(self, mock_settings):
+        mock_settings.AI_GATEWAY_INTERNAL_URL = ""
+        mock_settings.AI_GATEWAY_INTERNAL_TOKEN = "tok"
+        with patch("posthog.llm.gateway_internal_client.httpx.get") as mock_get:
+            with pytest.raises(AIGatewayNotConfigured):
+                get_pricing_policies()
+        mock_get.assert_not_called()
 
 
 class TestNotConfigured:

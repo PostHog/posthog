@@ -18,6 +18,7 @@ import {
     freeCreditsUsedQuota,
     freeOnlyScanner,
     quota,
+    scopedSummarizerScanner,
     summarizerScanner,
     variantsDecorator,
     variantsReadout,
@@ -54,6 +55,26 @@ export const ScannerEditorTriggersExperiment: StoryObj = {
         featureFlags: { [FEATURE_FLAGS.VISION_EXPERIMENT_SCANNER]: true },
     },
     decorators: [variantsDecorator(variantsReadout())],
+}
+
+// The scope field on an answer format that is not the experiment type: which sessions the scanner
+// watches is its own choice now, so every format offers it. This is the shape a migrated scanner
+// has — a summarizer whose experiment lives in `scope`, not in the type's config.
+export const ScannerEditorScopeOnAnyType: StoryObj = {
+    parameters: {
+        pageUrl: urls.replayVisionScannerConfigure(scopedSummarizerScanner.id),
+        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
+    },
+    decorators: [variantsDecorator(variantsReadout(), scopedSummarizerScanner)],
+}
+
+// Creating one: the type picker no longer offers the retired experiment type, and the scope field
+// starts empty, so a scanner watches every session its filters match until an experiment is picked.
+export const ScannerEditorScopeOnCreate: StoryObj = {
+    parameters: {
+        pageUrl: urls.replayVisionScannerConfigure('new'),
+        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
+    },
 }
 
 export const ScannerEditorBudget: StoryObj = {

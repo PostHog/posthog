@@ -1110,6 +1110,20 @@ class TestSnowflakeSourceNonRetryableErrors:
     @pytest.mark.parametrize(
         "error_msg",
         [
+            "Programmatic access token is expired",
+            # The real shape from production: codes, host, and request id vary, but the substring is stable.
+            "394401 (08001): None: Failed to connect to DB: abc123-xy98765.snowflakecomputing.com:443. "
+            "Programmatic access token is expired. [11111111-2222-3333-4444-555555555555]",
+        ],
+    )
+    def test_expired_programmatic_access_token_is_non_retryable(self, source, error_msg):
+        non_retryable = source.get_non_retryable_errors()
+        is_non_retryable = any(pattern in error_msg for pattern in non_retryable.keys())
+        assert is_non_retryable, f"Expired-PAT error should be non-retryable: {error_msg}"
+
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
             "is not allowed to access Snowflake",
             # The real shape from production: codes, IP/token, host, and help URL all vary,
             # but the network-policy substring is stable.
