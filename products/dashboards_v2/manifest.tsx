@@ -1,4 +1,4 @@
-import { ProductManifest } from '../../frontend/src/types'
+import { ActivityScope, ProductManifest } from '../../frontend/src/types'
 
 export const manifest: ProductManifest = {
     name: 'Dashboards v2',
@@ -7,6 +7,7 @@ export const manifest: ProductManifest = {
             name: 'Dashboard v2',
             import: () => import('./frontend/scene/DashboardScene'),
             projectBased: true,
+            activityScope: ActivityScope.DASHBOARD,
         },
         DashboardV2List: {
             name: 'Dashboards v2',

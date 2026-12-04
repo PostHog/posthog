@@ -2301,6 +2301,7 @@ export namespace Schemas {
         | "dashboard"
         | "project"
         | "organization";
+    export type AnnotationsStyle = "markers" | "lines" | "hover";
     export type Curve = "linear" | "smooth";
     export type SeriesColorMode = "palette" | "opacity";
     export type ChartStyle = Partial<{
@@ -2386,6 +2387,7 @@ export namespace Schemas {
         aggregationAxisPostfix: string | null;
         aggregationAxisPrefix: string | null;
         annotationsScope: AnnotationScope | null;
+        annotationsStyle: AnnotationsStyle | null;
         breakdown_histogram_bin_count: number | null;
         chartStyle: ChartStyle | null;
         confidenceLevel: number | null;
@@ -4631,6 +4633,10 @@ export namespace Schemas {
         tags: QueryLogTags | null;
         version: number | null;
     }>;
+    export type AiHandoffReasonEnum =
+        | "reply_ready"
+        | "question_ready"
+        | "needs_answer";
     export type Alias = { label: string; value?: (string | null) | undefined };
     /**
      * * `first_touch` - First Touch
@@ -10640,6 +10646,7 @@ export namespace Schemas {
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthFindingCodeEnum =
         | "flag_off_while_running"
@@ -10673,7 +10680,8 @@ export namespace Schemas {
         | "result_ready"
         | "flag_shared"
         | "stale_experiment"
-        | "exposure_rows_left_out";
+        | "exposure_rows_left_out"
+        | "pre_exposure_difference";
     /**
      * * `critical` - Critical severity
      * * `warning` - Warning severity
@@ -10695,6 +10703,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum =
         | "open_feature_flag"
@@ -10707,7 +10716,8 @@ export namespace Schemas {
         | "edit_release_conditions"
         | "end_experiment"
         | "freeze_exposure"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     /**
      * * `flag_state` - Flag State
      * * `flag_shared` - Flag Shared
@@ -10739,6 +10749,7 @@ export namespace Schemas {
      * * `events_billing_limit` - Events Billing Limit
      * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `exposure_rows_left_out` - Exposure Rows Left Out
+     * * `pre_exposure_difference` - Pre Exposure Difference
      */
     export type ExperimentHealthCheckKeyEnum =
         | "flag_state"
@@ -10770,7 +10781,8 @@ export namespace Schemas {
         | "multiple_variants_share"
         | "events_billing_limit"
         | "feature_flags_billing_limit"
-        | "exposure_rows_left_out";
+        | "exposure_rows_left_out"
+        | "pre_exposure_difference";
     export type ExperimentHealthFinding = {
         /**
          * Stable identifier of the problem. Each code has one meaning across every surface that reports it.
@@ -10807,6 +10819,7 @@ export namespace Schemas {
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         code: ExperimentHealthFindingCodeEnum;
         /**
@@ -10878,6 +10891,7 @@ export namespace Schemas {
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         check: ExperimentHealthCheckKeyEnum;
     };
@@ -10966,6 +10980,10 @@ export namespace Schemas {
      * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
      * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
      * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+     * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+     * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+     * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+     * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
      */
     export type ExperimentHealthValueKeyEnum =
         | "exposed_count"
@@ -11040,7 +11058,11 @@ export namespace Schemas {
         | "filters_test_accounts"
         | "left_out_row_count"
         | "unknown_variant_row_count"
-        | "empty_id_row_count";
+        | "empty_id_row_count"
+        | "pre_exposure_days"
+        | "pre_exposure_difference_percentage"
+        | "pre_exposure_p_value"
+        | "cuped_shift_percentage";
     /**
      * * `above` - Finding above the threshold
      * * `below` - Finding below the threshold
@@ -11048,8 +11070,9 @@ export namespace Schemas {
     export type ExperimentHealthRuleSideEnum = "above" | "below";
     /**
      * * `chi_squared` - Chi-squared goodness-of-fit test
+     * * `welch` - Welch's test of two means
      */
-    export type ExperimentHealthRuleTestEnum = "chi_squared";
+    export type ExperimentHealthRuleTestEnum = "chi_squared" | "welch";
     export type ExperimentHealthRuleMinimum = {
         /**
          * The key in `values` that must reach the threshold before the check judges.
@@ -11127,6 +11150,10 @@ export namespace Schemas {
          * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
          * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
          * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+         * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+         * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+         * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+         * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11211,6 +11238,10 @@ export namespace Schemas {
          * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
          * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
          * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
+         * * `pre_exposure_days` - Days before each user's first exposure that the CUPED adjustment reads the primary metric in
+         * * `pre_exposure_difference_percentage` - A variant's difference from the control on the primary metric in the pre_exposure_days before each user's first exposure, relative to the control, with its sign
+         * * `pre_exposure_p_value` - P-value of Welch's test that a variant and the control had the same mean of the primary metric before exposure. In the check's values, the smallest across the variants
+         * * `cuped_shift_percentage` - Percentage points that the CUPED adjustment adds to a variant's difference from the control on the primary metric, with its sign
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -11228,6 +11259,7 @@ export namespace Schemas {
          * The statistical test that computes the value, for example chi_squared. Null for a count or a share.
          *
          * * `chi_squared` - Chi-squared goodness-of-fit test
+         * * `welch` - Welch's test of two means
          */
         test: ExperimentHealthRuleTestEnum | NullEnum;
         /**
@@ -11269,6 +11301,7 @@ export namespace Schemas {
          * * `events_billing_limit` - Events Billing Limit
          * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `exposure_rows_left_out` - Exposure Rows Left Out
+         * * `pre_exposure_difference` - Pre Exposure Difference
          */
         key: ExperimentHealthCheckKeyEnum;
         /**
@@ -11923,7 +11956,8 @@ export namespace Schemas {
         | "edit_exposure_criteria"
         | "adjust_distribution"
         | "use_first_seen_variant"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     export type ExperimentExposureHealthFindingCode =
         | "zero_exposures"
         | "srm"
@@ -19752,6 +19786,14 @@ export namespace Schemas {
          * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
          */
         last_message_author_id: number | null;
+        /**
+         * What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer.
+         */
+        ai_handoff_reason: AiHandoffReasonEnum | NullEnum;
+        /**
+         * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+         */
+        ai_note_preview: string | null;
         unread_team_count: number;
         unread_customer_count: number;
         session_id: string | null;
@@ -20104,6 +20146,9 @@ export namespace Endpoints {
         };
         responses: { 200: Schemas.Ticket };
     };
+    /**
+     * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+     */
     export type patch_Conversations_tickets_partial_update = {
         method: "PATCH";
         path: "/api/projects/{project_id}/conversations/tickets/{id}/";

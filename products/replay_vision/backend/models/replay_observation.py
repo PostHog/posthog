@@ -16,7 +16,6 @@ from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
 from django.db.models.lookups import Exact
 
-from posthog.migration_helpers import deprecate_field
 from posthog.models.utils import UUIDModel
 
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
@@ -128,15 +127,6 @@ class ReplayObservation(UUIDModel):
         null=True,
         blank=True,
         help_text="The label the scanner's scope gave this session, such as an experiment variant. Null when the scope gives none.",
-    )
-    # Ranks live in `ReplayObservationRank`.
-    watch_rank = deprecate_field(
-        models.JSONField(
-            null=True,
-            blank=True,
-            help_text="Highlight feed ranking derived from the observation's embedding; see `highlight_rank.HighlightRank`.",
-        ),
-        raise_on_access=True,
     )
     created_task_id = models.UUIDField(
         null=True,

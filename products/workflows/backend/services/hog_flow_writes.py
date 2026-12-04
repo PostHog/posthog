@@ -32,6 +32,7 @@ from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES
 from products.workflows.backend.services.action_redirects import compute_action_redirects
 from products.workflows.backend.services.batch_jobs import rate_limit_change_unpaces_batch
+from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.conversion_goals import record_conversion_goals
 from products.workflows.backend.services.email_utm_defaults import (
     flow_has_active_schedule,
@@ -76,6 +77,13 @@ def create_workflow(
         tags = data.pop("tags", None)
         if data.get("status") == HogFlow.State.ACTIVE:
             require_sandbox_runtime(data.get("actions"))
+        require_broadcast_shape(
+            team_id=team_id,
+            origin_product=data.get("origin_product"),
+            actions=data.get("actions"),
+            edges=data.get("edges"),
+            previous=None,
+        )
         if "actions" in data:
             data["encrypted_inputs"] = strip_secrets_from_content(data, template_cache={})
         instance = HogFlow.objects.create(team_id=team_id, created_by_id=user_id, **data)
@@ -172,6 +180,13 @@ def _save_live(
     # encrypted_inputs when the write carries actions (a metadata-only update must not touch stored
     # secrets), then save the whole row.
     data = {**validated_data, **overrides}
+    require_broadcast_shape(
+        team_id=instance.team_id,
+        origin_product=instance.origin_product,
+        actions=data.get("actions", instance.actions),
+        edges=data.get("edges", instance.edges),
+        previous=(instance.actions, instance.edges),
+    )
     if "actions" in data:
         data["encrypted_inputs"] = strip_secrets_from_content(
             data, template_cache=template_cache if template_cache is not None else {}
@@ -404,9 +419,17 @@ def _write_draft(instance: HogFlow, locked: HogFlow, validated_data: dict) -> No
     # The draft is always a full content snapshot (live config as the base, staged draft on top,
     # this edit's validated fields last) so publish is a plain copy with no merge logic.
     draft = {**snapshot_flow_content(locked), **(locked.draft or {})}
+    previous = (draft.get("actions"), draft.get("edges"))
     for field in DRAFT_CONTENT_FIELDS:
         if field in validated_data:
             draft[field] = validated_data[field]
+    require_broadcast_shape(
+        team_id=locked.team_id,
+        origin_product=locked.origin_product,
+        actions=draft.get("actions"),
+        edges=draft.get("edges"),
+        previous=previous,
+    )
 
     # Keep secrets out of the draft snapshot too. When this edit carried the full action set (its
     # secrets recovered in-place), split them into the draft's own encrypted column and strip the

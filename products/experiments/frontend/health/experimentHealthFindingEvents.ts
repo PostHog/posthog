@@ -61,6 +61,7 @@ export type ExperimentHealthFindingCode =
     | 'flag_shared'
     | 'stale_experiment'
     | 'exposure_rows_left_out'
+    | 'pre_exposure_difference'
 
 export interface ExperimentHealthFinding {
     code: ExperimentHealthFindingCode
@@ -88,6 +89,7 @@ export type ExperimentHealthFindingActionKind =
     | 'end_experiment'
     | 'freeze_exposure'
     | 'move_start_date'
+    | 'show_setup_code'
 
 // pinned: `rating` property values, for the same reason as the codes above.
 export type ExperimentHealthFindingRating = 'up' | 'down'
@@ -105,7 +107,7 @@ const FLAG_STATE_FINDING_CODES: ReadonlySet<ExperimentHealthFindingCode> = new S
 )
 
 // pinned: `opened_from` property values of `experiment health checks opened`.
-export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab'
+export type ExperimentHealthChecksOpenedFrom = 'meta_bar' | 'tab' | 'exposures_card'
 
 // pinned: `health_ui` property values. Insights compare the server's findings with the separate warnings on them.
 // 'panel' means the page shows the server's findings: in the health tab, with a count of the issues in the chip
