@@ -219,32 +219,40 @@ class _Converter:
         negate = argument.startswith("not ")
         if negate:
             argument = argument[4:].strip()
-        path, operator, literal = _comparison(argument)
-        value = self._value(path)
-        if value is None or (operator and negate):
+        comparison = _comparison(argument)
+        value = self._value(comparison.path)
+        if value is None or (comparison.operator and negate):
             return None
         recorded.append(value)
-        if operator is None:
+        if comparison.operator is None:
             # Brevo treats an empty string, false and 0 as false, where Liquid treats all but false as true. The contacts
             # step stores an attribute as text, so a person property can also hold "false" or "0" for those.
             falsy = ("false", '""', "0", '"false"', '"0"') if value.contact_attribute else ("false", '""', "0")
             if negate:
                 return " or ".join([f"{value.liquid} == nil", *(f"{value.liquid} == {x}" for x in falsy)])
             return " and ".join([value.liquid, *(f"{value.liquid} != {x}" for x in falsy if x != "false")])
-        string = _STRING.fullmatch(literal or "")
+        string = _STRING.fullmatch(comparison.literal or "")
         if string is None:
             # A number compares differently once the contacts step stores it as text, so it stays as written.
             return None
         quoted = string.group(1) if string.group(1) is not None else string.group(2)
+        operator = comparison.operator
         return f'{value.liquid} {operator} "{quoted}"' if '"' not in quoted else f"{value.liquid} {operator} '{quoted}'"
 
 
-def _comparison(argument: str) -> tuple[str, str | None, str | None]:
+@frozen
+class _Comparison:
+    path: str
+    operator: str | None = None
+    literal: str | None = None
+
+
+def _comparison(argument: str) -> _Comparison:
     for operator in ("==", "!="):
         left, separator, right = argument.partition(operator)
         if separator:
-            return left.strip(), operator, right.strip()
-    return argument, None, None
+            return _Comparison(path=left.strip(), operator=operator, literal=right.strip())
+    return _Comparison(path=argument)
 
 
 def _split_filters(body: str) -> list[str]:
