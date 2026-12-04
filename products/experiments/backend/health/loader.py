@@ -165,7 +165,7 @@ def _analysis_setup(experiment: Experiment, team_config: TeamExperimentsConfig) 
     return ExperimentHealthAnalysisSetup(
         stats_method=ExperimentHealthStatsMethod(settings.stats_method),
         confidence_level=1 - stats.alpha if isinstance(stats, FrequentistSettings) else stats.ci_level,
-        sequential_testing=stats.sequential_testing_enabled if isinstance(stats, FrequentistSettings) else None,
+        sequential_testing=settings.sequential_testing if isinstance(stats, FrequentistSettings) else None,
         sequential_testing_from_project_default=isinstance(stats, FrequentistSettings)
         and "sequential_testing_enabled" not in frequentist_config,
         cuped=cuped,

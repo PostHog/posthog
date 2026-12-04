@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -362,7 +362,7 @@ class TestEarlySignificanceFromStoredResults(BaseTest):
 
         self.assertEqual(primary.sequential_testing if primary else None, expected)
 
-    def _launched_experiment(self, **fields: Any) -> Experiment:
+    def _launched_experiment(self, *, start_date: datetime | None = None, **fields: Any) -> Experiment:
         flag = FeatureFlag.objects.create(
             team=self.team,
             key="checkout-flag",
@@ -381,5 +381,6 @@ class TestEarlySignificanceFromStoredResults(BaseTest):
             team=self.team,
             name="checkout",
             feature_flag=flag,
-            **{"start_date": timezone.now() - timedelta(days=3), **fields},
+            start_date=start_date or timezone.now() - timedelta(days=3),
+            **fields,
         )

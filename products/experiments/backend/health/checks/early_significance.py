@@ -6,8 +6,10 @@ On a small sample, a difference that reaches significance by chance is larger th
 shrinks or goes away as more users arrive. A large difference is reliable on a small sample too, so the check compares
 the observed difference with the smallest one the sample can detect, by the running-time estimate's formula.
 
-Sequential testing keeps a significant result valid at any sample, so "wait for the planned sample" doesn't apply to it,
-and the formula sizes a fixed-horizon test, not a sequential one. The check skips such an experiment.
+Sequential testing keeps a significant result valid at any sample, so "wait for the planned sample" doesn't apply to it.
+The check skips such an experiment. The skip loses no finding: a sequential test needs a larger difference for
+significance than the formula's detectable one at every sample, so such a result is never below the detectable effect
+unless the two variance estimates differ.
 """
 
 from posthog.dataclasses import frozen
