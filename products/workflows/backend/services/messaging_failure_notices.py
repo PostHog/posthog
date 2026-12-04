@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from dataclasses import fields, replace
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlsplit
@@ -98,19 +99,37 @@ def is_muted(user: User, team_id: int) -> bool:
     return bool(user.notification_settings.get("messaging_failures_disabled", {}).get(str(team_id), False))
 
 
-def still_wanted(user: User, team: Team, workflow_id: str) -> bool:
-    """Whether a person a failure reached still passes the report's checks when their daily email goes out."""
-    organization = team.organization
-    if organization.is_pending_deletion or organization.is_active is False:
-        return False
-    if is_muted(user, team.id):
-        return False
+def still_wanted(user: User, teams: Collection[Team], workflow_ids: Collection[str]) -> set[tuple[int, str]]:
+    """The (entry team id, workflow id) pairs whose failures still pass the report's checks for `user` at send time."""
+    live = {
+        team.id: team
+        for team in teams
+        if not (team.organization.is_pending_deletion or team.organization.is_active is False)
+        and not is_muted(user, team.id)
+    }
+    if not live or not workflow_ids:
+        return set()
+    entry_team_by_project = {team.project_id: team.id for team in live.values()}
     # Entries live on the project's main team, but the report checked the flag on the workflow's own environment.
     # nosemgrep: environment-model-scoped-by-project -- the workflow can run in any environment of the entry's project.
-    workflow = HogFlow.objects.filter(team__project_id=team.project_id, id=workflow_id).select_related("team").first()
-    if workflow is None or not notices_enabled(workflow.team):
-        return False
-    return bool(users_who_can_view_workflow(workflow.team, workflow_id, workflow.created_by_id, [user]))
+    rows = list(
+        HogFlow.objects.filter(team__project_id__in=entry_team_by_project, id__in=workflow_ids).values_list(
+            "id", "team_id", "team__project_id", "created_by_id"
+        )
+    )
+    environments = {
+        **live,
+        **Team.objects.select_related("organization").in_bulk({row[1] for row in rows} - live.keys()),
+    }
+    wanted = set()
+    with authorization.authorization_session():
+        for workflow_id, environment_id, project_id, created_by_id in rows:
+            environment = environments[environment_id]
+            if notices_enabled(environment) and users_who_can_view_workflow(
+                environment, str(workflow_id), created_by_id, [user]
+            ):
+                wanted.add((entry_team_by_project[project_id], str(workflow_id)))
+    return wanted
 
 
 def digest_date_for(moment: datetime) -> date:

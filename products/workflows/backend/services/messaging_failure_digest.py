@@ -15,6 +15,7 @@ from posthog.models import Team, User
 from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models.messaging_notices import MessagingFailureDigest, MessagingFailureDigestEntry
 from products.workflows.backend.services.messaging_failure_notices import DIGEST_CUTOFF, notice_text, still_wanted
+from products.workflows.backend.services.proposal_notifications import defanged
 
 logger = structlog.get_logger(__name__)
 
@@ -66,11 +67,8 @@ def _send_digest(digest: MessagingFailureDigest) -> bool:
         .order_by("created_at")
     )
     teams = Team.objects.select_related("organization").in_bulk({entry.team_id for entry in entries})
-    kept = [
-        entry
-        for entry in entries
-        if entry.team_id in teams and still_wanted(user, teams[entry.team_id], entry.episode.resource_id)
-    ]
+    wanted = still_wanted(user, teams.values(), {entry.episode.resource_id for entry in entries})
+    kept = [entry for entry in entries if (entry.team_id, entry.episode.resource_id) in wanted]
     if not kept:
         return False
     items = [_item(entry, teams[entry.team_id]) for entry in kept]
@@ -100,8 +98,8 @@ def _item(entry: MessagingFailureDigestEntry, team: Team) -> dict[str, str]:
     )
     separator = "&" if "?" in entry.fix_url else "?"
     return {
-        "title": text.title,
+        "title": defanged(text.title),
         "summary": text.summary,
-        "project": team.name,
+        "project": defanged(team.name),
         "fix_url": f"{entry.fix_url}{separator}{tags}",
     }
