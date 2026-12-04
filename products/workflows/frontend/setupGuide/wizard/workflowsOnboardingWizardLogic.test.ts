@@ -415,7 +415,7 @@ describe('workflowsOnboardingWizardLogic', () => {
     it.each([
         ['carries the description', '  Welcome new signups  ', 'Welcome new signups'],
         ['opens an empty composer without one', '   ', ''],
-    ])('building with PostHog AI %s to the composer, and keeps it out of the URL', async (_, description, prompt) => {
+    ])('building with PostHog AI %s, and keeps the description out of the URL', async (_, description, prompt) => {
         useMocks(maxMocks)
         const aiFirstFlags = [
             FEATURE_FLAGS.WORKFLOWS_AI_FIRST_NEW,
