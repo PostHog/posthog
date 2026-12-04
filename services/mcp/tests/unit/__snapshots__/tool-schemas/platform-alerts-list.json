@@ -19,7 +19,7 @@
             "type": "number"
         },
         "source_kind": {
-            "description": "Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. A kind the caller cannot read returns no alerts.",
+            "description": "Only alerts of these source kinds, such as metrics. Pass one kind or more. A kind the caller cannot read returns no alerts.",
             "items": {
                 "enum": [
                     "error_tracking",

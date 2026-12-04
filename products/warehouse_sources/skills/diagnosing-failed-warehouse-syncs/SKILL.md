@@ -244,7 +244,7 @@ resync" is rarely the right default.
 After the sync works again, offer to alert the user the next time it breaks, so they do not need to open PostHog to
 find out. Offer it once, and do not create the alert unless the user agrees.
 
-1. Call `platform-alerts-list` with `source_kind=warehouse_source`. If an enabled alert already watches this source
+1. Call `platform-alerts-list` with `source_kind: ["warehouse_source"]`. If an enabled alert already watches this source
    (its `source_config.source_ids` names it, or is empty) and has a destination (`destination_types` is not empty),
    say so and stop. If an alert exists with no destination, offer to add one.
 2. Ask where messages go: a Slack channel, a webhook, Microsoft Teams, Discord, or PagerDuty. Do not guess the

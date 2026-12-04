@@ -2908,7 +2908,7 @@ export type PlatformAlertsListParams = {
      */
     offset?: number
     /**
-     * Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. A kind the caller cannot read returns no alerts.
+     * Only alerts of these source kinds, such as metrics. Pass one kind or more. A kind the caller cannot read returns no alerts.
      */
     source_kind?: PlatformAlertsListSourceKindItem[]
 }

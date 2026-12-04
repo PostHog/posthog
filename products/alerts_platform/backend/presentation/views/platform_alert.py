@@ -351,7 +351,7 @@ class _SourceKindQueryField(RepeatedOrCommaSeparatedListField, JSONTolerantListF
 
 
 _SOURCE_KIND_FILTER_HELP = (
-    "Only alerts of these source kinds, such as metrics. Repeat the parameter for more than one kind. "
+    "Only alerts of these source kinds, such as metrics. Pass one kind or more. "
     "A kind the caller cannot read returns no alerts."
 )
 
