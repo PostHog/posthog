@@ -11,7 +11,7 @@ import {
     KAFKA_SESSION_REPLAY_IMAGE_SCRUB,
     KAFKA_SESSION_REPLAY_ML_BLOCK_METADATA,
 } from '~/common/config/kafka-topics'
-import { isDevEnv } from '~/common/utils/env-utils'
+import { isDevEnv, isTestEnv } from '~/common/utils/env-utils'
 import { INGESTION_DOWNSTREAM_PRODUCER, type IngestionDownstreamProducer } from '~/ingestion/common/outputs/producers'
 import {
     INGESTION_SESSIONREPLAY_ML_IMAGE_FETCH_PRODUCER,
@@ -143,8 +143,10 @@ export function getDefaultSessionRecordingConfig(): SessionRecordingConfig {
         SESSION_RECORDING_V2_S3_PREFIX: 'session_recordings',
         SESSION_RECORDING_V2_S3_ENDPOINT: 'http://localhost:19000',
         SESSION_RECORDING_V2_S3_REGION: 'us-east-1',
-        SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: 'object_storage_root_user',
-        SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: 'object_storage_root_password',
+        // Empty outside dev and test, so a deploy that sets only the endpoint signs with the AWS
+        // credential chain rather than the dev keys.
+        SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: isDevEnv() || isTestEnv() ? 'object_storage_root_user' : '',
+        SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: isDevEnv() || isTestEnv() ? 'object_storage_root_password' : '',
         SESSION_RECORDING_V2_S3_TIMEOUT_MS: isDevEnv() ? 120000 : 30000,
         SESSION_RECORDING_REDIS_TIMEOUT_MS: 200,
         SESSION_RECORDING_V2_CONSOLE_LOG_STORE_SYNC_BATCH_LIMIT: 1000,

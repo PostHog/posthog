@@ -71,6 +71,13 @@ fn seaweedfs_store() -> Arc<dyn ObjectStore> {
 async fn seaweedfs_reachable(store: &Arc<dyn ObjectStore>) -> bool {
     let probe = Path::from("__reachability_probe__");
     let result = tokio::time::timeout(std::time::Duration::from_secs(3), store.head(&probe)).await;
+    if let Ok(Err(
+        err @ (object_store::Error::PermissionDenied { .. }
+        | object_store::Error::Unauthenticated { .. }),
+    )) = &result
+    {
+        panic!("SeaweedFS at {SEAWEEDFS_ENDPOINT} rejected the dev keys: {err}");
+    }
     let reachable = matches!(
         result,
         Ok(Ok(_)) | Ok(Err(object_store::Error::NotFound { .. }))
