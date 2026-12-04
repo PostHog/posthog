@@ -14,7 +14,7 @@ The install step has no option, so it ends only on a `hog setup` that started on
 | File                   | Holds                                                                                         |
 | ---------------------- | --------------------------------------------------------------------------------------------- |
 | `run.ts`               | The step order, the loop, and the summary of a connected folder                               |
-| `wizard.ts`            | The hand-off to the Wizard for a person who passes no options                                 |
+| `wizard.ts`            | The hand-off to the Wizard for a person at a terminal in a new app                            |
 | `setup-run.ts`         | `SetupRun`, what one call knows: the folder, its login, the products                          |
 | `result.ts`            | The result types, which the agent reads as JSON                                               |
 | `state.ts`             | The state file each folder keeps in `~/.posthog/setup/`                                       |
@@ -30,8 +30,8 @@ The diagrams show who talks to whom in each step. The numbers match the files in
 
 ## You at a terminal
 
-`hog setup` with no options hands the setup to the Wizard, which `wizard.ts` runs as `npx @posthog/wizard@latest`.
-hog's own steps, drawn here, run when you pass options, use a self-hosted PostHog, or run it where hog has started or finished the install.
+`hog setup` with no options in a new app hands the setup to the Wizard, which `wizard.ts` runs as `npx @posthog/wizard@latest`.
+hog's own steps, drawn here, run everywhere else: with options, once the folder has a setup, for a self-hosted PostHog, with a named host, and with telemetry off.
 In them you run every command, and `hog` asks its questions as prompts.
 
 ```mermaid

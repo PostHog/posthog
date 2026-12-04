@@ -194,7 +194,7 @@ export default defineCommand({
     scopes: ['project:read', 'query:read'],
     notes: [
         '`hog setup` guides you through setting up PostHog step by step. It does the current step and keeps going until a step needs you or your agent. Its output names that step and what to do before you run it again.',
-        'At a terminal, `hog setup` with no options runs the Wizard (`npx @posthog/wizard`), which needs Node.js 22.22 or later. hog runs its own steps for a self-hosted PostHog, and where it has started or finished the install.',
+        'At a terminal, `hog setup` with no options in a folder with no setup yet runs the Wizard (`npx @posthog/wizard`), which needs Node.js 22.22 or later. hog runs its own steps for a self-hosted PostHog, with `--host` or `HOG_HOST`, and with telemetry off.',
         '`hog setup status` shows the current step and changes nothing.',
         "In a folder that is already set up, `--products` adds those products: hog logs in to the project in posthog.json if it needs to, turns them on, and gives their skills. It doesn't install PostHog again.",
         'The setup belongs to the folder of the closest posthog.json, or to this folder when there is none, so each app in a monorepo has its own.',
@@ -249,7 +249,6 @@ export default defineCommand({
         return { ...(await runSetup(ctx, { next, ...options })), hog }
     },
 
-    // The Wizard prints its own summary.
     human({ args, result, out }) {
         if (result.step !== 'wizard') {
             printSetup(out, result, args.action !== 'status')
@@ -267,7 +266,7 @@ export default defineCommand({
 
     telemetry: ({ args, result }) =>
         result.step === 'wizard'
-            ? { setup_action: 'wizard' }
+            ? {}
             : {
                   setup_action: args.action ?? 'run',
                   setup_step: result.step,

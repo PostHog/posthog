@@ -37,7 +37,7 @@ hog setup
 
 `hog setup` does the next step, and `hog setup status` shows where the setup stands.
 The steps work out what you want to use PostHog for, log you in through the browser, give your agent the instructions to install the PostHog SDK, and check that events arrive.
-An agent runs `hog setup` after each step and asks you only what it can't decide. At a terminal, hog asks you instead.
+An agent runs `hog setup` after each step and asks you only what it can't decide. At a terminal in a new app, `hog setup` starts the Wizard instead, a setup agent that needs Node.js 22.22 or later.
 
 ## Log in
 

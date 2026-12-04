@@ -233,7 +233,7 @@ async function connectedResult(run: SetupRun): Promise<SetupResult> {
 
 // A clone without the state file counts as connected when its AGENTS.md has the final note and
 // posthog.json names a project.
-export async function cloneIsConnected(run: SetupRun): Promise<boolean> {
+async function cloneIsConnected(run: SetupRun): Promise<boolean> {
     const [loaded, stage] = await Promise.all([run.ctx.config(), blockStage(run.ctx.runtime, run.scope.folder)])
     const config = loaded?.config
 

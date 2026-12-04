@@ -30,7 +30,6 @@ export interface FakeRuntimeOptions {
     noHome?: boolean
     musl?: boolean
     commandExitCode?: number
-    // Makes `runCommand` throw, as it does when the program isn't installed.
     commandError?: Error
     stdoutIsTTY?: boolean
     // Defaults to `stdoutIsTTY`.
@@ -78,6 +77,7 @@ export interface FakeRuntime extends Runtime {
     stderr: () => string
     requests: { method: string; url: string; body: unknown }[]
     commands: string[][]
+    commandEnvs: (Record<string, string> | undefined)[]
     executables: Record<string, Uint8Array>
     files: Record<string, string>
     opened: string[]
@@ -184,6 +184,7 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
     const tls = { verify: true }
     const keychain = { ...options.keychain }
     const commands: string[][] = []
+    const commandEnvs: FakeRuntime['commandEnvs'] = []
     const executables: Record<string, Uint8Array> = {}
     const clock = fakeClock(options.now ?? Date.UTC(2026, 0, 1))
     const runtime: FakeRuntime = {
@@ -194,8 +195,9 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
         build: { version: options.build?.version ?? VERSION, date: options.build?.date },
         execPath: options.execPath ?? '/usr/local/bin/hog',
         isMusl: async () => options.musl ?? false,
-        runCommand: async (argv) => {
+        runCommand: async (argv, env) => {
             commands.push(argv)
+            commandEnvs.push(env)
             if (options.commandError) {
                 throw options.commandError
             }
@@ -353,6 +355,7 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
         stderr: () => stderr,
         requests,
         commands,
+        commandEnvs,
         executables,
         files,
         opened,
@@ -379,6 +382,7 @@ export interface HogRun {
     stderr: string
     requests: FakeRuntime['requests']
     commands: string[][]
+    commandEnvs: FakeRuntime['commandEnvs']
     executables: Record<string, Uint8Array>
     files: Record<string, string>
     opened: string[]
@@ -423,6 +427,7 @@ export async function runHog(argv: string[], options: FakeRuntimeOptions = {}): 
         stderr: runtime.stderr(),
         requests: runtime.requests,
         commands: runtime.commands,
+        commandEnvs: runtime.commandEnvs,
         executables: runtime.executables,
         files: runtime.files,
         opened: runtime.opened,

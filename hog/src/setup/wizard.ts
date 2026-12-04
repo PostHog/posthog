@@ -1,52 +1,50 @@
 import type { Context } from '@/core/context'
-import { EXIT_CANCELLED, HogError } from '@/core/errors'
+import { EXIT_CANCELLED, HogError, wrapFailure } from '@/core/errors'
 import { cancelled, type Prompts } from '@/core/prompts'
 import { regionOf } from '@/posthog/host'
+import { fallbackHost, readSettings } from '@/posthog/settings'
 
-import { cloneIsConnected } from './run'
-import { completed, SetupRun } from './setup-run'
-import { hasRead, readState, setupScope } from './state'
-import { RULES_READ, SKILL_READ } from './steps/05-install'
+import { blockStage } from './agents-md'
+import { readState, setupScope, type SetupScope } from './state'
 
 const WIZARD = '@posthog/wizard@latest'
+const OR_ASK_AGENT = 'or ask your coding agent to run `hog setup` in this folder.'
 
-async function wizardApplies(run: SetupRun): Promise<boolean> {
-    const { ctx, state } = run
-    // Read install files mean that someone is installing the app by hog's steps.
-    if (state && [SKILL_READ, RULES_READ].some((file) => hasRead(state, file))) {
+async function wizardApplies(ctx: Context, scope: SetupScope): Promise<boolean> {
+    // The Wizard's --no-telemetry stops only its run progress, so an opt-out keeps hog's own steps.
+    if (ctx.globals.noTelemetry || ctx.globals.host !== undefined) {
         return false
     }
-    if (completed(run, 'install') || completed(run, 'connected') || (!state && (await cloneIsConnected(run)))) {
+    if ((await readState(ctx, scope)) || (await blockStage(ctx.runtime, scope.folder))) {
         return false
     }
-    // The Wizard is for PostHog Cloud. `run.target()` can't tell, because it drops a self-hosted host in
-    // posthog.json.
-    const host = ctx.globals.host ?? (await ctx.config())?.config.host ?? state?.host
+    const host = (await ctx.config())?.config.host ?? fallbackHost(await readSettings(ctx.runtime))
     return host === undefined || regionOf(host) !== undefined
 }
 
-// Runs the Wizard in place of hog's steps, and says whether it did.
 export async function handToWizard(ctx: Context, prompts: Prompts): Promise<boolean> {
     const scope = await setupScope(ctx)
-    const run = new SetupRun(ctx, { next: false }, scope, await readState(ctx, scope))
-    if (!(await wizardApplies(run))) {
+    if (!(await wizardApplies(ctx, scope))) {
         return false
     }
 
     prompts.note(
-        'The setup agent installs PostHog in this app. The first run downloads it, which can take a minute.',
+        'The setup agent installs PostHog in this app. hog runs it with `npx @posthog/wizard@latest`. The first run downloads it, which can take a minute.',
         'Starting the Wizard'
     )
-    const telemetry = ctx.globals.noTelemetry ? ['--no-telemetry'] : []
-    // runCommand starts in the home folder, so the app's node_modules and .npmrc can't change which
-    // package npx runs.
+    ctx.telemetry.describeRun({ setup_action: 'wizard' })
+    const { projectId, configProjectId } = await ctx.loginQuery()
+    const project = projectId ?? configProjectId
+    const argv = ['npx', '-y', WIZARD, ...(project === undefined ? [] : ['--project-id', String(project)])]
+    // A variable and not an argument, because Bun refuses an argument with & or % for npx.cmd on Windows.
     const exitCode = await ctx.runtime
-        .runCommand(['npx', '-y', WIZARD, '--install-dir', scope.folder, ...telemetry])
-        .catch(() => {
-            throw new HogError(
+        .runCommand(argv, { POSTHOG_WIZARD_INSTALL_DIR: scope.folder })
+        .catch((error: unknown) => {
+            throw wrapFailure(
                 'setup_wizard_not_started',
-                "hog couldn't start npx, which runs the Wizard.",
-                'Install Node.js 22.22 or later and run `hog setup` again, or ask your coding agent to run `hog setup` in this folder.'
+                "hog couldn't start npx, which runs the Wizard",
+                error,
+                `Install Node.js 22.22 or later and run \`hog setup\` again, ${OR_ASK_AGENT}`
             )
         })
     if (exitCode === EXIT_CANCELLED) {
@@ -56,7 +54,7 @@ export async function handToWizard(ctx: Context, prompts: Prompts): Promise<bool
         throw new HogError(
             'setup_wizard_failed',
             `The Wizard exited with code ${exitCode}.`,
-            'Its output above says why. Run `hog setup` to try again.'
+            `Its output above says why. Run \`hog setup\` to try again, ${OR_ASK_AGENT}`
         )
     }
     return true

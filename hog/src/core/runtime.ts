@@ -72,7 +72,7 @@ export interface Runtime {
     build: { version: string; date: string | undefined }
     execPath: string
     isMusl: () => Promise<boolean>
-    runCommand: (argv: string[]) => Promise<number>
+    runCommand: (argv: string[], env?: Record<string, string>) => Promise<number>
     // Replaces every file or none, in the order given. `hog upgrade` passes hog-worker and then hog,
     // which must come from one release. Windows can't replace a running exe, so it renames each old
     // one to <name>.old.exe, which the next run deletes.
@@ -358,9 +358,15 @@ export function processRuntime(): Runtime {
         build: { version: VERSION, date: BUILD_DATE },
         execPath: process.execPath,
         isMusl: () => (process.platform === 'linux' ? isMusl() : Promise.resolve(false)),
-        runCommand: async (argv) => {
+        runCommand: async (argv, env) => {
             // Not the caller's folder: pnpm reads a project's .pnpmfile.cjs even for a global install.
-            const child = Bun.spawn(argv, { cwd: homedir(), stdin: 'inherit', stdout: 'inherit', stderr: 'inherit' })
+            const child = Bun.spawn(argv, {
+                cwd: homedir(),
+                env: { ...process.env, ...env },
+                stdin: 'inherit',
+                stdout: 'inherit',
+                stderr: 'inherit',
+            })
             return child.exited
         },
         replaceExecutables,
