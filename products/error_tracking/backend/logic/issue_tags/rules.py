@@ -127,7 +127,7 @@ def create_issue_tag_rule(
     _reject_fields_of_another_kind(kind, filters=filters, question=question)
     if kind == Kind.DECISION_MODEL:
         question = _normalized_question(question or "")
-        _require_decision_model_rules(team_id)
+        _require_available(decision_model_rule_availability(team_id))
         compiled = _decision_model_rule_filters(team_id)
     else:
         if filters is None:
@@ -184,13 +184,15 @@ def update_issue_tag_rule(
     gives the rule a new key instead, and deletes the old key's tags, as a rule delete does. Tag visibility checks
     only the current filters, so an old tag could show a member which issues matched a property they may not read.
 
-    A property rule takes no `question` and a decision model rule takes no `filters`. A `question` needs a team that
-    can use the decision model, and that check comes before the rule is read.
+    A property rule takes no `question` and a decision model rule takes no `filters`. A changed question needs a team
+    that can use the decision model. An unchanged one does not, so a client can send a rule's every field back.
     """
     require_issue_tags(team_id)
+    availability = None
     if question is not None:
         question = _normalized_question(question)
-        _require_decision_model_rules(team_id)
+        # Read before the row lock, because the flag check can make a remote call.
+        availability = decision_model_rule_availability(team_id)
     parsed_id = parse_uuid(rule_id)
     if parsed_id is None:
         return None
@@ -203,6 +205,7 @@ def update_issue_tag_rule(
             return None
         _reject_fields_of_another_kind(rule.kind, filters=filters, question=question)
         if question is not None and question != rule.question:
+            _require_available(availability)
             rule.version += 1
             rule.question = question
         if filters is not None:
@@ -291,15 +294,18 @@ def _decision_model_rule_filters(team_id: int) -> _CompiledRuleFilters:
     return _normalize_and_compile(team_id, {"type": "AND", "values": [*reads_each_property, never_matches]})
 
 
-def _require_decision_model_rules(team_id: int) -> None:
-    match decision_model_rule_availability(team_id):
-        case DecisionModelRuleAvailability.UNAVAILABLE:
-            raise DecisionModelRulesUnavailableError("Decision model tag rules are not available for this project.")
+def _require_available(availability: DecisionModelRuleAvailability | None) -> None:
+    """Raise unless the team can use the decision model. No reading counts as unavailable."""
+    match availability:
+        case DecisionModelRuleAvailability.AVAILABLE:
+            return
         case DecisionModelRuleAvailability.AI_DATA_PROCESSING_NOT_APPROVED:
             raise AIDataProcessingNotApprovedError(
                 "AI data processing is not approved for your organization. An admin can approve it in organization "
                 "settings."
             )
+        case _:
+            raise DecisionModelRulesUnavailableError("Decision model tag rules are not available for this project.")
 
 
 def _normalized_question(question: str) -> str:

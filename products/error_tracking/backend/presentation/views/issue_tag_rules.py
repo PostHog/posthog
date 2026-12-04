@@ -128,7 +128,7 @@ class ErrorTrackingIssueTagRuleSerializer(serializers.Serializer):
 @extend_schema_serializer(many=False)
 class ErrorTrackingIssueTagRuleListResponseSerializer(serializers.Serializer):
     results = ErrorTrackingIssueTagRuleSerializer(many=True, help_text="Tag rules in ascending order key.")
-    decision_model_rules = serializers.ChoiceField(
+    decision_model_rule_availability = serializers.ChoiceField(
         choices=contracts.DecisionModelRuleAvailability.choices,
         help_text="Whether the project can create `decision_model` rules. `available` means it can. "
         "`ai_data_processing_not_approved` means it can after an organization admin approves AI data processing "

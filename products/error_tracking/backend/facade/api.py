@@ -643,7 +643,7 @@ def list_issue_tag_rules(team_id: int, user: User) -> contracts.ErrorTrackingIss
     availability = issue_tag_rules.decision_model_rule_availability(team_id)
     return contracts.ErrorTrackingIssueTagRuleList(
         results=[_to_issue_tag_rule(rule) for rule in rules],
-        decision_model_rules=contracts.DecisionModelRuleAvailability(availability),
+        decision_model_rule_availability=contracts.DecisionModelRuleAvailability(availability),
     )
 
 

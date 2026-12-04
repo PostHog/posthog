@@ -261,12 +261,14 @@ class TestIssueTagRuleAPI(APIBaseTest):
         ):
             listed = self.client.get(self._url()).json()
             create = self.client.post(self._url(), data={"label": "Stock", **STOCK_RULE}, format="json")
+            edit_label_with_the_same_question = self.client.patch(
+                self._url(str(existing.id)), data={"label": "Renamed", "question": GATEWAY_QUESTION}, format="json"
+            )
             edit_question = self.client.patch(
                 self._url(str(existing.id)), data={"question": STOCK_QUESTION}, format="json"
             )
-            edit_label = self.client.patch(self._url(str(existing.id)), data={"label": "Renamed"}, format="json")
 
-        assert (listed["decision_model_rules"], [rule["id"] for rule in listed["results"]]) == (
+        assert (listed["decision_model_rule_availability"], [rule["id"] for rule in listed["results"]]) == (
             availability,
             [str(existing.id)],
         )
@@ -274,7 +276,7 @@ class TestIssueTagRuleAPI(APIBaseTest):
         assert (_status_and_code(create), _status_and_code(edit_question)) == (
             (refused, refused) if refused_with else ((201, None), (204, None))
         )
-        assert edit_label.status_code == status.HTTP_204_NO_CONTENT
+        assert edit_label_with_the_same_question.status_code == status.HTTP_204_NO_CONTENT
         rules = ErrorTrackingIssueTagRule.objects.for_team(self.team.id)
         assert set(rules.values_list("label", "question", "version")) == (
             {("Renamed", GATEWAY_QUESTION, 1)}

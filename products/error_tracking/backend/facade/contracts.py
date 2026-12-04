@@ -432,7 +432,7 @@ class ErrorTrackingIssueTagRule:
 @dataclass(frozen=True)
 class ErrorTrackingIssueTagRuleList:
     results: list[ErrorTrackingIssueTagRule]
-    decision_model_rules: DecisionModelRuleAvailability
+    decision_model_rule_availability: DecisionModelRuleAvailability
 
 
 @dataclass(frozen=True)
