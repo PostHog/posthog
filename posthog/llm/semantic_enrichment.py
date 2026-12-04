@@ -27,6 +27,8 @@ from posthog.exceptions_capture import capture_exception
 from posthog.llm.gateway_client import Product, build_anthropic_client, team_distinct_id
 from posthog.models import Team
 
+from products.warehouse_sources.backend.facade.types import WarehouseColumnAnnotationDescriptionSource
+
 DEFAULT_ENRICHMENT_MODEL = "claude-haiku-4-5"
 # Ceiling for one reply, not the value sent: the reply echoes each column name as a JSON key, so a
 # table's need scales with its name lengths. `bound_prompt_over_columns` sizes and bounds the ask.
@@ -313,16 +315,17 @@ def upsert_column_annotation(
     owner: dict[str, Any],
     column_name: str,
     description: str,
-    source: str,
+    source: WarehouseColumnAnnotationDescriptionSource,
     ai_model: str | None,
-) -> None:
-    """Persist one annotation for a column the caller's snapshot found unannotated.
+) -> bool:
+    """Persist one annotation for a column the caller's snapshot found unannotated, and say whether it wrote.
 
     `owner` is the model-specific owning relation ({"table": table} for warehouse, {"saved_query": sq}
     for data-modeling views). Uses get_or_create plus a guarded update rather than update_or_create so a
     user edit that lands in the race window between the caller's snapshot and this write is never
     clobbered: if a user-edited row now exists for this (owner, column), we leave it untouched, honouring
-    the is_user_edited guarantee at write time rather than only at snapshot time.
+    the is_user_edited guarantee at write time rather than only at snapshot time. An existing row from a
+    higher-ranked source (see `replaceable_sources`) also stays untouched.
     """
     annotation, created = model.objects.for_team(team_id).get_or_create(
         **owner,
@@ -334,14 +337,21 @@ def upsert_column_annotation(
             "ai_model": ai_model,
         },
     )
-    if created or annotation.is_user_edited:
-        return
+    if created:
+        return True
+    if annotation.is_user_edited:
+        return False
     # Guarded update: only write when the row is still not user-edited in the DB, so an edit that lands in
     # the race window between the get_or_create read and this write is honoured rather than clobbered.
     # update() bypasses auto_now, so updated_at is set explicitly.
-    model.objects.for_team(team_id).filter(id=annotation.id, is_user_edited=False).update(
-        description=description,
-        description_source=source,
-        ai_model=ai_model,
-        updated_at=timezone.now(),
+    updated = (
+        model.objects.for_team(team_id)
+        .filter(id=annotation.id, is_user_edited=False, description_source__in=source.replaceable_sources())
+        .update(
+            description=description,
+            description_source=source,
+            ai_model=ai_model,
+            updated_at=timezone.now(),
+        )
     )
+    return updated == 1

@@ -26,6 +26,7 @@ from products.warehouse_sources.backend.temporal.data_imports.external_data_job 
 )
 from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
     PostImportWorkflow,
+    apply_catalog_hints_activity,
     cleanup_source_after_sync_activity,
     resolve_post_import_context_activity,
 )
@@ -74,4 +75,5 @@ ACTIVITIES: list[ActivityDefinition] = [
     maybe_repartition_table_activity,
     resolve_post_import_context_activity,
     cleanup_source_after_sync_activity,
+    apply_catalog_hints_activity,
 ]

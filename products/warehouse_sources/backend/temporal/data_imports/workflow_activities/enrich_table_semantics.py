@@ -59,6 +59,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.can
     get_canonical_descriptions_for_source,
 )
 from products.warehouse_sources.backend.temporal.data_imports.util import retry_internal_db_operation
+from products.warehouse_sources.backend.types import WarehouseColumnAnnotationDescriptionSource
 
 # Write-only (no Kafka `log_entries` production): this is an internal background activity, not a
 # user-facing sync, and its workflow type isn't mapped in `resolve_log_source`. The temporal worker's
@@ -605,7 +606,7 @@ def _upsert_annotation(
     table: Any,
     column_name: str,
     description: str,
-    source: str,
+    source: WarehouseColumnAnnotationDescriptionSource,
 ) -> None:
     """Persist one annotation for a warehouse column via the shared guarded upsert."""
     ai_model = ENRICHMENT_MODEL if source == WarehouseColumnAnnotation.DescriptionSource.AI_GENERATED else None

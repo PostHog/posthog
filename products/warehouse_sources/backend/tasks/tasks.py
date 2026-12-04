@@ -1,6 +1,7 @@
 from collections import defaultdict
 from datetime import timedelta
 from typing import cast
+from uuid import UUID
 
 from django.db.models import Q
 from django.utils import timezone
@@ -238,3 +239,12 @@ def compute_incremental_field_suggestion(team_id: int, schema_id: str, table: st
         store_incremental_field_suggestion(team, schema_id, table, cast(list[IncrementalField], fields))
     except ExternalDataSchema.DoesNotExist:
         return
+
+
+@shared_task(ignore_result=True)
+def apply_catalog_hints_to_synced_tables(team_id: int, source_id: str) -> None:
+    from products.warehouse_sources.backend.logic.catalog_hint_application import (  # noqa: PLC0415 — keeps the source registry off the Celery import path
+        apply_hints_to_synced_tables,
+    )
+
+    apply_hints_to_synced_tables(team_id, UUID(source_id))

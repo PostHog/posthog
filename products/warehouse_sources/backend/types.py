@@ -23,6 +23,8 @@ from products.warehouse_sources.backend.facade.types import (
     PartitionSettings as PartitionSettings,
     SourceKey as SourceKey,
     UploadedFileFormat as UploadedFileFormat,
+    WarehouseCatalogHintDropReason as WarehouseCatalogHintDropReason,
+    WarehouseCatalogHintStatus as WarehouseCatalogHintStatus,
     WarehouseColumnAnnotationDescriptionSource as WarehouseColumnAnnotationDescriptionSource,
     WarehouseColumnSensitivity as WarehouseColumnSensitivity,
     external_data_source_type_choices as external_data_source_type_choices,

@@ -32,6 +32,8 @@ __all__ = [
     "ManagedWarehouseSQLMode",
     "PartitionSettings",
     "SourceKey",
+    "WarehouseCatalogHintDropReason",
+    "WarehouseCatalogHintStatus",
     "WarehouseColumnAnnotationDescriptionSource",
     "source_key",
 ]
@@ -1695,6 +1697,34 @@ class WarehouseColumnAnnotationDescriptionSource(LabeledStrEnum):
     CANONICAL = "canonical", "Canonical"
     AI_GENERATED = "ai_generated", "AI generated"
     USER_EDITED = "user_edited", "User edited"
+    CODE_DERIVED = "code_derived", "Code derived"
+
+    def replaceable_sources(self) -> list["WarehouseColumnAnnotationDescriptionSource"]:
+        """The sources whose description an automatic write from this source may replace."""
+        rank = _DESCRIPTION_SOURCE_PRECEDENCE.index(self)
+        return list(_DESCRIPTION_SOURCE_PRECEDENCE[: rank + 1])
+
+
+# Lowest first. A write also replaces text from its own source, so a later run refreshes what an earlier run wrote.
+_DESCRIPTION_SOURCE_PRECEDENCE = (
+    WarehouseColumnAnnotationDescriptionSource.AI_GENERATED,
+    WarehouseColumnAnnotationDescriptionSource.CODE_DERIVED,
+    WarehouseColumnAnnotationDescriptionSource.CANONICAL,
+    WarehouseColumnAnnotationDescriptionSource.USER_EDITED,
+)
+
+
+class WarehouseCatalogHintStatus(LabeledStrEnum):
+    """What the last post-sync step did with a catalog hint. A re-sent hint is pending again."""
+
+    PENDING = "pending", "Pending"
+    APPLIED = "applied", "Applied"
+    DROPPED = "dropped", "Dropped"
+
+
+class WarehouseCatalogHintDropReason(LabeledStrEnum):
+    COLUMN_NOT_SYNCED = "column_not_synced", "The synced table has no such column"
+    OUTRANKED = "outranked", "A curated or user-written description takes precedence"
 
 
 class WarehouseColumnSensitivity(LabeledStrEnum):

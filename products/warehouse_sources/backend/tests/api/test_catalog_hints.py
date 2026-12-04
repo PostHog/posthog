@@ -23,6 +23,7 @@ from products.warehouse_sources.backend.logic.catalog_hints import (
     save_description_hints,
 )
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
+from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
@@ -147,6 +148,7 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         second = {**first, "description": "1 is paid, 2 is refunded."}
 
         assert self._post([first])["status"] == status.HTTP_200_OK
+        WarehouseCatalogHint.objects.for_team(self.team.pk).update(status="applied")
         self.client.force_login(User.objects.create_and_join(self.organization, "second@example.com", "testtest"))
         result = self._post([second])
 
@@ -154,7 +156,34 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         assert self._stored() == [
             {"table_name": "public.orders", "column_name": "status", "description": "1 is paid, 2 is refunded."}
         ]
-        assert WarehouseCatalogHint.objects.for_team(self.team.pk).get().created_by_id == self.user.id
+        stored = WarehouseCatalogHint.objects.for_team(self.team.pk).get()
+        assert (stored.status, stored.created_by_id) == ("pending", self.user.id)
+
+    def test_a_hint_for_a_table_that_already_synced_shows_at_once(self) -> None:
+        orders, customers = (
+            ExternalDataSchema.objects.get(team=self.team, name=name) for name in ("public.orders", "customers")
+        )
+        for schema, synced in ((orders, True), (customers, False)):
+            schema.table = DataWarehouseTable.objects.create(
+                name=f"postgres_{schema.name.rsplit('.', 1)[-1]}",
+                format="Parquet",
+                team=self.team,
+                url_pattern="https://bucket.s3/data/*",
+                external_data_source=self.source,
+                columns={"status": {"clickhouse": "Nullable(String)"}},
+            )
+            schema.initial_sync_complete = synced
+            schema.save()
+
+        self._post(
+            [
+                {"table_name": "public.orders", "column_name": "status", "description": "1 is paid."},
+                {"table_name": "customers", "column_name": "status", "description": "Waits for the first sync."},
+            ]
+        )
+
+        shown = WarehouseColumnAnnotation.objects.for_team(self.team.pk).values_list("description", flat=True)
+        assert list(shown) == ["1 is paid."]
 
     def test_a_refused_batch_stores_nothing_and_names_every_refused_hint(self) -> None:
         valid = {

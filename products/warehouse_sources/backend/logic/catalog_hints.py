@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 from posthog.dataclasses import frozen
 from posthog.models import User
@@ -25,6 +26,7 @@ from posthog.models.utils import (
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.types import WarehouseCatalogHintDropReason, WarehouseCatalogHintStatus
 
 MAX_HINTS_PER_CALL = 500
 MAX_DESCRIPTION_LENGTH = 500
@@ -187,7 +189,13 @@ def save_description_hints(
             update_conflicts=True,
             unique_fields=["source", "table_name", "column_name"],
             # The first sender stays the row's creator, so a later replacement does not rewrite the history.
-            update_fields=["description", "updated_at"],
+            # A re-sent hint is pending again, so the next sync applies the new text.
+            update_fields=[
+                "description",
+                "status",
+                "drop_reason",
+                "updated_at",
+            ],
         )
     return len(rows)
 
@@ -221,3 +229,33 @@ def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, 
         if isinstance(source_schema, str) and isinstance(source_table, str):
             tables.setdefault(f"{source_schema}.{source_table}", table)
     return tables
+
+
+def waiting_hints(team_id: int, source_id: UUID, table_name: str) -> QuerySet[WarehouseCatalogHint]:
+    """The table's hints that the post-sync step still has to apply.
+
+    A hint for a column the table did not sync is retried, because a later sync can add the column.
+    """
+    return WarehouseCatalogHint.objects.for_team(team_id).filter(
+        source_id=source_id,
+        table_name=table_name,
+        status__in=[WarehouseCatalogHintStatus.PENDING, WarehouseCatalogHintStatus.DROPPED],
+        drop_reason__in=["", WarehouseCatalogHintDropReason.COLUMN_NOT_SYNCED],
+    )
+
+
+def hints_waiting(team_id: int, source_id: UUID, table_name: str) -> bool:
+    return waiting_hints(team_id, source_id, table_name).exists()
+
+
+def hints_pending(team_id: int, source_id: UUID, table_name: str) -> bool:
+    """Whether the table has hints that no post-sync step has looked at since they were sent.
+
+    Unlike ``hints_waiting``, this leaves out hints dropped for a column the sync does not keep, which can
+    wait for good, for example a column a person chose not to sync.
+    """
+    return (
+        WarehouseCatalogHint.objects.for_team(team_id)
+        .filter(source_id=source_id, table_name=table_name, status=WarehouseCatalogHintStatus.PENDING)
+        .exists()
+    )

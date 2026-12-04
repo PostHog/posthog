@@ -3,6 +3,8 @@ from django.db import models
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import CreatedMetaFields, UpdatedMetaFields, UUIDModel, sane_repr
 
+from products.warehouse_sources.backend.types import WarehouseCatalogHintDropReason, WarehouseCatalogHintStatus
+
 
 class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, UUIDModel):
     """A description of a source table or column that an agent took from the project's source code.
@@ -23,6 +25,16 @@ class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     table_name = models.CharField(max_length=400)
     column_name = models.CharField(max_length=400, blank=True, default="")
     description = models.TextField()
+    # Database defaults too, so an API pod still on the previous release can insert a hint after the migration.
+    status = models.CharField(
+        max_length=16,
+        choices=WarehouseCatalogHintStatus.choices,
+        default=WarehouseCatalogHintStatus.PENDING.value,
+        db_default=WarehouseCatalogHintStatus.PENDING.value,
+    )
+    drop_reason = models.CharField(
+        max_length=32, choices=WarehouseCatalogHintDropReason.choices, blank=True, default="", db_default=""
+    )
 
     __repr__ = sane_repr("source_id", "table_name", "column_name")
 

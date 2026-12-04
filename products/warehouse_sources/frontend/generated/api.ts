@@ -894,7 +894,7 @@ export const getExternalDataSourcesCatalogHintsCreateUrl = (projectId: string, i
 }
 
 /**
- * Stores descriptions of this source's tables and columns that an agent took from the project's source code, such as ORM models and enums. Each description names its table and column the way the source lists them, so the tables do not need to have synced. The call stores nothing when any description names a table or column that the source does not have, or holds text that looks like a credential.
+ * Stores descriptions of this source's tables and columns that an agent took from the project's source code, such as ORM models and enums. Each description names its table and column the way the source lists them, so the tables do not need to have synced. After a table syncs, each description replaces an AI-written one, but never a curated or user-written one. The call stores nothing when any description names a table or column that the source does not have, or holds text that looks like a credential.
  * @summary Send table and column descriptions taken from the project's code
  */
 export const externalDataSourcesCatalogHintsCreate = async (
