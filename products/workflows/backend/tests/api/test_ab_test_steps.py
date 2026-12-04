@@ -19,6 +19,7 @@ from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.facade.testing import create_access_control
+from products.cdp.backend.templates.hog_function_template import sync_template_to_db
 from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.facade.contracts import WorkflowStale
@@ -33,6 +34,7 @@ from products.workflows.backend.services.ab_tests import (
     launch_ab_tests,
 )
 from products.workflows.backend.services.hog_flow_writes import update_workflow
+from products.workflows.backend.tests.api.test_hog_flow import _email_function_template, _valid_email_inputs
 
 STEP_ID = "ab_1"
 SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
@@ -69,10 +71,18 @@ def _graph(trigger_type: str = "event") -> dict[str, Any]:
             },
             {"id": "exit_a", "name": "Exit A", "type": "exit", "config": {}},
             {"id": "exit_b", "name": "Exit B", "type": "exit", "config": {}},
+            # A clicks test needs an email to judge.
+            {
+                "id": "email_a",
+                "name": "Email A",
+                "type": "function_email",
+                "config": {"template_id": "template-email", "inputs": _valid_email_inputs()},
+            },
         ],
         "edges": [
             {"from": "trigger_node", "to": STEP_ID, "type": "continue"},
-            {"from": STEP_ID, "to": "exit_a", "type": "branch", "index": 0},
+            {"from": STEP_ID, "to": "email_a", "type": "branch", "index": 0},
+            {"from": "email_a", "to": "exit_a", "type": "continue"},
             {"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 1},
         ],
     }
@@ -123,6 +133,10 @@ _GOAL = {
 
 
 class TestABTestSteps(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        sync_template_to_db(_email_function_template())
+
     def _create(self, graph: dict[str, Any]):
         return self.client.post(
             f"/api/projects/{self.team.id}/hog_flows",
@@ -381,7 +395,7 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0})),
                 "one 'branch' edge per arm",
             ),
-            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "fix index 1"),
+            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][3].update(to="gone")), "fix index 1"),
             (
                 "arm_edge_to_missing_step_beside_a_valid_one",
                 _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "gone", "type": "branch", "index": 1})),
@@ -464,7 +478,7 @@ class TestABTestSteps(APIBaseTest):
         self.organization.save()
         create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
         graph = _graph()
-        trigger, ab_test, exit_a, exit_b = graph["actions"]
+        trigger, ab_test, exit_a, exit_b, email_a = graph["actions"]
         live_edge = {"from": "trigger_node", "to": "exit_a", "type": "continue"}
         flow = HogFlow.objects.create(
             team=self.team, name="A/B flow", status="active", actions=[trigger, exit_a], edges=[live_edge]
@@ -472,6 +486,7 @@ class TestABTestSteps(APIBaseTest):
         operations = [
             {"op": "add_action", "action": ab_test},
             {"op": "add_action", "action": exit_b},
+            {"op": "add_action", "action": email_a},
             {"op": "remove_edge", "edge": live_edge},
             *({"op": "add_edge", "edge": edge} for edge in graph["edges"]),
         ]
@@ -491,7 +506,7 @@ class TestABTestSteps(APIBaseTest):
 
     def test_publishing_a_staged_test_names_the_step_whose_goal_matches_every_event(self):
         graph = _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": [{}]}}]}))
-        trigger, ab_test, exit_a, exit_b = graph["actions"]
+        trigger, ab_test, exit_a, exit_b, email_a = graph["actions"]
         live_edge = {"from": "trigger_node", "to": "exit_a", "type": "continue"}
         flow = HogFlow.objects.create(
             team=self.team, name="A/B flow", status="active", actions=[trigger, exit_a], edges=[live_edge]
@@ -499,6 +514,7 @@ class TestABTestSteps(APIBaseTest):
         operations = [
             {"op": "add_action", "action": ab_test},
             {"op": "add_action", "action": exit_b},
+            {"op": "add_action", "action": email_a},
             {"op": "remove_edge", "edge": live_edge},
             *({"op": "add_edge", "edge": edge} for edge in graph["edges"]),
         ]
@@ -639,10 +655,11 @@ class TestABTestSteps(APIBaseTest):
         graph["actions"].append(second)
         graph["edges"] = [
             {"from": "trigger_node", "to": "ab.1", "type": "continue"},
-            {"from": "ab.1", "to": "exit_a", "type": "branch", "index": 0},
+            {"from": "ab.1", "to": "email_a", "type": "branch", "index": 0},
             {"from": "ab.1", "to": "ab-1", "type": "branch", "index": 1},
-            {"from": "ab-1", "to": "exit_a", "type": "branch", "index": 0},
+            {"from": "ab-1", "to": "email_a", "type": "branch", "index": 0},
             {"from": "ab-1", "to": "exit_b", "type": "branch", "index": 1},
+            {"from": "email_a", "to": "exit_a", "type": "continue"},
         ]
 
         _, response = self._publish(graph)
@@ -726,6 +743,7 @@ class TestABTestSteps(APIBaseTest):
     @parameterized.expand(
         [
             ("a key without experiment:read", "key"),
+            ("a key without experiment:read, for a missing experiment", "key_missing_experiment"),
             ("no view access to experiments", "access"),
             ("no view access, copied in another environment of the project", "environment"),
         ]
@@ -735,7 +753,9 @@ class TestABTestSteps(APIBaseTest):
         published = HogFlow.objects.get(id=flow_id)
         headers = {}
         team_id = self.team.id
-        if missing == "key":
+        if missing == "key_missing_experiment":
+            published.actions[1]["config"]["experiment_id"] = 999999
+        if missing.startswith("key"):
             key = generate_random_token_personal()
             PersonalAPIKey.objects.create(
                 label="workflows only", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
@@ -763,7 +783,7 @@ class TestABTestSteps(APIBaseTest):
             )
 
         assert response.status_code == 400, response.json()
-        assert ("experiment:read" if missing == "key" else "This project has no such experiment.") in str(
+        assert ("experiment:read" if missing.startswith("key") else "This project has no such experiment.") in str(
             response.json()
         )
 
@@ -788,6 +808,30 @@ class TestABTestSteps(APIBaseTest):
 
         assert "holdout arm" in str(raised.exception.detail)
 
+    def test_a_live_save_refuses_turning_off_click_tracking_in_a_running_clicks_test(self):
+        graph = _graph()
+        graph["actions"][3] = {"id": "exit_b", "name": "Email", "type": "function_email", "config": {}}
+        graph["actions"].append({"id": "exit_c", "name": "Exit C", "type": "exit", "config": {}})
+        graph["edges"].append({"from": "exit_b", "to": "exit_c", "type": "continue"})
+
+        def launch():
+            with _flag(True):
+                return launch_ab_tests(
+                    team_id=self.team.id,
+                    user_id=self.user.id,
+                    workflow_id="01a2390d-d9e6",
+                    workflow_name="Flow",
+                    **graph,
+                )
+
+        graph["actions"] = launch()
+        graph["actions"][3]["config"]["click_tracking_enabled"] = False
+
+        with self.assertRaises(ValidationError) as raised:
+            launch()
+
+        assert "click tracking off" in str(raised.exception.detail)
+
     @parameterized.expand(
         [
             ("tracked_email", lambda g, c: None, None),
@@ -800,6 +844,11 @@ class TestABTestSteps(APIBaseTest):
             ),
             ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
             ("test_sender_email", lambda g, c: g["actions"][3].update(type="email_sandbox"), "click tracking off"),
+            (
+                "no_email_in_either_arm",
+                lambda g, c: [g["actions"][index].update(type="exit", config={}) for index in (3, 4)],
+                "needs an email",
+            ),
             (
                 "untracked_email_in_a_conversion_test",
                 lambda g, c: (

@@ -86,6 +86,14 @@ class _PublishedABTestConfigSerializer(serializers.Serializer):
     )
 
 
+def _is_clicks_metric(metric: dict[str, Any]) -> bool:
+    series = (metric.get("series") or [{}])[0]
+    # The clicks metric filters its event to the workflow alone, so a click with any other filter is a goal.
+    return series.get("event") == _CLICK_EVENT and all(
+        prop.get("key") == "$workflow_id" for prop in series.get("properties") or []
+    )
+
+
 def _draft_from_experiment(
     team_id: int | None,
     experiment_id: int,
@@ -101,6 +109,8 @@ def _draft_from_experiment(
         else None
     )
     if definition is None:
+        # Access is asked first, so a caller without it can't tell a missing experiment from a hidden one.
+        check_access(experiment_id, None)
         raise serializers.ValidationError({"config": {"experiment_id": "This project has no such experiment."}})
     check_access(experiment_id, definition.created_by_id)
     if set(definition.variant_rollouts) != {AB_TEST_CONTROL_KEY, "test"}:
@@ -120,8 +130,7 @@ def _draft_from_experiment(
     metric = definition.primary_metric or {}
     series = (metric.get("series") or [{}])[0]
     properties = series.get("properties") or []
-    # The clicks metric filters its event to the workflow alone, so a click with any other filter is a goal.
-    if series.get("event") == _CLICK_EVENT and all(prop.get("key") == "$workflow_id" for prop in properties):
+    if _is_clicks_metric(metric):
         return {"arms": arms, "metric": HogFlowABTestMetric.CLICKS}
     # The experiment keeps only the judging window, which covers the goal window and the arm waits.
     seconds = (metric.get("conversion_window") or 7) * _WINDOW_UNIT_SECONDS.get(
@@ -421,23 +430,31 @@ def _refuse_holdout_sends(arm_actions: list[dict[str, Any]], step: dict[str, Any
         )
 
 
+def _refuse_untracked_clicks(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
+    emails = [
+        action
+        for index in (0, 1)
+        for action in _arm_actions(actions, edges, step, index)
+        if action.get("type") in ("function_email", SANDBOX_EMAIL_ACTION_TYPE)
+    ]
+    if not emails:
+        raise serializers.ValidationError(
+            {"actions": f"'{step['id']}' measures link clicks, so one of its arms needs an email."}
+        )
+    # The PostHog test sender adds no click tracking.
+    if any(action.get("type") == SANDBOX_EMAIL_ACTION_TYPE or not _tracks_clicks(action) for action in emails):
+        raise serializers.ValidationError(
+            {"actions": f"An email in an arm of '{step['id']}' has click tracking off. Turn it on to start the test."}
+        )
+
+
 def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], step: dict[str, Any]) -> None:
     config = step["config"]
     for index, arm in enumerate(config["arms"]):
-        arm_actions = _arm_actions(actions, edges, step, index)
         if arm.get("holdout"):
-            _refuse_holdout_sends(arm_actions, step)
-        # The PostHog test sender adds no click tracking.
-        if config["metric"] == "clicks" and any(
-            action.get("type") == SANDBOX_EMAIL_ACTION_TYPE
-            or (action.get("type") == "function_email" and not _tracks_clicks(action))
-            for action in arm_actions
-        ):
-            raise serializers.ValidationError(
-                {
-                    "actions": f"An email in an arm of '{step['id']}' has click tracking off. Turn it on to start the test."
-                }
-            )
+            _refuse_holdout_sends(_arm_actions(actions, edges, step, index), step)
+    if config["metric"] == "clicks":
+        _refuse_untracked_clicks(actions, edges, step)
 
 
 def launch_ab_tests(
@@ -466,6 +483,21 @@ def launch_ab_tests(
     for step in actions:
         if step.get("type") == AB_TEST_ACTION_TYPE and (step.get("config") or {}).get("holdout"):
             _refuse_holdout_sends(_arm_actions(actions, edges, step, 1), step)
+    # Imported here because the experiments facade reaches back into workflows while it loads.
+    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
+
+    # A running clicks test is judged on clicks too, so its emails keep their tracking on every save.
+    for step in actions:
+        experiment_id = (
+            (step.get("config") or {}).get("experiment_id") if step.get("type") == AB_TEST_ACTION_TYPE else None
+        )
+        definition = (
+            experiments_api.get_experiment_definition(team_id=team_id, experiment_id=experiment_id)
+            if experiment_id is not None
+            else None
+        )
+        if definition is not None and _is_clicks_metric(definition.primary_metric or {}):
+            _refuse_untracked_clicks(actions, edges, step)
     drafts = [
         action
         for action in actions
@@ -486,8 +518,6 @@ def launch_ab_tests(
         )
     for step in drafts:
         _refuse_go_live(actions, edges, step)
-    # Imported here because the experiments facade reaches back into workflows while it loads.
-    from products.experiments.backend.facade import api as experiments_api  # noqa: PLC0415
     from products.experiments.backend.facade.contracts import CreateExperimentInput  # noqa: PLC0415
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
 
