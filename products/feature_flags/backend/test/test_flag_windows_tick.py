@@ -22,6 +22,7 @@ from posthog.temporal.common.registration import validate_registration
 from products.feature_flags.backend.facade.temporal import TEMPORAL
 from products.feature_flags.backend.flag_windows.baseline import BaselineHour, HourErrors
 from products.feature_flags.backend.flag_windows.exposure import ExposureBucket
+from products.feature_flags.backend.flag_windows.last_values import LastValueBucket
 from products.feature_flags.backend.flag_windows.query import ConditionMatch
 from products.feature_flags.backend.flag_windows.scoring import SCORE_BUDGET, SETTLE, score_team
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
@@ -139,22 +140,27 @@ SCORED_AT = EDITED_AT + 13 * HOUR + SETTLE + timedelta(minutes=5)
 
 
 def _window_data(exposed_errors: int | None, hours: int = 13, caught_up_at: int | None = None) -> WindowData:
-    """Exposure buckets in which the exposed people have `exposed_errors` errors, or no bucket at all when None. From
-    the bucket `caught_up_at` on, many more people have the flag and the unexposed people have as many errors."""
+    """Buckets in which the exposed people have `exposed_errors` errors and the exposure share stays the same, or no
+    bucket at all when None. From the bucket `caught_up_at` on, many more people have the flag and the unexposed people
+    have as many errors."""
     if exposed_errors is None:
         return WindowData(exposure=(), errors=(), last_values=())
     since_edit = split(1000, 1000, (exposed_errors, 10))
     caught_up = split(100_000, 100_000, (exposed_errors, exposed_errors))
+    counts = [caught_up if caught_up_at is not None and hour >= caught_up_at else since_edit for hour in range(hours)]
     exposure = tuple(
         ExposureBucket(
             start=EDITED_AT + hour * HOUR,
             in_bucket=exposure_counts(split(250, 750)),
-            since_edit=exposure_counts(counts, in_condition={ConditionMatch.REASON: counts}),
+            since_edit=exposure_counts(counts[hour], in_condition={ConditionMatch.REASON: counts[hour]}),
         )
         for hour in range(hours)
-        for counts in [caught_up if caught_up_at is not None and hour >= caught_up_at else since_edit]
     )
-    return WindowData(exposure=exposure, errors=(), last_values=())
+    last_values = tuple(
+        LastValueBucket(start=EDITED_AT + hour * HOUR, in_bucket=split(250, 750), since_edit=counts[hour])
+        for hour in range(hours)
+    )
+    return WindowData(exposure=exposure, errors=(), last_values=last_values)
 
 
 def _read_counts(data: WindowData) -> Any:
@@ -192,23 +198,35 @@ class TestScoreTeam(_FlagEdits):
 
     @parameterized.expand(
         [
-            ("errors_in_the_exposed_people", _window_data(200), "suspicious", None),
-            ("errors_in_the_exposed_people_in_an_earlier_hour", _window_data(200, caught_up_at=3), "suspicious", None),
-            ("no_errors", _window_data(0), "open", None),
-            ("nobody_exposed", _window_data(None), "closed", "no_reach"),
+            ("errors_in_the_exposed_people", _window_data(200), 13, "suspicious", None),
+            (
+                "errors_in_the_exposed_people_in_an_earlier_hour",
+                _window_data(200, caught_up_at=3),
+                13,
+                "suspicious",
+                None,
+            ),
+            ("no_errors", _window_data(0), 13, "open", None),
+            ("nobody_exposed", _window_data(None), 13, "closed", "no_reach"),
+            ("a_stable_share_past_the_post_stable_delay", _window_data(0, hours=27), 27, "closed", "no_regression"),
         ]
     )
     def test_stores_what_the_state_machine_decides(
-        self, _name: str, data: WindowData, state: str, close_reason: str | None
+        self, _name: str, data: WindowData, hours: int, state: str, close_reason: str | None
     ) -> None:
+        now = EDITED_AT + hours * HOUR + SETTLE + timedelta(minutes=5)
         with _read_counts(data):
-            score_team(self.team.pk, SCORED_AT)
+            score_team(self.team.pk, now)
 
         window = self._window()
-        assert (window.state, window.close_reason, window.scored_until) == (state, close_reason, EDITED_AT + 13 * HOUR)
+        assert (window.state, window.close_reason, window.scored_until) == (
+            state,
+            close_reason,
+            EDITED_AT + hours * HOUR,
+        )
         assert (window.suspicious_at, window.closed_at, window.score is None) == (
-            SCORED_AT if state == "suspicious" else None,
-            SCORED_AT if state == "closed" else None,
+            now if state == "suspicious" else None,
+            now if state == "closed" else None,
             close_reason == "no_reach",
         )
 
