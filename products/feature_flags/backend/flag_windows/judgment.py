@@ -7,6 +7,7 @@ suspicious, and the dry run review compares the verdicts with the backtest.
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from django.db import transaction
 from django.db.models import QuerySet
@@ -94,6 +95,15 @@ def _window(row: FlagObservationWindow) -> FlagWindow:
         edited_at=row.edited_at,
         suspicious_at=row.suspicious_at,
         score=row.score,
-        config_before=row.config_before,
-        config_after=row.config_after,
+        config_before=_without_payloads(row.config_before),
+        config_after=_without_payloads(row.config_after),
     )
+
+
+def _without_payloads(config: dict[str, Any]) -> dict[str, Any]:
+    # The stored config copies the flag filters whole, so it holds the payloads, and the payloads of a flag with
+    # encrypted payloads as ciphertext. The flags API redacts them, and the scout needs no payload to judge an edit.
+    filters = config.get("filters")
+    if not isinstance(filters, dict):
+        return config
+    return {**config, "filters": {key: value for key, value in filters.items() if key != "payloads"}}
