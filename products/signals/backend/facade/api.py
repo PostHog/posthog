@@ -1729,6 +1729,60 @@ def scouts_for_source(
     ]
 
 
+def pause_scouts_for_source(
+    team_id: int,
+    source_product: str,
+    source_id: str,
+    *,
+    tag: str | None = None,
+    acting_user: User | None = None,
+) -> int:
+    """Pause a source object's scouts for good when the object stops, and return how many were paused.
+
+    The pause is recorded as a user pause, so no system writer resumes it. This also covers a scout
+    the system paused: the failure breaker's probe would resume it after one successful run. With
+    `acting_user`, a lifecycle-locked scout is skipped unless that person holds its claim, which is
+    the bar the scout config API applies. Without one, the source product is cleaning up on its own
+    and pauses every scout.
+    """
+    from products.signals.backend.scout_harness.lifecycle_lock import (  # noqa: PLC0415 — keeps the scout harness off the facade's import path
+        canonical_team,
+        user_holds_scout_lifecycle_claim,
+    )
+
+    configs = (
+        SignalScoutConfig.objects.for_team(team_id)
+        .filter(source_product=source_product, source_id=source_id)
+        .exclude(status=SignalScoutConfig.Status.PAUSED_BY_USER)
+    )
+    if tag is not None:
+        configs = configs.filter(tags__contains=[tag])
+    claim_team = canonical_team(Team.objects.get(pk=team_id)) if acting_user is not None else None
+    paused = 0
+    # The activity log diffs every relation of a saved row, so they load with the rows.
+    configs = configs.select_related("team", "created_by", "enabled_by", "status_changed_by")
+    for config in configs.order_by("created_at"):
+        if (
+            claim_team is not None
+            and acting_user is not None
+            and config.lifecycle_locked
+            and not user_holds_scout_lifecycle_claim(
+                team=claim_team, skill_name=config.skill_name, config=config, user=acting_user
+            )
+        ):
+            continue
+        config.status = SignalScoutConfig.Status.PAUSED_BY_USER
+        config.enabled = False
+        config.pause_reason = None
+        config.status_changed_at = timezone.now()
+        config.status_changed_by = acting_user
+        config.save(
+            update_fields=["status", "enabled", "pause_reason", "status_changed_at", "status_changed_by", "updated_at"]
+        )
+        paused += 1
+    return paused
+
+
 def source_scout_body_hash(body: str) -> str:
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 

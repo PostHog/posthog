@@ -8,16 +8,14 @@ from parameterized import parameterized
 from posthog.models.integration import Integration
 from posthog.models.scoping import team_scope
 from posthog.models.team import Team
+from posthog.models.user import User
 
 from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.scout_pause import pause_scanner_scouts
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.replay_vision.backend.scout_templates import ScoutTemplateKey, render_template_body
 from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment
-from products.replay_vision.backend.variant_analysis import (
-    VARIANT_ANALYSIS_SCHEMA,
-    VARIANT_ANALYSIS_TAG,
-    pause_variant_analysis_scouts,
-)
+from products.replay_vision.backend.variant_analysis import VARIANT_ANALYSIS_SCHEMA, VARIANT_ANALYSIS_TAG
 from products.signals.backend.facade.source_scouts import refresh_source_scout
 from products.signals.backend.models import SignalScoutConfig
 from products.signals.backend.scout_harness.model_selection import scout_model_pin_catalog
@@ -80,7 +78,7 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         )
         assert retry.status_code == 200, retry.json()
 
-        assert pause_variant_analysis_scouts(scanner) == 1
+        assert pause_scanner_scouts(scanner, tag=VARIANT_ANALYSIS_TAG) == 1
         with team_scope(self.team.id):
             enabled = dict(
                 SignalScoutConfig.objects.filter(source_id=str(scanner.id)).values_list("skill_name", "enabled")
@@ -93,6 +91,45 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         )
         assert second.status_code == 400, second.json()
         assert second.json()["attr"] == "variant_analysis"
+
+    @parameterized.expand([("disable",), ("delete",)])
+    def test_a_scanner_a_person_stops_pauses_the_scouts_they_may_pause(self, action: str) -> None:
+        other = self._create_scanner(name="other-scanner")
+        scouts = {
+            "signals-scout-digest": self.scanner,
+            "signals-scout-failing": self.scanner,
+            "signals-scout-locked": self.scanner,
+            "signals-scout-other": other,
+        }
+        for name, scanner in scouts.items():
+            created = self.client.post(self._scouts_url(str(scanner.id)), data=self._payload(name=name), format="json")
+            assert created.status_code == 201, created.json()
+        with team_scope(self.team.id):
+            # The failure breaker's probe resumes a scout it paused, so a pause that stays only a system
+            # pause would start the scout again.
+            SignalScoutConfig.objects.get(skill_name="signals-scout-failing").transition_status_by_system(
+                SignalScoutConfig.Status.PAUSED_BY_SYSTEM, pause_reason=SignalScoutConfig.PauseReason.REPEATED_FAILURES
+            )
+            SignalScoutConfig.objects.filter(skill_name="signals-scout-locked").update(lifecycle_locked=True)
+        # A member who neither owns the locked scout nor administers the project.
+        self.client.force_login(User.objects.create_and_join(self.organization, "member@example.com", None))
+        url = f"{self.scanners_url}{self.scanner.id}/"
+
+        if action == "disable":
+            response = self.client.patch(url, data={"enabled": False}, format="json")
+            assert response.status_code == 200, response.json()
+        else:
+            response = self.client.delete(url)
+            assert response.status_code == 204
+
+        with team_scope(self.team.id):
+            statuses = dict(SignalScoutConfig.objects.values_list("skill_name", "status"))
+        assert statuses == {
+            "signals-scout-digest": SignalScoutConfig.Status.PAUSED_BY_USER,
+            "signals-scout-failing": SignalScoutConfig.Status.PAUSED_BY_USER,
+            "signals-scout-locked": SignalScoutConfig.Status.ACTIVE,
+            "signals-scout-other": SignalScoutConfig.Status.ACTIVE,
+        }
 
     def test_variant_analysis_needs_an_experiment_scanner(self) -> None:
         response = self.client.post(
@@ -306,6 +343,37 @@ class TestScannerScoutCreate(_VisionAPITestCase):
         assert response.status_code == 403, response.content
         with team_scope(self.team.id):
             assert not SignalScoutConfig.objects.filter(skill_name="signals-scout-daily-digest").exists()
+
+    def test_a_child_scoped_api_key_turns_off_the_scanner_but_not_the_parent_teams_scouts(self) -> None:
+        from posthog.models.personal_api_key import PersonalAPIKey
+        from posthog.models.utils import generate_random_token_personal, hash_key_value
+
+        env = Team.objects.create(organization=self.organization, parent_team=self.team, name="env")
+        scanner = self._create_scanner(name="child-scanner", team=env)
+        created = self.client.post(
+            f"/api/projects/{env.id}/vision/scanners/{scanner.id}/scouts/", data=self._payload(), format="json"
+        )
+        assert created.status_code == 201, created.json()
+        raw = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="child-scoped",
+            user=self.user,
+            secure_value=hash_key_value(raw),
+            scopes=["replay_scanner:write", "session_recording:read"],
+            scoped_teams=[env.id],
+        )
+        self.client.logout()
+
+        response = self.client.patch(
+            f"/api/projects/{env.id}/vision/scanners/{scanner.id}/",
+            data={"enabled": False},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {raw}",
+        )
+
+        assert response.status_code == 200, response.content
+        with team_scope(self.team.id):
+            assert SignalScoutConfig.objects.get(skill_name="signals-scout-daily-digest").enabled is True
 
 
 class TestScoutTemplateSync(_VisionAPITestCase):
