@@ -886,18 +886,25 @@ describe('inboxTaskKickoffLogic', () => {
         })
 
         it('refreshes Recent so the AI panel header shows the new task title', async () => {
-            const loadRecentTasks = jest.fn()
-            const findMounted = jest.spyOn(todaySpacesLogic, 'findMounted').mockReturnValue({
-                actions: { loadRecentTasks },
-            } as unknown as ReturnType<typeof todaySpacesLogic.findMounted>)
-            try {
-                await expectLogic(logic, () => logic.actions.createPrFromReport(report)).toFinishAllListeners()
+            // Recent lists whatever tasks the server has; the new one exists only once the kickoff created it.
+            useMocks({
+                get: {
+                    '/api/projects/:team/tasks/': () => [
+                        200,
+                        { results: createdTasks.map((task) => ({ id: 'report-task', title: task.title })), count: 0 },
+                    ],
+                },
+            })
+            const recent = todaySpacesLogic()
+            recent.mount()
+            await expectLogic(recent).toDispatchActions(['loadRecentTasksSuccess']).toFinishAllListeners()
+            expect(recent.values.allRecentItems).toEqual([])
 
-                expect(createdTasks[0]).toMatchObject({ title: report.title })
-                expect(loadRecentTasks).toHaveBeenCalledTimes(1)
-            } finally {
-                findMounted.mockRestore()
-            }
+            await expectLogic(logic, () => logic.actions.createPrFromReport(report)).toFinishAllListeners()
+            await expectLogic(recent).toFinishAllListeners()
+
+            expect(recent.values.allRecentItems).toMatchObject([{ id: 'report-task', title: report.title }])
+            recent.unmount()
         })
 
         it('keeps the optimistic stream when View task opens the run already shown in the panel', () => {
