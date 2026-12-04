@@ -40,13 +40,13 @@ class JevTagger:
         stacktrace = render_stacktrace(context.event_properties, TAG_STATE_MAX_TOKENS)
         if not stacktrace:
             return {}
-        asked = definitions[:MAX_JEV_RULES_PER_TEAM]
-        if len(definitions) > len(asked):
+        asked, left_out = definitions[:MAX_JEV_RULES_PER_TEAM], definitions[MAX_JEV_RULES_PER_TEAM:]
+        if left_out:
             logger.warning(
                 "error_tracking_jev_tagger_tags_left_out",
                 team_id=context.issue.team_id,
                 issue_id=str(context.issue.id),
-                left_out=[definition.key for definition in definitions[len(asked) :]],
+                left_out=[definition.key for definition in left_out],
             )
         configs = {definition.key: definition.tagger_config(JevTaggerConfig) for definition in asked}
         result = ml_inference.decide_when_available(

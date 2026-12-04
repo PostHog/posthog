@@ -145,8 +145,8 @@ class TestSetIssueTag(BaseTest):
         self, _name: str, question_version: int, expected_statements: list[str], expected_produces: int
     ) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
-        answer = self._answer(Source.JEV, value=True)
-        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, answer, Source.JEV)
+        answer = self._answer(Source.MANUAL, value=True)
+        set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, answer, Source.MANUAL)
         repeat = dataclasses.replace(answer, question_version=question_version)
         produced: list[dict[str, object]] = []
 
@@ -155,7 +155,7 @@ class TestSetIssueTag(BaseTest):
             self.captureOnCommitCallbacks(execute=True),
             CaptureQueriesContext(connection) as queries,
         ):
-            stored = set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, repeat, Source.JEV)
+            stored = set_issue_tag(self.team.id, issue.id, BLOCKS_CHECKOUT, repeat, Source.MANUAL)
 
         tag_statements = [
             query["sql"].split()[0]
@@ -163,7 +163,7 @@ class TestSetIssueTag(BaseTest):
             if "posthog_errortrackingissuetag" in query["sql"]
         ]
         assert (stored, tag_statements, len(produced)) == (True, expected_statements, expected_produces)
-        assert not _issue_activity(issue).exists()
+        assert _issue_activity(issue).count() == 1
 
     def test_a_later_write_wins_in_clickhouse_when_its_clock_reads_earlier(self) -> None:
         issue = ErrorTrackingIssue.objects.create(team=self.team)
@@ -258,34 +258,44 @@ class TestSetIssueTag(BaseTest):
 class TestCarryIssueTagsOnMerge(BaseTest):
     @parameterized.expand(
         [
-            ("tagger_label_moves", None, [(Source.JEV, True)], (Source.JEV, True)),
-            ("manual_removal_on_target_stays", (Source.MANUAL, False), [(Source.JEV, True)], (Source.MANUAL, False)),
-            ("manual_removal_on_source_is_not_carried", None, [(Source.MANUAL, False)], None),
+            ("tagger_label_moves", None, [(Source.JEV, True)], (Source.JEV, True), 0),
+            ("manual_removal_on_target_stays", (Source.MANUAL, False), [(Source.JEV, True)], (Source.MANUAL, False), 0),
+            ("manual_removal_on_source_is_not_carried", None, [(Source.MANUAL, False)], None, 0),
             (
                 "removal_on_one_source_does_not_hide_a_label_on_another",
                 None,
                 [(Source.MANUAL, False), (Source.JEV, True)],
                 (Source.JEV, True),
+                0,
             ),
-            ("manual_label_replaces_tagger_label", (Source.JEV, True), [(Source.MANUAL, True)], (Source.MANUAL, True)),
-            ("tagger_label_replaces_tagger_no", (Source.JEV, False), [(Source.JEV, True)], (Source.JEV, True)),
+            (
+                "manual_label_replaces_tagger_label",
+                (Source.JEV, True),
+                [(Source.MANUAL, True)],
+                (Source.MANUAL, True),
+                1,
+            ),
+            ("tagger_label_replaces_tagger_no", (Source.JEV, False), [(Source.JEV, True)], (Source.JEV, True), 0),
             (
                 "tagger_label_already_on_target_is_left_alone",
                 (Source.JEV, True),
                 [(Source.JEV, True)],
                 (Source.JEV, True),
+                0,
             ),
             (
                 "manual_label_on_a_later_source_replaces_tagger_label",
                 None,
                 [(Source.JEV, True), (Source.MANUAL, True)],
                 (Source.MANUAL, True),
+                1,
             ),
             (
                 "tagger_label_on_a_later_source_does_not_replace_manual_label",
                 None,
                 [(Source.MANUAL, True), (Source.JEV, True)],
                 (Source.MANUAL, True),
+                1,
             ),
         ]
     )
@@ -295,6 +305,7 @@ class TestCarryIssueTagsOnMerge(BaseTest):
         on_target: tuple[ErrorTrackingIssueTag.Source, bool] | None,
         on_sources: list[tuple[ErrorTrackingIssueTag.Source, bool]],
         expected: tuple[ErrorTrackingIssueTag.Source, bool] | None,
+        logs: int,
     ) -> None:
         target = ErrorTrackingIssue.objects.create(team=self.team)
         if on_target is not None:
@@ -306,13 +317,11 @@ class TestCarryIssueTagsOnMerge(BaseTest):
         target.merge([source.id for source in sources])
 
         assert self._target_answer(target) == expected
-        carried_from_a_person = expected is not None and expected != on_target and expected[0] == Source.MANUAL
-        assert _issue_activity(target).count() == int(carried_from_a_person)
+        assert _issue_activity(target).count() == logs
 
     @parameterized.expand(
         [
             ("rule_label_from_a_source", None, Source.RULE, []),
-            ("jev_label_from_a_source", None, Source.JEV, []),
             ("manual_label_over_a_rule_label", Source.RULE, Source.MANUAL, [MANUAL_LABEL_CREATED]),
             ("manual_label_over_a_jev_label", Source.JEV, Source.MANUAL, [MANUAL_LABEL_CREATED]),
         ]

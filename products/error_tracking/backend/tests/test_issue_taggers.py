@@ -1,7 +1,7 @@
 import uuid
 import threading
 import dataclasses
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, cast
 
 from posthog.test.base import BaseTest
@@ -116,18 +116,23 @@ def _flags_on(*flags: str) -> Callable[..., bool]:
     return lambda flag, *args, **kwargs: flag in flags
 
 
-class _RecordingProperties(dict[str, object]):
+# A Mapping and not a dict subclass, because dict's own `in`, `items` and `copy` read keys without a call to
+# `__getitem__`, so a dict subclass does not record those reads.
+class _RecordingProperties(Mapping[str, object]):
     def __init__(self, properties: dict[str, object]) -> None:
-        super().__init__(properties)
+        self._properties = properties
         self.read: set[str] = set()
-
-    def get(self, key: str, default: object = None) -> object:
-        self.read.add(key)
-        return super().get(key, default)
 
     def __getitem__(self, key: str) -> object:
         self.read.add(key)
-        return super().__getitem__(key)
+        return self._properties[key]
+
+    def __iter__(self) -> Iterator[str]:
+        self.read.update(self._properties)
+        return iter(self._properties)
+
+    def __len__(self) -> int:
+        return len(self._properties)
 
 
 class TestJevTagger(SimpleTestCase):
@@ -182,7 +187,7 @@ class TestJevTagger(SimpleTestCase):
         properties = _RecordingProperties(
             {**EVENT_PROPERTIES, "$current_url": "https://shop.example.com/pay", "$lib": "web", "plan": "scale"}
         )
-        context = TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=properties)
+        context = TagContext(issue=ErrorTrackingIssue(team_id=1), event_properties=cast(dict[str, object], properties))
 
         with patch(DECIDE, return_value=_decision({})):
             JevTagger().answer(context, [BLOCKS_CHECKOUT])

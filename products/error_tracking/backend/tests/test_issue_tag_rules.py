@@ -111,7 +111,6 @@ class _IssueTagRuleTest(BaseTest):
         for name, property_type in (
             ("revenue", PropertyType.Numeric),
             ("$exception_handled", PropertyType.Boolean),
-            ("$current_url", PropertyType.String),
         ):
             PropertyDefinition.objects.create(
                 team=self.team, name=name, type=PropertyDefinition.Type.EVENT, property_type=property_type
@@ -134,15 +133,15 @@ class _IssueTagRuleTest(BaseTest):
             ),
         )
 
-    def _jev_rule(self, label: str, question: str, *, order_key: int) -> ErrorTrackingIssueTagRule:
+    def _card_declined_rule(self) -> ErrorTrackingIssueTagRule:
         return ErrorTrackingIssueTagRule.objects.for_team(self.team.id).create(
             team=self.team,
-            label=label,
+            label="Card declined",
             kind=ErrorTrackingIssueTagRule.Kind.DECISION_MODEL,
-            question=question,
+            question="Did the payment provider decline the card?",
             filters={"type": "AND", "values": []},
             bytecode=[],
-            order_key=order_key,
+            order_key=3,
         )
 
     def _rule(
@@ -262,7 +261,10 @@ class TestIssueTagRules(_IssueTagRuleTest):
     def test_hides_a_rule_label_from_a_member_who_may_not_read_its_property(
         self, _name: str, restricted_property: str, hidden_rule: str
     ) -> None:
-        self.card_declined = self._jev_rule("Card declined", "Did the payment provider decline the card?", order_key=3)
+        self.card_declined = self._card_declined_rule()
+        PropertyDefinition.objects.create(
+            team=self.team, name="$current_url", type=PropertyDefinition.Type.EVENT, property_type=PropertyType.String
+        )
         issue = ErrorTrackingIssue.objects.create(team=self.team)
         run_issue_taggers(self.team.id, issue.id, lambda team: BIG_UNHANDLED_ORDER)
         ErrorTrackingIssueTag.objects.for_team(self.team.id).create(
@@ -420,7 +422,7 @@ class TestIssueTagRules(_IssueTagRuleTest):
 class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
     def setUp(self) -> None:
         super().setUp()
-        self.card_declined = self._jev_rule("Card declined", "Did the payment provider decline the card?", order_key=3)
+        self.card_declined = self._card_declined_rule()
 
     @parameterized.expand(
         [
@@ -476,9 +478,11 @@ class TestDecisionModelIssueTagRules(_IssueTagRuleTest):
             self.team.id, issue.id, self.card_declined.key, applied=False, user=self.user, was_impersonated=False
         )
 
-        with patch(DECIDE, return_value=self._answer(0.95)):
-            run_issue_taggers(self.team.id, issue.id, lambda team: BIG_UNHANDLED_ORDER_WITH_TRACE)
+        with patch(DECIDE, return_value=self._answer(0.95)) as decide:
+            result = run_issue_taggers(self.team.id, issue.id, lambda team: BIG_UNHANDLED_ORDER_WITH_TRACE)
 
+        assert result == (TaggerRun(source=Source.RULE), TaggerRun(source=Source.JEV))
+        decide.assert_called_once()
         tag = ErrorTrackingIssueTag.objects.for_team(self.team.id).get(issue=issue, key=self.card_declined.key)
         assert (tag.source, tag.value) == (Source.MANUAL, False)
 

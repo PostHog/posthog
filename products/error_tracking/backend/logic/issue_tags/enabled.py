@@ -32,7 +32,7 @@ from products.error_tracking.backend.models import ErrorTrackingIssueTagRule
 _LABEL_FIELDS = ("id", "key", "label", "description", "color", "version")
 # The visibility check reads these fields of a rule, and only for a user with a property restriction.
 _VISIBILITY_FIELDS = ("kind", "filters")
-_JEV_STATE_FILTERS = [{"type": "event", "key": name} for name in sorted(JEV_STATE_PROPERTIES)]
+_JEV_STATE_FILTERS = [{"type": "event", "key": name} for name in JEV_STATE_PROPERTIES]
 
 
 def enabled_issue_tag_definitions(team_id: int, user: User | None) -> tuple[IssueTagDefinition, ...]:
@@ -183,8 +183,8 @@ def _active_rules(team_id: int) -> QuerySet[ErrorTrackingIssueTagRule]:
 
 
 def _active_property_rules(team_id: int) -> QuerySet[ErrorTrackingIssueTagRule]:
-    """The rules whose filters and bytecode decide the label. A decision model rule stores an empty filter group,
-    which matches every event, so a caller that runs a rule's filters or bytecode reads its rules from here."""
+    """The rules whose filters and bytecode decide the label. A caller that runs a rule's filters or bytecode reads
+    its rules from here, for the reason on ErrorTrackingIssueTagRule.filters."""
     return _active_rules(team_id).filter(kind=ErrorTrackingIssueTagRule.Kind.PROPERTY)
 
 

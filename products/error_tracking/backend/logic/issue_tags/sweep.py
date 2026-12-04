@@ -113,10 +113,7 @@ _NO_MATCHES = _Matches(issue_ids=(), matching_issues=0, duration=timedelta(0))
 
 
 def teams_with_tag_rules() -> list[int]:
-    """The teams of each project with an enabled property rule, child environments included. Checks no flag.
-
-    The sweep runs property rules only, so a project that has only decision model rules is left out.
-    """
+    """The teams of each project with an enabled property rule, child environments included. Checks no flag."""
     projects = (
         ErrorTrackingIssueTagRule.objects.unscoped()
         .filter(disabled_data__isnull=True, kind=ErrorTrackingIssueTagRule.Kind.PROPERTY)

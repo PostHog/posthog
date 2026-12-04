@@ -13,7 +13,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
 
 from products.error_tracking.backend.logic.ids import parse_uuid
-from products.error_tracking.backend.logic.issue_tags.enabled import _rule_visibility
+from products.error_tracking.backend.logic.issue_tags.enabled import _VISIBILITY_FIELDS, _rule_visibility
 from products.error_tracking.backend.logic.issue_tags.gate import require_issue_tags
 from products.error_tracking.backend.logic.rules import (
     MAX_SEVERITY_RULE_BYTECODE_OPS,
@@ -192,7 +192,7 @@ def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) ->
     rules = ErrorTrackingIssueTagRule.objects.for_team(team_id)
     visible_ids = {
         str(rule.id)
-        for rule in rules.filter(id__in=canonical_orders).only("id", "kind", "filters")
+        for rule in rules.filter(id__in=canonical_orders).only("id", *_VISIBILITY_FIELDS)
         if visibility.shows(rule)
     }
     _reorder_rules(rules, {rule_id: order for rule_id, order in canonical_orders.items() if rule_id in visible_ids})
