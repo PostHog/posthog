@@ -126,7 +126,7 @@ export const errorTrackingPlatformAlertsLogic = kea<errorTrackingPlatformAlertsL
                     }
                     // The source allows at most 50 alerts per project.
                     const page = await platformAlertsList(props.projectId, {
-                        source_kind: ERROR_TRACKING_SOURCE,
+                        source_kind: [ERROR_TRACKING_SOURCE],
                         limit: 100,
                     })
                     return page.results
