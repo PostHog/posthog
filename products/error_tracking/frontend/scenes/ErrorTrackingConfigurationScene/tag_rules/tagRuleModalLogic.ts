@@ -208,8 +208,8 @@ export interface tagRuleModalLogicMeta {
         offersDecisionModelRules: (
             decisionModelRuleAvailability: DecisionModelRuleAvailabilityEnumApi | null
         ) => boolean
-        showsRuleKind: (offersDecisionModelRules: any, isDecisionModelRule: boolean) => boolean
-        mentionsDecisionModelRules: (offersDecisionModelRules: any, rules: ErrorTrackingRule[]) => boolean
+        showsRuleKind: (offersDecisionModelRules: boolean, isDecisionModelRule: boolean) => boolean
+        mentionsDecisionModelRules: (offersDecisionModelRules: boolean, rules: ErrorTrackingRule[]) => boolean
         removesExistingTags: (savedFilters: UniversalFiltersGroup | null, rule: EditableTagRule) => boolean
     }
 }
