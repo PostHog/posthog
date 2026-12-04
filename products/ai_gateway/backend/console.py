@@ -429,12 +429,12 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
         return Page(blocks=tuple(blocks))
 
 
-def _change_log_tool_choices() -> list[tuple[str, str]]:
-    return [("", "All tools"), *((tool.key, tool.label) for tool in api.change_log_tools())]
-
-
 class ChangeLogFilterForm(forms.Form):
-    tool = forms.ChoiceField(label="Tool", required=False, choices=_change_log_tool_choices)
+    tool = forms.ChoiceField(
+        label="Tool",
+        required=False,
+        choices=[("", "All tools"), *((tool.key, tool.label) for tool in api.change_log_tools())],
+    )
     who = forms.CharField(label="Who", required=False, max_length=200)
     target = forms.CharField(label="Target", required=False, max_length=200)
     period = forms.ChoiceField(

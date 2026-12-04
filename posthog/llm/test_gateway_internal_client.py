@@ -361,11 +361,11 @@ class TestListAdminActions:
             (_response(502, {"error": "failed to list actions"}), "failed to list actions"),
             (_response(400, {"error": 'cursor is malformed, got "x"'}), 'cursor is malformed, got "x"'),
             (_response(200, {"next_cursor": "c1"}), "no rows"),
-            (_response(200, {"rows": ["x"]}), "row that is not an object: 'x'"),
-            (_response(200, {"rows": [{**APPLIED, "seq": "7"}]}), "seq that is not an integer: '7'"),
-            (_response(200, {"rows": [{**APPLIED, "actor": None}]}), "no actor for seq 7: None"),
-            (_response(200, {"rows": [{**APPLIED, "reason": 3}]}), "reason that is not a string for seq 7: 3"),
-            (_response(200, {"rows": [], "next_cursor": 7}), "next_cursor that is not a string: 7"),
+            (_response(200, {"rows": ["x"]}), "row that is not an object, got str"),
+            (_response(200, {"rows": [{**APPLIED, "seq": "7"}]}), "seq that is not an integer, got str"),
+            (_response(200, {"rows": [{**APPLIED, "actor": None}]}), "no actor for seq 7"),
+            (_response(200, {"rows": [{**APPLIED, "reason": 3}]}), "reason that is not a string for seq 7, got int"),
+            (_response(200, {"rows": [], "next_cursor": 7}), "next_cursor that is not a string, got int"),
             (httpx.Response(200, text="<html>", request=httpx.Request("GET", "http://gw")), "read failed"),
         ],
     )
@@ -375,6 +375,25 @@ class TestListAdminActions:
         with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
             with pytest.raises(AIGatewayInternalError, match=match):
                 list_admin_actions(limit=50)
+
+    @pytest.mark.parametrize(
+        "response,expected",
+        [
+            (_response(500, {"rows": [APPLIED]}), "admin actions read failed: HTTP 500"),
+            (_response(500, {"error": {"rows": [APPLIED]}}), "admin actions read failed: HTTP 500"),
+            (
+                _response(200, {"rows": [[APPLIED]]}),
+                "admin actions response had a row that is not an object, got list",
+            ),
+        ],
+    )
+    @patch("posthog.llm.gateway_internal_client.settings")
+    def test_an_error_never_carries_the_response_body(self, mock_settings, response, expected):
+        _configured(mock_settings)
+        with patch("posthog.llm.gateway_internal_client.httpx.get", return_value=response):
+            with pytest.raises(AIGatewayInternalError) as raised:
+                list_admin_actions(limit=50)
+        assert str(raised.value) == expected
 
     @patch("posthog.llm.gateway_internal_client.settings")
     def test_raises_on_a_timeout(self, mock_settings):

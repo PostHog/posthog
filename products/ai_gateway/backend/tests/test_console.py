@@ -487,6 +487,11 @@ class TestAIGatewayChangeLog(BaseTest):
                 AdminActionsPage(rows=[_admin_action(1, when="yesterday")], next_cursor=None),
                 "when is not RFC3339, got 'yesterday'",
             ),
+            (
+                "when_is_out_of_range",
+                AdminActionsPage(rows=[_admin_action(1, when="0001-01-01T00:00:00+01:00")], next_cursor=None),
+                "when is out of range, got '0001-01-01T00:00:00+01:00'",
+            ),
         ]
     )
     def test_the_change_log_says_why_it_is_unavailable(

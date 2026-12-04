@@ -1133,7 +1133,10 @@ def _gateway_time(value: str, field: str) -> datetime:
         raise gateway_internal_client.AIGatewayInternalError(f"{field} is not RFC3339, got {value!r}") from exc
     if at.tzinfo is None:
         raise gateway_internal_client.AIGatewayInternalError(f"{field} is not RFC3339, got {value!r}")
-    return at.astimezone(UTC)
+    try:
+        return at.astimezone(UTC)
+    except OverflowError as exc:
+        raise gateway_internal_client.AIGatewayInternalError(f"{field} is out of range, got {value!r}") from exc
 
 
 def product_usage(start: date, end: date) -> list[ProductUsage]:

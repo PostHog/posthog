@@ -294,7 +294,9 @@ def list_admin_actions(
         raise AIGatewayInternalError("admin actions response had no rows")
     next_cursor = data.get("next_cursor")
     if next_cursor is not None and not isinstance(next_cursor, str):
-        raise AIGatewayInternalError(f"admin actions response had a next_cursor that is not a string: {next_cursor!r}")
+        raise AIGatewayInternalError(
+            f"admin actions response had a next_cursor that is not a string, got {type(next_cursor).__name__}"
+        )
     return AdminActionsPage(rows=[_admin_action(row) for row in rows], next_cursor=next_cursor or None)
 
 
@@ -307,20 +309,25 @@ def _rfc3339(value: datetime | None, name: str) -> str:
 
 
 def _admin_action(row: Any) -> AdminAction:
+    # A value of the wrong type is named by its type alone: it can be a snapshot the page must not show.
     if not isinstance(row, dict):
-        raise AIGatewayInternalError(f"admin actions response had a row that is not an object: {row!r}")
+        raise AIGatewayInternalError(
+            f"admin actions response had a row that is not an object, got {type(row).__name__}"
+        )
     seq = row.get("seq")
     # bool is an int subclass, and a true seq would read as 1.
     if isinstance(seq, bool) or not isinstance(seq, int):
-        raise AIGatewayInternalError(f"admin actions response had a row with a seq that is not an integer: {seq!r}")
+        raise AIGatewayInternalError(
+            f"admin actions response had a row with a seq that is not an integer, got {type(seq).__name__}"
+        )
     for field in ("when", "actor", "action", "status"):
         if not isinstance(row.get(field), str) or not row[field]:
-            raise AIGatewayInternalError(f"admin actions response had no {field} for seq {seq}: {row.get(field)!r}")
+            raise AIGatewayInternalError(f"admin actions response had no {field} for seq {seq}")
     # The gateway leaves out a target or a reason that the write did not store.
     for field in ("target", "reason"):
         if not isinstance(row.get(field, ""), str):
             raise AIGatewayInternalError(
-                f"admin actions response had a {field} that is not a string for seq {seq}: {row[field]!r}"
+                f"admin actions response had a {field} that is not a string for seq {seq}, got {type(row[field]).__name__}"
             )
     return AdminAction(
         seq=seq,
@@ -445,6 +452,9 @@ def _error_detail(response: httpx.Response) -> str:
         body: Any = response.json()
     except ValueError:
         return f"HTTP {response.status_code}"
+    # Only the gateway's own error text. A body without one can hold values no caller should show.
     if isinstance(body, dict):
-        return str(body.get("error") or body.get("message") or body)
+        for key in ("error", "message"):
+            if isinstance(body.get(key), str) and body[key]:
+                return body[key]
     return f"HTTP {response.status_code}"
