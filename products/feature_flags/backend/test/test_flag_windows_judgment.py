@@ -7,6 +7,11 @@ from posthog.test.base import APIBaseTest
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
+from posthog.models import User
+from posthog.models.organization import OrganizationMembership
+
+from products.access_control.backend.facade.testing import create_access_control
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow, FlagWindowState
 
@@ -66,6 +71,30 @@ class TestFlagWindowJudgment(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.content
         assert [window["id"] for window in response.json()["results"]] == [str(older.id)]
+
+    def test_lists_no_window_of_a_flag_the_member_is_denied(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        owner = User.objects.create_and_join(self.organization, "flag-owner@example.com", "password123")
+        denied = FeatureFlag.objects.create(team=self.team, key="denied", created_by=owner)
+        create_access_control(
+            team_id=self.team.pk,
+            resource="feature_flag",
+            resource_id=str(denied.id),
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        self._window(denied, FlagWindowState.SUSPICIOUS)
+        visible = self._window(self.flags[0], FlagWindowState.SUSPICIOUS, hours=3)
+
+        response = self.client.get(self._url(), {"limit": 1})
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        assert [window["id"] for window in response.json()["results"]] == [str(visible.id)]
 
     @parameterized.expand(
         [
