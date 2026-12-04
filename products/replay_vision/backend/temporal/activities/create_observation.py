@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import F
+from django.db.models import F, QuerySet
 from django.db.models.lookups import LessThanOrEqual
 from django.utils import timezone
 
@@ -32,7 +32,6 @@ from products.replay_vision.backend.models.replay_vision_admission_budget import
     ReplayVisionAdmissionBudget,
     write_scanner_admission_budget,
 )
-from products.replay_vision.backend.models.replay_vision_org_admission_budget import ReplayVisionOrgAdmissionBudget
 from products.replay_vision.backend.quota import (
     BillingPeriod,
     OrgCreditCap,
@@ -229,11 +228,15 @@ def _skip_for_quota(
     return CreateObservationOutput(observation_id=None, was_created=False, scanner_type=scanner.scanner_type)
 
 
+def _org_budget_row(organization_id: UUID) -> QuerySet[ReplayVisionAdmissionBudget]:
+    # The org's row shares the table with its scanners' rows, so every org read and write must exclude them.
+    return ReplayVisionAdmissionBudget.objects.filter(organization_id=organization_id, scanner__isnull=True)
+
+
 def _try_cached_org_admission(organization_id: UUID, cost: int, cap: OrgCreditCap, ceiling: int | None) -> bool:
     """The org-level twin of `_try_cached_admission`; also misses when billing changed the limit."""
     fresh_after = timezone.now() - ADMISSION_BUDGET_TTL
-    budget = ReplayVisionOrgAdmissionBudget.objects.filter(
-        organization_id=organization_id,
+    budget = _org_budget_row(organization_id).filter(
         period_start=cap.period.start,
         credit_limit=cap.credit_limit,
         refreshed_at__gte=fresh_after,
@@ -253,16 +256,16 @@ def _admit_within_org_limit(
     """
     if _try_cached_org_admission(organization_id, cost, cap, ceiling):
         return None
-    locked = ReplayVisionOrgAdmissionBudget.objects.select_for_update().filter(organization_id=organization_id)
+    locked = _org_budget_row(organization_id).select_for_update()
     if locked.first() is not None:
         # A waiter that queued behind another refresh finds the cache warm again, so skip the aggregates.
         if _try_cached_org_admission(organization_id, cost, cap, ceiling):
             return None
     else:
         # A racing creator waits on the unique key and then takes the row lock below.
-        ReplayVisionOrgAdmissionBudget.objects.bulk_create(
+        ReplayVisionAdmissionBudget.objects.bulk_create(
             [
-                ReplayVisionOrgAdmissionBudget(
+                ReplayVisionAdmissionBudget(
                     organization_id=organization_id,
                     period_start=cap.period.start,
                     credit_limit=cap.credit_limit,
@@ -275,7 +278,7 @@ def _admit_within_org_limit(
         locked.first()
     quota = replace(quota_state_for_cap(organization_id, cap), credit_limit=ceiling)
     admitted = not quota.would_exceed(cost)
-    ReplayVisionOrgAdmissionBudget.objects.filter(organization_id=organization_id).update(
+    _org_budget_row(organization_id).update(
         period_start=cap.period.start,
         credit_limit=cap.credit_limit,
         credits_used=quota.credits_used,
