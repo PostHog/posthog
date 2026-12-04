@@ -1,10 +1,15 @@
-import { IconCheckCircle, IconWarning } from '@posthog/icons'
+import { IconCheckCircle, IconQuestion, IconWarning } from '@posthog/icons'
 import { Spinner } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
 import { capitalizeFirstLetter, pluralize } from 'lib/utils/strings'
 
-import { type ExposureChecksState, type ListedHealthCheck, healthCheckOutcomeCounts } from './healthPanelChecks'
+import {
+    type ExposureChecksState,
+    type ListedHealthCheck,
+    healthCheckOutcomeCounts,
+    healthOverviewVerdict,
+} from './healthPanelChecks'
 import { type HealthPanelFinding, healthIssues, healthNotes } from './healthPanelFindings'
 import { type HealthPanelSelection, healthFindingKey } from './healthPanelSelection'
 
@@ -22,7 +27,7 @@ export function HealthOverviewDetail({
     onOpen: (target: HealthPanelSelection) => void
 }): JSX.Element {
     const issues = healthIssues(findings)
-    const hasIssues = issues.length > 0
+    const verdict = healthOverviewVerdict(findings, checks)
     const isCritical = issues.some(({ severity }) => severity === 'critical')
     const counts: { key: string; count: number; label: string; target: HealthPanelSelection }[] = [
         ...[
@@ -73,18 +78,30 @@ export function HealthOverviewDetail({
                 <span
                     className={cn(
                         'flex size-12 shrink-0 items-center justify-center rounded-full text-3xl',
-                        !hasIssues
+                        verdict === 'no_issues'
                             ? 'bg-fill-success-highlight text-success'
-                            : isCritical
-                              ? 'bg-danger-highlight text-danger'
-                              : 'bg-fill-warning-highlight text-warning'
+                            : verdict === 'not_checked'
+                              ? 'bg-surface-secondary text-secondary'
+                              : isCritical
+                                ? 'bg-danger-highlight text-danger'
+                                : 'bg-fill-warning-highlight text-warning'
                     )}
                 >
-                    {hasIssues ? <IconWarning /> : <IconCheckCircle />}
+                    {verdict === 'issues' ? (
+                        <IconWarning />
+                    ) : verdict === 'not_checked' ? (
+                        <IconQuestion />
+                    ) : (
+                        <IconCheckCircle />
+                    )}
                 </span>
                 <div className="flex min-w-0 flex-col gap-1">
                     <h3 className="m-0 text-xl font-semibold">
-                        {hasIssues ? `${pluralize(issues.length, 'issue')} found` : 'No issues found'}
+                        {verdict === 'issues'
+                            ? `${pluralize(issues.length, 'issue')} found`
+                            : verdict === 'not_checked'
+                              ? "Couldn't run the checks"
+                              : 'No issues found'}
                     </h3>
                     {exposureChecks === 'missing' && (
                         <p className="m-0 text-secondary">

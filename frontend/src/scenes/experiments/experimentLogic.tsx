@@ -1702,7 +1702,8 @@ export const experimentLogic = kea<experimentLogicType>([
                 values.experiment,
                 values.healthChecks ?? [],
                 values.healthFindings ?? [],
-                !values.healthPending && (values.isExperimentDraft || values.exposures !== null),
+                // A failed health request leaves no findings to count, so it never counts as loaded.
+                values.shownHealth !== null && (values.isExperimentDraft || values.exposures !== null),
                 values.healthUi,
                 openedFrom
             )

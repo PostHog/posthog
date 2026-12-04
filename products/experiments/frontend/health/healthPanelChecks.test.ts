@@ -10,8 +10,10 @@ import {
     type HealthChipState,
     exposureChecksState,
     healthChipState,
+    healthOverviewVerdict,
     healthPanelChecks,
     isHealthCheckOutOfDate,
+    listedHealthChecks,
 } from './healthPanelChecks'
 import { type HealthPanelFinding, RESULT_READY_QUESTIONED_REASON } from './healthPanelFindings'
 
@@ -193,5 +195,19 @@ describe('healthPanelChecks', () => {
         },
     ])('$name', ({ asOf, staleBefore, expected }) => {
         expect(isHealthCheckOutOfDate({ ...check('srm', 'passed'), as_of: asOf }, staleBefore)).toBe(expected)
+    })
+
+    it.each([
+        { name: 'an issue', findings: [finding('warning')], statuses: ['passed'], expected: 'issues' },
+        { name: 'a note and a passed check', findings: [finding('info')], statuses: ['passed'], expected: 'no_issues' },
+        {
+            name: 'no check that could run, as on a feature flag rule',
+            findings: [],
+            statuses: ['not_checked', 'not_checked'],
+            expected: 'not_checked',
+        },
+    ] as const)('says the overview verdict for $name', ({ findings, statuses, expected }) => {
+        const checks = statuses.map((status, index) => check(index === 0 ? 'srm' : 'no_metric', status))
+        expect(healthOverviewVerdict([...findings], listedHealthChecks(checks))).toEqual(expected)
     })
 })
