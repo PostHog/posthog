@@ -131,6 +131,14 @@ class TestPlanTick(SimpleTestCase):
                 closed=[("a", CloseReason.EXCLUDED, 2 * HOUR)],
             ),
             param(
+                "an_edit_logged_after_the_tick_started_waits_for_the_next_tick",
+                histories=[_history((None, 25, None), (3 * HOUR, 50, "b"))],
+                windows=[_window("a", 10, 25)],
+                current=_flag(50),
+                opened=[("b", "25%", "50%", "a")],
+                closed=[("a", CloseReason.SUPERSEDED, 3 * HOUR)],
+            ),
+            param(
                 "a_change_without_an_entry_closes_the_window_without_a_successor",
                 windows=[_window("a", 10, 25)],
                 current=_flag(50),

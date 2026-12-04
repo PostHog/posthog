@@ -104,6 +104,10 @@ def plan_tick(
     for window in tick.still_open():
         if window.flag_id in excluded_flag_ids:
             tick.close(window, CloseReason.EXCLUDED, now)
+        elif window.window.edit.edited_at > now:
+            # The log has no upper bound on the read, so an edit logged after `now` while the tick read it can open a
+            # window. The state machine checks a window only at a time after its edit, so the next tick checks it.
+            continue
         elif (flag := current.get(window.flag_id)) is not None:
             if (outcome := tick.check(window, flag, now)) is not None and outcome.close_reason is not None:
                 # A change that no activity log entry shows, such as a data migration, leaves no edit to watch.
