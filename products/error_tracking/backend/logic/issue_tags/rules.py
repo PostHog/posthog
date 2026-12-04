@@ -1,5 +1,5 @@
 import json
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Any
 
 from django.db import connection, transaction
@@ -12,9 +12,12 @@ from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
 
+from products.error_tracking.backend.logic.ai_features import is_ai_data_processing_approved
 from products.error_tracking.backend.logic.ids import parse_uuid
 from products.error_tracking.backend.logic.issue_tags.enabled import _VISIBILITY_FIELDS, _rule_visibility
+from products.error_tracking.backend.logic.issue_tags.flag import JEV_ISSUE_TAGS_FLAG
 from products.error_tracking.backend.logic.issue_tags.gate import require_issue_tags
+from products.error_tracking.backend.logic.issue_tags.registry import MAX_JEV_RULES_PER_TEAM
 from products.error_tracking.backend.logic.rules import (
     MAX_SEVERITY_RULE_BYTECODE_OPS,
     ErrorTrackingInvalidBytecodeError,
@@ -22,6 +25,7 @@ from products.error_tracking.backend.logic.rules import (
     compile_filter_bytecode,
     has_filter_values,
 )
+from products.error_tracking.backend.logic.team_flags import team_flag_enabled
 from products.error_tracking.backend.models import ErrorTrackingIssueTag, ErrorTrackingIssueTagRule
 
 from common.hogvm.python.utils import MAX_REGEX_PATTERN_LENGTH
@@ -29,17 +33,41 @@ from common.hogvm.python.utils import MAX_REGEX_PATTERN_LENGTH
 MAX_ISSUE_TAG_RULES_PER_TEAM = 100
 # Every new issue loads all of a team's active rules, so a rule's literals must stay small.
 MAX_ISSUE_TAG_RULE_FILTERS_BYTES = 32 * 1024
+# Every new issue sends each of a team's questions to the decision model, so a question must stay short.
+MAX_ISSUE_TAG_RULE_QUESTION_LENGTH = 500
 
 RESTRICTED_PROPERTY_MESSAGE = "Tag rules cannot use a property that you do not have access to."
-QUESTION_RULE_FILTERS_MESSAGE = "This tag rule asks a question, so it has no filters to edit."
+RESTRICTED_DECISION_MODEL_MESSAGE = "The decision model reads event properties that you do not have access to."
+DECISION_MODEL_RULE_FILTERS_MESSAGE = "A decision model rule takes a question and no filters."
+PROPERTY_RULE_QUESTION_MESSAGE = "A property rule takes filters and no question."
+
+Kind = ErrorTrackingIssueTagRule.Kind
 
 
 class IssueTagRuleFiltersError(Exception):
     pass
 
 
+class IssueTagRuleQuestionError(Exception):
+    pass
+
+
 class IssueTagRuleLimitError(Exception):
     pass
+
+
+class DecisionModelRulesUnavailableError(Exception):
+    pass
+
+
+class AIDataProcessingNotApprovedError(Exception):
+    pass
+
+
+class DecisionModelRuleAvailability(StrEnum):
+    AVAILABLE = "available"
+    AI_DATA_PROCESSING_NOT_APPROVED = "ai_data_processing_not_approved"
+    UNAVAILABLE = "unavailable"
 
 
 class Unchanged(Enum):
@@ -74,19 +102,46 @@ def get_issue_tag_rule(team_id: int, rule_id: str, user: User) -> ErrorTrackingI
     return rule if rule is not None and _rule_visibility(team_id, user).shows(rule) else None
 
 
+def decision_model_rule_availability(team_id: int) -> DecisionModelRuleAvailability:
+    """Whether the team can create decision model rules. The caller checked ISSUE_TAGS_FLAG."""
+    # The flag check comes first, so a team with the flag off reads no approval from Postgres.
+    if not team_flag_enabled(JEV_ISSUE_TAGS_FLAG, team_id):
+        return DecisionModelRuleAvailability.UNAVAILABLE
+    if not is_ai_data_processing_approved(team_id):
+        return DecisionModelRuleAvailability.AI_DATA_PROCESSING_NOT_APPROVED
+    return DecisionModelRuleAvailability.AVAILABLE
+
+
 def create_issue_tag_rule(
     team_id: int,
     user: User,
     *,
     label: str,
     description: str,
-    filters: dict,
+    kind: ErrorTrackingIssueTagRule.Kind = Kind.PROPERTY,
+    filters: dict | None = None,
+    question: str | None = None,
     order_key: int = 0,
     color: str | None = None,
 ) -> ErrorTrackingIssueTagRule:
+    """Create a rule. A property rule takes `filters` and no `question`. A decision model rule takes `question` and
+    no `filters`, and the team must be able to use the decision model."""
     require_issue_tags(team_id)
-    compiled = _normalize_and_compile(team_id, filters)
-    if not _rule_visibility(team_id, user).shows(ErrorTrackingIssueTagRule(filters=compiled.filters)):
+    if kind == Kind.DECISION_MODEL:
+        if filters is not None:
+            raise IssueTagRuleFiltersError(DECISION_MODEL_RULE_FILTERS_MESSAGE)
+        question = _normalized_question(question or "")
+        _require_decision_model_rules(team_id)
+        compiled = _CompiledRuleFilters(filters={"type": "AND", "values": []}, bytecode=[])
+    else:
+        if question is not None:
+            raise IssueTagRuleQuestionError(PROPERTY_RULE_QUESTION_MESSAGE)
+        if filters is None:
+            raise IssueTagRuleFiltersError("A property rule needs at least one event property filter.")
+        compiled = _normalize_and_compile(team_id, filters)
+    if not _rule_visibility(team_id, user).shows(ErrorTrackingIssueTagRule(kind=kind, filters=compiled.filters)):
+        if kind == Kind.DECISION_MODEL:
+            raise IssueTagRuleQuestionError(RESTRICTED_DECISION_MODEL_MESSAGE)
         raise IssueTagRuleFiltersError(RESTRICTED_PROPERTY_MESSAGE)
     canonical_team_id = resolve_effective_team_id(team_id)
     rules = ErrorTrackingIssueTagRule.objects.for_team(canonical_team_id, canonical=True)
@@ -100,11 +155,17 @@ def create_issue_tag_rule(
             )
         if rules.count() >= MAX_ISSUE_TAG_RULES_PER_TEAM:
             raise IssueTagRuleLimitError(f"A project can have at most {MAX_ISSUE_TAG_RULES_PER_TEAM} tag rules.")
+        if kind == Kind.DECISION_MODEL and rules.filter(kind=kind).count() >= MAX_JEV_RULES_PER_TEAM:
+            raise IssueTagRuleLimitError(
+                f"A project can have at most {MAX_JEV_RULES_PER_TEAM} decision model tag rules."
+            )
         return rules.create(
             team_id=canonical_team_id,
             label=label,
             description=description,
             color=color,
+            kind=kind,
+            question=question or "",
             filters=compiled.filters,
             bytecode=compiled.bytecode,
             order_key=order_key,
@@ -119,16 +180,23 @@ def update_issue_tag_rule(
     label: str | None = None,
     description: str | None = None,
     filters: dict | None = None,
+    question: str | None = None,
     color: str | None | Unchanged = UNCHANGED,
 ) -> ErrorTrackingIssueTagRule | None:
     """Apply the given fields. Return None when the team has no such rule that `user` can see.
 
-    A change to the filters starts a new version. Answers from the old version stay, because an edit does not
-    re-answer the issues that already exist. An edit that changes which properties the filters read gives the rule a
-    new key instead, and deletes the old key's tags, as a rule delete does. Tag visibility checks only the current
-    filters, so an old tag could show a member which issues matched a property they may not read.
+    A change to the filters or to the question starts a new version. Answers from the old version stay, because an
+    edit does not re-answer the issues that already exist. An edit that changes which properties the filters read
+    gives the rule a new key instead, and deletes the old key's tags, as a rule delete does. Tag visibility checks
+    only the current filters, so an old tag could show a member which issues matched a property they may not read.
+
+    A property rule takes no `question` and a decision model rule takes no `filters`. A `question` needs a team that
+    can use the decision model, and that check comes before the rule is read.
     """
     require_issue_tags(team_id)
+    if question is not None:
+        question = _normalized_question(question)
+        _require_decision_model_rules(team_id)
     parsed_id = parse_uuid(rule_id)
     if parsed_id is None:
         return None
@@ -139,11 +207,17 @@ def update_issue_tag_rule(
         rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=parsed_id).first()
         if rule is None or not visibility.shows(rule):
             return None
-        if filters is not None:
+        if rule.kind == Kind.DECISION_MODEL:
             # Only a property rule runs its filters. On another kind, this edit would delete the rule's tags and
             # store filters that never run.
-            if rule.kind != ErrorTrackingIssueTagRule.Kind.PROPERTY:
-                raise IssueTagRuleFiltersError(QUESTION_RULE_FILTERS_MESSAGE)
+            if filters is not None:
+                raise IssueTagRuleFiltersError(DECISION_MODEL_RULE_FILTERS_MESSAGE)
+            if question is not None and question != rule.question:
+                rule.version += 1
+                rule.question = question
+        elif question is not None:
+            raise IssueTagRuleQuestionError(PROPERTY_RULE_QUESTION_MESSAGE)
+        elif filters is not None:
             compiled = _normalize_and_compile(team_id, filters)
             if compiled.filters != rule.filters:
                 rule.version += 1
@@ -165,8 +239,9 @@ def update_issue_tag_rule(
     return rule
 
 
-def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> bool:
-    """Delete the rule and the tags it applied. Return False when the team has no such rule that `user` can see.
+def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> ErrorTrackingIssueTagRule.Kind | None:
+    """Delete the rule and the tags it applied. Return the kind of the deleted rule, or None when the team has no
+    such rule that `user` can see.
 
     The ClickHouse copies of the tags stay. A rule key is never reused, and reads use only the team's current
     tag definitions, so nothing reads them again.
@@ -174,16 +249,16 @@ def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> bool:
     require_issue_tags(team_id)
     parsed_id = parse_uuid(rule_id)
     if parsed_id is None:
-        return False
+        return None
     visibility = _rule_visibility(team_id, user)
     with transaction.atomic():
         # Lock the rule before its tags, in the same order as an edit, so a concurrent edit and delete cannot deadlock.
         rule = ErrorTrackingIssueTagRule.objects.for_team(team_id).select_for_update().filter(id=parsed_id).first()
         if rule is None or not visibility.shows(rule):
-            return False
+            return None
         ErrorTrackingIssueTag.objects.for_team(team_id).filter(key=rule.key).delete()
         rule.delete()
-    return True
+    return Kind(rule.kind)
 
 
 def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) -> None:
@@ -201,6 +276,29 @@ def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) ->
         if visibility.shows(rule)
     }
     _reorder_rules(rules, {rule_id: order for rule_id, order in canonical_orders.items() if rule_id in visible_ids})
+
+
+def _require_decision_model_rules(team_id: int) -> None:
+    match decision_model_rule_availability(team_id):
+        case DecisionModelRuleAvailability.UNAVAILABLE:
+            raise DecisionModelRulesUnavailableError("Decision model tag rules are not available for this project.")
+        case DecisionModelRuleAvailability.AI_DATA_PROCESSING_NOT_APPROVED:
+            raise AIDataProcessingNotApprovedError(
+                "AI data processing is not approved for your organization. An admin can approve it in organization "
+                "settings."
+            )
+
+
+def _normalized_question(question: str) -> str:
+    """The question in its stored form. Raise IssueTagRuleQuestionError for one the decision model cannot be asked."""
+    question = question.strip()
+    if not question:
+        raise IssueTagRuleQuestionError("A decision model rule needs a question.")
+    if len(question) > MAX_ISSUE_TAG_RULE_QUESTION_LENGTH:
+        raise IssueTagRuleQuestionError(
+            f"A question cannot be longer than {MAX_ISSUE_TAG_RULE_QUESTION_LENGTH} characters."
+        )
+    return question
 
 
 def _normalize_and_compile(team_id: int, filters: dict) -> _CompiledRuleFilters:
