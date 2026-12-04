@@ -1711,7 +1711,11 @@ class InternalProcessedSchedulesSerializer(serializers.Serializer):
         child=serializers.CharField(), help_text="Ids of new schedules that got their first run time."
     )
     failed = serializers.ListField(
-        child=serializers.CharField(), help_text="Ids of due schedules that failed to dispatch."
+        child=serializers.CharField(), help_text="Ids of due schedules whose run may be lost."
+    )
+    retrying = serializers.ListField(
+        child=serializers.CharField(),
+        help_text="Ids of due schedules that the CDP API refused before queueing. They stay due for the next poll.",
     )
 
 
@@ -9317,6 +9321,7 @@ class InternalHogFlowViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, AppMetricsMi
                         "processed": result.processed,
                         "initialized": result.initialized,
                         "failed": result.failed,
+                        "retrying": result.retrying,
                     }
                 ).data
             )

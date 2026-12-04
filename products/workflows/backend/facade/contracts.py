@@ -234,11 +234,12 @@ class WorkflowScheduleNotFound(Exception):
 
 @frozen
 class ProcessedSchedules:
-    """The schedule ids one scheduler pass fired, initialized, or failed on."""
+    """The schedule ids one scheduler pass fired, initialized, returned to due for the next pass, or failed on."""
 
     processed: list[str]
     initialized: list[str]
     failed: list[str]
+    retrying: list[str]
 
 
 @frozen

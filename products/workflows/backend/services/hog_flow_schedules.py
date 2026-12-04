@@ -1,7 +1,7 @@
 import json
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
-from typing import Any, NoReturn
+from typing import Any
 from uuid import UUID
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -154,6 +154,7 @@ class _ScheduledRunDispatch:
     def __init__(self) -> None:
         self.dispatched: list[str] = []
         self.failed: list[str] = []
+        self.retrying: list[str] = []
         self._pending: list[ScheduledRun] = []
         self._pending_bytes = 0
 
@@ -175,20 +176,22 @@ class _ScheduledRunDispatch:
         if not chunk:
             return
         runs = [{"team_id": run.team_id, "hog_flow_id": run.hog_flow_id, "variables": run.variables} for run in chunk]
+        returned: set[str] = set()
         try:
             try:
                 response = create_hog_flow_scheduled_invocations(runs)
             except requests.ConnectionError as error:
                 if _never_reached_the_cdp_api(error):
-                    _return_to_due(chunk)
+                    returned = _return_to_due(chunk)
                 raise
             if response.status_code in REFUSED_BEFORE_QUEUEING:
-                _return_to_due(chunk)
+                returned = _return_to_due(chunk)
             response.raise_for_status()
             outcomes = list(zip(chunk, [result["status"] for result in response.json()["results"]], strict=True))
         except Exception:
             logger.exception("Error dispatching scheduled runs", schedule_ids=[run.schedule_id for run in chunk])
-            self.failed.extend(run.schedule_id for run in chunk)
+            self.retrying.extend(run.schedule_id for run in chunk if run.schedule_id in returned)
+            self.failed.extend(run.schedule_id for run in chunk if run.schedule_id not in returned)
             return
         for run, outcome in outcomes:
             if outcome == "queued":
@@ -213,7 +216,7 @@ def _never_reached_the_cdp_api(error: requests.ConnectionError) -> bool:
     return isinstance(cause, MaxRetryError) and isinstance(cause.reason, NewConnectionError)
 
 
-def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
+def _return_batch_run_to_due(error: Exception, claim: ScheduledRun) -> bool:
     # A 5xx can follow the enqueue, so only a rejection or a connect timeout proves no resolver runs.
     if isinstance(error, requests.HTTPError):
         queued_nothing = error.response is not None and error.response.status_code < 500
@@ -221,13 +224,14 @@ def _fail_batch_dispatch(error: Exception, claim: ScheduledRun) -> NoReturn:
         queued_nothing = isinstance(error, requests.ConnectTimeout)
     within_window = claim.claimed_run_at and timezone.now() - claim.claimed_run_at < BATCH_DISPATCH_RETRY_WINDOW
     if queued_nothing and within_window:
-        _return_to_due([claim])
-    elif queued_nothing:
+        return bool(_return_to_due([claim]))
+    if queued_nothing:
         logger.error("Gave up on a scheduled batch run after its retry window", schedule_id=claim.schedule_id)
-    raise error
+    return False
 
 
-def _return_to_due(chunk: list[ScheduledRun]) -> None:
+def _return_to_due(chunk: list[ScheduledRun]) -> set[str]:
+    returned_ids: set[str] = set()
     for run in chunk:
         returned = HogFlowSchedule.objects.filter(
             id=run.schedule_id,
@@ -236,12 +240,15 @@ def _return_to_due(chunk: list[ScheduledRun]) -> None:
             next_run_at=run.next_run_at,
             updated_at=run.claimed_updated_at,
         ).update(status=HogFlowScheduleStatus.ACTIVE, next_run_at=run.claimed_run_at, updated_at=timezone.now())
-        if not returned:
+        if returned:
+            returned_ids.add(run.schedule_id)
+        else:
             logger.warning(
                 "A refused scheduled run could not return to due, its schedule moved on",
                 schedule_id=run.schedule_id,
                 claimed_run_at=run.claimed_run_at,
             )
+    return returned_ids
 
 
 def _require_scheduled_runs_key() -> None:
@@ -266,6 +273,7 @@ def process_due_schedules() -> ProcessedSchedules:
     processed: list[str] = []
     initialized: list[str] = []
     failed: list[str] = []
+    retrying: list[str] = []
     dispatch = _ScheduledRunDispatch()
 
     # 1. Process due schedules (next_run_at <= now)
@@ -347,8 +355,15 @@ def process_due_schedules() -> ProcessedSchedules:
                             # Keep the job and its recorded cap: a failed dispatch may still have queued the resolver.
                             dispatch_error = e
                 if dispatch_error is not None:
-                    _fail_batch_dispatch(dispatch_error, claim)
-                if still_active:
+                    if not _return_batch_run_to_due(dispatch_error, claim):
+                        raise dispatch_error
+                    logger.warning(
+                        "Returned a refused scheduled batch run to due",
+                        schedule_id=str(schedule_id),
+                        exc_info=dispatch_error,
+                    )
+                    retrying.append(str(schedule_id))
+                elif still_active:
                     processed.append(str(schedule_id))
         except Exception:
             logger.exception("Error processing schedule", schedule_id=str(schedule_id))
@@ -357,6 +372,7 @@ def process_due_schedules() -> ProcessedSchedules:
     dispatch.flush()
     processed.extend(dispatch.dispatched)
     failed.extend(dispatch.failed)
+    retrying.extend(dispatch.retrying)
 
     # 2. Initialize next_run_at for schedules that need it
     # nosemgrep: idor-lookup-without-team (internal endpoint processes all teams)
@@ -391,4 +407,4 @@ def process_due_schedules() -> ProcessedSchedules:
             logger.exception("Error initializing schedule", schedule_id=str(schedule_id))
             failed.append(str(schedule_id))
 
-    return ProcessedSchedules(processed=processed, initialized=initialized, failed=failed)
+    return ProcessedSchedules(processed=processed, initialized=initialized, failed=failed, retrying=retrying)
