@@ -123,6 +123,19 @@ jobs:
             contents: read
             pull-requests: write
 
+    pr-description:
+        if: >-
+            !github.event.pull_request.draft
+            && !startsWith(github.head_ref, 'trunk-merge/')
+            && (
+                contains(fromJSON('["opened", "reopened", "ready_for_review"]'), github.event.action)
+                || (github.event.action == 'edited' && github.event.changes.body != null)
+            )
+        uses: ./.github/workflows/pr-description-check.yml
+        permissions:
+            contents: read
+            pull-requests: write
+
     resolve-bot-comments:
         if: github.event.action == 'synchronize'
         uses: ./.github/workflows/pr-resolve-outdated-bot-comments.yml

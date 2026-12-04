@@ -1,0 +1,45 @@
+name: PR description check
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+    pull-requests: write
+
+jobs:
+    pr-description:
+        name: Check PR description against the template
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot'
+
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              with:
+                  sparse-checkout: |
+                      .github/pull_request_template.md
+                      .github/scripts/check_pr_description.py
+                      .github/scripts/check_comment_density.py
+                      .github/scripts/post-diff-check-section.mjs
+                      frontend/bin/ci-report
+                  sparse-checkout-cone-mode: false
+
+            - name: Check description
+              id: check
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+              run: |
+                  gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.body // ""' \
+                      | python3 .github/scripts/check_pr_description.py
+
+            - name: Post PR description to the CI report
+              env:
+                  GITHUB_TOKEN: ${{ github.token }}
+                  SECTION_ID: pr-description
+                  AVAILABLE: 'true'
+                  STATUS: ${{ steps.check.outputs.status }}
+                  SUMMARY: ${{ steps.check.outputs.summary }}
+                  BODY: ${{ steps.check.outputs.body }}
+              run: node .github/scripts/post-diff-check-section.mjs
