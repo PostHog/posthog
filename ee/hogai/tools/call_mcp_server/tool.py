@@ -11,8 +11,9 @@ from posthog.schema import AssistantTool
 from posthog.models import Team, User
 from posthog.sync import database_sync_to_async
 
+from products.mcp_store.backend.facade.api import mcp_url_origin
 from products.mcp_store.backend.oauth import TokenRefreshError, TokenRefreshRejectedError, is_token_expiring
-from products.mcp_store.backend.url_policy import check_mcp_url_policy, mcp_url_origin
+from products.mcp_store.backend.url_policy import check_mcp_url_policy
 
 from ee.hogai.context.context import AssistantContextManager
 from ee.hogai.tool import MaxTool
