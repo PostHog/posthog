@@ -2331,7 +2331,6 @@ export namespace Schemas {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -2460,7 +2459,6 @@ export namespace Schemas {
       Person: 'person',
       Plugin: 'plugin',
       ProductEnablement: 'product_enablement',
-      ProductTour: 'product_tour',
       Project: 'project',
       PropertyDefinition: 'property_definition',
       Query: 'query',
@@ -2589,7 +2587,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -2841,7 +2838,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -3265,7 +3261,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -24695,20 +24690,7 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
-    export interface BoardRestore {
-      /**
-         * The saved version whose document to restore.
-         * @minimum 1
-         */
-      version: number;
-      /**
-         * The `version` this restore is based on. A board at another version answers 409.
-         * @minimum 1
-         */
-      base_version?: number;
-    }
-
-    export interface BoardSummary {
+    export interface BoardListItem {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
       /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -24751,6 +24733,26 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
+      /** The user who created the board, or null. */
+      readonly created_by: UserBasic | null;
+      /**
+         * When the requesting user last opened the board, or null if never.
+         * @nullable
+         */
+      readonly last_viewed_at: string | null;
+    }
+
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
     }
 
     /**
@@ -36177,6 +36179,26 @@ export namespace Schemas {
       AiGenerated: 'ai_generated',
     } as const;
 
+    /**
+     * * `feature_flags` - feature_flags
+     * * `experiments` - experiments
+     * * `surveys` - surveys
+     * * `early_access_features` - early_access_features
+     * * `web_experiments` - web_experiments
+     * * `product_tours` - product_tours
+     */
+    export type CreationContextEnum = typeof CreationContextEnum[keyof typeof CreationContextEnum];
+
+
+    export const CreationContextEnum = {
+      FeatureFlags: 'feature_flags',
+      Experiments: 'experiments',
+      Surveys: 'surveys',
+      EarlyAccessFeatures: 'early_access_features',
+      WebExperiments: 'web_experiments',
+      ProductTours: 'product_tours',
+    } as const;
+
     export interface Credential {
       readonly id: string;
       readonly created_by: UserBasic;
@@ -43910,6 +43932,58 @@ export namespace Schemas {
     }
 
     /**
+     * * `experiment` - Experiment
+     */
+    export type ScannerScopeKindEnum = typeof ScannerScopeKindEnum[keyof typeof ScannerScopeKindEnum];
+
+
+    export const ScannerScopeKindEnum = {
+      Experiment: 'experiment',
+    } as const;
+
+    /**
+     * * `all_at_creation` - Every variant the experiment had when the scanner was made
+     * * `user` - A subset someone picked
+     */
+    export type VariantsSourceEnum = typeof VariantsSourceEnum[keyof typeof VariantsSourceEnum];
+
+
+    export const VariantsSourceEnum = {
+      AllAtCreation: 'all_at_creation',
+      User: 'user',
+    } as const;
+
+    /**
+     * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
+     */
+    export interface ScannerExperimentScope {
+      /** The kind of scope. Only `experiment` exists today.
+       *
+       * * `experiment` - Experiment */
+      kind: ScannerScopeKindEnum;
+      /**
+         * The experiment whose exposed sessions the scanner watches.
+         * @minimum 1
+         */
+      experiment_id: number;
+      /**
+         * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
+         * @maxItems 128
+         * @items.maxLength 400
+         */
+      variants?: string[];
+      /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
+       *
+       * * `all_at_creation` - Every variant the experiment had when the scanner was made
+       * * `user` - A subset someone picked */
+      variants_source?: VariantsSourceEnum;
+      /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
+      balance?: boolean;
+      /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
+      start_on_launch?: boolean;
+    }
+
+    /**
      * An AI-drafted scanner configuration, ready to seed the creation wizard. Nothing is persisted.
      */
     export interface DraftScannerResponse {
@@ -43951,16 +44025,13 @@ export namespace Schemas {
       credit_limit: number | null;
       /** Whether the draft runs only on the organization's free monthly credits. Pass it on to create. */
       free_only: boolean;
+      /** The experiment the draft watches, to pass on to create. Null when the draft watches every session the filters match, and on a project without `vision-scanner-scope`, where a drafted experiment stays in the experiment type's `scanner_config` instead. */
+      scope: ScannerExperimentScope | null;
       /**
          * Recordings a month the drafted scanner is projected to watch under the solved rate. Its credit cost lands at or under `monthly_credit_budget`, except when the budget is below what the minimum sampling rate can reach, where this is the floor and exceeds the budget. Null whenever `sampling_rate` is.
          * @nullable
          */
       estimated_monthly_observations: number | null;
-    }
-
-    export interface DraftStatusResponse {
-      updated_at: string;
-      has_draft: boolean;
     }
 
     /**
@@ -58686,26 +58757,6 @@ export namespace Schemas {
     }
 
     /**
-     * * `feature_flags` - feature_flags
-     * * `experiments` - experiments
-     * * `surveys` - surveys
-     * * `early_access_features` - early_access_features
-     * * `web_experiments` - web_experiments
-     * * `product_tours` - product_tours
-     */
-    export type FeatureFlagCreationContextEnum = typeof FeatureFlagCreationContextEnum[keyof typeof FeatureFlagCreationContextEnum];
-
-
-    export const FeatureFlagCreationContextEnum = {
-      FeatureFlags: 'feature_flags',
-      Experiments: 'experiments',
-      Surveys: 'surveys',
-      EarlyAccessFeatures: 'early_access_features',
-      WebExperiments: 'web_experiments',
-      ProductTours: 'product_tours',
-    } as const;
-
-    /**
      * Serializer mixin that handles tags for objects.
      */
     export interface FeatureFlag {
@@ -58755,7 +58806,7 @@ export namespace Schemas {
        * * `early_access_features` - early_access_features
        * * `web_experiments` - web_experiments
        * * `product_tours` - product_tours */
-      creation_context?: FeatureFlagCreationContextEnum;
+      creation_context?: CreationContextEnum;
       /** @nullable */
       is_remote_configuration?: boolean | null;
       /** @nullable */
@@ -63632,7 +63683,7 @@ export namespace Schemas {
        * * `continue` - continue
        * * `branch` - branch */
       type: HogFlowEdgeTypeEnum;
-      /** Required for type='branch'. conditional_branch: index into config.conditions[index]. random_cohort_branch: index into config.cohorts[index]. wait_until_condition: use index:0 — it advances via the index:0 branch edge when it resolves (a condition match or an events entry firing). */
+      /** Required for type='branch'. conditional_branch: index into config.conditions[index]. random_cohort_branch: index into config.cohorts[index]. ab_test: index into config.arms[index], so index 0 is control. wait_until_condition: use index:0 — it advances via the index:0 branch edge when it resolves (a condition match or an events entry firing). */
       index?: number;
       /** Source action id. */
       from: string;
@@ -63663,6 +63714,7 @@ export namespace Schemas {
      * * `random_cohort_branch` - random_cohort_branch
      * * `exit` - exit
      * * `email_sandbox` - email_sandbox
+     * * `ab_test` - ab_test
      */
     export type HogFlowActionTypeEnum = typeof HogFlowActionTypeEnum[keyof typeof HogFlowActionTypeEnum];
 
@@ -63680,10 +63732,11 @@ export namespace Schemas {
       RandomCohortBranch: 'random_cohort_branch',
       Exit: 'exit',
       EmailSandbox: 'email_sandbox',
+      AbTest: 'ab_test',
     } as const;
 
     /**
-     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}.
+     * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}.
      */
     export type HogFlowActionConfig = { [key: string]: unknown } | {
       /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
@@ -63728,7 +63781,7 @@ export namespace Schemas {
       updated_at?: number;
       /** Property filters gating this action. */
       filters?: HogFlowFilters | null;
-      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
+      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox | ab_test.
        *
        * * `trigger` - trigger
        * * `function` - function
@@ -63741,9 +63794,10 @@ export namespace Schemas {
        * * `conditional_branch` - conditional_branch
        * * `random_cohort_branch` - random_cohort_branch
        * * `exit` - exit
-       * * `email_sandbox` - email_sandbox */
+       * * `email_sandbox` - email_sandbox
+       * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
-      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}. */
+      /** Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. ab_test: {arms: [{key: 'control', weight}, {key, weight, holdout?}], metric: 'conversion' | 'clicks', goal?}. Splits people between control and one challenger, and each person keeps their arm. goal: the test's own conversion goal, same shape as the workflow's conversion (events, filters, window); required when metric is 'conversion'. Its window defaults to '7d'. Once the workflow is published, config is {experiment_id} and that experiment holds the split, metric and goal. Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or what the goal matches, and publishing a workflow with an A/B test step is refused for now. exit: {reason}. */
       config: HogFlowActionConfig;
       /** Output variable for downstream actions: {key, result_path?, spread?, label?} or a list of those. */
       output_variable?: unknown;
@@ -64219,6 +64273,8 @@ export namespace Schemas {
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
       current_action_id?: string;
+      /** The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names. */
+      message_template_id?: string;
       /** Test the workflow's staged draft instead of its live config. Set this only when workflows-get returns a non-null 'draft'; it can't be combined with an explicit configuration override. */
       use_draft?: boolean;
     }
@@ -64523,7 +64579,7 @@ export namespace Schemas {
       created_at?: number;
       updated_at?: number;
       filters?: HogFlowFilters | null;
-      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
+      /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox | ab_test.
        *
        * * `trigger` - trigger
        * * `function` - function
@@ -64536,7 +64592,8 @@ export namespace Schemas {
        * * `conditional_branch` - conditional_branch
        * * `random_cohort_branch` - random_cohort_branch
        * * `exit` - exit
-       * * `email_sandbox` - email_sandbox */
+       * * `email_sandbox` - email_sandbox
+       * * `ab_test` - ab_test */
       type: HogFlowActionTypeEnum;
       config: unknown;
       output_variable?: unknown;
@@ -79322,7 +79379,6 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
-       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -85713,13 +85769,13 @@ export namespace Schemas {
       results: BillingTimeSeriesPoint[];
     }
 
-    export interface PaginatedBoardSummaryList {
+    export interface PaginatedBoardListItemList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: BoardSummary[];
+      results: BoardListItem[];
     }
 
     export interface PaginatedBoardVersionList {
@@ -87497,52 +87553,6 @@ export namespace Schemas {
     }
 
     /**
-     * Return the targeting flag filters, excluding the base exclusion properties.
-     * @nullable
-     */
-    export type ProductTourTargetingFlagFilters = { [key: string]: unknown } | null;
-
-    /**
-     * Read-only serializer for ProductTour.
-     */
-    export interface ProductTour {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /**
-         * Return the targeting flag filters, excluding the base exclusion properties.
-         * @nullable
-         */
-      readonly targeting_flag_filters: ProductTourTargetingFlagFilters;
-      content?: unknown;
-      readonly draft_content: unknown;
-      readonly has_draft: boolean;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
-      readonly search_match_type: SearchMatchTypeEnum | null;
-    }
-
-    export interface PaginatedProductTourList {
-      count: number;
-      /** @nullable */
-      next?: string | null;
-      /** @nullable */
-      previous?: string | null;
-      results: ProductTour[];
-    }
-
-    /**
      * Like `ProjectBasicSerializer`, but also works as a drop-in replacement for `TeamBasicSerializer` by way of
      * passthrough fields. This allows the meaning of `Team` to change from "project" to "environment" without breaking
      * backward compatibility of the REST API.
@@ -87911,58 +87921,6 @@ export namespace Schemas {
     export const ScannerProviderEnum = {
       Google: 'google',
     } as const;
-
-    /**
-     * * `experiment` - Experiment
-     */
-    export type ScannerScopeKindEnum = typeof ScannerScopeKindEnum[keyof typeof ScannerScopeKindEnum];
-
-
-    export const ScannerScopeKindEnum = {
-      Experiment: 'experiment',
-    } as const;
-
-    /**
-     * * `all_at_creation` - Every variant the experiment had when the scanner was made
-     * * `user` - A subset someone picked
-     */
-    export type VariantsSourceEnum = typeof VariantsSourceEnum[keyof typeof VariantsSourceEnum];
-
-
-    export const VariantsSourceEnum = {
-      AllAtCreation: 'all_at_creation',
-      User: 'user',
-    } as const;
-
-    /**
-     * An experiment scope: the sessions of people exposed to an experiment, labeled by variant.
-     */
-    export interface ScannerExperimentScope {
-      /** The kind of scope. Only `experiment` exists today.
-       *
-       * * `experiment` - Experiment */
-      kind: ScannerScopeKindEnum;
-      /**
-         * The experiment whose exposed sessions the scanner watches.
-         * @minimum 1
-         */
-      experiment_id: number;
-      /**
-         * Every variant the scanner watches, named explicitly, with no repeats. Read them from the experiment first, because a variant added to the experiment later is not watched until it is added here. Absent only on a scope carried over from the older targeting shapes, which watches every variant.
-         * @maxItems 128
-         * @items.maxLength 400
-         */
-      variants?: string[];
-      /** Whether `variants` was the experiment's full variant set when the scanner was made, or a subset someone picked. The launch receiver adds new variants only to the first.
-       *
-       * * `all_at_creation` - Every variant the experiment had when the scanner was made
-       * * `user` - A subset someone picked */
-      variants_source?: VariantsSourceEnum;
-      /** Whether the budget is spent about evenly across the watched variants. False samples them proportionally to the experiment's rollout. Defaults to true. */
-      balance?: boolean;
-      /** Whether a scanner saved off against a draft experiment turns itself on when that experiment launches. Cleared once it starts. Defaults to false. */
-      start_on_launch?: boolean;
-    }
 
     export type ScannerStatusEnum = typeof ScannerStatusEnum[keyof typeof ScannerStatusEnum];
 
@@ -101573,48 +101531,6 @@ export namespace Schemas {
       seen?: boolean;
     }
 
-    /**
-     * * `app` - app
-     * * `toolbar` - toolbar
-     */
-    export type ProductTourSerializerCreateUpdateOnlyCreationContextEnum = typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum[keyof typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum];
-
-
-    export const ProductTourSerializerCreateUpdateOnlyCreationContextEnum = {
-      App: 'app',
-      Toolbar: 'toolbar',
-    } as const;
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface PatchedProductTourSerializerCreateUpdateOnly {
-      readonly id?: string;
-      /** @maxLength 400 */
-      name?: string;
-      description?: string;
-      readonly internal_targeting_flag?: MinimalFeatureFlag;
-      readonly linked_flag?: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at?: string;
-      readonly created_by?: UserBasic;
-      readonly updated_at?: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
-    }
-
     export type PatchedProjectBackwardCompatGroupTypesItem = { [key: string]: unknown };
 
     export type PatchedProjectBackwardCompatDefaultModifiers = { [key: string]: unknown };
@@ -108912,36 +108828,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly ends_at: string | null;
-    }
-
-    /**
-     * Serializer for creating and updating ProductTour.
-     */
-    export interface ProductTourSerializerCreateUpdateOnly {
-      readonly id: string;
-      /** @maxLength 400 */
-      name: string;
-      description?: string;
-      readonly internal_targeting_flag: MinimalFeatureFlag;
-      readonly linked_flag: MinimalFeatureFlag;
-      /** @nullable */
-      linked_flag_id?: number | null;
-      targeting_flag_filters?: unknown;
-      content?: unknown;
-      auto_launch?: boolean;
-      /** @nullable */
-      start_date?: string | null;
-      /** @nullable */
-      end_date?: string | null;
-      readonly created_at: string;
-      readonly created_by: UserBasic;
-      readonly updated_at: string;
-      archived?: boolean;
-      /** Where the tour was created/updated from
-       *
-       * * `app` - app
-       * * `toolbar` - toolbar */
-      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
     }
 
     export interface ProductboardFeedbackSignalExtra {
@@ -137859,6 +137745,13 @@ export namespace Schemas {
       team_id?: number | null;
       /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
       connect_from?: string;
+      /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
+      discover?: boolean;
+      /**
+         * Relative path on this site to return to after linking. Only used with `discover`.
+         * @maxLength 2048
+         */
+      next?: string;
     }
 
     export interface UserGitHubLinkStartResponse {
@@ -159413,21 +159306,6 @@ export namespace Schemas {
      * Maximum number of hash groups to return (1–200).
      */
     limit?: number;
-    };
-
-    export type ProductToursListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number;
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number;
-    /**
-     * Match against product tour `name` and `description`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`.
-     */
-    search?: string;
     };
 
     export type ProjectSecretApiKeysListParams = {

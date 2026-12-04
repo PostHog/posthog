@@ -8,7 +8,6 @@ import { defaultConfig } from '~/common/config/config'
 import { PersonHogPersonWriteRepository } from '~/common/personhog/personhog-person-write-repository'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import { UUIDT } from '~/common/utils/utils'
-import { MergeMode, createDefaultSyncMergeMode } from '~/ingestion/common/persons/person-merge-types'
 import { extractEventOps } from '~/ingestion/common/persons/person-update'
 import { uuidFromDistinctId } from '~/ingestion/common/persons/person-uuid'
 import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
@@ -66,7 +65,6 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         sourceDistinctIds: string[],
         opts: {
             allowIdentifiedSources?: boolean
-            mergeMode?: MergeMode
             eventUuid?: string
             sourceEventUuids?: string[]
             set?: Record<string, unknown>
@@ -83,20 +81,18 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
             eventOps: mergeOps,
             eventUuid: opts.eventUuid ?? new UUIDT().toString(),
             allowIdentifiedSources: opts.allowIdentifiedSources ?? false,
-            mergeMode: opts.mergeMode ?? createDefaultSyncMergeMode(),
             createdAtMs: Date.now(),
         })
-        await result.kafkaAck
         return { result, mergeOps }
     }
 
-    /** The property update the processor runs after a merge when the store asks for it. */
+    /** The property update the processor runs after a merge. */
     const applyMergeFollowUp = async (
         result: MergePersonsResult,
         mergeOps: ReturnType<typeof ops>,
         targetDistinctId: string
     ): Promise<void> => {
-        if ((result.survivorNeedsUpdate ?? true) && result.survivor) {
+        if (result.survivor) {
             await store.applyEventOps(result.survivor, mergeOps, targetDistinctId, batchId)
         }
     }
@@ -399,11 +395,12 @@ describe('PersonhogPersonsStore against the PersonHog services', () => {
         expect((await readFresh('replay-target'))?.uuid).toBe(uuidFromDistinctId(teamId, 'replay-target'))
     })
 
-    it('an over-limit source skips the merge in LIMIT mode', async () => {
+    it('an over-limit source skips the merge', async () => {
+        store = stores.openStore({ PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 1 })
         await create('limit-target')
         await stores.seedPerson({ teamId, distinctId: 'limit-source', extraDistinctIds: ['limit-source-extra'] })
 
-        const { result } = await runMerge('limit-target', ['limit-source'], { mergeMode: { type: 'LIMIT', limit: 1 } })
+        const { result } = await runMerge('limit-target', ['limit-source'])
 
         expect(result.results[0]?.outcome).toBe('skipped_move_limit')
         await endBatch()
