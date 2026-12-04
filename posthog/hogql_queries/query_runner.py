@@ -346,8 +346,10 @@ def _contains_user_hogql_label() -> str:
 
 EXTENDED_CACHE_AGE = timedelta(days=1)
 CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
-# Resources gating the `posthog.*` tables a cached result read. Stored beside the result, never in its key.
-CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes"
+# Resources gating the `posthog.*` tables and the `system.*` tables a cached result read. Stored beside the result,
+# never in its key. Versioned: an entry under the old `_read_scopes` key recorded no system reads, so it is judged
+# from its query like one that recorded nothing.
+CACHE_ENTRY_READ_SCOPES_KEY = "_read_scopes_v2"
 CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
