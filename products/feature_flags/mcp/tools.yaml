@@ -454,8 +454,8 @@ tools:
         description: >
             Show what replicating a feature flag to a linked project writes there, next to the flag with the same key
             that is there now. Use it before `feature-flag-set-replication` with `replicate_to` and
-            `take_over_existing_flags`, and show the user what changes in that project: the release conditions,
-            variants and payloads change, while on/off and the rollout of each condition that matches stay.
+            `take_over_existing_flags`, and show the user what changes in that project: the release conditions, variants
+            and payloads change, while on/off and the rollout of each condition that matches stay.
         param_overrides:
             id:
                 cast: string-int
