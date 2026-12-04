@@ -270,6 +270,11 @@
       "requirement": "Numbers are finite IEEE-754 binary64 values. Negative zero normalizes to zero. Nonzero underflow to zero is invalid."
     },
     {
+      "id": "numeric_string_finite",
+      "scope": "string values of gt, gte, lt and lte predicates",
+      "requirement": "The config schema's pattern checks the decimal syntax of the string, and the number it reads as is finite in binary64. For example, \"1e308\" is valid, while \"1e999\" matches the pattern but reads as infinity and is invalid."
+    },
+    {
       "id": "json_keys_unique",
       "scope": "all object values",
       "requirement": "JSON object keys are unique at every depth before ordinary deserialization."

@@ -104,7 +104,7 @@ fn released_config_cases_distinguish_schema_expectations_from_supported_families
         Totals {
             supported: 8,
             valid_but_unsupported: 2,
-            malformed: 39,
+            malformed: 46,
             limit_exceeded: 1,
             unsupported: 2,
             rejected_before_parsing: 3,
@@ -116,7 +116,7 @@ fn invalid_fixture_error(name: &str) -> Option<ParseError> {
     use ParseError::{LimitExceeded, Malformed, Unsupported};
     Some(match name {
         "assign_by_not_person" => Malformed("assign_by"),
-        "default_value_type_mismatch" => Malformed("default_value"),
+        "default_value_type_mismatch" | "boolean_null_default" => Malformed("default_value"),
         "empty_seed" | "missing_rollout_seed" | "seed_too_long" => Malformed("seed"),
         "missing_on_rollout_miss" => Malformed("on_rollout_miss"),
         "missing_experiment_paused" => Malformed("paused"),
@@ -139,7 +139,11 @@ fn invalid_fixture_error(name: &str) -> Option<ParseError> {
         "unknown_assignment_algorithm" => Malformed("assignment_algorithm"),
         "unknown_config_field" => Malformed("filters"),
         "unknown_property_field" => Malformed("property"),
-        "unknown_property_operator" => Malformed("property.operator"),
+        "unknown_property_operator"
+        | "person_in_operator"
+        | "person_not_in_operator"
+        | "person_flag_evaluates_to_operator" => Malformed("property.operator"),
+        "person_group_type_index" => Malformed("property.group_type_index"),
         "unknown_property_type" => Malformed("property.type"),
         "unknown_rollout_miss_policy" => Malformed("on_rollout_miss"),
         "text_filter_number_value"
@@ -153,7 +157,9 @@ fn invalid_fixture_error(name: &str) -> Option<ParseError> {
         | "string_operator_boolean_value"
         | "string_operator_number_value"
         | "multi_operator_string_value"
-        | "numeric_operator_boolean_value" => Malformed("property.value"),
+        | "numeric_operator_boolean_value"
+        | "numeric_operator_text_value"
+        | "numeric_operator_infinity_value" => Malformed("property.value"),
         "group_experiment_with_assign_by" | "group_percentage_rollout_with_assign_by" => {
             Unsupported("aggregation_group_type_index")
         }
@@ -165,7 +171,9 @@ fn invalid_fixture_error(name: &str) -> Option<ParseError> {
 fn repair_supported_fixture(name: &str, mut document: Value) -> Value {
     match name {
         "assign_by_not_person" => document["rules"][0]["assign_by"] = json!("person"),
-        "default_value_type_mismatch" => document["default_value"] = json!(false),
+        "default_value_type_mismatch" | "boolean_null_default" => {
+            document["default_value"] = json!(false)
+        }
         "empty_seed" | "missing_rollout_seed" | "seed_too_long" => {
             document["rules"][0]["seed"] = json!("example-seed")
         }
@@ -237,8 +245,14 @@ fn repair_supported_fixture(name: &str, mut document: Value) -> Value {
             .as_object_mut()
             .unwrap()
             .retain(|key, _| ["key", "type", "operator", "value"].contains(&key.as_str())),
-        "unknown_property_operator" => {
+        "unknown_property_operator"
+        | "person_in_operator"
+        | "person_not_in_operator"
+        | "person_flag_evaluates_to_operator" => {
             document["rules"][0]["targeting"]["properties"][0]["operator"] = json!("exact")
+        }
+        "person_group_type_index" => {
+            document["rules"][0]["targeting"]["properties"][0]["group_type_index"] = Value::Null
         }
         "unknown_property_type" => {
             document["rules"][0]["targeting"]["properties"][0]["type"] = json!("person")
@@ -263,7 +277,9 @@ fn repair_supported_fixture(name: &str, mut document: Value) -> Value {
         "multi_operator_string_value" => {
             document["rules"][0]["targeting"]["properties"][0]["value"] = json!(["4"])
         }
-        "numeric_operator_boolean_value" => {
+        "numeric_operator_boolean_value"
+        | "numeric_operator_text_value"
+        | "numeric_operator_infinity_value" => {
             document["rules"][0]["targeting"]["properties"][0]["value"] = json!(7)
         }
         _ => panic!("no focused repair for {name}"),
@@ -453,7 +469,9 @@ fn released_schema_and_registry_match_the_parser_contract() {
     for (entry, value) in return_types.iter().zip(samples) {
         let mut document = config();
         document["return_type"] = entry["value"].clone();
-        document["default_value"] = Value::Null;
+        if entry["value"] != "boolean" {
+            document["default_value"] = Value::Null;
+        }
         document["rules"][0]["value"] = value;
         assert!(result(&read(document)).is_ok(), "{entry}");
     }

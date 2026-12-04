@@ -192,7 +192,7 @@ fn raw_v2_constraints_reject_duplicates_and_underflow_only_in_the_affected_flag(
 
 #[test]
 fn supported_values_and_order_survive_the_reader() {
-    for default in [json!(true), json!(false), Value::Null] {
+    for default in [json!(true), json!(false)] {
         for percentage in [0.0, 0.01, 1.01, 33.33, 99.99, 100.0] {
             for policy in ["continue", "return_default"] {
                 let mut document = config();
@@ -206,10 +206,7 @@ fn supported_values_and_order_survive_the_reader() {
                 }));
                 let flag = read(document.clone());
                 let parsed = result(&flag).as_ref().unwrap();
-                assert_eq!(
-                    parsed.default_value,
-                    (!default.is_null()).then(|| default.clone())
-                );
+                assert_eq!(parsed.default_value.as_ref(), Some(&default));
                 assert_eq!(parsed.rules.len(), 2);
                 assert_eq!(parsed.rules[0].id.to_string(), document["rules"][0]["id"]);
                 match &parsed.rules[0].outcome {
@@ -291,6 +288,7 @@ fn required_and_closed_fields_fail_without_losing_the_original_document() {
         ("/rules/0/targeting/unknown", json!(true)),
         ("/default_value", json!(0)),
         ("/default_value", json!("false")),
+        ("/default_value", Value::Null),
         ("/rules", Value::Null),
         ("/rules", json!({})),
         ("/rules/0", Value::Null),
@@ -469,6 +467,12 @@ fn person_property_cases() -> Vec<(&'static str, Value)> {
         ("lt", json!(3.5)),
         ("lt", json!(-1.5)),
         ("lte", json!("3.5")),
+        ("gt", json!("+5")),
+        ("gte", json!(".5")),
+        ("lt", json!("5.")),
+        ("lte", json!("07")),
+        ("lt", json!("-2.5E-3")),
+        ("gt", json!("1e308")),
         ("is_date_exact", json!("2024-01-01")),
         ("is_date_after", json!("-7d")),
         ("is_date_before", json!("2024-01-01T00:00:00Z")),
@@ -583,6 +587,17 @@ fn person_properties_are_closed_before_reusing_operator_types() {
         ("not_icontains_multi", json!([["a"]])),
         ("icontains_multi", json!("x")),
         ("gt", json!(false)),
+        ("gt", json!("abc")),
+        ("gt", json!("")),
+        ("gt", json!(".")),
+        ("gt", json!(" 7")),
+        ("gt", json!("5\n")),
+        ("gte", json!("1_000")),
+        ("gte", json!("0x10")),
+        ("lt", json!("Infinity")),
+        ("lt", json!("-inf")),
+        ("lt", json!("1e999")),
+        ("lte", json!("NaN")),
         ("is_date_exact", json!("not-a-date")),
         ("is_date_exact", json!("-10000d")),
         ("semver_gt", json!("not-a-version")),
