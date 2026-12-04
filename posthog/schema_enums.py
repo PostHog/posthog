@@ -2515,6 +2515,11 @@ class MetricsReducer(StrEnum):
     DELTA = "delta"
 
 
+class MetricsStatGoodDirection(StrEnum):
+    UP = "up"
+    DOWN = "down"
+
+
 class MetricsStatSummary(StrEnum):
     LATEST = "latest"
     AVERAGE = "average"

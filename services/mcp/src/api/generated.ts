@@ -66842,6 +66842,14 @@ export namespace Schemas {
       Connect: 'connect',
     } as const;
 
+    export type MetricsStatGoodDirection = typeof MetricsStatGoodDirection[keyof typeof MetricsStatGoodDirection];
+
+
+    export const MetricsStatGoodDirection = {
+      Up: 'up',
+      Down: 'down',
+    } as const;
+
     export type MetricsStatSummary = typeof MetricsStatSummary[keyof typeof MetricsStatSummary];
 
 
@@ -66898,6 +66906,8 @@ export namespace Schemas {
       nullMode?: MetricsNullMode | null;
       /** How scalar panels and legend calcs collapse a series to one number. */
       reduce?: MetricsReducer | null;
+      /** `stat` display only: which direction of change counts as good, which sets the change pill's color. */
+      statGoodDirection?: MetricsStatGoodDirection | null;
       /** `stat` display only: whether a graph of the series shows under the value. */
       statSparkline?: boolean | null;
       /** `stat` display only: which summary the headline value shows. */
