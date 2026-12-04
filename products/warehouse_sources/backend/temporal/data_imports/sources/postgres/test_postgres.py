@@ -1267,6 +1267,32 @@ class TestPostgresSourceNonRetryableErrors:
         assert friendly, "PAM authentication failure should surface an actionable message"
         assert "credentials" in friendly[0]
 
+    @pytest.mark.parametrize(
+        "error_msg",
+        [
+            # libpq concatenates both attempts when sslmode=prefer falls back after the SSL attempt
+            # is rejected on channel binding. Host/port are volatile.
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: FATAL:  SCRAM channel binding check failed\nconnection to server at "35.1.2.3", port 5432 failed: FATAL:  SSL/TLS required',
+            'OperationalError: connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  SCRAM channel binding check failed',
+        ],
+    )
+    def test_scram_channel_binding_check_failed_is_non_retryable(self, source, error_msg):
+        # A channel-binding mismatch is a property of the network path (a pooler/proxy
+        # re-terminating TLS), not a transient blip, so confirm the dedicated key recognises it.
+        non_retryable = source.get_non_retryable_errors()
+        assert "SCRAM channel binding check failed" in non_retryable
+        assert any(pattern in error_msg for pattern in non_retryable.keys())
+
+    def test_scram_channel_binding_check_failed_returns_friendly_message(self, source):
+        non_retryable = source.get_non_retryable_errors()
+        error_msg = (
+            'connection failed: connection to server at "35.1.2.3", port 5432 failed: '
+            "FATAL:  SCRAM channel binding check failed"
+        )
+        friendly = [reason for pattern, reason in non_retryable.items() if pattern in error_msg and reason]
+        assert friendly, "Channel-binding failure should surface an actionable message"
+        assert "channel-binding" in friendly[0]
+
     def test_circuit_breaker_with_a_rejected_password_still_stops_the_sync(self, source):
         # The block itself stays retryable, but a rejected password reported on another address
         # must still stop the sync and point the customer at the credentials.
