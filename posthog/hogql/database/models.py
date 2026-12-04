@@ -1,6 +1,8 @@
 import re
 import datetime
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Optional, Self, cast
 from uuid import UUID
@@ -346,6 +348,98 @@ class EventsRetentionTable(Table):
 _CI_INDEX_CACHE_KEY = "_case_insensitive_index_cache"
 _COPY_ON_WRITE_KEY = "_children_copy_on_write"
 _copy_on_write_lock = threading.RLock()
+LAZY_TABLE_KEY = "_lazy_table"
+# Reentrant: a warehouse table's loader can read another lazy table.
+_lazy_table_lock = threading.RLock()
+# Set by posthog.hogql.database.database, which owns the restricted unpickler.
+_lazy_table_blob_loader: Optional[Callable[[int], list["FieldOrTable"]]] = None
+_pickle_keeps_lazy_tables = threading.local()
+
+
+@contextmanager
+def keep_tables_lazy_when_pickling() -> Iterator[None]:
+    """Pickle catalog nodes with their lazy slots instead of loading their tables. Only for the catalog template."""
+    _pickle_keeps_lazy_tables.active = True
+    try:
+        yield
+    finally:
+        _pickle_keeps_lazy_tables.active = False
+
+
+def set_lazy_table_blob_loader(loader: Callable[[int], list["FieldOrTable"]]) -> None:
+    global _lazy_table_blob_loader
+    _lazy_table_blob_loader = loader
+
+
+class LazyTableGroup:
+    """The tables of one catalog that must load together, because they share objects. One per group per catalog
+    copy, so every node of the group gets the same objects an eagerly built catalog would have held, loaded once.
+
+    A group loads from a blob of the built-in catalog template, or from a loader that builds its tables, such as a
+    warehouse table's definition. Only blob groups can be pickled."""
+
+    __slots__ = ("blob_index", "loader", "tables")
+
+    def __init__(
+        self, blob_index: Optional[int] = None, loader: Optional[Callable[[], list["FieldOrTable"]]] = None
+    ) -> None:
+        assert (blob_index is None) != (loader is None)
+        self.blob_index = blob_index
+        self.loader = loader
+        self.tables: Optional[list[FieldOrTable]] = None
+
+    def __getstate__(self) -> Optional[int]:
+        if self.blob_index is None:
+            raise TypeError("a lazy table group built by a loader cannot be pickled")
+        return self.blob_index
+
+    def __setstate__(self, blob_index: int) -> None:
+        self.blob_index = blob_index
+        self.loader = None
+        self.tables = None
+
+    def load(self) -> list["FieldOrTable"]:
+        # Called with _lazy_table_lock held.
+        if self.tables is None:
+            if self.loader is not None:
+                self.tables = self.loader()
+                self.loader = None
+            else:
+                assert _lazy_table_blob_loader is not None, "lazy catalog tables need a registered blob loader"
+                assert self.blob_index is not None
+                self.tables = _lazy_table_blob_loader(self.blob_index)
+        return self.tables
+
+
+class LazyTableSlot:
+    """Stands in for `TableNode.table` until something reads it.
+
+    `join_targets` lists the slot table's lazy joins that pruning could remove, as the pristine table holds them: the
+    target's name, and whether the join names its table by string rather than holding the table. Joins pruning always
+    keeps (a helper function table, a table without a string name) are left out. It lets the catalog decide whether
+    pruning would change the table without loading it."""
+
+    __slots__ = ("group", "index", "join_targets")
+
+    def __init__(self, group: LazyTableGroup, index: int, join_targets: tuple[tuple[str, bool], ...]) -> None:
+        self.group = group
+        self.index = index
+        self.join_targets = join_targets
+
+    def __getstate__(self) -> tuple[LazyTableGroup, int, tuple[tuple[str, bool], ...]]:
+        return (self.group, self.index, self.join_targets)
+
+    def __setstate__(self, state: tuple[LazyTableGroup, int, tuple[tuple[str, bool], ...]]) -> None:
+        self.group, self.index, self.join_targets = state
+
+    def load(self) -> "FieldOrTable":
+        with _lazy_table_lock:
+            return self.group.load()[self.index]
+
+    def loaded_table(self) -> Optional["FieldOrTable"]:
+        """The table if its group has loaded, without loading it."""
+        tables = self.group.tables
+        return tables[self.index] if tables is not None else None
 
 
 class TableNode(BaseModel):
@@ -363,10 +457,137 @@ class TableNode(BaseModel):
     case_insensitive: bool = False
 
     def __getstate__(self) -> dict[Any, Any]:
+        # A pickled lazy slot names a blob of this process, so a node leaving the template loads its table first.
+        if not getattr(_pickle_keeps_lazy_tables, "active", False):
+            self._materialize_table()
         return _slim_pickle_getstate(self)
 
     def __setstate__(self, state: dict[Any, Any]) -> None:
         _slim_pickle_setstate(self, state)
+
+    # A catalog node can hold its table lazily: `__dict__` then has a LazyTableSlot under LAZY_TABLE_KEY and no
+    # "table" key, so reading `table` lands in __getattr__, which loads it. Everything that reads a model's whole
+    # `__dict__` (copies, pickling, dumps, equality, repr) loads it first, so pydantic never sees the gap.
+    def __getattr__(self, name: str) -> Any:
+        # A "table" key means another thread loaded the table after this read missed it.
+        if name == "table" and (LAZY_TABLE_KEY in self.__dict__ or "table" in self.__dict__):
+            return self._materialize_table()
+        return super().__getattr__(name)  # type: ignore[misc]
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "table" and LAZY_TABLE_KEY in self.__dict__:
+            with _lazy_table_lock:
+                if LAZY_TABLE_KEY in self.__dict__:
+                    self._replace_lazy_slot(value)
+                    return
+        super().__setattr__(name, value)
+
+    def _materialize_table(self) -> Optional[FieldOrTable]:
+        if LAZY_TABLE_KEY not in self.__dict__:
+            return self.__dict__["table"]
+        with _lazy_table_lock:
+            slot = self.__dict__.get(LAZY_TABLE_KEY)
+            if slot is not None:
+                self._replace_lazy_slot(slot.load())
+            return self.__dict__["table"]
+
+    def _replace_lazy_slot(self, table: Optional[FieldOrTable]) -> None:
+        # Called with _lazy_table_lock held. The slot holds `table`'s place in __dict__, so the node ends up with the
+        # key order, and the set fields, of a node that held its table from the start.
+        object.__setattr__(
+            self,
+            "__dict__",
+            {
+                ("table" if key == LAZY_TABLE_KEY else key): (table if key == LAZY_TABLE_KEY else value)
+                for key, value in self.__dict__.items()
+            },
+        )
+        self.__pydantic_fields_set__.discard(LAZY_TABLE_KEY)
+        self.__pydantic_fields_set__.add("table")
+
+    def set_lazy_table(self, slot: LazyTableSlot) -> None:
+        """Hold `slot` in place of the table, which loads on first read. Only on a node that holds no table."""
+        with _lazy_table_lock:
+            if self.has_table():
+                raise ValueError(f"`{self.name}` already holds a table")
+            object.__setattr__(
+                self,
+                "__dict__",
+                {
+                    (LAZY_TABLE_KEY if key == "table" else key): (slot if key == "table" else value)
+                    for key, value in self.__dict__.items()
+                },
+            )
+
+    def has_table(self) -> bool:
+        """Whether this node holds a table, without loading a lazy one."""
+        if LAZY_TABLE_KEY in self.__dict__:
+            return True
+        return self.__dict__["table"] is not None
+
+    def lazy_join_targets(self) -> Optional[tuple[tuple[str, bool], ...]]:
+        """The lazy joins of a table that has not loaded yet, as LazyTableSlot describes them, or None once it has."""
+        slot = self.__dict__.get(LAZY_TABLE_KEY)
+        return slot.join_targets if slot is not None else None
+
+    def __copy__(self) -> Self:
+        self._materialize_table()
+        return super().__copy__()
+
+    def __deepcopy__(self, memo: Optional[dict[int, Any]] = None) -> Self:
+        self._materialize_table()
+        return super().__deepcopy__(memo)
+
+    def __eq__(self, other: Any) -> bool:
+        self._materialize_table()
+        if isinstance(other, TableNode):
+            other._materialize_table()
+        return super().__eq__(other)
+
+    def __repr_args__(self) -> Any:
+        self._materialize_table()
+        return super().__repr_args__()
+
+    def __iter__(self) -> Any:
+        self._materialize_table()
+        return super().__iter__()
+
+    def model_dump(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        self._materialize_table()
+        return super().model_dump(*args, **kwargs)
+
+    def model_dump_json(self, *args: Any, **kwargs: Any) -> str:
+        self._materialize_table()
+        return super().model_dump_json(*args, **kwargs)
+
+    def _take_table_of(self, other: "TableNode") -> None:
+        """Hold the table `other` holds. A table that has not loaded stays lazy: both nodes share its slot, and load
+        the same object."""
+        with _lazy_table_lock:
+            other_slot = other.__dict__.get(LAZY_TABLE_KEY)
+            if other_slot is None:
+                self.table = other.__dict__["table"]
+                return
+            if LAZY_TABLE_KEY in self.__dict__:
+                self.__dict__[LAZY_TABLE_KEY] = other_slot
+            else:
+                self.__dict__["table"] = None  # set_lazy_table replaces an empty table
+                self.set_lazy_table(other_slot)
+
+    def same_table_as(self, other: "TableNode") -> bool:
+        """Whether both nodes hold the same table object, without loading either."""
+        mine, theirs = self._table_identity(), other._table_identity()
+        return mine is not None and mine == theirs
+
+    def _table_identity(self) -> Optional[tuple[int, ...]]:
+        slot = self.__dict__.get(LAZY_TABLE_KEY)
+        if slot is None:
+            table = self.__dict__["table"]
+            return None if table is None else (id(table),)
+        loaded = slot.loaded_table()
+        if loaded is not None:
+            return (id(loaded),)
+        return (id(slot.group), slot.index, -1)
 
     def get(self) -> FieldOrTable:
         """
@@ -408,7 +629,7 @@ class TableNode(BaseModel):
     # is a valid path to a child table - not just any path.
     def has_child(self, path: list[str]) -> bool:
         if len(path) == 0:
-            return self.table is not None
+            return self.has_table()
 
         first, *rest_of_path = path
         child = self._match_child(first)
@@ -503,13 +724,13 @@ class TableNode(BaseModel):
         *,
         table_conflict_mode: Literal["override", "ignore"] = "ignore",
         children_conflict_mode: Literal["override", "merge", "ignore"] = "merge",
-    ):
-        if other.table is not None:
-            if self.table is None:  # Easy case, just set it
-                self.table = other.table
+    ) -> None:
+        if other.has_table():
+            if not self.has_table():  # Easy case, just set it
+                self._take_table_of(other)
             else:  # We have a conflict so check conflict mode to decide what to do here
                 if table_conflict_mode == "override":
-                    self.table = other.table
+                    self._take_table_of(other)
                 elif table_conflict_mode == "ignore":
                     pass
 
@@ -521,7 +742,7 @@ class TableNode(BaseModel):
     def resolve_all_table_names(self) -> list[str]:
         names: list[str] = []
 
-        if self.table is not None:
+        if self.has_table():
             names.append(self.name)
 
         for child in self.children.values():
@@ -545,7 +766,7 @@ class TableNode(BaseModel):
         """
         names: list[str] = []
 
-        if self.table is not None and not self.hidden:
+        if self.has_table() and not self.hidden:
             names.append(self.name)
 
         for child in self.children.values():
@@ -561,7 +782,9 @@ class TableNode(BaseModel):
         return names
 
     @staticmethod
-    def create_nested_for_chain(chain: list[str], table: Table, *, case_insensitive: bool = False) -> "TableNode":
+    def create_nested_for_chain(
+        chain: list[str], table: "Table | LazyTableSlot", *, case_insensitive: bool = False
+    ) -> "TableNode":
         assert len(chain) > 0
 
         # Create a deeply nested table node structure
@@ -573,7 +796,10 @@ class TableNode(BaseModel):
             current = child
 
         # Add the table at the end
-        current.table = table
+        if isinstance(table, LazyTableSlot):
+            current.set_lazy_table(table)
+        else:
+            current.table = table
 
         return start
 
