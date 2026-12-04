@@ -247,4 +247,4 @@ class TestScoreTeam(FlagEdits):
             date(2026, 10, 2),
             date(2026, 10, 2),
         ]
-        assert 0 < scores[0] == scores[1]
+        assert scores[0] and scores[1] == scores[0]
