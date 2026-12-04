@@ -539,6 +539,17 @@ def _detect_uv_project_test(path: str, project_dir: str, node_id: str | None = N
     )
 
 
+# Collected by the @posthog/frontend jest config (its `roots` in frontend/jest.config.ts). These quill
+# packages declare no jest of their own, so their tests only run from the frontend.
+_FRONTEND_JEST_COLLECTED_PREFIXES = (
+    "products/",
+    "packages/quill/packages/primitives/",
+    "packages/quill/packages/components/",
+    "packages/quill/packages/tokens/",
+    "common/esbuilder/",
+)
+
+
 def _bun_test_script(package_json: Path) -> str | None:
     """The name of the package.json script that runs `bun test`, if the package has one."""
     try:
@@ -581,7 +592,7 @@ def _detect_jest_test(file_only: str, file_path: str, node_id: str | None = None
         return _detect_desktop_vitest(file_only, node_id)
     if _is_under(file_only, _MCP_ROOT):
         return _detect_mcp_vitest(file_only, node_id)
-    if file_only.startswith(("products/", "common/esbuilder/")):
+    if file_only.startswith(_FRONTEND_JEST_COLLECTED_PREFIXES):
         pkg_name: str | None = "@posthog/frontend"
     else:
         package_json = _find_nearest(file_only, "package.json")

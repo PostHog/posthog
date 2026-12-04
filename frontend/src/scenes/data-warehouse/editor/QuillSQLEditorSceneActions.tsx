@@ -1,7 +1,18 @@
 import { useActions, useValues } from 'kea'
+import posthog from 'posthog-js'
 
-import { IconBook, IconChevronDown, IconDownload, IconNotebook, IconWarning, IconX } from '@posthog/icons'
-import { Button, ButtonGroup, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, Spinner } from '@posthog/quill'
+import { IconBook, IconChevronDown, IconDownload, IconNotebook, IconShare, IconWarning, IconX } from '@posthog/icons'
+import {
+    Button,
+    ButtonGroup,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuGroup,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+    Spinner,
+} from '@posthog/quill'
 
 import { AccessControlAction } from 'lib/components/AccessControlAction'
 
@@ -9,6 +20,7 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { QuillSaveAsMenuItems } from 'products/data_warehouse/frontend/sql_editor/QuillSaveAsMenu'
 import type { SaveAsTarget, SaveAsTargetId } from 'products/data_warehouse/frontend/sql_editor/saveAsTargets'
+import { sqlEditorLayoutLogic } from 'products/data_warehouse/frontend/sql_editor/workspace/sqlEditorLayoutLogic'
 
 import { dataWarehouseViewsLogic } from '../saved_queries/dataWarehouseViewsLogic'
 import { editorSceneLogic } from './editorSceneLogic'
@@ -29,6 +41,7 @@ export interface QuillSQLEditorSceneActionsProps {
     saveAsTargets: SaveAsTarget[]
     onSaveAsTargetSelect: (target: SaveAsTargetId) => void
     onSaveAsMenuOpen: () => void
+    onShareTab?: () => void
 }
 
 export function QuillSQLEditorSceneActions({
@@ -46,6 +59,7 @@ export function QuillSQLEditorSceneActions({
     saveAsTargets,
     onSaveAsTargetSelect,
     onSaveAsMenuOpen,
+    onShareTab,
 }: QuillSQLEditorSceneActionsProps): JSX.Element {
     const { updateInsightButtonEnabled, notebooksLoading } = useValues(editorSceneLogic)
     const {
@@ -59,7 +73,8 @@ export function QuillSQLEditorSceneActions({
         viewUpdateInProgress,
     } = useValues(sqlEditorLogic)
     const { updatingDataWarehouseSavedQuery } = useValues(dataWarehouseViewsLogic)
-    const { convertToNotebook, openHistoryModal } = useActions(editorSceneLogic)
+    const { convertToNotebook } = useActions(editorSceneLogic)
+    const { setInspectorTab } = useActions(sqlEditorLayoutLogic)
     const { updateInsight, closeEditingObject, updateEditingMetric, setEditingMetricName, confirmDiscardChanges } =
         useActions(sqlEditorLogic)
 
@@ -73,8 +88,17 @@ export function QuillSQLEditorSceneActions({
         }
     }
 
+    // History lives in the side panel here, next to the query it restores into, rather than in a modal.
+    const openHistory = (): void => {
+        setInspectorTab('history')
+        posthog.capture('sql-editor-history-modal-opened', {
+            object: editingView ? 'view' : 'insight',
+            surface: 'side_panel',
+        })
+    }
+
     const historyButton = (dataAttr?: string): JSX.Element => (
-        <Button variant="outline" onClick={() => openHistoryModal()} data-attr={dataAttr}>
+        <Button variant="outline" onClick={openHistory} data-attr={dataAttr}>
             <IconBook />
             History
         </Button>
@@ -97,26 +121,38 @@ export function QuillSQLEditorSceneActions({
         </Button>
     )
 
-    const continueInNotebookButton = (
-        <Button
-            variant="outline"
+    const continueInNotebookMenuItem = (
+        <DropdownMenuItem
             onClick={() => convertToNotebook()}
-            loading={notebooksLoading}
-            disabledReason={continueInNotebookDisabledReason}
+            disabledReason={notebooksLoading ? 'Creating notebook...' : continueInNotebookDisabledReason}
             data-attr="sql-editor-continue-in-notebook-button"
         >
             <IconNotebook />
             Continue in a notebook
-        </Button>
+        </DropdownMenuItem>
     )
 
-    const saveAsTargetMenuItems = <QuillSaveAsMenuItems targets={saveAsTargets} onSelect={onSaveAsTargetSelect} />
+    // Fewer than 2% of editor users continue in a notebook, so it sits at the foot of the save menu
+    // rather than taking a header button next to Run, the scene's only primary action.
+    const notebookMenuGroup = (
+        <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>{continueInNotebookMenuItem}</DropdownMenuGroup>
+        </>
+    )
+
+    const saveAsTargetMenuItems = (
+        <>
+            <QuillSaveAsMenuItems targets={saveAsTargets} onSelect={onSaveAsTargetSelect} />
+            {notebookMenuGroup}
+        </>
+    )
 
     const saveOptionsTrigger = (dataAttr?: string): JSX.Element => (
         <DropdownMenuTrigger
             render={
                 <Button
-                    variant="primary"
+                    variant="outline"
                     size="icon"
                     aria-label="More save options"
                     tooltip="More save options"
@@ -128,6 +164,21 @@ export function QuillSQLEditorSceneActions({
         </DropdownMenuTrigger>
     )
 
+    const shareButton = onShareTab ? (
+        <Button
+            variant="outline"
+            size="icon"
+            onClick={onShareTab}
+            disabledReason={!queryInput?.trim() ? 'No query to share' : undefined}
+            aria-label="Copy a link to this query"
+            tooltip="Copy a link to this query"
+            id="sql-editor-share"
+            data-attr="sql-editor-share"
+        >
+            <IconShare />
+        </Button>
+    ) : null
+
     const saveWarning = needsSaveConfirmation ? (
         <IconWarning data-attr="sql-editor-save-warning" aria-hidden="true" />
     ) : null
@@ -138,7 +189,7 @@ export function QuillSQLEditorSceneActions({
                 <>
                     {historyButton()}
                     {discardChangesButton}
-                    {continueInNotebookButton}
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <ButtonGroup>
                             <AccessControlAction
@@ -147,7 +198,7 @@ export function QuillSQLEditorSceneActions({
                                 userAccessLevel={editingView.user_access_level}
                             >
                                 <Button
-                                    variant="primary"
+                                    variant="outline"
                                     onClick={onUpdateView}
                                     loading={editingViewLoading && !viewUpdateInProgress}
                                     disabledReason={editingViewDisabledReason}
@@ -184,11 +235,11 @@ export function QuillSQLEditorSceneActions({
                 <>
                     {historyButton('sql-editor-insight-history-button')}
                     {discardChangesButton}
-                    {continueInNotebookButton}
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <ButtonGroup>
                             <Button
-                                variant="primary"
+                                variant="outline"
                                 onClick={() => confirmSave(updateInsight)}
                                 loading={insightLoading}
                                 disabledReason={
@@ -218,11 +269,11 @@ export function QuillSQLEditorSceneActions({
                 </>
             ) : editingMetricName ? (
                 <>
-                    {continueInNotebookButton}
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <ButtonGroup>
                             <Button
-                                variant="primary"
+                                variant="outline"
                                 onClick={() => confirmSave(updateEditingMetric)}
                                 loading={metricUpdating}
                                 disabledReason={saveAsDisabledReason}
@@ -249,10 +300,10 @@ export function QuillSQLEditorSceneActions({
                 </>
             ) : (
                 <>
-                    {continueInNotebookButton}
+                    {shareButton}
                     <DropdownMenu onOpenChange={onSaveMenuOpenChange}>
                         <DropdownMenuTrigger
-                            render={<Button variant="primary" data-attr="sql-editor-save-options-button" />}
+                            render={<Button variant="outline" data-attr="sql-editor-save-options-button" />}
                         >
                             <span>Save as</span>
                             {saveWarning}
