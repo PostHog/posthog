@@ -19,7 +19,7 @@ rules:
                 - pattern: requests.request($METHOD, $URL, ...)
           - metavariable-regex:
                 metavariable: $URL
-                regex: .*rest\.[a-z0-9-]+\.braze\.(com|eu).*
+                regex: .*rest\.[a-z0-9{}_-]+\.braze\.(com|eu).*
       paths:
           include:
               - common/**/*.py
@@ -48,9 +48,9 @@ rules:
       patterns:
           - pattern-either:
                 - pattern: |
-                      "=~/rest\.[a-z0-9-]+\.braze\.(com|eu)/"
+                      "=~/rest\.[a-z0-9{}_-]+\.braze\.(com|eu)/"
                 - pattern: |
-                      f"=~/rest\.[a-z0-9-]+\.braze\.(com|eu)/"
+                      f"=~/rest\.[a-z0-9{}_-]+\.braze\.(com|eu)/"
           - pattern-not-inside: requests.$METHOD(...)
       paths:
           include:
