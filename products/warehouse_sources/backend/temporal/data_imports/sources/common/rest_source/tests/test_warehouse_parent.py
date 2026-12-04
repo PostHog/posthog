@@ -211,6 +211,31 @@ def test_reader_classifies_object_store_errors_raised_mid_scan(
     assert exc_info.value.__cause__ is raised
 
 
+def test_reader_classifies_log_segment_race_reopening_pinned_version(tmp_path: Path) -> None:
+    # Unlike the mid-scan blips above, the table fails to open at all here: a concurrent
+    # full-refresh on the parent schema can purge and rewrite the whole `_delta_log` between
+    # `resolve_parent_table_ref` pinning this version and this re-open, leaving the pinned
+    # version's log segment with zero readable commits for the moment before the rewrite's first
+    # commit lands. delta-rs raises this as TableNotFoundError, not OSError, so it needs its own
+    # classifier branch rather than escaping as a raw crash.
+    uri = _write_parent_table(tmp_path)
+    ref = ParentTableRef(uri=uri, version=deltalake.DeltaTable(uri).version())
+    log_segment_race = deltalake.exceptions.TableNotFoundError("Generic delta kernel error: No files in log segment")
+
+    with (
+        patch.object(warehouse_parent, "delta_storage_options", return_value={}),
+        patch.object(deltalake, "DeltaTable", side_effect=log_segment_race),
+    ):
+        with pytest.raises(warehouse_parent.TransientObjectStoreError) as exc_info:
+            list(
+                iter_parent_pages_with_positions(
+                    table=ref, parent_name="issues", columns=["id"], page_size=10, schema_name="issue_tag_values"
+                )
+            )
+
+    assert exc_info.value.__cause__ is log_segment_race
+
+
 def test_resolve_raises_when_parent_has_no_synced_table(tmp_path: Path) -> None:
     with pytest.raises(WarehouseParentTableNotFoundError, match="no synced table"):
         _patched_resolve(str(tmp_path / "does_not_exist"))

@@ -10,6 +10,8 @@ export interface RunPolicy {
   readonly threadLink: boolean;
   readonly defaultClientProvenance: string | undefined;
   readonly billingProduct: GatewayProduct | undefined;
+  /** The model may call MCP tools but must have no way to run commands or write local files. */
+  readonly toolOnly: boolean;
 }
 
 export interface ServerRunPolicy {
@@ -26,6 +28,7 @@ const serverRunPolicySchema = z.object({
   thread_link: z.boolean(),
   default_client_provenance: z.string().nullable(),
   billing_product: z.enum(GATEWAY_PRODUCTS).optional().catch(undefined),
+  tool_only: z.boolean().default(false),
 });
 
 export function parseServerRunPolicy(raw: string): ServerRunPolicy | undefined {
@@ -47,6 +50,7 @@ export function parseServerRunPolicy(raw: string): ServerRunPolicy | undefined {
     threadLink: parsed.data.thread_link,
     defaultClientProvenance: parsed.data.default_client_provenance ?? undefined,
     billingProduct: parsed.data.billing_product,
+    toolOnly: parsed.data.tool_only,
   };
   return { runId: parsed.data.run_id, policy };
 }
@@ -59,4 +63,16 @@ export const RESTRICTIVE_RUN_POLICY: RunPolicy = {
   threadLink: false,
   defaultClientProvenance: undefined,
   billingProduct: undefined,
+  toolOnly: false,
 };
+
+export function assertRuntimeEnforcesRunPolicy(
+  policy: RunPolicy,
+  runtime: string,
+): void {
+  if (policy.toolOnly && runtime !== "codex") {
+    throw new Error(
+      `This run allows MCP tools only, and the ${runtime} runtime cannot enforce that.`,
+    );
+  }
+}

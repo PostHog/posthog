@@ -20,11 +20,14 @@ from django.test import SimpleTestCase, override_settings
 
 import jwt
 import requests
+import responses
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from parameterized import parameterized
+from prometheus_client import REGISTRY, generate_latest
 from rest_framework.exceptions import ValidationError
 
+from posthog.integrations.mirror.snapshot import snapshot_of
 from posthog.jwt import PosthogJwtAudience
 from posthog.models.integration import (
     CONFIG_LEGACY_OAUTH_CLIENT,
@@ -292,6 +295,32 @@ class TestOauthIntegrationModel(BaseTest):
             )
             assert cache.get("oauth_pkce_verifier/exchange_state_token") is None
 
+    def test_slack_code_exchange_is_recorded_by_the_slack_transport(self):
+        labels = {
+            "workspace_id": "",
+            "method": "POST",
+            "endpoint": "oauth.v2.access",
+            "status_code": "200",
+            "source": "oauth",
+        }
+        before = REGISTRY.get_sample_value("slack_api_requests_total", labels) or 0.0
+
+        with (
+            self.settings(SLACK_APP_CLIENT_ID="slack-client-id", SLACK_APP_CLIENT_SECRET="slack-client-secret"),
+            responses.RequestsMock() as slack,
+        ):
+            slack.post(
+                "https://slack.com/api/oauth.v2.access",
+                json={"ok": True, "access_token": "xoxb-secret-token", "team": {"id": "T123", "name": "Acme"}},
+            )
+            integration = OauthIntegration.integration_from_oauth_response(
+                "slack", self.team.id, self.user, {"code": "code", "state": "next=/projects/test"}
+            )
+
+        assert integration.integration_id == "T123"
+        assert REGISTRY.get_sample_value("slack_api_requests_total", labels) == before + 1
+        assert "xoxb-secret-token" not in generate_latest(REGISTRY).decode()
+
     @parameterized.expand(
         [
             (
@@ -476,6 +505,34 @@ class TestOauthIntegrationModel(BaseTest):
                     self.user,
                     {"code": "code", "state": "next=/projects/test"},
                 )
+
+    @patch("posthog.models.integration.oauth.requests.post")
+    @patch("posthog.models.integration.oauth.requests.get")
+    def test_tiktok_ads_oauth_stores_advertiser_ids_as_strings(self, mock_get, mock_post):
+        with self.settings(**self.mock_settings):
+            mock_post.return_value.status_code = 200
+            mock_post.return_value.json.return_value = {
+                "code": 0,
+                "data": {
+                    "access_token": "FAKE_ACCESS_TOKEN",
+                    "advertiser_ids": [7123456789012345678, 7123456789012345679],
+                    "scope": [4, 5],
+                },
+            }
+            mock_get.return_value.json.return_value = {"code": 0, "data": {"email": "user@example.com"}}
+
+            integration = OauthIntegration.integration_from_oauth_response(
+                "tiktok-ads",
+                self.team.id,
+                self.user,
+                {"code": "code", "state": "next=/projects/test"},
+            )
+
+        stored = Integration.objects.get(id=integration.id)
+        assert stored.integration_id == "7123456789012345678,7123456789012345679"
+        assert stored.config["advertiser_ids"] == ["7123456789012345678", "7123456789012345679"]
+        assert stored.config["scope"] == [4, 5]
+        assert snapshot_of(stored).config["advertiser_ids"] == ["7123456789012345678", "7123456789012345679"]
 
     @patch("posthog.models.integration.oauth.requests.post")
     @patch("posthog.models.integration.oauth.requests.get")

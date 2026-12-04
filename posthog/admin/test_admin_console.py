@@ -119,11 +119,11 @@ from posthog.paging import (
     PageRequest,
 )
 from posthog.session.models import Session
-from posthog.session_recordings.models.session_recording_event import SessionRecordingViewed
 from posthog.templatetags.admin_console import opens_django_admin
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.posthog_ai.backend.models.assistant import Conversation
+from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
 
 from ee.billing.quota_limiting import QuotaResource
 from ee.hogai.django_checkpoint.compaction import CompactionResult

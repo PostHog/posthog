@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use base64::Engine;
-use ingestion_framework::{IngestionOutputs, KafkaMessage, OutputMessage};
+use ingestion_framework_node_port::{IngestionOutputs, KafkaMessage, OutputMessage};
 
 use crate::internal_logs::InternalSourcePolicy;
 use crate::js::{JsObject, JsValue};

@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
-import api from 'lib/api'
+import { ApiConfig } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { userLogic } from 'scenes/userLogic'
 
@@ -27,6 +27,7 @@ const READY_EMAIL = {
 const READY_PUSH = { channels: [7], title: 'New release', body: 'Open the app' }
 const SAVED_PUSH_INPUTS = { title: { value: 'Old', templating: 'hog' }, data: { value: { screen: 'home' } } }
 const NO_DEVICE = 'No device took the notification. Check that this person has push turned on in your app.'
+const PARENT_PROJECT_ID = 9001
 const PREVIEW_PERSON = { id: 'person-1', displayName: 'Ada', properties: { email: 'ada@example.com', name: 'Ada' } }
 
 const log = (message: string, level = 'info'): any => ({ level, timestamp: '2026-01-01T00:00:00Z', message })
@@ -39,7 +40,7 @@ const result = (partial: Partial<HogflowTestResult>): HogflowTestResult => ({
 describe('broadcastTestSendLogic', () => {
     let wizard: ReturnType<typeof broadcastWizardLogic.build>
     let logic: ReturnType<typeof broadcastTestSendLogic.build>
-    let send: jest.SpyInstance
+    let send: jest.Mock<Promise<HogflowTestResult>, [unknown, any, unknown]>
     let toasts: Record<'success' | 'warning' | 'error', jest.SpyInstance>
 
     beforeEach(() => {
@@ -48,10 +49,18 @@ describe('broadcastTestSendLogic', () => {
             post: {
                 '/api/projects/:team_id/hog_flows/user_blast_radius/': () => [200, { affected: 0, total: 0 }],
                 '/api/environments/:team_id/query/': () => [200, { results: [] }],
+                '/api/projects/:team_id/hog_flows/:id/invocations/': async ({ params, request }) => {
+                    const payload = await request.json()
+                    try {
+                        return [200, await send(params.id, payload, params.team_id)]
+                    } catch {
+                        return [503, { detail: 'Network down' }]
+                    }
+                },
             },
         })
         initKeaTests()
-        send = jest.spyOn(api.hogFlows, 'createTestInvocation').mockResolvedValue(result({}))
+        send = jest.fn().mockResolvedValue(result({}))
         toasts = {
             success: jest.spyOn(lemonToast, 'success').mockReturnValue('' as any),
             warning: jest.spyOn(lemonToast, 'warning').mockReturnValue('' as any),
@@ -82,7 +91,9 @@ describe('broadcastTestSendLogic', () => {
         wizard.actions.setPush(READY_PUSH)
     }
 
-    it('sends one email to the typed address only, with the real step name and the preview person', async () => {
+    it('sends one email to the typed address only, from the open environment, with the real step name and the preview person', async () => {
+        const projectId = ApiConfig.getCurrentProjectId()
+        ApiConfig.setCurrentProjectId(PARENT_PROJECT_ID)
         wizard.actions.loadBroadcastSuccess({
             actions: [{ id: 'email_node', name: 'Launch email', type: 'function_email', config: {} }],
         } as unknown as HogFlowApi)
@@ -94,9 +105,11 @@ describe('broadcastTestSendLogic', () => {
 
         await sendTest()
 
+        ApiConfig.setCurrentProjectId(projectId)
         expect(send).toHaveBeenCalledTimes(1)
-        const [id, payload] = send.mock.calls[0]
+        const [id, payload, teamId] = send.mock.calls[0]
         expect(id).toBe('new')
+        expect(teamId).toBe(String(ApiConfig.getCurrentTeamId()))
         expect(payload).toMatchObject({ mock_async_functions: false, current_action_id: 'send_test_email' })
         expect(payload.configuration.name).toBe('Launch')
         const emailAction = payload.configuration.actions.find((action: any) => action.id === 'send_test_email')
