@@ -17,11 +17,15 @@ from products.replay_vision.backend.scanner_query import (
     query_references,
     unresolved_references,
 )
-from products.replay_vision.backend.scope.experiment import ExperimentScope, VariantsSource
+from products.replay_vision.backend.scope.experiment import (
+    MAX_SCOPE_VARIANTS,
+    MAX_VARIANT_KEY_LENGTH,
+    ExperimentScope,
+    VariantsSource,
+)
 
 # A scope rides into every observation's snapshot, so a padded variant list is paid for on every
 # scan. Well past any real experiment's variant count, because the flag is what limits it.
-_MAX_SCOPE_VARIANTS = 128
 
 
 class RecordingsQueryField(serializers.JSONField):
@@ -109,9 +113,9 @@ class ScannerExperimentScopeSerializer(serializers.Serializer):
         help_text="The experiment whose exposed sessions the scanner watches.",
     )
     variants = serializers.ListField(
-        child=serializers.CharField(max_length=400, allow_blank=False),
+        child=serializers.CharField(max_length=MAX_VARIANT_KEY_LENGTH, allow_blank=False),
         allow_empty=False,
-        max_length=_MAX_SCOPE_VARIANTS,
+        max_length=MAX_SCOPE_VARIANTS,
         # Not required only while rows exist whose scope the mirror derived from a legacy store
         # that named no variant. The backfill gives every row an explicit list and makes it
         # required again.
