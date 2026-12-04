@@ -147,13 +147,12 @@ describe('inspect action inputs and outputs', () => {
 })
 
 describe('publisher input gates', () => {
-  test.each([true, false])('publication step reports blocked=%s', async blocked => {
+  const runPublishWithResults = async (
+    results: Awaited<ReturnType<typeof publisher.publishChannels>>
+  ): Promise<number> => {
     const environment = {...process.env}
     const scratch = mkdtempSync(path.join(tmpdir(), 'shared-image-results-'))
-    const publish = jest.spyOn(publisher, 'publishChannels').mockResolvedValue([
-      {channel: 'posthog-cloud/worker', decision: blocked ? 'blocked' : 'published'},
-      {channel: 'posthog-cloud/other', decision: 'published'}
-    ])
+    const publish = jest.spyOn(publisher, 'publishChannels').mockResolvedValue(results)
     try {
       const event = path.join(scratch, 'event.json')
       writeFileSync(event, JSON.stringify({repository: {default_branch: 'main'}}))
@@ -167,14 +166,36 @@ describe('publisher input gates', () => {
       }
       jest.mocked(core.getInput).mockImplementation(name => publishInputs[name] || '')
       await run()
-      expect(publish).toHaveBeenCalledTimes(1)
-      if (blocked) expect(core.setFailed).toHaveBeenCalledWith('One or more shared-image channels are blocked; inspect publication evidence')
-      else expect(core.setFailed).not.toHaveBeenCalled()
+      return publish.mock.calls.length
     } finally {
       publish.mockRestore()
       process.env = environment
       rmSync(scratch, {recursive: true, force: true})
     }
+  }
+
+  test.each([true, false])('publication step reports blocked=%s', async blocked => {
+    const calls = await runPublishWithResults([
+      {channel: 'posthog-cloud/worker', decision: blocked ? 'blocked' : 'published'},
+      {channel: 'posthog-cloud/other', decision: 'published'}
+    ])
+    expect(calls).toBe(1)
+    if (blocked) expect(core.setFailed).toHaveBeenCalledWith('Shared-image channels blocked (inspect publication evidence): posthog-cloud/worker')
+    else expect(core.setFailed).not.toHaveBeenCalled()
+  })
+
+  test('lists multiple blocked channels in result order in one annotation and omits non-blocked channels', async () => {
+    await runPublishWithResults([
+      {channel: 'posthog-cloud/second', decision: 'blocked', reason: 'timeout'},
+      {channel: 'posthog-cloud/unchanged', decision: 'unchanged'},
+      {channel: 'posthog-cloud/present', decision: 'present'},
+      {channel: 'posthog-cloud/first', decision: 'blocked', reason: 'denied'},
+      {channel: 'posthog-cloud/older', decision: 'older-revision'}
+    ])
+    expect(core.setFailed).toHaveBeenCalledTimes(1)
+    expect(core.setFailed).toHaveBeenCalledWith(
+      'Shared-image channels blocked (inspect publication evidence): posthog-cloud/second, posthog-cloud/first'
+    )
   })
 
   test.each([['publish', 'shared-image-registry']])('requires %s input %s through the Actions runtime input contract', async (operation, missing) => {

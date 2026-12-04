@@ -6,6 +6,8 @@ import * as path from 'path'
 import {loadPolicy} from '../../paths-filter/src/shared-image-policy'
 import {bindChannels} from './shared-image-releases'
 
+const BLOCKED_CHANNELS_PREFIX = 'Shared-image channels blocked (inspect publication evidence): '
+
 interface Configuration {
   cwd: string
   policyPath: string
@@ -28,7 +30,8 @@ async function publish(config: Configuration): Promise<void> {
     regctl: core.getInput('shared-image-regctl'), helper: path.resolve(config.cwd, '.github/scripts/ordered-image-release.sh'),
     evidence: path.resolve(config.cwd, 'shared-image-releases')
   })
-  if (results.some(result => result.decision === 'blocked')) core.setFailed('One or more shared-image channels are blocked; inspect publication evidence')
+  const blocked = results.filter(result => result.decision === 'blocked').map(result => result.channel)
+  if (blocked.length) core.setFailed(`${BLOCKED_CHANNELS_PREFIX}${blocked.join(', ')}`)
 }
 
 export async function run(): Promise<void> {
