@@ -38,7 +38,6 @@ from products.managed_warehouse.backend.facade.feature_flags import (
     DUCKLAKE_TRINO_REGISTRATION_FLAG,
     GIGAHOG_DATA_IMPORTS_FLAG,
     HOGLAKE_BACKFILL_REGISTRATION_FLAG,
-    HOGLAKE_DATA_IMPORTS_REGISTRATION_FLAG,
 )
 from products.managed_warehouse.backend.trino_connection import TRINO_SOURCE_IMPORT, connect_managed_warehouse_trino
 from products.managed_warehouse.backend.trino_execution import is_transient_trino_error
@@ -108,23 +107,8 @@ def backfills_through_hoglake(organization_id: str) -> bool:
     return _organization_flag_enabled(HOGLAKE_BACKFILL_REGISTRATION_FLAG, organization_id)
 
 
-def data_imports_through_hoglake(organization_id: str) -> bool:
-    return _organization_flag_enabled(HOGLAKE_DATA_IMPORTS_REGISTRATION_FLAG, organization_id)
-
-
 def data_imports_through_trino(organization_id: str) -> bool:
     return _organization_flag_enabled(DATA_IMPORTS_TRINO_REGISTRATION_FLAG, organization_id)
-
-
-def data_imports_register_in_hoglake(organization_id: str) -> bool:
-    """Whether the organization's data imports register in its hoglake catalog.
-
-    Only an organization with the hoglake flag asks the control plane for its backend, so every other organization
-    keeps its path without an extra request. Raises CPUnavailableError when the control plane gives no answer.
-    """
-    if not data_imports_through_hoglake(organization_id):
-        return False
-    return trino_backend_for(organization_id, use_cache=True) == "hoglake"
 
 
 def _organization_flag_or_none(flag: str, organization_id: str) -> bool | None:
