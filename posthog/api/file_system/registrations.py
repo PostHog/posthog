@@ -168,8 +168,9 @@ def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
     request = context.request
     if cohort.query and restricts_any_property(context.user, cohort.team):
         raise ValidationError(detail=QUERY_COHORT_REFUSAL, code="restricted_property")
-    # A static cohort's members are a stored list, so restoring it runs no criteria.
-    if not cohort.is_static and restricts_any_property(context.user, cohort.team):
+    # A static cohort's members are a stored list, so restoring it runs no criteria unless its population is
+    # still running or waiting to retry.
+    if (not cohort.is_static or cohort.is_calculating) and restricts_any_property(context.user, cohort.team):
         criteria = cohort.filters if cohort.filters else {"properties": cohort.properties.to_dict()}
         refusal = unreadable_criteria_refusal(
             criteria,

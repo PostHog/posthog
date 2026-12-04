@@ -1627,13 +1627,22 @@ def _referenced_criteria(properties: list[Property], team: Team) -> Iterator[_Re
                 )
 
 
+def _stored_properties(stored_filters: object) -> list[Property]:
+    # Stored criteria only choose the wording of a refusal. Old rows that no longer parse read as empty, so the
+    # member still gets the refusal instead of a server error.
+    try:
+        return _flat_properties(stored_filters)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return []
+
+
 def _own_criteria_refusal(
-    candidate: list[Property], stored_filters: object, restricted: RestrictedPropertyNames
+    candidate: list[Property], stored: list[Property], restricted: RestrictedPropertyNames
 ) -> str | None:
     own_keys = _unreadable_property_keys(candidate, restricted)
     if own_keys:
         keys = ", ".join(sorted(own_keys))
-        if _unreadable_property_keys(_flat_properties(stored_filters), restricted):
+        if _unreadable_property_keys(stored, restricted):
             return (
                 f"This cohort's criteria use properties you don't have access to ({keys}). "
                 "Ask someone with access to change its criteria."
@@ -1643,7 +1652,7 @@ def _own_criteria_refusal(
             "Remove them, or ask someone with access to add them."
         )
     if _uses_unchecked_filter(candidate):
-        if _uses_unchecked_filter(_flat_properties(stored_filters)):
+        if _uses_unchecked_filter(stored):
             return (
                 "This cohort's criteria use a filter that can read any property, such as a SQL expression, and some "
                 "properties are hidden from you. Ask someone with access to change its criteria."
@@ -1768,7 +1777,8 @@ def unreadable_criteria_refusal(
     if restricted is None:
         return None
     candidate = _flat_properties(filters)
-    if refusal := _own_criteria_refusal(candidate, stored_filters, restricted):
+    stored = _stored_properties(stored_filters)
+    if refusal := _own_criteria_refusal(candidate, stored, restricted):
         return refusal
     if _filters_have_unparseable_criterion(filters):
         return (
@@ -1780,9 +1790,7 @@ def unreadable_criteria_refusal(
     def already_used(definition: _ReferencedDefinition) -> bool:
         nonlocal stored_references
         if stored_references is None:
-            stored_references = {
-                (stored.resource, stored.pk) for stored in _referenced_criteria(_flat_properties(stored_filters), team)
-            }
+            stored_references = {(reference.resource, reference.pk) for reference in _referenced_criteria(stored, team)}
         return (definition.resource, definition.pk) in stored_references
 
     for definition in _referenced_criteria(candidate, team):
@@ -2841,10 +2849,10 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         """
         instance = self.instance
         # Flipping a static cohort to dynamic, or restoring a deleted cohort, activates its saved definition.
-        reactivating_static = self._reactivates_static_cohort(attrs)
-        reactivating = reactivating_static or (
-            instance is not None and instance.deleted and attrs.get("deleted") is False
-        )
+        restoring = instance is not None and instance.deleted and attrs.get("deleted") is False
+        # A static cohort whose population is still running or waiting to retry calculates its criteria once restored.
+        runs_static_criteria = self._reactivates_static_cohort(attrs) or (restoring and instance.is_calculating)
+        reactivating = self._reactivates_static_cohort(attrs) or restoring
         # A query can read any property, and the cohort it fills runs it with no user.
         user = getattr(self.context.get("request"), "user", None)
         team = _team_from_serializer_context(self.context)
@@ -2866,7 +2874,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             return
         # Static criteria run once, when the cohort is created. The editor resends them on every save.
         # DRF reads an is_static that a form leaves out as false, so a save that makes the cohort dynamic is checked.
-        if instance is not None and not reactivating_static and self._cohort_will_be_static():
+        if instance is not None and not runs_static_criteria and self._cohort_will_be_static():
             return
 
         candidate_filters = self._filters_that_run(attrs)

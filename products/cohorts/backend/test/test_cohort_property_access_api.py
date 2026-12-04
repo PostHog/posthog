@@ -619,6 +619,20 @@ class TestCohortPropertyAccessControl(APIBaseTest):
             ),
             ("readable_criterion", "salary", PropertyDefinition.Type.PERSON, None, {"filters": _filters(PLAN)}),
             (
+                "static_cohort",
+                "salary",
+                PropertyDefinition.Type.PERSON,
+                None,
+                {"filters": _filters(SALARY), "is_static": True},
+            ),
+            (
+                "static_cohort_still_being_populated",
+                "salary",
+                PropertyDefinition.Type.PERSON,
+                "salary",
+                {"filters": _filters(SALARY), "is_static": True, "is_calculating": True},
+            ),
+            (
                 "unparseable_criterion_next_to_a_parseable_one",
                 "$ip",
                 PropertyDefinition.Type.EVENT,
@@ -659,31 +673,63 @@ class TestCohortPropertyAccessControl(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("restore_with_restricted_criteria", _filters(SALARY, PLAN), False, {}, 400),
+            ("restore_with_restricted_criteria", _filters(SALARY, PLAN), {}, {}, 400),
             (
                 "restore_resending_restricted_criteria",
                 _filters(SALARY, PLAN),
-                False,
+                {},
                 {"filters": _filters(SALARY, PLAN)},
                 400,
             ),
-            ("restore_with_readable_criteria", _filters(PLAN), False, {}, 200),
-            ("restore_a_static_cohort_with_restricted_criteria", _filters(SALARY, PLAN), True, {}, 200),
-            ("restore_a_static_cohort_as_dynamic", _filters(SALARY, PLAN), True, {"is_static": False}, 400),
+            ("restore_with_readable_criteria", _filters(PLAN), {}, {}, 200),
+            ("restore_a_static_cohort_with_restricted_criteria", _filters(SALARY, PLAN), {"is_static": True}, {}, 200),
+            (
+                "restore_a_static_cohort_still_being_populated",
+                _filters(SALARY, PLAN),
+                {"is_static": True, "is_calculating": True},
+                {},
+                400,
+            ),
+            (
+                "restore_a_static_cohort_as_dynamic",
+                _filters(SALARY, PLAN),
+                {"is_static": True},
+                {"is_static": False},
+                400,
+            ),
         ]
     )
-    def test_member_restores_a_deleted_cohort(self, _name, stored, is_static, extra, expected):
+    def test_member_restores_a_deleted_cohort(self, _name, stored, stored_state, extra, expected):
         self._restrict("salary", PropertyDefinition.Type.PERSON)
-        cohort = Cohort.objects.create(team=self.team, name="cohort", filters=stored, is_static=is_static, deleted=True)
+        cohort = Cohort.objects.create(team=self.team, name="cohort", filters=stored, deleted=True, **stored_state)
 
         response = self._patch(cohort, {"deleted": False, **extra})
 
+        cohort.refresh_from_db()
         if expected == 400:
             self._assert_refused(response, "salary")
-            cohort.refresh_from_db()
             self.assertTrue(cohort.deleted)
         else:
             self.assertEqual(response.status_code, expected, response.json())
+            self.assertFalse(cohort.deleted)
+
+    @parameterized.expand(
+        [
+            ("restricted_property", SALARY),
+            ("sql_expression", _behavioral([{"key": "1 = 1", "type": "hogql"}])),
+        ]
+    )
+    def test_member_edits_a_cohort_whose_stored_criteria_do_not_parse(self, _name, criterion):
+        self._restrict("salary", PropertyDefinition.Type.PERSON)
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="legacy",
+            filters={"properties": {"type": "AND", "values": [{"type": "AND", "values": [None]}]}},
+        )
+
+        response = self._patch(cohort, {"filters": _filters(criterion)})
+
+        self._assert_refused(response)
 
     @parameterized.expand(
         [
