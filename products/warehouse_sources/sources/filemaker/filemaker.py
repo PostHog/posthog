@@ -313,19 +313,12 @@ def _get_json(session: requests.Session, url: str, headers: dict[str, str] | Non
         )
 
 
-def parse_metadata(document: Any) -> dict[str, FileMakerTable]:
-    """Read the tables of one database from its JSON `$metadata` document."""
-    if not isinstance(document, dict):
-        raise FileMakerODataError(f"{NON_JSON_RESPONSE_ERROR}: $metadata is not an object")
+def _entity_sets(namespace: dict[str, Any]) -> dict[str, str]:
+    """Map each entity set to its entity type reference.
 
-    namespaces = [(key, value) for key, value in document.items() if not key.startswith(("$", "@"))]
-    namespaces = [(key, value) for key, value in namespaces if isinstance(value, dict)]
-    if not namespaces:
-        return {}
-    namespace_name, namespace = namespaces[0]
-
-    # FileMaker lists entity sets in the schema itself. Read an EntityContainer too, as the
-    # OData JSON format allows it.
+    FileMaker lists entity sets in the schema itself. Read an EntityContainer too, as the OData
+    JSON format allows it.
+    """
     entity_sets: dict[str, str] = {}
     for key, value in namespace.items():
         if not isinstance(value, dict):
@@ -333,38 +326,54 @@ def parse_metadata(document: Any) -> dict[str, FileMakerTable]:
         if value.get("$Kind") == "EntitySet":
             entity_sets[key] = str(value.get("$Type", ""))
         elif value.get("$Kind") == "EntityContainer":
-            for set_name, set_value in value.items():
-                if isinstance(set_value, dict) and set_value.get("$Kind", "EntitySet") == "EntitySet":
-                    if "$Type" in set_value:
-                        entity_sets[set_name] = str(set_value["$Type"])
+            entity_sets.update(
+                (name, str(member["$Type"]))
+                for name, member in value.items()
+                if isinstance(member, dict) and member.get("$Kind", "EntitySet") == "EntitySet" and "$Type" in member
+            )
+    return entity_sets
+
+
+def _columns(entity_type: dict[str, Any]) -> tuple[FileMakerColumn, ...]:
+    return tuple(
+        FileMakerColumn(
+            name=name,
+            edm_type=str(definition.get("$Type", "Edm.String")),
+            nullable=bool(definition.get("$Nullable", False)),
+            is_version_id=definition.get("@VersionID") is True,
+            is_collection=definition.get("$Collection") is True,
+        )
+        for name, definition in entity_type.items()
+        if not name.startswith(("$", "@"))
+        and isinstance(definition, dict)
+        and definition.get("$Kind") != "NavigationProperty"
+    )
+
+
+def parse_metadata(document: Any) -> dict[str, FileMakerTable]:
+    """Read the tables of one database from its JSON `$metadata` document."""
+    if not isinstance(document, dict):
+        raise FileMakerODataError(f"{NON_JSON_RESPONSE_ERROR}: $metadata is not an object")
+
+    namespaces = [
+        (key, value) for key, value in document.items() if not key.startswith(("$", "@")) and isinstance(value, dict)
+    ]
+    if not namespaces:
+        return {}
+    namespace_name, namespace = namespaces[0]
 
     tables: dict[str, FileMakerTable] = {}
-    for set_name, type_ref in entity_sets.items():
-        prefix = f"{namespace_name}."
+    prefix = f"{namespace_name}."
+    for set_name, type_ref in _entity_sets(namespace).items():
         type_name = type_ref[len(prefix) :] if type_ref.startswith(prefix) else type_ref.rsplit(".", 1)[-1]
         entity_type = namespace.get(type_name)
         if not isinstance(entity_type, dict):
             continue
-        columns: list[FileMakerColumn] = []
-        for name, definition in entity_type.items():
-            if name.startswith(("$", "@")) or not isinstance(definition, dict):
-                continue
-            if definition.get("$Kind") == "NavigationProperty":
-                continue
-            columns.append(
-                FileMakerColumn(
-                    name=name,
-                    edm_type=str(definition.get("$Type", "Edm.String")),
-                    nullable=bool(definition.get("$Nullable", False)),
-                    is_version_id=definition.get("@VersionID") is True,
-                    is_collection=definition.get("$Collection") is True,
-                )
-            )
         key = entity_type.get("$Key")
         comment = entity_type.get("@FMComment")
         tables[set_name] = FileMakerTable(
             name=set_name,
-            columns=tuple(columns),
+            columns=_columns(entity_type),
             key=tuple(str(field) for field in key) if isinstance(key, list) else (),
             comment=str(comment) if comment else None,
         )
