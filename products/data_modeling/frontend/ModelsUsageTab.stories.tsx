@@ -9,7 +9,6 @@ import type { MockResolverInfo } from '~/mocks/utils'
 import type { DataModelingJobApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 import type { ModelStatusModelApi, ModelUsageApi, ModelUsageRowApi, ModelUsageTotalsApi } from './generated/api.schemas'
-import { ModelsUsageDateFilter } from './ModelsUsageDateFilter'
 import { modelsUsageLogic } from './modelsUsageLogic'
 import { ModelsUsageTab } from './ModelsUsageTab'
 import { QuillModelsUsageDateFilter } from './QuillModelsUsageDateFilter'
@@ -298,7 +297,7 @@ const inMainContent =
 const meta: Meta<typeof ModelsUsageTab> = {
     title: 'Products/Data modeling/Models usage',
     component: ModelsUsageTab,
-    args: { savedQueryIdToNodeId, dateFilter: <ModelsUsageDateFilter /> },
+    args: { savedQueryIdToNodeId, dateFilter: <QuillModelsUsageDateFilter /> },
     decorators: [mswDecorator({})],
     parameters: {
         featureFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE, FEATURE_FLAGS.MANAGED_TRINO_QUERY],
@@ -377,18 +376,6 @@ export const LoadingNarrow: Story = {
 }
 export const Narrow: Story = {
     decorators: [inMainContent('w-128')],
-}
-export const CatalogDateFilter: Story = {
-    args: { dateFilter: <QuillModelsUsageDateFilter /> },
-    decorators: [inMainContent('w-256')],
-    parameters: {
-        featureFlags: [
-            FEATURE_FLAGS.DATA_MODELING_USAGE,
-            FEATURE_FLAGS.MANAGED_TRINO_QUERY,
-            FEATURE_FLAGS.TODAY_RAIL_NAV,
-        ],
-        testOptions: { snapshotBrowsers: [] },
-    },
 }
 export const Unmeasured: Story = {
     decorators: [inMainContent('w-256')],

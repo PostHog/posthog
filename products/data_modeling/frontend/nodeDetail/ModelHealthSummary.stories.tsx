@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
 import { ModelHealthSummary } from './ModelHealthSummary'
-import { ModelMetadata } from './ModelMetadata'
+import { QuillModelMetadata } from './QuillModelMetadata'
 
 const meta: Meta<typeof ModelHealthSummary> = {
     title: 'Products/Data modeling/Model health summary',
@@ -23,7 +23,7 @@ const meta: Meta<typeof ModelHealthSummary> = {
         schedule: 'Every 1 hour',
         lineageUrl: '#lineage',
         downstreamCount: 3,
-        metadata: <ModelMetadata createdAt="2026-01-10T10:00:00Z" />,
+        metadata: <QuillModelMetadata createdAt="2026-01-10T10:00:00Z" loading={false} />,
     },
     parameters: {
         // The card reads every date through TZLabel, which renders it relative to now, so the
@@ -65,7 +65,7 @@ export const Loading: Story = {
         lastSuccessfulSyncAt: null,
         historyLoaded: false,
         schedule: null,
-        metadata: <ModelMetadata loading />,
+        metadata: <QuillModelMetadata loading />,
     },
 }
 export const Narrow: Story = {

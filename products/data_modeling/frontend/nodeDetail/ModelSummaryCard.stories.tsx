@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
-import { ModelMetadata } from './ModelMetadata'
 import { ModelSummaryCard } from './ModelSummaryCard'
+import { QuillModelMetadata } from './QuillModelMetadata'
 
 const meta: Meta<typeof ModelSummaryCard> = {
     title: 'Products/Data modeling/Model summary card',
@@ -18,7 +18,7 @@ const meta: Meta<typeof ModelSummaryCard> = {
     args: {
         dataAttr: 'model-summary-card-story',
         children: <span className="font-semibold">Runs on demand</span>,
-        metadata: <ModelMetadata createdAt="2026-01-10T10:00:00Z" />,
+        metadata: <QuillModelMetadata createdAt="2026-01-10T10:00:00Z" loading={false} />,
     },
     parameters: { mockDate: '2026-09-14', testOptions: { snapshotBrowsers: ['chromium'] } },
 }
