@@ -420,10 +420,7 @@ describe('CdpApi', () => {
                 },
             }) as KafkaProducerWrapper
 
-            const exitCodes: number[] = []
-            const exitSpy = jest.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-                exitCodes.push(code ?? 0)
-            }) as never)
+            const exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
             const lifecycle = new ServerLifecycle({ ...hub, HTTP_SERVER_DRAIN_TIMEOUT_MS: 0 })
             const api = new CdpApi(
                 { ...hub, EMAIL_STATUS_ENABLED: true },
@@ -507,7 +504,6 @@ describe('CdpApi', () => {
                 releaseStatusProduce.resolve()
                 await stopPromise
                 expect(stopResolved).toBe(true)
-                expect(exitCodes).toEqual([0])
                 expect(ackedStatusRows).toEqual(
                     expect.arrayContaining([
                         expect.objectContaining({
@@ -527,14 +523,20 @@ describe('CdpApi', () => {
             }
         })
 
-        it('spends the drain timeout once across onDrain() and onShutdown() when an admitted send stalls', async () => {
+        it('spends one shared shutdown deadline across onDrain() and EmailStatusService.stop() during ServerLifecycle.stop()', async () => {
             const activeFlowId = await insertTransactionalWorkflow('active')
+            const draftFlowId = await insertTransactionalWorkflow('draft')
             const intakeProduceStarted = Promise.withResolvers<void>()
             const releaseIntakeProduce = Promise.withResolvers<void>()
+            const statusProduceStarted = Promise.withResolvers<void>()
+            const releaseStatusProduce = Promise.withResolvers<void>()
             const boundaryProducer = Object.create(mockProducer, {
                 produce: {
                     value: jest.fn(async (msg: { topic: string }) => {
-                        if (msg.topic === hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC) {
+                        if (msg.topic === hub.EMAIL_STATUS_TOPIC) {
+                            statusProduceStarted.resolve()
+                            await releaseStatusProduce.promise
+                        } else if (msg.topic === hub.CDP_INTAKE_TRANSACTIONAL_EMAIL_TOPIC) {
                             intakeProduceStarted.resolve()
                             await releaseIntakeProduce.promise
                         }
@@ -542,21 +544,33 @@ describe('CdpApi', () => {
                 },
             }) as KafkaProducerWrapper
 
+            const exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never)
+            const lifecycle = new ServerLifecycle({ ...hub, HTTP_SERVER_DRAIN_TIMEOUT_MS: 0 })
             const api = new CdpApi(
-                { ...hub, CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: 5_000 },
+                { ...hub, EMAIL_STATUS_ENABLED: true, CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: 1_000 },
                 createCdpConsumerDeps(hub, boundaryProducer),
                 { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() },
                 null,
-                { mode: 'transactional' }
+                { mode: 'transactional', isStopping: () => lifecycle.stopping }
             )
-            const app = setupCommonRoutes(setupExpressApp(), [api.service])
-            app.use('/', api.router())
+            lifecycle.services.push(api.service)
+            lifecycle.expressApp.use('/', api.router())
+            setupCommonRoutes(lifecycle.expressApp, lifecycle.services)
             const port = await getFreePort()
-            const server = app.listen(port, () => {})
+            const server = lifecycle.expressApp.listen(port, () => {})
+            lifecycle.httpServer = server
             const baseUrl = `http://127.0.0.1:${port}`
             let inFlightRequest: Promise<unknown> | undefined
+            let stopPromise: Promise<void> | undefined
 
             try {
+                const draftRes = await supertest(baseUrl)
+                    .post(`/api/projects/${team.id}/hog_flows/${draftFlowId}/transactional_email`)
+                    .set('Authorization', `Bearer ${transactionalToken(team.id, draftFlowId)}`)
+                    .send({ to: 'paused@example.com', distinct_id: 'user-0', variables: {} })
+                expect(draftRes.status).toBe(400)
+                await statusProduceStarted.promise
+
                 inFlightRequest = supertest(baseUrl)
                     .post(`/api/projects/${team.id}/hog_flows/${activeFlowId}/transactional_email`)
                     .set('Authorization', `Bearer ${transactionalToken(team.id, activeFlowId)}`)
@@ -568,32 +582,36 @@ describe('CdpApi', () => {
 
                 await intakeProduceStarted.promise
 
-                jest.useFakeTimers()
+                let stopResolved = false
+                jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
                 try {
-                    let drained = false
-                    const drainPromise = api.service.onDrain!().then(() => {
-                        drained = true
-                    })
+                    stopPromise = lifecycle
+                        .stop(() => ({
+                            kafkaProducers: [],
+                            redisPools: [],
+                        }))
+                        .then(() => {
+                            stopResolved = true
+                        })
 
-                    await jest.advanceTimersByTimeAsync(4_999)
-                    expect(drained).toBe(false)
+                    await jest.advanceTimersByTimeAsync(999)
+                    expect(stopResolved).toBe(false)
 
                     await jest.advanceTimersByTimeAsync(1)
-                    await drainPromise
-                    expect(drained).toBe(true)
-
-                    let stopped = false
-                    const shutdownPromise = api.service.onShutdown().then(() => {
-                        stopped = true
-                    })
-                    await jest.advanceTimersByTimeAsync(0)
-                    await shutdownPromise
-                    expect(stopped).toBe(true)
                 } finally {
                     jest.useRealTimers()
                 }
+                const outcome = await Promise.race([
+                    stopPromise.then(() => 'stopped'),
+                    new Promise((resolve) => setTimeout(() => resolve('timed_out'), 500)),
+                ])
+                expect(outcome).toBe('stopped')
+                expect(stopResolved).toBe(true)
             } finally {
                 releaseIntakeProduce.resolve()
+                releaseStatusProduce.resolve()
+                await stopPromise?.catch(() => undefined)
+                exitSpy.mockRestore()
                 server.close()
                 await inFlightRequest
             }

@@ -115,7 +115,7 @@ import {
     MessageBodySizing,
     SendRefusal,
 } from './services/messaging/attachment-uploads'
-import { EmailStatusService } from './services/messaging/email-status.service'
+import { EMAIL_STATUS_STOP_MAX_WAIT_MS, EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { EmailValidationService } from './services/messaging/email-validation.service'
@@ -452,6 +452,7 @@ export class CdpApi {
     private readonly inFlightWork = new PromiseScheduler()
     private draining = false
     private drainPromise: Promise<void> | null = null
+    private drainDeadlineMs: number | null = null
 
     constructor(
         private config: PluginsServerConfig,
@@ -610,7 +611,11 @@ export class CdpApi {
 
     drain(): Promise<void> {
         this.draining = true
-        this.drainPromise ??= this.drainInFlightWork()
+        if (!this.drainPromise) {
+            const timeoutMs = Math.max(1, this.config.CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS)
+            this.drainDeadlineMs = Date.now() + timeoutMs
+            this.drainPromise = this.drainInFlightWork(timeoutMs)
+        }
         return this.drainPromise
     }
 
@@ -639,16 +644,11 @@ export class CdpApi {
         }
     }
 
-    private async drainInFlightWork(): Promise<void> {
+    private async drainInFlightWork(timeoutMs: number): Promise<void> {
         const drain = async (): Promise<void> => {
             while (this.inFlightWork.promises.size > 0) {
                 await this.inFlightWork.waitForAllSettled()
             }
-        }
-        const timeoutMs = this.config.CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS
-        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-            await drain()
-            return
         }
         let timer: NodeJS.Timeout | undefined
         const timedOut = new Promise<boolean>((resolve) => {
@@ -681,10 +681,15 @@ export class CdpApi {
                       this.rerunJobManager?.disconnect() ?? Promise.resolve(),
                   ]
 
+        const statusStopBudgetMs =
+            this.mode === 'transactional' && this.drainDeadlineMs !== null
+                ? Math.min(EMAIL_STATUS_STOP_MAX_WAIT_MS, Math.max(0, this.drainDeadlineMs - Date.now()))
+                : undefined
+
         await settleAllThenThrowFirst([
             ...queueStops,
             this.cdpUsageReporter.shutdown(),
-            this.invocationResultsService.stop(),
+            this.invocationResultsService.stop(statusStopBudgetMs),
         ])
     }
 

@@ -274,9 +274,16 @@ describe('server', () => {
 
             const metrics = await proc.request(`${baseUrl}/_metrics`, { method: 'GET' })
             expect(metrics.statusCode).toBe(200)
-            expect(metrics.body).toMatch(
-                /cdp_cyclotron_v2_pg_pool_clients\{pool="transactional_writer",state="total"\} [1-9]/
-            )
+            const transactionalPoolLine = metrics.body
+                .split('\n')
+                .find(
+                    (line) =>
+                        line.startsWith('cdp_cyclotron_v2_pg_pool_clients{') &&
+                        line.includes('pool="transactional_writer"') &&
+                        line.includes('state="total"')
+                )
+            expect(transactionalPoolLine).toBeDefined()
+            expect(Number(transactionalPoolLine!.split(/\s+/).at(-1))).toBeGreaterThanOrEqual(1)
 
             const templates = await proc.request(`${baseUrl}/api/hog_function_templates`, {
                 method: 'GET',

@@ -5887,6 +5887,20 @@ describe('Cyclotron V2', () => {
                     overwriteExisting: true,
                 })
 
+                const deadline = Date.now() + 3_000
+                let blockedInPostgres = false
+                while (Date.now() < deadline) {
+                    const { rows } = await assertPool.query(
+                        `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid() LIMIT 1`
+                    )
+                    if (rows.length > 0) {
+                        blockedInPostgres = true
+                        break
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 10))
+                }
+                expect(blockedInPostgres).toBe(true)
+
                 await expect(queue.queueInvocations([transactionalInvocation(uuidv7())])).rejects.toThrow(/timeout/i)
 
                 await locker.query('COMMIT')

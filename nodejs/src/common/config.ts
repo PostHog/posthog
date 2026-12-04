@@ -8,6 +8,7 @@ export const DEFAULT_HTTP_SERVER_PORT = 6738
 // Public dev-only default for the internal API secret. Never accepted as a valid secret in production
 // (mirrors LOCAL_DEV_INTERNAL_API_SECRET on the Django side).
 export const LOCAL_DEV_INTERNAL_API_SECRET = 'posthog123'
+export const DEV_DEFAULT_ENCRYPTION_SALT_KEY = '00beef0000beef0000beef0000beef00'
 
 /**
  * Response budget for a request to a host we don't run, used by `fetch`/`legacyFetch` in
@@ -497,7 +498,7 @@ export function getDefaultCommonConfig(): CommonConfig {
 
         // Shared services
         SITE_URL: isDevEnv() ? 'http://localhost:8000' : '',
-        ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? '00beef0000beef0000beef0000beef00' : '',
+        ENCRYPTION_SALT_KEYS: isDevEnv() || isTestEnv() ? DEV_DEFAULT_ENCRYPTION_SALT_KEY : '',
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',

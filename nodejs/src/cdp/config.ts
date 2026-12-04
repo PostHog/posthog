@@ -389,6 +389,9 @@ export type CdpConfig = ClickhouseConfig & {
     // Email reputation evaluator (daily Temporal-scheduled bounce/complaint snapshots for workflows email)
 }
 
+export const DEV_DEFAULT_SEALED_STATE_KEY = '00feed0000feed0000feed0000feed00'
+export const DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET = 'local-dev-workflows-transactional-email-jwt'
+
 export function getDefaultCdpConfig(): CdpConfig {
     return {
         ...getDefaultClickhouseConfig(),
@@ -419,7 +422,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_KIND: 'hog',
         CDP_CYCLOTRON_JOB_QUEUE_CONSUMER_MODE: 'kafka',
         CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',
-        CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? '00feed0000feed0000feed0000feed00' : '',
+        CDP_SEALED_STATE_KEYS: isDevEnv() || isTestEnv() ? DEV_DEFAULT_SEALED_STATE_KEY : '',
 
         CDP_LEGACY_EVENT_CONSUMER_GROUP_ID: 'clickhouse-plugin-server-async-onevent',
         CDP_LEGACY_EVENT_CONSUMER_TOPIC: KAFKA_EVENTS_JSON,
@@ -656,7 +659,7 @@ export function getDefaultCdpConfig(): CdpConfig {
             (isTestEnv() || isDevEnv()) && !isHostedCloud() ? 'local-dev-cdp-liquid-validate-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET:
-            isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-email-jwt' : '',
+            isTestEnv() || isDevEnv() ? DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         TASKS_CREATE_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-tasks-create-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).

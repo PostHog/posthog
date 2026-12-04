@@ -1,5 +1,4 @@
 import { Counter } from 'prom-client'
-import { setTimeout as delay } from 'timers/promises'
 import { validate as isUuid, version as uuidVersion } from 'uuid'
 
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
@@ -102,7 +101,23 @@ const STATUS_AT_BITS = 48n
 
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
-const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
+export const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
+
+async function waitWithinBudget(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+    if (timeoutMs <= 0) {
+        return false
+    }
+    let timer: NodeJS.Timeout | undefined
+    const timedOut = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), timeoutMs)
+        timer.unref()
+    })
+    try {
+        return await Promise.race([promise.then(() => true), timedOut])
+    } finally {
+        clearTimeout(timer)
+    }
+}
 
 // The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
 // pile refusal rows into the producer queue that every status row on the pod shares. 50 full batches of 100.
@@ -405,27 +420,15 @@ export class EmailStatusService {
     }
 
     async stop(maxWaitMs = this.maxStopWaitMs): Promise<void> {
-        const deadline = Number.isFinite(maxWaitMs) && maxWaitMs > 0 ? Date.now() + maxWaitMs : null
+        const budgetMs = Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : this.maxStopWaitMs
+        const deadline = Date.now() + budgetMs
         while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
             void this.dispatchQueuedMessages()
             if (this.pendingProduces.promises.size === 0) {
                 break
             }
-            if (deadline === null) {
-                await this.pendingProduces.waitForAllSettled()
-                continue
-            }
             const remainingMs = deadline - Date.now()
-            if (remainingMs <= 0) {
-                logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {
-                    pending: this.pendingProduces.promises.size,
-                })
-                break
-            }
-            const settled = await Promise.race([
-                this.pendingProduces.waitForAllSettled().then(() => true),
-                delay(remainingMs, false, { ref: false }),
-            ])
+            const settled = await waitWithinBudget(this.pendingProduces.waitForAllSettled(), remainingMs)
             if (!settled && this.pendingProduces.promises.size > 0) {
                 logger.warn('⚠️', 'email status stop drain deadline passed with produces still in flight', {
                     pending: this.pendingProduces.promises.size,
@@ -443,7 +446,7 @@ export class EmailStatusService {
         if (!pending) {
             return
         }
-        await Promise.race([pending, delay(this.maxFlushWaitMs, undefined, { ref: false })])
+        await waitWithinBudget(pending, this.maxFlushWaitMs)
     }
 
     private releaseRefusedSend(teamId: number): void {

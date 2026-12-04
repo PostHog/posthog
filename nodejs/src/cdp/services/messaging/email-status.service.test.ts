@@ -503,8 +503,8 @@ describe('EmailStatusService', () => {
             expect(stopped).toBe(false)
 
             await jest.advanceTimersByTimeAsync(1)
-            await stopPromise
             expect(stopped).toBe(true)
+            await stopPromise
             stalledProduce.resolve()
         } finally {
             jest.useRealTimers()

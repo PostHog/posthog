@@ -25,8 +25,12 @@ const validProductionConfig = (): TransactionalApiParityConfig => ({
 })
 
 describe('assertTransactionalApiConfig', () => {
-    it('accepts empty production SES_ENDPOINT and intentionally empty team lists', () => {
-        expect(() => assertTransactionalApiConfig(validProductionConfig())).not.toThrow()
+    it('accepts empty production SES_ENDPOINT, quoted numeric env values, and intentionally empty team lists', () => {
+        expect(() =>
+            assertTransactionalApiConfig(validProductionConfig(), {
+                CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS: '"25000"',
+            })
+        ).not.toThrow()
     })
 
     it('accepts explicit SES_ENDPOINT, wildcard and integer team lists, and non-cloud localhost tracking URL', () => {
@@ -78,6 +82,11 @@ describe('assertTransactionalApiConfig', () => {
             'CDP_SEALED_STATE_KEYS',
         ],
         ['missing ENCRYPTION_SALT_KEYS', { ENCRYPTION_SALT_KEYS: ' , ' }, 'ENCRYPTION_SALT_KEYS'],
+        [
+            'truncated secondary key in ENCRYPTION_SALT_KEYS',
+            { ENCRYPTION_SALT_KEYS: 'test-encryption-salt-key-32bytes,too-short' },
+            'ENCRYPTION_SALT_KEYS',
+        ],
         ['missing CDP_SEALED_STATE_KEYS', { CDP_SEALED_STATE_KEYS: '' }, 'CDP_SEALED_STATE_KEYS'],
         ['comma-only CDP_SEALED_STATE_KEYS', { CDP_SEALED_STATE_KEYS: ' , ' }, 'CDP_SEALED_STATE_KEYS'],
         ['short malformed CDP_SEALED_STATE_KEYS', { CDP_SEALED_STATE_KEYS: 'too-short' }, 'CDP_SEALED_STATE_KEYS'],

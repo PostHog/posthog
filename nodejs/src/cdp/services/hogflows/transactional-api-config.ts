@@ -1,8 +1,9 @@
+import { DEV_DEFAULT_ENCRYPTION_SALT_KEY } from '~/common/config'
 import { PluginsServerConfig } from '~/types'
 
+import { DEV_DEFAULT_SEALED_STATE_KEY, DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET } from '../../config'
 import { EncryptedFields } from '../../utils/encryption-utils'
 import { hasJwtKeys } from '../../utils/jwt-utils'
-import { hasEmailSigningKey } from '../messaging/helpers/tracking-code'
 
 export type TransactionalApiParityConfig = Pick<
     PluginsServerConfig,
@@ -65,9 +66,6 @@ const BOUNDED_INT_SETTINGS: ReadonlyArray<{
 const VALID_TEAM_CAP_MODES = new Set(['off', 'shadow', 'enforce'])
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
 const POSITIVE_INT_PATTERN = /^[1-9]\d*$/
-const DEV_DEFAULT_JWT_SECRET = 'local-dev-workflows-transactional-email-jwt'
-const DEV_DEFAULT_SEALED_STATE_KEY = '00feed0000feed0000feed0000feed00'
-const DEV_DEFAULT_ENCRYPTION_SALT_KEY = '00beef0000beef0000beef0000beef00'
 
 function keyRing(raw: string): string[] {
     return (raw || '')
@@ -76,12 +74,8 @@ function keyRing(raw: string): string[] {
         .filter(Boolean)
 }
 
-function hasNonEmptyKeyList(raw: string): boolean {
-    return keyRing(raw).length > 0
-}
-
-function hasValidSealedStateKeys(raw: string): boolean {
-    if (!hasNonEmptyKeyList(raw)) {
+function hasValidFernetKeyRing(raw: string): boolean {
+    if (keyRing(raw).length === 0) {
         return false
     }
     try {
@@ -90,6 +84,11 @@ function hasValidSealedStateKeys(raw: string): boolean {
     } catch {
         return false
     }
+}
+
+function stripMatchingQuotes(raw: string): string {
+    const trimmed = raw.trim()
+    return trimmed.replace(/^(['"])(.*)\1$/, '$2').trim()
 }
 
 function parseHttpUrl(raw: string): URL | null {
@@ -131,13 +130,13 @@ export function transactionalApiConfigErrors(
         errors.push('WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET must contain at least one key')
     } else if (
         config.CLOUD_DEPLOYMENT &&
-        keyRing(config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET).includes(DEV_DEFAULT_JWT_SECRET)
+        keyRing(config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET).includes(DEV_DEFAULT_TRANSACTIONAL_EMAIL_JWT_SECRET)
     ) {
         errors.push('WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET must not contain the dev default key in hosted cloud')
     }
 
-    if (!hasEmailSigningKey(config.ENCRYPTION_SALT_KEYS)) {
-        errors.push('ENCRYPTION_SALT_KEYS must contain at least one signing key')
+    if (!hasValidFernetKeyRing(config.ENCRYPTION_SALT_KEYS)) {
+        errors.push('ENCRYPTION_SALT_KEYS must contain valid 32-byte keys')
     } else if (
         config.CLOUD_DEPLOYMENT &&
         keyRing(config.ENCRYPTION_SALT_KEYS).includes(DEV_DEFAULT_ENCRYPTION_SALT_KEY)
@@ -145,7 +144,7 @@ export function transactionalApiConfigErrors(
         errors.push('ENCRYPTION_SALT_KEYS must not contain the dev default key in hosted cloud')
     }
 
-    if (!hasValidSealedStateKeys(config.CDP_SEALED_STATE_KEYS)) {
+    if (!hasValidFernetKeyRing(config.CDP_SEALED_STATE_KEYS)) {
         errors.push('CDP_SEALED_STATE_KEYS must contain at least one valid 32-byte key')
     } else if (
         config.CLOUD_DEPLOYMENT &&
@@ -179,8 +178,8 @@ export function transactionalApiConfigErrors(
     for (const { key, max } of BOUNDED_INT_SETTINGS) {
         const raw = Object.prototype.hasOwnProperty.call(env, key) ? env[key] : undefined
         if (raw !== undefined) {
-            const trimmed = raw.trim()
-            if (!POSITIVE_INT_PATTERN.test(trimmed) || !isWithinBounds(Number(trimmed), max)) {
+            const unquoted = stripMatchingQuotes(raw)
+            if (!POSITIVE_INT_PATTERN.test(unquoted) || !isWithinBounds(Number(unquoted), max)) {
                 errors.push(`${key} must be a positive integer between 1 and ${max}`)
                 continue
             }
