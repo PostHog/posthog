@@ -11,6 +11,7 @@ from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast, Left, Replace
 
 from posthog.models.comment import Comment
+from posthog.models.team import Team
 
 from products.conversations.backend.ai.human_outcome import ai_drafts, inserted_draft_text
 from products.conversations.backend.models.constants import Status
@@ -58,7 +59,9 @@ def reason_q(reason: AiHandoffReason) -> Q:
     return Q(ai_triage__status="done") & reason_filter
 
 
-def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | str] | None = None) -> QuerySet:
+def filter_ai_handoffs(
+    queryset: QuerySet, *, team: Team, reasons: Iterable[AiHandoffReason | str] | None = None
+) -> QuerySet:
     """Keep tickets where the AI run is finished and no teammate has acted since.
 
     A handoff ends when a teammate replies publicly after the run, or the ticket leaves new/open.
@@ -72,9 +75,13 @@ def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | s
     # are compared as text, to the second. A cast to a timestamp fails the whole query on one
     # stored value that is not a real date, and text cannot fail. Django keeps the database
     # session in UTC, so the text of `created_at` is UTC too, with a space where ISO has a "T".
+    # Comments are stored on the project's root team, and tickets stay on the environment.
+    # The team ids are passed as constants because a `team_id=OuterRef(...)` filter on this
+    # manager expands to a correlated OR that keeps Postgres off the (team_id, scope, item_id) index.
+    comment_team_ids = {team.id, team.parent_team_id} - {None}
     teammate_reply_since_run = (
         Comment.objects.filter(
-            team_id=OuterRef("team_id"),
+            team_id__in=comment_team_ids,
             scope="conversations_ticket",
             item_id=Cast(OuterRef("id"), output_field=CharField()),
             created_by_id__isnull=False,
