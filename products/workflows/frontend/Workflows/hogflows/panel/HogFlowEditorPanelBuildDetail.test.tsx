@@ -523,6 +523,34 @@ describe('HogFlowEditorPanelBuildDetail', () => {
         )
     }, 20000)
 
+    it('does nothing more when the step already switched while the switch waited for an answer', async () => {
+        useMocks(slackStepMocks())
+        await renderChannelStep()
+        await waitForSwitchEnabled()
+        jest.useFakeTimers()
+
+        fireEvent.click(sendToOption('Team member'))
+        expect(await screen.findByText(/Switching removes Channel to post to/)).toBeInTheDocument()
+        act(() =>
+            logic.actions.setWorkflowAction(
+                SLACK_NODE_ID,
+                savedTeamMemberStep(SLACK_NODE_ID, 'Switched elsewhere') as Parameters<
+                    typeof logic.actions.setWorkflowAction
+                >[1]
+            )
+        )
+        fireEvent.click(screen.getByRole('button', { name: 'Switch' }))
+        await jest.advanceTimersByTimeAsync(3500)
+
+        expect(screen.queryByText(/Switching removes/)).not.toBeInTheDocument()
+        expect(savedSlackSteps().at(-1)).toMatchObject({
+            config: {
+                template_id: 'template-posthog-slack-dm-team-member',
+                inputs: { recipient: { value: 'ada@example.com' }, text: { value: 'Switched elsewhere' } },
+            },
+        })
+    }, 20000)
+
     it('switches a Slack step with an empty channel to a team member on one click', async () => {
         useMocks(slackStepMocks({ slackSteps: [channelStep(undefined, '')] }))
         await renderChannelStep()

@@ -113,6 +113,7 @@ import {
     TEMPLATE_ID_BY_MODE,
     droppedSlackSettings,
     savesOutput,
+    slackRecipientMode,
     switchSlackStep,
 } from './hogflows/steps/slackRecipientMode'
 import { getTemplatingError } from './hogflows/steps/templatingError'
@@ -5803,7 +5804,7 @@ export const workflowLogic = kea<workflowLogicType>([
         },
         switchSlackRecipientMode: ({ actionId, mode }) => {
             const step = values.workflow.actions.find((action) => action.id === actionId)
-            if (!step || !isFunctionAction(step)) {
+            if (!step || !isFunctionAction(step) || slackRecipientMode(step.config.template_id) === mode) {
                 return
             }
             if (savesOutput(step.output_variable)) {
