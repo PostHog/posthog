@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from posthog.clickhouse.client.execute import ClickHouseExternalTable
     from posthog.clickhouse.query_tagging import FlagCallsRead
+    from posthog.hogql_queries.access_controlled_resources import _WarehouseCatalog
     from posthog.models import Team, User
     from posthog.scopes.catalog import APIScopeObject
 
@@ -127,6 +128,9 @@ class HogQLContext:
     # saved query ids, so they stay out of referenced_saved_query_ids and the read tags.
     referenced_managed_view_ids: set[str] = field(default_factory=set)
     materialized_saved_query_ids: set[str] = field(default_factory=set)
+    # Saved query id -> the gated resources its definition reads, so one query walks each definition once.
+    materialized_view_read_scopes: dict[str, frozenset[str]] = field(default_factory=dict)
+    materialized_view_lookups: "_WarehouseCatalog | None" = None
     referenced_warehouse_table_ids: set[str] = field(default_factory=set)
     directly_read_ids: set[str] = field(default_factory=set)
     view_body_depth: int = 0
