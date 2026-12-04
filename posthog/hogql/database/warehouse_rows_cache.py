@@ -1,12 +1,12 @@
 import copy
 import time
 import threading
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal
 from enum import StrEnum
 from functools import cache
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Optional
 
 from django.conf import settings
 from django.db import connections, transaction
@@ -451,7 +451,7 @@ def _shadow(
     return rows
 
 
-def _field_values(row: Optional["Model"]) -> tuple[tuple[str, Any], ...] | None:
+def _field_values(row: Optional["Model"]) -> tuple[tuple[str, object], ...] | None:
     if row is None:
         return None
     deferred = row.get_deferred_fields()
@@ -468,35 +468,29 @@ def _attached(row: "Model", relation: str) -> Optional["Model"]:
     return related
 
 
-def _snapshot_tables(tables: Iterable["DataWarehouseTable"]) -> list[Any]:
-    snapshot = []
-    for table in tables:
-        source = _attached(table, "external_data_source")
-        revenue_config = _attached(source, "revenue_analytics_config") if source is not None else None
-        snapshot.append(
-            (
-                _field_values(table),
-                _field_values(source),
-                _field_values(revenue_config),
-                _field_values(_attached(table, "credential")),
-                [_field_values(schema) for schema in table.__dict__.get("_active_external_data_schemas") or []],
-            )
-        )
-    return snapshot
+def _snapshot_table(table: Optional["Model"]) -> list[object] | None:
+    if table is None:
+        return None
+    source = _attached(table, "external_data_source")
+    revenue_config = _attached(source, "revenue_analytics_config") if source is not None else None
+    return [
+        _field_values(table),
+        _field_values(source),
+        _field_values(revenue_config),
+        _field_values(_attached(table, "credential")),
+        [_field_values(schema) for schema in table.__dict__.get("_active_external_data_schemas") or []],
+    ]
 
 
-def _snapshot_saved_queries(saved_queries: Sequence["DataWarehouseSavedQuery"]) -> list[Any]:
-    snapshot = []
-    for saved_query in saved_queries:
-        table = _attached(saved_query, "table")
-        snapshot.append(
-            (
-                _field_values(saved_query),
-                _snapshot_tables([table]) if table is not None else None,  # type: ignore[list-item]
-                _field_values(_attached(saved_query, "managed_viewset")),
-            )
+def _snapshot_saved_queries(saved_queries: Sequence["DataWarehouseSavedQuery"]) -> list[tuple[object, ...]]:
+    return [
+        (
+            _field_values(saved_query),
+            _snapshot_table(_attached(saved_query, "table")),
+            _field_values(_attached(saved_query, "managed_viewset")),
         )
-    return snapshot
+        for saved_query in saved_queries
+    ]
 
 
 def first_difference(cached: WarehouseRows, fresh: WarehouseRows) -> str | None:
@@ -505,13 +499,13 @@ def first_difference(cached: WarehouseRows, fresh: WarehouseRows) -> str | None:
     Compares every loaded field of every row and of each relation the fetch attaches, which covers
     each value the build reads.
     """
-    comparisons: list[tuple[str, Callable[[WarehouseRows], Any]]] = [
+    comparisons: list[tuple[str, Callable[[WarehouseRows], object]]] = [
         ("DataWarehouseSavedQuery", lambda rows: _snapshot_saved_queries(rows.saved_queries)),
         ("DataWarehouseSavedQuery.endpoint", lambda rows: [sq.pk for sq in rows.endpoint_saved_queries]),
         ("DataWarehouseJoin", lambda rows: [_field_values(join) for join in rows.joins]),
         ("DataWarehouseExpression", lambda rows: [_field_values(expression) for expression in rows.expressions]),
-        ("DataWarehouseTable", lambda rows: _snapshot_tables(rows.tables)),
-        ("DataWarehouseTable.backing", lambda rows: sorted(str(table_id) for table_id in rows.backing_table_ids)),
+        ("DataWarehouseTable", lambda rows: [_snapshot_table(table) for table in rows.tables]),
+        ("DataWarehouseTable.backing", lambda rows: rows.backing_table_ids),
     ]
     for model_name, snapshot in comparisons:
         if snapshot(cached) != snapshot(fresh):
