@@ -18,7 +18,15 @@ import { clearPendingVerificationEmail } from 'scenes/authentication/shared/veri
 import { clearPendingAiPrompt } from '~/layout/ai/aiPromptRequest'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { ProductKey } from '~/queries/schema/schema-general'
-import { AvailableFeature, OrganizationBasicType, UserRole, UserTheme, UserType, UserUpdateType } from '~/types'
+import {
+    AvailableFeature,
+    OrganizationBasicType,
+    UpdateUserPayload,
+    UserRole,
+    UserTheme,
+    UserType,
+    UserUpdateType,
+} from '~/types'
 
 import {
     clearSQLEditorDraftFromStorageEvent,
@@ -367,15 +375,7 @@ export interface userLogicActions {
         teamId: number
         type: string
     }
-    updateUser: (
-        user: UserUpdateType,
-        successCallback?: () => void,
-        failureCallback?: () => void
-    ) => {
-        failureCallback: (() => void) | undefined
-        successCallback: (() => void) | undefined
-        user: UserUpdateType
-    }
+    updateUser: (user: UserUpdateType, successCallback?: () => void, failureCallback?: () => void) => UpdateUserPayload
     updateUserFailure: (
         error: string,
         errorObject?: any
@@ -385,18 +385,10 @@ export interface userLogicActions {
     }
     updateUserSuccess: (
         user: UserType,
-        payload?: {
-            failureCallback: (() => void) | undefined
-            successCallback: (() => void) | undefined
-            user: UserUpdateType
-        }
+        payload?: UpdateUserPayload
     ) => {
         user: UserType
-        payload?: {
-            failureCallback: (() => void) | undefined
-            successCallback: (() => void) | undefined
-            user: UserUpdateType
-        }
+        payload?: UpdateUserPayload
     }
     updateWAWeeklyDigestForAllTeams: (
         teamIds: number[],
@@ -478,7 +470,11 @@ export const userLogic = kea<userLogicType>([
             reason,
         }),
         upgradeImpersonation: (reason: string) => ({ reason }),
-        updateUser: (user: UserUpdateType, successCallback?: () => void, failureCallback?: () => void) => ({
+        updateUser: (
+            user: UserUpdateType,
+            successCallback?: () => void,
+            failureCallback?: () => void
+        ): UpdateUserPayload => ({
             user,
             successCallback,
             failureCallback,

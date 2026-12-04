@@ -92,6 +92,7 @@ import {
     TeamPublicType,
     TeamType,
     UniversalFiltersGroupValue,
+    UpdateUserPayload,
     UserType,
     UserUpdateType,
     WebAnalyticsFiltersConfig,
@@ -294,11 +295,7 @@ export interface webAnalyticsLogicActions {
         user: UserUpdateType,
         successCallback?: (() => void) | undefined,
         failureCallback?: (() => void) | undefined
-    ) => {
-        failureCallback: (() => void) | undefined
-        successCallback: (() => void) | undefined
-        user: UserUpdateType
-    } // userLogic
+    ) => UpdateUserPayload // userLogic
     loadPreset: (filters: WebAnalyticsFiltersConfig) => {
         filters: WebAnalyticsFiltersConfig
     } // webAnalyticsFilterLogic

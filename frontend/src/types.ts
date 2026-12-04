@@ -427,6 +427,13 @@ export type UserUpdateType = Omit<Partial<UserType>, 'notification_settings'> & 
     notification_settings?: Partial<NotificationSettings>
 }
 
+/** The payload of `userLogic.updateUser`, named so every logic that connects the action shares one type. */
+export interface UpdateUserPayload {
+    user: UserUpdateType
+    successCallback: (() => void) | undefined
+    failureCallback: (() => void) | undefined
+}
+
 /** Full User model. */
 export interface UserType extends UserBaseType {
     date_joined: string

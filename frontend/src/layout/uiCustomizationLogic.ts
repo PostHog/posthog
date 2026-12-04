@@ -3,7 +3,7 @@ import { MakeLogicType, actions, connect, kea, listeners, path, reducers, select
 import { userLogic } from 'scenes/userLogic'
 
 import { UserUIConfiguration } from '~/queries/schema/schema-general'
-import { UserType, UserUpdateType } from '~/types'
+import { UpdateUserPayload, UserType, UserUpdateType } from '~/types'
 
 /** Version stamped onto the configuration whenever this client persists it. */
 export const UI_CONFIGURATION_VERSION = 1
@@ -22,26 +22,12 @@ export interface uiCustomizationLogicActions {
         user: UserUpdateType,
         successCallback?: (() => void) | undefined,
         failureCallback?: (() => void) | undefined
-    ) => {
-        failureCallback: (() => void) | undefined
-        successCallback: (() => void) | undefined
-        user: UserUpdateType
-    } // userLogic
+    ) => UpdateUserPayload // userLogic
     updateUserSuccess: (
         user: UserType,
-        payload?:
-            | {
-                  failureCallback: (() => void) | undefined
-                  successCallback: (() => void) | undefined
-                  user: UserUpdateType
-              }
-            | undefined
+        payload?: UpdateUserPayload | undefined
     ) => {
-        payload?: {
-            failureCallback: (() => void) | undefined
-            successCallback: (() => void) | undefined
-            user: UserUpdateType
-        }
+        payload?: UpdateUserPayload
         user: UserType
     } // userLogic
     clearPendingUiConfiguration: (configuration: UserUIConfiguration) => {

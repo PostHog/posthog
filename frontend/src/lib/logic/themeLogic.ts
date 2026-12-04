@@ -6,7 +6,7 @@ import { sceneLogic } from 'scenes/sceneLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import type { SceneConfig } from '../../scenes/sceneTypes'
-import type { UserTheme, UserUpdateType } from '../../types'
+import type { UpdateUserPayload, UserTheme, UserUpdateType } from '../../types'
 import type { FeatureFlagsSet } from './featureFlagLogic'
 import { Theme, themes } from './themes'
 
@@ -30,11 +30,7 @@ export interface themeLogicActions {
         user: UserUpdateType,
         successCallback?: (() => void) | undefined,
         failureCallback?: (() => void) | undefined
-    ) => {
-        failureCallback: (() => void) | undefined
-        successCallback: (() => void) | undefined
-        user: UserUpdateType
-    } // userLogic
+    ) => UpdateUserPayload // userLogic
     saveCustomCss: () => {
         value: true
     }
