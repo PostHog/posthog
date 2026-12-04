@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 
 from django.utils.http import content_disposition_header
 
+from posthog.dataclasses import frozen
 from posthog.models.comment import Comment
 from posthog.models.team import Team
 from posthog.models.uploaded_media import MEDIA_PURPOSE_CONVERSATIONS_PRIVATE_ATTACHMENT, UploadedMedia
@@ -54,13 +55,25 @@ def _linked_media_id(href: object, *, team_id: int, ticket_id: str) -> str | Non
     return match["media_id"].lower()
 
 
-def _link_marks(node: object) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """Each text node with one of its link marks, anywhere in a rich content document."""
+@frozen
+class _LinkMark:
+    """A link mark and the text node that carries it."""
+
+    node: dict[str, Any]
+    mark: dict[str, Any]
+
+    @property
+    def href(self) -> object:
+        return self.mark["attrs"].get("href")
+
+
+def _link_marks(node: object) -> Iterator[_LinkMark]:
+    """Each link mark anywhere in a rich content document."""
     if not isinstance(node, dict):
         return
     for mark in node.get("marks") or []:
         if isinstance(mark, dict) and mark.get("type") == "link" and isinstance(mark.get("attrs"), dict):
-            yield node, mark
+            yield _LinkMark(node=node, mark=mark)
     for child in node.get("content") or []:
         yield from _link_marks(child)
 
@@ -78,8 +91,8 @@ def claim_team_attachments(
         return []
     media_ids = {
         media_id
-        for _, mark in _link_marks(rich_content)
-        if (media_id := _linked_media_id(mark["attrs"].get("href"), team_id=team.id, ticket_id=ticket_id))
+        for link in _link_marks(rich_content)
+        if (media_id := _linked_media_id(link.href, team_id=team.id, ticket_id=ticket_id))
     }
     if not media_ids:
         return []
@@ -185,14 +198,14 @@ def widget_team_message_body(
                 urls[str(media.id)] = url
 
     shown_rich_content = copy.deepcopy(rich_content)
-    for node, mark in list(_link_marks(shown_rich_content)):
-        media_id = _linked_media_id(mark["attrs"].get("href"), team_id=team_id, ticket_id=ticket_id)
+    for link in list(_link_marks(shown_rich_content)):
+        media_id = _linked_media_id(link.href, team_id=team_id, ticket_id=ticket_id)
         if media_id is None or media_id not in names:
             continue
         if media_id in urls:
-            mark["attrs"]["href"] = urls[media_id]
+            link.mark["attrs"]["href"] = urls[media_id]
         else:
-            node["marks"] = [other for other in node["marks"] if other is not mark]
+            link.node["marks"] = [other for other in link.node["marks"] if other is not link.mark]
 
     return WidgetMessageBody(
         content=_plain_content(content or "", names),
