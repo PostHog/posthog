@@ -24,6 +24,7 @@ import type {
     WizardInstallStatusApi,
     WizardRegistryListParams,
     WizardRunApi,
+    WizardRunAppPickRequestApi,
     WizardRunCreateRequestApi,
     WizardRunTaskListApi,
     WizardRunsArtifactsListParams,
@@ -248,6 +249,27 @@ export const wizardRunsPartialUpdate = async (
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(patchedWizardRunStatusUpdateRequestApi),
+    })
+}
+
+export const getWizardRunsAppSelectionCreateUrl = (projectId: string, runId: string) => {
+    return `/api/projects/${projectId}/wizard/runs/${runId}/app_selection/`
+}
+
+/**
+ * Pick the app a cloud Wizard run works in, while the run waits for that pick.
+ */
+export const wizardRunsAppSelectionCreate = async (
+    projectId: string,
+    runId: string,
+    wizardRunAppPickRequestApi: WizardRunAppPickRequestApi,
+    options?: RequestInit
+): Promise<WizardRunApi> => {
+    return apiMutator<WizardRunApi>(getWizardRunsAppSelectionCreateUrl(projectId, runId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(wizardRunAppPickRequestApi),
     })
 }
 

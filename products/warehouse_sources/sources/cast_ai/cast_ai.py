@@ -26,6 +26,7 @@ from products.warehouse_sources.sources.sdk import (
     coerce_datetime_to_utc,
     format_datetime,
     make_tracked_session,
+    resolve_incremental_start,
     rest_api_resource,
 )
 
@@ -57,8 +58,25 @@ def _window_formatter(window_format: Literal["datetime", "date"]) -> Callable[[A
     return _format_date_value if window_format == "date" else _format_time_value
 
 
-def _default_lookback_start() -> str:
-    return _format_time_value(datetime.now(UTC) - timedelta(days=DEFAULT_LOOKBACK_DAYS))
+def _default_lookback_start(days: int = DEFAULT_LOOKBACK_DAYS) -> str:
+    return _format_time_value(datetime.now(UTC) - timedelta(days=days))
+
+
+def _initial_window_start(
+    endpoint_config: CastAiEndpointConfig,
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+) -> str:
+    if endpoint_config.fanout is None and endpoint_config.window_params is not None:
+        start = resolve_incremental_start(
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+            default=timedelta(days=endpoint_config.default_lookback_days),
+            lookback=endpoint_config.incremental_lookback,
+        )
+        return _format_time_value(start)
+    # The fan-out reports get the watermark from the framework's incremental config instead.
+    return _default_lookback_start(endpoint_config.default_lookback_days)
 
 
 def _now() -> str:
@@ -91,21 +109,34 @@ def validate_credentials(api_key: str) -> tuple[bool, str | None]:
     return False, f"CAST AI API returned an unexpected status: {res.status_code}"
 
 
-def get_resource(endpoint: str) -> EndpointResource:
+def _cursor_paginator() -> BasePaginator:
+    return JSONResponseCursorPaginator(
+        cursor_path="nextCursor", cursor_param="page.cursor", raise_on_repeated_cursor=True
+    )
+
+
+def get_resource(
+    endpoint: str,
+    should_use_incremental_field: bool = False,
+    params: dict[str, Any] | None = None,
+) -> EndpointResource:
     config = CASTAI_ENDPOINTS[endpoint]
     if config.fanout:
         raise ValueError(f"Fan-out endpoint '{endpoint}' must use the fan-out path")
 
     endpoint_config: Endpoint = {
         "path": config.path,
-        "data_selector": "items",
-        "paginator": SinglePagePaginator(),
+        "data_selector": config.data_selector,
+        "paginator": _cursor_paginator() if config.cursor_paginated else SinglePagePaginator(),
     }
+    if params:
+        endpoint_config["params"] = params
 
+    use_merge = should_use_incremental_field and bool(config.incremental_fields)
     return {
         "name": config.name,
         "table_name": config.name,
-        "write_disposition": "replace",
+        "write_disposition": {"disposition": "merge", "strategy": "upsert"} if use_merge else "replace",
         "endpoint": endpoint_config,
         "table_format": "delta",
     }
@@ -196,7 +227,9 @@ def cast_ai_source(
         if resume_config is not None:
             initial_paginator_state = resume_config.paginator_state
 
-    window_start = (resume_config.window_start if resume_config else None) or _default_lookback_start()
+    window_start = (resume_config.window_start if resume_config else None) or _initial_window_start(
+        endpoint_config, should_use_incremental_field, db_incremental_field_last_value
+    )
     window_end = (resume_config.window_end if resume_config else None) or _now()
 
     def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
@@ -229,11 +262,7 @@ def cast_ai_source(
         if endpoint_config.step_seconds is not None:
             child_params_extra["stepSeconds"] = endpoint_config.step_seconds
         child_paginator: BasePaginator = (
-            JSONResponseCursorPaginator(
-                cursor_path="nextCursor", cursor_param="page.cursor", raise_on_repeated_cursor=True
-            )
-            if endpoint_config.cursor_paginated
-            else SinglePagePaginator()
+            _cursor_paginator() if endpoint_config.cursor_paginated else SinglePagePaginator()
         )
 
         dependent_resource = cast(
@@ -267,10 +296,17 @@ def cast_ai_source(
             dependent_resource = cast(Any, dependent_resource).add_map(exploder)
         return _make_source_response(endpoint_config, lambda: dependent_resource)
 
+    params: dict[str, Any] = {}
+    if endpoint_config.window_params is not None:
+        start_param, end_param = endpoint_config.window_params
+        format_window = _window_formatter(endpoint_config.window_format)
+        params[start_param] = format_window(window_start)
+        params[end_param] = format_window(window_end)
+
     config: RESTAPIConfig = {
         "client": _client_config(api_key),
         "resource_defaults": {"write_disposition": "replace"},
-        "resources": [get_resource(endpoint=endpoint)],
+        "resources": [get_resource(endpoint, should_use_incremental_field, params)],
     }
 
     resource = rest_api_resource(

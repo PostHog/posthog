@@ -137,6 +137,7 @@ import {
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
+import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
 import {
     CyclotronJobInvocationHogFlow,
@@ -169,6 +170,7 @@ import {
     findLiquidTemplateError,
 } from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
+import { settleAllThenThrowFirst } from './utils/settle-all'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
 // Code send fields that each team gets only once its email workers can send them.
@@ -399,6 +401,7 @@ export class CdpApi {
     private hogFlowManager: HogFlowManagerService
 
     private hogFlowExecutor: HogFlowExecutorService
+    private cdpUsageReporter: CdpUsageReporterService
     private hogFlowFunctionsService: HogFlowFunctionsService
     private hogWatcher: HogWatcherService
     private hogWatcherMirror: HogWatcherService
@@ -456,6 +459,7 @@ export class CdpApi {
         this.hogExecutorAsync = services.hogExecutorAsync
         this.hogInputsService = services.hogInputsService
         this.hogFlowExecutor = services.hogFlowExecutor
+        this.cdpUsageReporter = services.cdpUsageReporter
         this.hogFlowFunctionsService = services.hogFlowFunctionsService
         this.nativeDestinationExecutorService = services.nativeDestinationExecutorService
         this.segmentDestinationExecutorService = services.segmentDestinationExecutorService
@@ -584,10 +588,11 @@ export class CdpApi {
 
     async stop(): Promise<void> {
         // CdpSourceWebhooksConsumer.stop() calls stopProducer on both queues
-        await Promise.all([
+        await settleAllThenThrowFirst([
             this.cdpSourceWebhooksConsumer.stop(),
             this.batchExportHogFunctionService.stop(),
             this.rerunJobManager?.disconnect() ?? Promise.resolve(),
+            this.cdpUsageReporter.shutdown(),
             this.invocationResultsService.stop(),
         ])
     }
@@ -1230,6 +1235,7 @@ export class CdpApi {
             const compoundConfiguration = {
                 ...hogFlow,
                 ...configuration,
+                ...(isNewHogFlow && { id: 'new' }),
                 team_id: team.id,
             }
 
@@ -1656,9 +1662,6 @@ export class CdpApi {
                 if (recalled) {
                     return answer(recalled)
                 }
-                if (send?.category?.archived) {
-                    return reply('category_not_found', 400, { error: 'category_not_found' })
-                }
                 const references = send?.attachments ?? []
                 if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
                     return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
@@ -1686,7 +1689,7 @@ export class CdpApi {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
                 const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
-                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow, send) : null
+                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
 
                 return answer(
                     await sends.accept(
@@ -1759,9 +1762,6 @@ export class CdpApi {
                 const batch = parsed.data
                 if (exceedsCopyLimits(batch)) {
                     return refuse('too_large', 413, { error: 'too_large' })
-                }
-                if (batch.send?.category?.archived) {
-                    return refuse('category_not_found', 400, { error: 'category_not_found' })
                 }
                 const teamId = parseInt(req.params.team_id)
 

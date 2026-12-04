@@ -1264,6 +1264,8 @@ export const ErrorTrackingSentryMigrationProjectsCreateBody = /* @__PURE__ */ zo
         ),
 })
 
+export const errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax = 365
+
 export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = /* @__PURE__ */ zod.object({
     adaptive_ingestion_enabled: zod
         .boolean()
@@ -1304,6 +1306,14 @@ export const ErrorTrackingSettingsUpdateSettingsPartialUpdateBody = /* @__PURE__
         .optional()
         .describe(
             "Whether PostHog writes an AI summary of each new issue in this project. Each summary uses the organization's AI credits. Setting it to true fails until the organization approves AI data processing. Setting it to false always succeeds."
+        ),
+    auto_resolve_after_days: zod
+        .number()
+        .min(1)
+        .max(errorTrackingSettingsUpdateSettingsPartialUpdateBodyAutoResolveAfterDaysMax)
+        .nullish()
+        .describe(
+            'Days without a new exception before an active issue can resolve automatically. Issues with no exception recorded since receipt tracking began stay open. Null turns it off.'
         ),
 })
 

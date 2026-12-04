@@ -14,9 +14,21 @@ from products.tasks.backend.facade.profiles import (
 # The agent explores with execute-sql (query:read, insight:read) and writes only through
 # the autoresearch tools. The PostHog MCP server reads /api/users/@me/ to start a session,
 # so without user:read it refuses the connection and the agent gets none of those tools.
-# The brief carries user-authored text, so the token grants nothing beyond these scopes and the
-# INTERNAL_SCOPES that resolve_scopes() adds to every internal run.
-TRAINING_MCP_SCOPES = ["query:read", "insight:read", "user:read", "autoresearch:read", "autoresearch:write"]
+# The agent server writes the run's own log and status through the run-bound path, which
+# requires task:read and internal_run:write. A token that holds internal_run:write is minted
+# without task:write and inbox:write (see `RESEARCH_WITHHELD_SCOPES`), so it cannot write to
+# other tasks or to the inbox. The brief carries user-authored text, so the token grants
+# nothing beyond these scopes and the INTERNAL_SCOPES that resolve_scopes() adds to every
+# internal run, less those two withheld scopes.
+TRAINING_MCP_SCOPES = [
+    "query:read",
+    "insight:read",
+    "user:read",
+    "autoresearch:read",
+    "autoresearch:write",
+    "task:read",
+    "internal_run:write",
+]
 
 # Added only when the report notebook flag is on for the user who starts the run.
 # notebook:write also exposes notebooks-partial-update and notebooks-destroy, so the brief

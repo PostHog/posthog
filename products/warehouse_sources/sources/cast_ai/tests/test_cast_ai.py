@@ -1,5 +1,6 @@
 from datetime import UTC, date, datetime, timedelta
 
+import time_machine
 from unittest.mock import Mock, patch
 
 from parameterized import parameterized
@@ -440,3 +441,71 @@ class TestCastAiPlatformUsageDetails:
         ]
         assert result.response is not None
         assert result.response.primary_keys == ["feature", "entityType", "entityId", "day"]
+
+
+class TestCastAiAuditEvents:
+    @parameterized.expand(
+        [
+            ("full_refresh", {}, "2026-03-03T12:00:00Z"),
+            ("first_incremental_sync", {"should_use_incremental_field": True}, "2026-03-03T12:00:00Z"),
+            # An incremental read starts an hour before the watermark to catch events recorded late.
+            (
+                "incremental",
+                {
+                    "should_use_incremental_field": True,
+                    "db_incremental_field_last_value": datetime(2026, 5, 31, 10, 30, tzinfo=UTC),
+                    "incremental_field": "occurredAt",
+                },
+                "2026-05-31T09:30:00Z",
+            ),
+        ]
+    )
+    @time_machine.travel("2026-06-01T12:00:00Z", tick=False)
+    def test_walks_cursor_pages_within_one_window(self, _name, inputs, expected_from) -> None:
+        result = SourceDriver(CastAiSource(), CastAiSourceConfig(api_key="key")).run(
+            "audit_events",
+            [
+                ScriptedResponse(
+                    json={"events": [{"eventId": "e1", "occurredAt": "2026-05-31T11:00:00Z"}], "nextCursor": "c2"}
+                ),
+                ScriptedResponse(
+                    json={"events": [{"eventId": "e2", "occurredAt": "2026-05-31T11:05:00Z"}], "nextCursor": ""}
+                ),
+            ],
+            **inputs,
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/v2/audit/events", "/v2/audit/events"]
+        assert result.params("page.cursor") == [None, "c2"]
+        assert result.params("fromDate") == [expected_from, expected_from]
+        assert result.params("toDate") == ["2026-06-01T12:00:00Z", "2026-06-01T12:00:00Z"]
+        assert {(state.window_start, state.window_end) for state in result.saved_states} == {
+            (expected_from, "2026-06-01T12:00:00Z")
+        }
+        assert [row["eventId"] for row in result.rows] == ["e1", "e2"]
+        assert result.response is not None
+        assert result.response.primary_keys == ["eventId"]
+        assert result.response.partition_keys == ["occurredAt"]
+        assert result.response.sort_mode is None
+
+    @time_machine.travel("2026-06-01T12:00:00Z", tick=False)
+    def test_resumes_from_saved_cursor_and_window(self) -> None:
+        result = SourceDriver(CastAiSource(), CastAiSourceConfig(api_key="key")).run(
+            "audit_events",
+            [ScriptedResponse(json={"events": [{"eventId": "e3"}], "nextCursor": ""})],
+            resume_state=CastAiResumeConfig(
+                paginator_state={"cursor": "c3"},
+                window_start="2026-05-01T00:00:00Z",
+                window_end="2026-05-30T00:00:00Z",
+            ),
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=datetime(2026, 5, 31, tzinfo=UTC),
+            incremental_field="occurredAt",
+        )
+
+        assert result.raised is None
+        assert result.params("page.cursor") == ["c3"]
+        assert result.params("fromDate") == ["2026-05-01T00:00:00Z"]
+        assert result.params("toDate") == ["2026-05-30T00:00:00Z"]
+        assert [row["eventId"] for row in result.rows] == ["e3"]

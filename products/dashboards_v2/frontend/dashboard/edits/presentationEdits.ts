@@ -1,4 +1,4 @@
-import { type ContentPanelParts, type TileAppearance } from '../../panels/core/panelSchema'
+import { type ColorThemeId, type ContentPanelParts, type TileAppearance } from '../../panels/core/panelSchema'
 import { type Dashboard, type Tile, isSectionPanel } from '../document/dashboardTypes'
 import { changeTilesWhere } from '../document/tileTree'
 
@@ -9,11 +9,13 @@ import { changeTilesWhere } from '../document/tileTree'
 export type PresentationEdit =
     | { edit: 'setTilesParts'; ids: string[]; parts: ContentPanelParts }
     | { edit: 'setTilesAppearance'; ids: string[]; appearance: AppearanceChange }
+    /** Null goes back to the host's default theme. */
+    | { edit: 'setColorTheme'; themeId: ColorThemeId | null }
 
 /** A null removes the setting, so the tile goes back to its default. */
 export type AppearanceChange = { [Key in keyof TileAppearance]?: TileAppearance[Key] | null }
 
-function withAppearance(current: TileAppearance | undefined, change: AppearanceChange): TileAppearance {
+function withChanges<T extends object>(current: T | undefined, change: { [Key in keyof T]?: T[Key] | null }): T {
     const next: Record<string, unknown> = { ...current }
     for (const [key, value] of Object.entries(change)) {
         if (value === null) {
@@ -22,7 +24,7 @@ function withAppearance(current: TileAppearance | undefined, change: AppearanceC
             next[key] = value
         }
     }
-    return next
+    return next as T
 }
 
 function changeParts({ panel, ...tile }: Tile, parts: ContentPanelParts): Tile {
@@ -33,15 +35,21 @@ function changeParts({ panel, ...tile }: Tile, parts: ContentPanelParts): Tile {
 }
 
 function changeAppearance({ panel, ...tile }: Tile, change: AppearanceChange): Tile {
-    return { ...tile, panel: { ...panel, appearance: withAppearance(panel.appearance, change) } }
+    return { ...tile, panel: { ...panel, appearance: withChanges(panel.appearance, change) } }
 }
 
+const picked =
+    (ids: string[]) =>
+    (tile: Tile): boolean =>
+        ids.includes(tile.id)
+
 export function applyPresentationEdit(dashboard: Dashboard, edit: PresentationEdit): Dashboard {
-    const picked = (tile: Tile): boolean => edit.ids.includes(tile.id)
     switch (edit.edit) {
         case 'setTilesParts':
-            return changeTilesWhere(dashboard, picked, (tile) => changeParts(tile, edit.parts))
+            return changeTilesWhere(dashboard, picked(edit.ids), (tile) => changeParts(tile, edit.parts))
         case 'setTilesAppearance':
-            return changeTilesWhere(dashboard, picked, (tile) => changeAppearance(tile, edit.appearance))
+            return changeTilesWhere(dashboard, picked(edit.ids), (tile) => changeAppearance(tile, edit.appearance))
+        case 'setColorTheme':
+            return withChanges(dashboard, { colorTheme: edit.themeId })
     }
 }

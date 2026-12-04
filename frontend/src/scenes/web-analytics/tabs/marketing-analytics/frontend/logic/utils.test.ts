@@ -1,4 +1,3 @@
-import { FEATURE_FLAGS } from 'lib/constants'
 import { SeriesNode } from 'scenes/insights/filters/ActionFilter/seriesNode'
 
 import {
@@ -21,6 +20,7 @@ import {
 } from '~/types'
 
 import { NativeSource } from './marketingAnalyticsLogic'
+import { TEST_SOURCE_ROLLOUT_FLAG, gateNativeSourceForTest } from './nativeSourceGateTestUtils'
 import {
     conversionGoalToSeries,
     createMarketingTile,
@@ -40,24 +40,18 @@ import {
 } from './utils'
 
 describe('marketing analytics utils', () => {
-    describe.each([
-        ['AppleSearchAds', FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS],
-        ['OpenAIAds', FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
-        ['TwitterAds', FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS],
-    ] as const)('getEnabledNativeMarketingSources: %s', (sourceType, flag) => {
+    describe('getEnabledNativeMarketingSources', () => {
+        let restoreGates: () => void
+        beforeEach(() => {
+            restoreGates = gateNativeSourceForTest('AppleSearchAds')
+        })
+        afterEach(() => restoreGates())
+
         it.each([undefined, false, true, 'test'])('gates the source when its flag is %s', (enabled) => {
-            const flags: Record<string, boolean | string> = {
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS]: true,
-            }
-            if (enabled === undefined) {
-                delete flags[flag]
-            } else {
-                flags[flag] = enabled
-            }
+            const flags: Record<string, boolean | string> =
+                enabled === undefined ? {} : { [TEST_SOURCE_ROLLOUT_FLAG]: enabled }
             expect(getEnabledNativeMarketingSources(flags)).toEqual(
-                VALID_NATIVE_MARKETING_SOURCES.filter((source) => source !== sourceType || enabled === true)
+                VALID_NATIVE_MARKETING_SOURCES.filter((source) => source !== 'AppleSearchAds' || enabled === true)
             )
         })
     })

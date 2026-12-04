@@ -42,6 +42,9 @@ fn issue(team_id: i32) -> Issue {
         description: Some("Example".to_string()),
         created_at: Utc::now(),
         receipt_age_ms: None,
+        latest_release_id: None,
+        latest_release_created_at: None,
+        resolved_until: None,
     }
 }
 

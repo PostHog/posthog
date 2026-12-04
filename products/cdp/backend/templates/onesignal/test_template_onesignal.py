@@ -61,4 +61,5 @@ class TestTemplateOneSignal(BaseHogFunctionTemplateTest):
                     "eventTimestamp": "{event.timestamp}",
                 }
             )
+        assert isinstance(e.value.message, str)
         assert "Error sending event" in e.value.message

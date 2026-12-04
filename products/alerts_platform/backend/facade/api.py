@@ -37,6 +37,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertConfigurationPage,
     PlatformAlertConfigurationView,
     PlatformAlertEvents,
+    PlatformAlertFacets,
     PlatformAlertHistory,
     PlatformAlertListHistory,
     PlatformAlertOutcome,
@@ -85,10 +86,19 @@ from products.alerts_platform.backend.logic import (
 
 
 def due_checks(
-    team_id: int, source_kind: str, slot: str, cutoff: datetime, *, configuration_ids: Collection[str] | None = None
+    team_id: int,
+    source_kind: str,
+    slot: str,
+    cutoff: datetime,
+    *,
+    configuration_ids: Collection[str] | None = None,
+    chunk: int = 0,
+    chunks: int = 1,
 ) -> tuple[PlatformAlertCheckInput, ...]:
     """Every check one batch key owes, flattened as a source reads them, or only the named ones."""
-    return platform_lifecycle.due_checks(team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids)
+    return platform_lifecycle.due_checks(
+        team_id, source_kind, slot, cutoff, configuration_ids=configuration_ids, chunk=chunk, chunks=chunks
+    )
 
 
 def due_check_ids(
@@ -235,6 +245,13 @@ def list_configurations(
         held_only=held_only,
         reader=reader,
     )
+
+
+def configuration_facets(
+    *, team_id: int, source_kinds: Sequence[str], reader: PlatformAlertReader | None = None
+) -> PlatformAlertFacets:
+    """How many of the configurations a caller may read match each value the list filters on."""
+    return platform_reads.configuration_facets(team_id=team_id, source_kinds=source_kinds, reader=reader)
 
 
 def owned_copies_by_legacy_id(

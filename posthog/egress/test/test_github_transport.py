@@ -10,6 +10,7 @@ from parameterized import parameterized
 from requests.structures import CaseInsensitiveDict
 
 from posthog.egress.github.limiter import GitHubRateResource
+from posthog.egress.github.observability import github_egress
 from posthog.egress.github.transport import GitHubClient, github_request
 from posthog.egress.limiter.policies import Priority
 
@@ -91,6 +92,7 @@ class TestGitHubTransport(SimpleTestCase):
         with (
             patch("posthog.egress.github.transport.consume_github_installation_sync") as consume,
             patch("requests.request", return_value=_response()),
+            patch.object(github_egress, "record_requests_response") as record,
         ):
             github_request(
                 "GET",
@@ -100,6 +102,7 @@ class TestGitHubTransport(SimpleTestCase):
                 priority=Priority.CRITICAL,
             )
         consume.assert_not_called()
+        assert record.call_args.kwargs["scope"] is None
 
     def test_span_marks_a_gate_error(self) -> None:
         exporter = InMemorySpanExporter()

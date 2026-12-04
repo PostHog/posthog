@@ -65,6 +65,7 @@ export interface toolsListLogicValues {
     count: number
     counts: ToolListCountsApi | null
     items: ToolListItemApi[]
+    lastBucketPartial: boolean
     nothingCaptured: boolean
     order: AiObservabilityToolsListOrder | null
     page: ToolListApi | null
@@ -128,6 +129,7 @@ export interface toolsListLogicMeta {
         items: (shown: ShownToolsPage | null) => ToolListItemApi[]
         counts: (shown: ShownToolsPage | null) => ToolListCountsApi | null
         count: (shown: ShownToolsPage | null) => number
+        lastBucketPartial: (shown: ShownToolsPage | null) => boolean
         nothingCaptured: (shown: ShownToolsPage | null) => boolean
         refreshing: (pageLoading: boolean, shown: ShownToolsPage | null) => boolean
         canShowPrevious: (pageIndex: number, pageLoading: boolean) => boolean
@@ -230,6 +232,10 @@ export const toolsListLogic = kea<toolsListLogicType>([
             (shown: ShownToolsPage | null): ToolListCountsApi | null => shown?.page.counts ?? null,
         ],
         count: [(s) => [s.shown], (shown: ShownToolsPage | null): number => shown?.page.count ?? 0],
+        lastBucketPartial: [
+            (s) => [s.shown],
+            (shown: ShownToolsPage | null): boolean => !!shown?.page.lastBucketPartial,
+        ],
         nothingCaptured: [(s) => [s.shown], (shown: ShownToolsPage | null): boolean => !!shown?.page.nothingCaptured],
         refreshing: [
             (s) => [s.pageLoading, s.shown],

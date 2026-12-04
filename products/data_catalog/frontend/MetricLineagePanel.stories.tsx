@@ -119,7 +119,7 @@ export const LineageIssue: Story = {
 }
 
 const QUILL_PARAMETERS = {
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
     testOptions: { snapshotBrowsers: [] },
 }
 

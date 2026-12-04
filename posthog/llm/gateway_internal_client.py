@@ -230,6 +230,53 @@ def get_org_spend(org_id: str, start: date, end: date) -> OrgSpend:
 
 
 @dataclasses.dataclass(frozen=True)
+class PricingPolicy:
+    product: str
+    kind: str
+    rate_bps: int | None
+
+
+def get_pricing_policies() -> list[PricingPolicy]:
+    """The pricing rule in effect for each product that has one."""
+    url, token = _config()
+    try:
+        response = httpx.get(
+            f"{url}/internal/admin/api/pricing-policies",
+            headers=_auth_headers(token, {INTERNAL_ACTOR_HEADER: ADMIN_ACTOR}),
+            timeout=INTERNAL_API_TIMEOUT_SECONDS,
+            trust_env=False,
+        )
+    except httpx.HTTPError as exc:
+        raise AIGatewayInternalError(f"pricing policies read failed: {exc}") from exc
+    if response.status_code >= 400:
+        raise AIGatewayInternalError(f"pricing policies read failed: {_error_detail(response)}")
+    try:
+        data: Any = response.json()
+    except ValueError as exc:
+        raise AIGatewayInternalError(f"pricing policies read failed: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AIGatewayInternalError("pricing policies response was not an object")
+    rows = data.get("policies")
+    if not isinstance(rows, list):
+        raise AIGatewayInternalError("pricing policies response had no policies")
+    return [_pricing_policy(row) for row in rows]
+
+
+def _pricing_policy(row: Any) -> PricingPolicy:
+    if not isinstance(row, dict):
+        raise AIGatewayInternalError("pricing policies response had a policy that was not an object")
+    product, kind, rate_bps = row.get("product"), row.get("kind"), row.get("rate_bps")
+    if not isinstance(product, str) or not product:
+        raise AIGatewayInternalError("pricing policies response had a policy with no product")
+    if not isinstance(kind, str) or not kind:
+        raise AIGatewayInternalError(f"pricing policies response had no kind for {product}")
+    # bool is an int subclass, and a true rate would read as 1 basis point.
+    if rate_bps is not None and (isinstance(rate_bps, bool) or not isinstance(rate_bps, int)):
+        raise AIGatewayInternalError(f"pricing policies response had an invalid rate_bps for {product}")
+    return PricingPolicy(product=product, kind=kind, rate_bps=rate_bps)
+
+
+@dataclasses.dataclass(frozen=True)
 class UsageReportPage:
     rows: list[dict[str, Any]]
     truncated: bool

@@ -1,5 +1,6 @@
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -26,6 +27,7 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CLAUDE_OWN_SUBSCRIPTION_CLOUD_FEATURE_FLAG,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
     DEFAULT_TRUSTED_DOMAINS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
@@ -54,6 +56,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 )
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
+from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
 from products.tasks.backend.models import (
     TASK_OWNERSHIP_VERSION_STATE_KEY,
     SandboxCustomImage,
@@ -1132,24 +1135,35 @@ class TestGetTaskProcessingContextActivity:
             (None, None),
             ("business_knowledge", "business_knowledge"),
             ("test.unregistered", None),
+            ("test.short_snapshot_ttl", "test.short_snapshot_ttl"),
         ],
     )
     def test_get_task_processing_context_carries_the_stored_profile_timeouts(
         self, activity_environment, test_task, stored_profile, expected_profile
     ):
+        short_ttl_profile = replace(
+            get_task_profile("business_knowledge"), key="test.short_snapshot_ttl", resume_snapshot_ttl_days=7
+        )
         test_task.profile = stored_profile
         test_task.save(update_fields=["profile"])
         task_run = test_task.create_run()
 
-        result = async_to_sync(activity_environment.run)(
-            get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
-        )
+        with patch.dict("products.tasks.backend.facade.profiles._profiles", {short_ttl_profile.key: short_ttl_profile}):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+            profile = get_task_profile(expected_profile) if expected_profile else None
 
-        profile = get_task_profile(expected_profile) if expected_profile else None
-        assert (result.profile_key, result.profile_idle_minutes, result.profile_max_wake_minutes) == (
+        assert (
+            result.profile_key,
+            result.profile_idle_minutes,
+            result.profile_max_wake_minutes,
+            result.resume_snapshot_ttl_days,
+        ) == (
             expected_profile,
             profile.idle_minutes if profile else None,
             profile.max_wake_minutes if profile else None,
+            profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         )
 
     @pytest.mark.django_db(transaction=True)
@@ -1342,6 +1356,46 @@ class TestGetTaskProcessingContextActivity:
 
         assert result.sandbox_environment_id == str(sandbox_environment.id)
         assert result.allowed_domains == []
+
+    @pytest.mark.django_db(transaction=True)
+    def test_get_task_processing_context_keeps_the_dream_off_shared_infrastructure(
+        self, activity_environment, test_task
+    ):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        task_run = test_task.create_run()
+
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        shared_only = set(INFRASTRUCTURE_DOMAINS) - set(RUN_INFRASTRUCTURE_DOMAINS)
+        assert not shared_only & {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
+
+    @pytest.mark.django_db(transaction=True)
+    def test_codex_subscription_run_does_not_reopen_chatgpt_for_the_dream(self, activity_environment, test_task):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        owner = User.objects.create_user(
+            email="codex-owner@example.com", password=None, first_name="Owner", distinct_id="codex-owner"
+        )
+        OrganizationMembership.objects.create(organization=test_task.team.organization, user=owner)
+        UserIntegration.objects.create(
+            user=owner, kind="codex", integration_id="acct_1", config={"status": "connected"}
+        )
+        task_run = test_task.create_run(
+            acting_user_id=owner.id,
+            extra_state={"codex_model_access": "own-subscription", "runtime_adapter": "codex"},
+        )
+
+        with patch(
+            "products.tasks.backend.temporal.process_task.activities.get_task_processing_context.posthoganalytics.feature_enabled",
+            return_value=True,
+        ):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+
+        assert "chatgpt.com" not in {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
