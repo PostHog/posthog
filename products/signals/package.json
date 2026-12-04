@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-signals",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/test -v --tb=short"
-    },
     "dependencies": {
         "@pierre/diffs": "1.2.11",
         "@posthog/products-mcp-store": "workspace:*",

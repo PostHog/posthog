@@ -1,0 +1,7 @@
+# Pytest's settings for this directory, read as its rootdir config. The adapter itself runs on the standard library
+# alone, before any environment sync (`uv run --no-project tools/postmono-posthog/run.py`). Its tests import the
+# planner, so they run in the root project's environment with the `postmono-test` group, at the root pin.
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"

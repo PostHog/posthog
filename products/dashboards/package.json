@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-dashboards",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"
-    },
     "dependencies": {
         "@floating-ui/react": "^0.27.19",
         "@posthog/quill": "workspace:*",

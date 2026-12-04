@@ -1,8 +1,5 @@
-"""Tests for product lint checks — focused on PackageJsonScriptsCheck."""
-
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -14,54 +11,26 @@ from hogli_commands.product.checks import (
     ContractCheckTaskCheck,
     FileFolderConflictsCheck,
     OrphanedTestFilesCheck,
-    PackageJsonScriptsCheck,
     ProductYamlCheck,
     ProductYamlOwnersCheck,
     SystemChecksCheck,
-    _has_test_files,
-    _is_noop_script,
-    _parse_pytest_paths,
 )
+from hogli_commands.product.paths import PRODUCTS_DIR
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
-def _make_product(
-    tmp_path: Path,
-    *,
-    scripts: dict[str, str] | None = None,
-    has_backend: bool = True,
-    strict: bool = False,
-    test_files: list[str] | None = None,
-    extra_dirs: list[str] | None = None,
-) -> CheckContext:
-    """Build a minimal product directory and return a CheckContext for it."""
+def _make_product(tmp_path: Path, *, strict: bool = False) -> CheckContext:
     product_dir = tmp_path / "my_product"
-    product_dir.mkdir()
     backend_dir = product_dir / "backend"
-
-    if has_backend:
-        backend_dir.mkdir()
+    backend_dir.mkdir(parents=True)
 
     if strict:
         (backend_dir / "facade").mkdir(parents=True, exist_ok=True)
         (backend_dir / "facade" / "contracts.py").write_text("")
         (backend_dir / "facade" / "api.py").write_text("def get_thing():\n    pass\n")
-
-    if scripts is not None:
-        (product_dir / "package.json").write_text(json.dumps({"scripts": scripts}))
-
-    if test_files:
-        for tf in test_files:
-            p = backend_dir / tf
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text("")
-
-    if extra_dirs:
-        for d in extra_dirs:
-            (product_dir / d).mkdir(parents=True, exist_ok=True)
 
     return CheckContext(
         name="my_product",
@@ -70,253 +39,6 @@ def _make_product(
         has_facade_contracts=strict,
         structure={},
     )
-
-
-check = PackageJsonScriptsCheck()
-
-
-# ---------------------------------------------------------------------------
-# Unit tests for helpers
-# ---------------------------------------------------------------------------
-
-
-class TestParseHelpers:
-    @pytest.mark.parametrize(
-        "script, expected",
-        [
-            ("pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short", ["backend/tests"]),
-            ("pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short", ["backend/"]),
-            (
-                "pytest -c ../../pytest.ini --rootdir ../.. backend/ stats/tests -v --tb=short",
-                ["backend/", "stats/tests"],
-            ),
-            ("pytest backend/test_max_tools.py", ["backend/test_max_tools.py"]),
-            ("echo 'No backend tests'", []),
-            ("pytest -v", []),
-            ("pytest -c ../../pytest.ini --rootdir ../.. -k 'not slow' backend/tests", ["backend/tests"]),
-        ],
-    )
-    def test_parse_pytest_paths(self, script: str, expected: list[str]) -> None:
-        assert _parse_pytest_paths(script) == expected
-
-    @pytest.mark.parametrize(
-        "script, expected",
-        [
-            ("echo 'No backend tests'", True),
-            ("echo skip", True),
-            ("true", True),
-            ("exit 0", True),
-            (":", True),
-            ("pytest backend/tests", False),
-            ("pytest -v", False),
-        ],
-    )
-    def test_is_noop_script(self, script: str, expected: bool) -> None:
-        assert _is_noop_script(script) == expected
-
-    def test_has_test_files_true(self, tmp_path: Path) -> None:
-        (tmp_path / "test_foo.py").write_text("")
-        assert _has_test_files(tmp_path) is True
-
-    def test_has_test_files_nested(self, tmp_path: Path) -> None:
-        (tmp_path / "tests").mkdir()
-        (tmp_path / "tests" / "test_bar.py").write_text("")
-        assert _has_test_files(tmp_path) is True
-
-    def test_has_test_files_suffix_convention(self, tmp_path: Path) -> None:
-        (tmp_path / "foo_test.py").write_text("")
-        assert _has_test_files(tmp_path) is True
-
-    def test_has_test_files_false(self, tmp_path: Path) -> None:
-        (tmp_path / "models.py").write_text("")
-        assert _has_test_files(tmp_path) is False
-
-    def test_has_test_files_empty_dir(self, tmp_path: Path) -> None:
-        assert _has_test_files(tmp_path) is False
-
-
-# ---------------------------------------------------------------------------
-# Presence checks
-# ---------------------------------------------------------------------------
-
-
-class TestPresenceChecks:
-    def test_skip_when_no_backend_dir(self, tmp_path: Path) -> None:
-        ctx = _make_product(tmp_path, has_backend=False)
-        result = check.run(ctx)
-        assert result.skip is True
-
-    def test_backend_test_required_when_backend_exists(self, tmp_path: Path) -> None:
-        ctx = _make_product(tmp_path, scripts={})
-        result = check.run(ctx)
-        assert any("missing 'backend:test'" in i for i in result.issues)
-
-    def test_backend_test_present_passes(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"},
-            extra_dirs=["backend"],
-        )
-        result = check.run(ctx)
-        assert not result.issues
-
-    def test_invalid_json_returns_issue(self, tmp_path: Path) -> None:
-        ctx = _make_product(tmp_path, has_backend=True)
-        (ctx.product_dir / "package.json").write_text("{invalid json")
-        result = check.run(ctx)
-        assert any("not valid JSON" in i for i in result.issues)
-
-
-# ---------------------------------------------------------------------------
-# Content checks: pytest path validation
-# ---------------------------------------------------------------------------
-
-
-class TestPytestPathValidation:
-    def test_valid_path_passes(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"},
-            test_files=["tests/test_foo.py"],
-        )
-        result = check.run(ctx)
-        assert not result.issues
-
-    def test_nonexistent_path_fails(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/typo_tests -v --tb=short"},
-        )
-        result = check.run(ctx)
-        assert any("does not exist" in i for i in result.issues)
-        assert any("typo_tests" in i for i in result.issues)
-
-    def test_multiple_paths_one_missing(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ stats/tests -v --tb=short"},
-            extra_dirs=["backend"],
-        )
-        result = check.run(ctx)
-        # backend/ exists, stats/tests does not
-        assert any("stats/tests" in i for i in result.issues)
-        assert not any("backend/" in i for i in result.issues)
-
-    def test_file_path_passes(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={
-                "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/test_max_tools.py -v --tb=short"
-            },
-            test_files=["test_max_tools.py"],
-        )
-        result = check.run(ctx)
-        assert not result.issues
-
-
-# ---------------------------------------------------------------------------
-# Content checks: no-op detection
-# ---------------------------------------------------------------------------
-
-
-class TestNoopDetection:
-    def test_noop_without_test_files_passes(self, tmp_path: Path) -> None:
-        """echo 'No backend tests' is fine when there are genuinely no test files."""
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "echo 'No backend tests'"},
-        )
-        result = check.run(ctx)
-        assert not result.issues
-
-    def test_noop_with_test_files_fails(self, tmp_path: Path) -> None:
-        """echo 'No backend tests' is wrong when test files actually exist."""
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "echo 'No backend tests'"},
-            test_files=["tests/test_something.py"],
-        )
-        result = check.run(ctx)
-        assert any("no-op" in i for i in result.issues)
-        assert any("test files" in i for i in result.issues)
-
-
-# ---------------------------------------------------------------------------
-# Content checks: || true detection
-# ---------------------------------------------------------------------------
-
-
-class TestPipeTrueDetection:
-    def test_pipe_true_fails(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short || true"},
-            extra_dirs=["backend"],
-        )
-        result = check.run(ctx)
-        assert any("|| true" in i for i in result.issues)
-        assert any("swallows" in i for i in result.issues)
-
-    def test_pipe_exit_0_fails(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short || exit 0"},
-            extra_dirs=["backend"],
-        )
-        result = check.run(ctx)
-        assert any("|| exit 0" in i for i in result.issues)
-        assert any("swallows" in i for i in result.issues)
-
-    def test_no_pipe_true_passes(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"},
-            extra_dirs=["backend"],
-        )
-        result = check.run(ctx)
-        assert not result.issues
-
-
-# ---------------------------------------------------------------------------
-# Combined scenario: isolated product, all good
-# ---------------------------------------------------------------------------
-
-
-class TestCombinedScenarios:
-    def test_fully_valid_isolated_product(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"},
-            strict=True,
-            test_files=["tests/test_api.py"],
-        )
-        result = check.run(ctx)
-        assert not result.issues
-        assert any("✓ ok" in line for line in result.lines)
-
-    def test_fully_valid_legacy_product(self, tmp_path: Path) -> None:
-        ctx = _make_product(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"},
-            strict=False,
-            extra_dirs=["backend"],
-        )
-        result = check.run(ctx)
-        assert not result.issues
-        assert any("✓ ok" in line for line in result.lines)
-
-    def test_multiple_issues_reported(self, tmp_path: Path) -> None:
-        """A product with several problems reports all of them."""
-        ctx = _make_product(
-            tmp_path,
-            scripts={
-                "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/nonexistent -v --tb=short || true"
-            },
-            strict=False,
-        )
-        result = check.run(ctx)
-        # Should report: || true, nonexistent path
-        assert len(result.issues) >= 2
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +52,7 @@ class TestContractCheckTaskCheck:
         [
             ({"package.json": '{"scripts": {"backend:contract-check": "true"}}'}, "package.json"),
             ({"turbo.json": '{"tasks": {"backend:contract-check": {"inputs": []}}}'}, "turbo.json"),
-            ({"package.json": '{"scripts": {"backend:test": "pytest"}}', "turbo.json": '{"tasks": {}}'}, None),
+            ({"package.json": '{"scripts": {"build": "tsc"}}', "turbo.json": '{"tasks": {}}'}, None),
         ],
     )
     def test_names_a_leftover_task(self, tmp_path: Path, files: dict[str, str], leftover: str | None) -> None:
@@ -545,108 +267,65 @@ class TestFileFolderConflictsCheck:
 
 
 # ---------------------------------------------------------------------------
-# OrphanedTestFilesCheck — ensures every product test file is reachable by
-# either backend:test or a known external runner.
+# OrphanedTestFilesCheck
 # ---------------------------------------------------------------------------
 
 
 class TestOrphanedTestFilesCheck:
-    """Verifies the lint catches test files left behind by misconfigured scripts."""
-
     _orphan_check = OrphanedTestFilesCheck()
 
-    def _ctx(self, tmp_path: Path, *, scripts: dict[str, str] | None = None, name: str = "my_product") -> CheckContext:
-        product_dir = tmp_path / name
-        product_dir.mkdir()
-        backend_dir = product_dir / "backend"
-        backend_dir.mkdir()
-        if scripts is not None:
-            (product_dir / "package.json").write_text(json.dumps({"scripts": scripts}))
+    def _ctx(self, tmp_path: Path, name: str, conftest: str | None = None) -> CheckContext:
+        products_dir = tmp_path / "products"
+        product_dir = products_dir / name
+        (product_dir / "backend").mkdir(parents=True)
+        # The real conftest, so the cases below also break when its exclusion list changes shape.
+        conftest_text = (PRODUCTS_DIR / "conftest.py").read_text() if conftest is None else conftest
+        (products_dir / "conftest.py").write_text(conftest_text)
         return CheckContext(
             name=name,
             product_dir=product_dir,
-            backend_dir=backend_dir,
+            backend_dir=product_dir / "backend",
             has_facade_contracts=False,
             structure={},
         )
 
     def test_skip_when_no_test_files(self, tmp_path: Path) -> None:
-        ctx = self._ctx(tmp_path)
-        result = self._orphan_check.run(ctx)
-        assert result.skip is True
+        ctx = self._ctx(tmp_path, "my_product")
+        assert self._orphan_check.run(ctx).skip is True
 
-    def test_orphan_flagged_when_backend_test_missing(self, tmp_path: Path) -> None:
-        ctx = self._ctx(tmp_path)
-        (ctx.backend_dir / "api" / "test").mkdir(parents=True)
-        (ctx.backend_dir / "api" / "test" / "test_thing.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert any("backend/api/test/test_thing.py" in line for line in result.lines)
-        assert result.issues
+    @pytest.mark.parametrize(
+        "product,test_file,orphan",
+        [
+            ("my_product", "backend/api/test/test_thing.py", False),
+            ("my_product", "scripts/test_script.py", False),
+            ("tasks", "backend/temporal/tests/test_workflow.py", False),
+            # A deeper dags/ is product code that the product run collects.
+            ("my_product", "backend/dags/test_asset.py", False),
+            ("my_product", "dags/tests/test_asset.py", False),
+            ("signals", "backend/emission/test_emit.py", False),
+            ("stamphog", "packages/pr-approval-agent/test_gates.py", False),
+            ("warehouse_sources", "sources/stripe/tests/test_source.py", False),
+            ("signals", "eval/test_eval.py", True),
+            ("stamphog", "packages/other-package/test_thing.py", True),
+            ("my_product", "eval/test_eval.py", False),
+        ],
+    )
+    def test_flags_only_test_files_no_runner_collects(
+        self, tmp_path: Path, product: str, test_file: str, orphan: bool
+    ) -> None:
+        ctx = self._ctx(tmp_path, product)
+        path = ctx.product_dir / test_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        issues = self._orphan_check.run(ctx).issues
+        assert [test_file in issue for issue in issues] == ([True] if orphan else [])
 
-    def test_no_orphans_when_backend_test_covers(self, tmp_path: Path) -> None:
-        ctx = self._ctx(
-            tmp_path,
-            scripts={"backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"},
-        )
-        (ctx.backend_dir / "api" / "test").mkdir(parents=True)
-        (ctx.backend_dir / "api" / "test" / "test_thing.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert not result.issues
-
-    def test_specific_file_path_in_pytest_does_not_false_flag(self, tmp_path: Path) -> None:
-        ctx = self._ctx(
-            tmp_path,
-            scripts={"backend:test": "pytest backend/test_max_tools.py -v"},
-        )
-        (ctx.backend_dir / "test_max_tools.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert not result.issues
-
-    def test_directory_prefix_does_not_eat_unrelated_paths(self, tmp_path: Path) -> None:
-        ctx = self._ctx(
-            tmp_path,
-            scripts={"backend:test": "pytest backend/api"},
-        )
-        (ctx.backend_dir / "api").mkdir()
-        (ctx.backend_dir / "api" / "test_covered.py").write_text("")
-        (ctx.backend_dir / "api_v2").mkdir()
-        (ctx.backend_dir / "api_v2" / "test_uncovered.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert any("api_v2/test_uncovered.py" in i for i in result.issues)
-        assert not any("api/test_covered.py" in i for i in result.issues)
-
-    def test_dags_tests_exempted_via_external_runner(self, tmp_path: Path) -> None:
-        # ci-dagster.yml runs `pytest products/**/dags`. The check should not
-        # flag test files under `dags/` even when backend:test doesn't cover them.
-        ctx = self._ctx(tmp_path, scripts={"backend:test": "pytest backend/"})
-        (ctx.product_dir / "dags" / "tests").mkdir(parents=True)
-        (ctx.product_dir / "dags" / "tests" / "test_thing.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert not result.issues
-
-    def test_per_product_exemption_applied(self, tmp_path: Path) -> None:
-        # products/tasks/backend/temporal/ is covered by ci-backend.yml Temporal
-        # segment, not the product matrix.
-        ctx = self._ctx(
-            tmp_path,
-            scripts={"backend:test": "pytest backend/tests backend/services"},
-            name="tasks",
-        )
-        (ctx.backend_dir / "temporal" / "tests").mkdir(parents=True)
-        (ctx.backend_dir / "temporal" / "tests" / "test_workflow.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert not result.issues
-
-    def test_per_product_exemption_does_not_apply_to_other_products(self, tmp_path: Path) -> None:
-        ctx = self._ctx(
-            tmp_path,
-            scripts={"backend:test": "pytest backend/tests"},
-            name="not_tasks",
-        )
-        (ctx.backend_dir / "temporal" / "tests").mkdir(parents=True)
-        (ctx.backend_dir / "temporal" / "tests" / "test_workflow.py").write_text("")
-        result = self._orphan_check.run(ctx)
-        assert any("backend/temporal/tests/test_workflow.py" in i for i in result.issues)
+    def test_fails_when_conftest_has_no_exclusion_list(self, tmp_path: Path) -> None:
+        ctx = self._ctx(tmp_path, "signals", conftest="import pytest\n")
+        (ctx.product_dir / "eval").mkdir()
+        (ctx.product_dir / "eval" / "test_eval.py").write_text("")
+        issues = self._orphan_check.run(ctx).issues
+        assert len(issues) == 1 and "_SUBTREES_RUN_ELSEWHERE" in issues[0]
 
 
 class TestBackendPackageMarker:

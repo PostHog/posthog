@@ -1,6 +1,6 @@
 # Load-bearing: keep this package a regular package (not a namespace package).
 #
-# `backend:test` runs from products/warehouse_sources/ in pytest's default (prepend) import mode.
+# The product run starts pytest in products/warehouse_sources/ in its default (prepend) import mode.
 # Without this file, `data_imports` is a namespace package, so any collected test under `sources/`
 # (there are 500+) makes pytest insert this directory onto sys.path and import that test under a
 # truncated top-level name. That in turn makes `sources.<vendor>.source` importable as a *second*

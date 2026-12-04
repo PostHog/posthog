@@ -38,12 +38,14 @@ import re
 import sys
 import json
 import stat
+import runpy
 import shutil
 import zipfile
 import argparse
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from case_paths import is_plain_name, replace_file
@@ -77,6 +79,7 @@ SCRATCH_MARK = "postmono-scratch"
 PASSED_VARIABLES = ("PATH", "HOME", "LANG", "TMPDIR")
 SCHEMA_TRIGGERS = ("frontend/src/queries/schema.json", "posthog/schema.py", "posthog/schema_enums.py")
 LINKS_READER = REPO_ROOT / ".github" / "scripts" / "postmono_links.py"
+SELECTOR_WRAPPER = REPO_ROOT / "tools" / "snob_backend_test_selection_shadow.py"
 # The directories whose tracked symlinks turbo-discover.js follows (linksToChangedFiles).
 LINKED_DIRECTORIES = ("products/",)
 PRODUCT_PACKAGE_PREFIX = "@posthog/products-"
@@ -431,6 +434,9 @@ class Checkout:
                 raise RecordError(f"the revision commits {name} as a directory, where the recorder writes a file")
             path.unlink(missing_ok=True)
 
+    def resolve(self, revision: str) -> str:
+        return run([*GIT, "rev-parse", "--verify", f"{revision}^{{commit}}"], cwd=self.path).strip()
+
     def diff(self, base: str, head: str) -> list[str]:
         fields = run_z([*GIT, "diff", "--name-status", "--no-renames", "-z", base, head], cwd=self.path)
         return [f"{status}\t{file}" for status, file in zip(fields[0::2], fields[1::2])]
@@ -467,6 +473,10 @@ class RunFacts:
         self.kill_switch = telemetry.get("skip_reason") == "disabled"
         self.full_pass = bool(telemetry.get("full_run_already_passed"))
         self.rearmed = bool(telemetry.get("rearmed_by_queue_kick"))
+        # A run of a turbo-discover.js that predates the queue-kick lookup reports neither key and ignores both inputs,
+        # so the defaults keep such a run on `ready`.
+        self.kick_state_read = bool(telemetry.get("queue_kick_state_read", True))
+        self.queue_gate_disabled = bool(telemetry.get("queue_gated_cascades_disabled", False))
         self.legacy_changed = self.event != "pull_request" or changes.flag("legacy")
         self.schema_changed = self.event != "pull_request" or changes.flag("schema")
         self.skip_product_tests = discover.dropped("SKIP_PRODUCT_TESTS")
@@ -494,7 +504,7 @@ class RunFacts:
             return "draft"
         if self.kill_switch:
             return "unnarrowed"
-        if self.rearmed:
+        if self.rearmed or not self.kick_state_read or self.queue_gate_disabled:
             return "recovery"
         return "ready"
 
@@ -559,6 +569,8 @@ class Reproduction:
                 "PR_DRAFT": str(facts.draft).lower() if facts.is_pull_request() else "",
                 "FULL_RUN_ALREADY_PASSED": str(facts.full_pass).lower(),
                 "QUEUE_KICK_REARMED": str(facts.rearmed).lower(),
+                "QUEUE_KICK_STATE_READ": str(facts.kick_state_read).lower(),
+                "QUEUE_GATED_CASCADES_DISABLED": str(facts.queue_gate_disabled).lower(),
                 "RUN_NEW_EVENTS_SCHEMA": str("test-new-events-schema" in facts.labels).lower(),
                 "SKIP_PRODUCT_TESTS": ",".join(facts.skip_product_tests),
             }
@@ -648,44 +660,21 @@ class EvidenceBuilder:
     def selector(
         self, selection: dict[str, Any] | None, changed: list[str], kill_switch: bool = False
     ) -> dict[str, Any] | None:
-        """The selector artifact as the snob wrapper will write it. None when the selector did not run."""
+        """The selector artifact as the snob wrapper writes it, less the stamps. None when the selector did not run."""
         if kill_switch:
             return {"format": 1, "status": "disabled", "reason": "kill switch"}
         if selection is None:
             return None
-        # turbo-discover.js runs the selector on a diff with no Python file too, and reads its answer there as it does
-        # anywhere else. PostMono reads not_run as a trusted empty answer that sees every cascade, so the wrapper writes
-        # it only when the selector gave exactly that. Missing durations keep any diff full even after a full pass, so
-        # they write failed first. On a diff with no Python file, a failed Snob run writes failed too, since it keeps a
-        # product cascade full after a full pass. A full-run request is an answer that turbo-discover.js waives after a
-        # full pass, so it stays an ok artifact with its full_run reasons. The selector can name tests without a
-        # Python file in the diff, such as the sibling test of a changed snapshot, and that answer stays ok too.
-        if not float(selection.get("durations", {}).get("total_seconds") or 0) > 0:
-            return {"format": 1, "status": "failed", "reason": "no test durations"}
-        sees_cascades = selection.get("snob", {}).get("status") == "ok"
-        full_run = sorted(selection.get("ast", {}).get("full_run_reasons", []))
-        combined = selection.get("combined", {})
-        segments = combined.get("segments", {})
-        names_tests = any(segments.values()) or bool(combined.get("products"))
-        if not any(file.endswith(".py") for file in changed):
-            if not sees_cascades:
-                return {"format": 1, "status": "failed", "reason": "Snob failed"}
-            if not full_run and not names_tests:
-                return {"format": 1, "status": "not_run", "reason": "no Python file in the diff"}
-        return {
-            "format": 1,
-            "status": "ok",
-            "reason": "",
-            "full_run": full_run,
-            "sees_cascades": sees_cascades,
-            "subset": {variant: sorted(segments[variant]) for variant in DJANGO_VARIANT_FILES if segments.get(variant)},
-            "units": sorted(combined.get("products", [])),
-        }
+        # run_path, not an import: Hoglint reads a write to sys.modules as a rebinding of every module.
+        wrapper = SimpleNamespace(**runpy.run_path(str(SELECTOR_WRAPPER), run_name="postmono_record_selector"))
+        return wrapper.postmono_selector_answer(selection, changed)
 
-    def links(self, changed: list[str]) -> dict[str, Any]:
-        """The links evidence of the checkout, trimmed to the pairs whose target a changed path touches."""
+    def links(self, changed: list[str], base: str) -> dict[str, Any]:
+        """The links evidence of the checkout, trimmed to the pairs whose target a changed path touches. `base` is the
+        full SHA of the diff's base, which the reader stamps."""
         out = self.checkout.path.parent / "links.json"
-        command = ["uv", "run", "--no-project", str(LINKS_READER), "--root", str(self.checkout.path), "--out", str(out)]
+        command = ["uv", "run", "--no-project", str(LINKS_READER), "--root", str(self.checkout.path), "--base", base]
+        command += ["--out", str(out)]
         arguments = [*command, *(f"--under={directory}" for directory in LINKED_DIRECTORIES)]
         # The reader is this repo's own script. `uv run` reads .python-version and .venv from its working directory,
         # so it starts here and not in the checkout.
@@ -806,7 +795,9 @@ class Recorder:
         diff = self.checkout.diff(facts.base(), facts.sha) if facts.is_pull_request() else []
         changed = [line.split("\t", 1)[1] for line in diff]
         hoglint = self.reproduction.hoglint_answer()
-        links = evidence.links(changed)
+        # A run that is no pull request has no diff, so its head stands in as the base of the empty diff.
+        base = self.checkout.resolve(facts.base()) if facts.is_pull_request() else facts.sha
+        links = evidence.links(changed, base)
         files: dict[str, Any] = {
             "hoglint-evidence.json": evidence.graph(hoglint.watched, hoglint.imports, changed, links)
         }
@@ -847,6 +838,8 @@ class Recorder:
                     "kill_switch": facts.kill_switch,
                     "history": "full pass" if facts.full_pass else "no full pass",
                     "rearmed_by_queue_kick": facts.rearmed,
+                    "queue_kick_state_read": facts.kick_state_read,
+                    "queue_gated_cascades_disabled": facts.queue_gate_disabled,
                 },
             },
             "evidence": files,

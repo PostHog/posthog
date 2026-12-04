@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-subscriptions",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"
-    },
     "dependencies": {
         "@posthog/brand": "catalog:",
         "@posthog/quill": "workspace:*",

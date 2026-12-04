@@ -33,7 +33,7 @@ def is_backend_product_dir(d: Path) -> bool:
     on them.
 
     Frontend-only products (no `backend/`) are skipped — they carry no
-    Python that needs `__init__.py`, `apps.py`, `backend:test`, etc.
+    Python that needs `__init__.py`, `apps.py`, etc.
 
     `query_performance_ai/` is the one exception today — a local-only
     macOS+Docker dev coordinator that lives under `products/` but isn't

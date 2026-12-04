@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-experiments",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ stats/tests -v --tb=short"
-    },
     "dependencies": {
         "@base-ui/react": "catalog:",
         "@posthog/brand": "catalog:",

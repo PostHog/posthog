@@ -6,6 +6,11 @@
 // Returns 'additive' (only new defs — nothing to retest), 'impacting' (union of
 // affected products), or 'fallback' (base schema unreadable or scanner failed —
 // caller tests everything).
+//
+// As a CLI it writes PostMono's schema reach evidence (format 1), stamped with
+// the revisions it describes:
+//
+//     node .github/scripts/schema-impact.js --base <sha> --head <sha> --out schema-impact.json
 
 const { execFileSync } = require('child_process')
 const fs = require('fs')
@@ -16,6 +21,12 @@ const PRODUCTS_ROOT = 'products'
 const SCAN_SCRIPT = path.join(__dirname, 'schema_usage_scan.py')
 // Sentinel key: products with unresolvable usage, unioned in on any change.
 const WILDCARD = '*'
+// A full commit id: SHA-1 or SHA-256 object format. An abbreviated id or a ref
+// name could match another revision.
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
+// PostMono's producer registry reads the line after this marker as a literal list.
+// postmono: producer-inputs
+const PRODUCER_INPUTS = ['.github/scripts/schema_usage_scan.py']
 
 function readHeadSchema(schemaPath = SCHEMA_PATH) {
     try {
@@ -151,10 +162,88 @@ function analyzeSchemaImpact({ scmBase, schemaPath = SCHEMA_PATH, productsRoot =
     }
 }
 
+// PostMono's unit id for each product name the scanner gives: the directory under
+// products/. The scanner dashes the directory name, so the map reads the tree
+// rather than guessing which dashes were underscores.
+function unitIdsByProduct(productsRoot = PRODUCTS_ROOT) {
+    const units = new Map()
+    for (const entry of fs.readdirSync(productsRoot, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+            units.set(entry.name.replace(/_/g, '-'), entry.name)
+        }
+    }
+    return units
+}
+
+// The reach evidence for one analysis. Any schema change that is not a fallback
+// still reaches Django, because core code reads the schema too.
+function schemaReach(impact, units) {
+    if (impact.kind === 'fallback') {
+        return { format: 1, complete: false, targets: [] }
+    }
+    const products = [...(impact.affectedProducts || []), ...(impact.wildcardProducts || [])]
+    const targets = new Set(['django', ...products.map((product) => units.get(product) || product.replace(/-/g, '_'))])
+    return { format: 1, complete: true, targets: [...targets].sort() }
+}
+
+// Writes through a temporary file in the same directory, because a rename is
+// atomic only inside one filesystem. A run that fails or is killed leaves no file,
+// which PostMono reads as missing and widens.
+function writeStampedEvidence(out, evidence, { base, head }) {
+    const text = JSON.stringify({ ...evidence, base, head }, null, 2) + '\n'
+    const temporary = path.join(path.dirname(out), `.${path.basename(out)}.tmp-${process.pid}`)
+    try {
+        fs.writeFileSync(temporary, text)
+        fs.renameSync(temporary, out)
+    } finally {
+        fs.rmSync(temporary, { force: true })
+    }
+}
+
+function parseArguments(argv) {
+    const values = {}
+    for (let index = 0; index < argv.length; index += 2) {
+        const flag = argv[index]
+        if (!['--base', '--head', '--out'].includes(flag) || argv[index + 1] === undefined) {
+            throw new Error(`unexpected argument ${flag}`)
+        }
+        values[flag.slice(2)] = argv[index + 1]
+    }
+    for (const name of ['base', 'head', 'out']) {
+        if (!values[name]) {
+            throw new Error(`--${name} is required`)
+        }
+    }
+    for (const name of ['base', 'head']) {
+        if (!FULL_SHA.test(values[name])) {
+            throw new Error(`--${name} ${values[name]} is not a full commit id`)
+        }
+    }
+    return values
+}
+
+function main(argv) {
+    const { base, head, out } = parseArguments(argv)
+    const evidence = schemaReach(analyzeSchemaImpact({ scmBase: base }), unitIdsByProduct())
+    writeStampedEvidence(out, evidence, { base, head })
+}
+
+if (require.main === module) {
+    try {
+        main(process.argv.slice(2))
+    } catch (e) {
+        console.error(`schema-impact: ${e.message}`)
+        process.exit(1)
+    }
+}
+
 module.exports = {
     analyzeSchemaImpact,
     diffDefinitions,
     buildImportMap,
     affectedProductsFor,
     readBaseSchema,
+    schemaReach,
+    unitIdsByProduct,
+    PRODUCER_INPUTS,
 }

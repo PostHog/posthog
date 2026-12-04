@@ -786,6 +786,9 @@ class OldSelector:
                 "PR_DRAFT": str(inputs.draft).lower() if pull_request else "",
                 "FULL_RUN_ALREADY_PASSED": str(inputs.full_pass and inputs.history_read()).lower(),
                 "QUEUE_KICK_REARMED": str(inputs.rearmed).lower(),
+                # The lookup step runs where the full-run lookup does, and it succeeds in every simulated run.
+                "QUEUE_KICK_STATE_READ": str(inputs.history_read() and not inputs.kill_switch).lower(),
+                "QUEUE_GATED_CASCADES_DISABLED": "false",
                 "RUN_NEW_EVENTS_SCHEMA": "false",
                 "SKIP_PRODUCT_TESTS": "",
             }
@@ -913,7 +916,7 @@ class CaseBuilder:
         changed = [line.split("\t", 1)[1] for line in diff]
         package_dirs = self.tree.package_dirs()
         evidence_builder = EvidenceBuilder(self.tree, package_dirs)
-        links = evidence_builder.links(changed)
+        links = evidence_builder.links(changed, self.tree.resolve(base))
         evidence: dict[str, Any] = {
             "hoglint-evidence.json": evidence_builder.graph(
                 hoglint / "watched.json", hoglint / "map.json", changed, links

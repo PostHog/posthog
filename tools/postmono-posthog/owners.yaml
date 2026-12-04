@@ -1,0 +1,5 @@
+version: 1
+owners: team-devex
+# The adapter builds the policy PostMono plans with and the evidence envelope it trusts, so a quiet edit here can skip
+# tests.
+sensitive: true

@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = []
-# ///
 """Generates diffs, runs PostMono and the old selector on each, and checks PostMono never runs less.
 
 `targeted` makes one single-file case per rule of postmono.toml (each include, exclusion, trigger and input row),
@@ -40,11 +36,15 @@ base's turbo-discover.js and Hoglint as the operator, so it builds cases only fr
 first-parent line of PostHog/posthog's master, as record.py checks. A base with the PostMono tooling on top is not
 on that line, so read its diff against master and pass --trust-revision with its full SHA.
 
-Run it with the repo's dependencies installed (node_modules for turbo, js-yaml and picomatch) and uv on PATH:
+Run it with the repo's dependencies installed (node_modules for turbo, js-yaml and picomatch) and uv on PATH. The
+policy is the model built from postmono.toml, since the generator enumerates every derived glob:
 
+    uv run --no-project tools/postmono-posthog/run.py model --root . --out ~/.cache/postmono-sim/model.json
     uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted \
+        --model ~/.cache/postmono-sim/model.json \
         --workdir ~/.cache/postmono-sim --sample 20 --failures $CORPUS/postmono/oracle
     uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \
+        --model ~/.cache/postmono-sim/model.json \
         --workdir ~/.cache/postmono-sim --seed 1 --budget 200 --failures $CORPUS/postmono/oracle
 
 Shards (`--shard k/n`) need a --workdir each, since each holds its own scratch worktree (about 1.5 GB). The full
@@ -54,7 +54,9 @@ gate run, on a machine with cores to spare such as a devbox, from the repo root:
     for k in $(seq 0 15); do
       w=~/.cache/postmono-sim/$k
       uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \\
-        --seed 1 --budget 10000 --shard $k/16 --workdir $w --report $w.jsonl --failures $CORPUS/postmono/oracle > $w.out 2>&1 &
+        --model ~/.cache/postmono-sim/model.json \\
+        --seed 1 --budget 10000 --shard $k/16 --workdir $w --report $w.jsonl \\
+        --failures $CORPUS/postmono/oracle > $w.out 2>&1 &
     done; wait
 
 The targeted set runs the same way with `targeted` and no --seed or --budget.
@@ -65,7 +67,6 @@ import json
 import time
 import random
 import hashlib
-import tomllib
 import argparse
 import tempfile
 from collections.abc import Callable
@@ -85,7 +86,7 @@ from oracle import (
     imported_module,
 )
 from record import GRAPH_SCRIPT, REPO, full_sha, run
-from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
+from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay, load_policy
 
 SIM_NAME = "postmono_sim_added"
 REPO_PACKAGES = ("products.", "posthog.", "ee.", "common.")
@@ -322,7 +323,7 @@ class TargetedCases:
 
     def __init__(self, base: BaseTree, config_path: Path) -> None:
         self.base = base
-        self.config = tomllib.loads(config_path.read_text())
+        self.config = load_policy(config_path)
 
     def policy_globs(self) -> list[PolicyGlob]:
         """Every glob postmono.toml names, with where it sits. A `!` glob gives a case on its excluded side."""
@@ -924,7 +925,7 @@ class StartRule:
 
     @classmethod
     def load(cls, config_path: Path) -> "StartRule":
-        return cls(tomllib.loads(config_path.read_text())["admit"])
+        return cls(load_policy(config_path)["admit"])
 
     def starter_glob(self, path: str) -> str | None:
         """The `start_only` glob of a file that starts the plan and asks for nothing, or None."""
@@ -1575,7 +1576,9 @@ def add_common_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="SHA",
         help=f"run the base although it is not on {REPO}'s master; read its diff first. Repeat for more",
     )
-    parser.add_argument("--config", type=Path, default=REPO_ROOT / "postmono.toml", help="the policy file")
+    policy = parser.add_mutually_exclusive_group(required=True)
+    policy.add_argument("--config", type=Path, help="a full policy file (TOML)")
+    policy.add_argument("--model", type=Path, help="a model built by tools/postmono-posthog (JSON)")
     parser.add_argument(
         "--failures",
         type=Path,
@@ -1607,16 +1610,17 @@ def main() -> None:
     args = parser.parse_args()
 
     base = run(["git", "rev-parse", args.base], cwd=REPO_ROOT).strip()
-    stages = [stage["name"] for stage in tomllib.loads(args.config.read_text())["stages"]]
+    policy = args.model or args.config
+    stages = [stage["name"] for stage in load_policy(policy)["stages"]]
     workdir = args.workdir.expanduser().resolve()
     builder = CaseBuilder(workdir, base, stages, args.trust_revision)
-    replay = Replay(args.config, Candidate(DEFAULT_CANDIDATE))
+    replay = Replay(policy, Candidate(DEFAULT_CANDIDATE))
     tree = BaseTree.load(builder)
     if args.command == "targeted":
-        specs = select(TargetedCases(tree, args.config).specs(), args)
+        specs = select(TargetedCases(tree, policy).specs(), args)
     else:
         if args.shape == "realistic":
-            diffs = RealisticDiffs(tree, FileStrata(tree), args.seed, StartRule.load(args.config))
+            diffs = RealisticDiffs(tree, FileStrata(tree), args.seed, StartRule.load(policy))
         else:
             diffs = MixedDiffs(tree, FileStrata(tree), args.seed)
         shard, shards = (int(part) for part in args.shard.split("/"))

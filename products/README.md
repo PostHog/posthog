@@ -166,18 +166,14 @@ bin/hogli product:lint your_product_name
 
 The lint command validates:
 
-- **Presence**: `backend:test` must exist
-- **Script content** (for `backend:test`):
-  - No `|| true` or `|| exit 0` — these swallow test failures in CI
-  - No no-op scripts (e.g., `echo 'No backend tests'`) when `backend/` contains actual test files
-  - Pytest paths referenced in the command must exist on disk and contain discoverable tests
+- **Test file coverage**: a test file in a subtree that `_SUBTREES_RUN_ELSEWHERE` in `products/conftest.py` lists, or in a top-level `dags/`, does not run in the Product tests job, so a workflow that `_EXTERNAL_RUNNERS` in the check lists must run it
 - **No `backend:contract-check`** in `package.json` or `turbo.json`: nothing reads it, and Hoglint derives the watched files
 
 The lint does not check the boundaries between products.
 Hoglint checks them: run `hoglint check`.
 Hoglint judges its Isolated level for every product, and nothing in a product marks it: a product that passes is isolated.
-turbo-discover then skips the full Django test suite for a change in that product that leaves its watched files untouched.
-A changed non-Python file of the product outside `frontend/` and test directories, other than Markdown, runs the suite too: Hoglint watches Python modules only, and the product's `package.json` and `turbo.json` change what Turbo selects.
+PostMono, the planner that picks the backend tests of each pull request ([tools/postmono-posthog](../tools/postmono-posthog/README.md)), then skips the full Django test suite for a change in that product that leaves its watched files untouched.
+A changed non-Python file of the product outside `frontend/` and test directories, other than Markdown, runs the suite too, because Hoglint watches Python modules only.
 Hoglint derives the watched files from the tree; `hoglint watched --level isolated` prints them per product, with the reasons a product does not pass.
 
 > [!NOTE]
@@ -317,8 +313,11 @@ There is **no fail-open redirect to `default`** — product tables don't exist t
 
 ## Running product tests
 
-CI runs each product as one pytest over its whole folder, from `products/<product_name>/`, with the arguments in `PRODUCT_PYTEST_ARGV` (`.github/scripts/turbo-discover.js`).
-`products/conftest.py` skips the subtrees that other jobs run: each product's top-level `dags/`, `signals/backend/emission`, `signals/eval`, `stamphog/packages` and `warehouse_sources/sources`.
+CI runs each product in its own **Product tests** job of Backend CI on Depot, as one pytest over its whole folder, from `products/<product_name>/`, with the arguments in `PRODUCT_PYTEST_ARGV` (`.github/scripts/turbo-discover.js`).
+To add backend tests to a product, add test modules with pytest's default names (`test_*.py`) anywhere in its folder, usually `backend/tests/`. The job collects them, and nothing else needs to list them.
+
+`products/conftest.py` skips the subtrees that other jobs run: each product's top-level `dags/`, and the paths in its `_SUBTREES_RUN_ELSEWHERE` list (`signals/backend/emission`, `signals/eval`, `stamphog/packages` and `warehouse_sources/sources`).
+To run a subtree's tests in another workflow instead of the Product tests job, add the subtree to that list, run its tests in that workflow, and name the subtree in `_EXTERNAL_RUNNERS` in `tools/hogli-commands/hogli_commands/product/checks.py`: `hogli product:lint` refuses a test file there that no listed workflow runs.
 
 `hogli test` runs the same command for a product folder, then the product's other tests, such as Jest and Go, with their own runners.
 Extra arguments go to pytest only, and a folder without Python tests skips pytest:
@@ -327,10 +326,10 @@ Extra arguments go to pytest only, and a folder without Python tests skips pytes
 hogli test products/visual_review
 ```
 
-Turbo still decides which products CI runs. Its dry run lists the products that have a `backend:test` script, and its affected query decides which of them a change reaches:
+PostMono decides which products' jobs a pull request runs, and which of them wait for the merge queue.
+It counts every product folder in the tree, so a new product needs no `package.json` script and no Turbo entry for its backend tests.
+The old `backend:test` scripts are gone.
+To force a full run of every backend test, add the `run-ci-backend` label to the pull request.
+To see why CI ran or skipped your product's tests, read [My PR ran unexpected tests](../tools/postmono-posthog/README.md#my-pr-ran-unexpected-tests).
 
-```bash
-pnpm turbo run backend:test --dry-run=json
-```
-
-See [architecture.md](./architecture.md) for how selective testing works.
+See the [PostMono README](https://github.com/PostHog/postmono#readme) for how selective testing works, and [architecture.md](./architecture.md#9-contract-based-testing) for what lets a change skip other products' tests.

@@ -6,11 +6,10 @@ import pytest
 
 import faults
 from faults import DEFAULT_CANDIDATE, CaseHistory, FaultInjection, Picker
-from replay import Case
+from replay import Case, Policy
 
 HERE = Path(__file__).parent
 CASES = HERE.parent / "cases"
-CONFIG = HERE.parents[2] / "postmono.toml"
 # Runs everything, except that an unreadable selector file defers django from ready to recovery, where it then
 # leaves django unaffected.
 DEFERS_TO_NOWHERE_STUB = """
@@ -56,21 +55,21 @@ open(out, "w").write(json.dumps({"targets": {}, "evidence": {}}))
 """
 
 
-def test_broken_evidence_widens_and_broken_facts_write_no_plan() -> None:
-    injection = FaultInjection(CONFIG, Picker(DEFAULT_CANDIDATE))
+def test_broken_evidence_widens_and_broken_facts_write_no_plan(model: Path) -> None:
+    injection = FaultInjection(Picker(DEFAULT_CANDIDATE, Policy(model)))
     case = Case(CASES / "isolated_contract_queue.json")
     assert set(case.data["evidence"]) == {"hoglint-evidence.json", "selection.postmono.json", "links.json"}
     assert injection.run_case(case) == []
 
 
-def test_a_broken_file_may_not_defer_and_its_deferrals_must_land(tmp_path: Path) -> None:
+def test_a_broken_file_may_not_defer_and_its_deferrals_must_land(model: Path, tmp_path: Path) -> None:
     case = json.loads((CASES / "model_file.json").read_text())
     del case["graph_evidence"]
     (tmp_path / "case.json").write_text(json.dumps(case))
     (tmp_path / "units.json").write_text(json.dumps(case["units"]))
     (tmp_path / "stub.py").write_text(DEFERS_TO_NOWHERE_STUB)
-    picker = Picker([sys.executable, str(tmp_path / "stub.py"), str(tmp_path / "units.json")])
-    problems = FaultInjection(CONFIG, picker).run_case(Case(tmp_path / "case.json"))
+    picker = Picker([sys.executable, str(tmp_path / "stub.py"), str(tmp_path / "units.json")], Policy(model))
+    problems = FaultInjection(picker).run_case(Case(tmp_path / "case.json"))
     unreadable = [problem for problem in problems if "selection.postmono.json unreadable" in problem]
     assert any(
         "FLOOR ready full_pass=false: django is deferred to 'recovery', where it is unaffected" in p for p in unreadable
@@ -79,15 +78,15 @@ def test_a_broken_file_may_not_defer_and_its_deferrals_must_land(tmp_path: Path)
 
 
 @pytest.mark.parametrize("crash_exit", [1, 2], ids=["crash-exit", "traceback-on-no-plan-exit"])
-def test_a_crash_on_broken_facts_is_not_a_refusal(tmp_path: Path, crash_exit: int) -> None:
+def test_a_crash_on_broken_facts_is_not_a_refusal(model: Path, tmp_path: Path, crash_exit: int) -> None:
     case = json.loads((CASES / "model_file.json").read_text())
     del case["graph_evidence"]
     case["evidence"] = {}
     (tmp_path / "case.json").write_text(json.dumps(case))
     stub = CRASHES_ON_UNREADABLE_FACTS_STUB.replace("CRASH_EXIT", str(crash_exit))
     (tmp_path / "stub.py").write_text(stub)
-    picker = Picker([sys.executable, str(tmp_path / "stub.py")])
-    problems = FaultInjection(CONFIG, picker).run_case(Case(tmp_path / "case.json"))
+    picker = Picker([sys.executable, str(tmp_path / "stub.py")], Policy(model))
+    problems = FaultInjection(picker).run_case(Case(tmp_path / "case.json"))
     facts_problems = [problem for problem in problems if ": facts_" in problem]
     expected = f"model_file: facts_unreadable: wrote no plan but did not refuse with a reason (exit {crash_exit})"
     assert len(facts_problems) == 1
@@ -95,11 +94,13 @@ def test_a_crash_on_broken_facts_is_not_a_refusal(tmp_path: Path, crash_exit: in
 
 
 @pytest.mark.parametrize("only", [None, "no-such-case"], ids=["empty-cases-dir", "only-selects-nothing"])
-def test_faults_fail_when_no_case_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, only: str | None) -> None:
+def test_faults_fail_when_no_case_runs(
+    model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, only: str | None
+) -> None:
     (tmp_path / "cases").mkdir()
     if only:
         (tmp_path / "cases" / "model_file.json").write_text((CASES / "model_file.json").read_text())
-    argv = ["faults.py", "--config", str(CONFIG), "--cases", str(tmp_path / "cases")]
+    argv = ["faults.py", "--model", str(model), "--cases", str(tmp_path / "cases")]
     monkeypatch.setattr(sys, "argv", [*argv, "--only", only] if only else argv)
     with pytest.raises(SystemExit) as exit_:
         faults.main()

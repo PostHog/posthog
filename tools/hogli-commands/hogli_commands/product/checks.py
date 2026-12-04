@@ -12,7 +12,6 @@ from __future__ import annotations
 import re
 import ast
 import json
-import shlex
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -137,113 +136,6 @@ class BackendPackageMarkerCheck(ProductCheck):
         )
 
 
-def _has_test_files(backend_dir: Path) -> bool:
-    """Check if backend/ contains any pytest-discoverable test files."""
-    return any(backend_dir.rglob("test_*.py")) or any(backend_dir.rglob("*_test.py"))
-
-
-def _is_noop_script(script: str) -> bool:
-    """Check if a script is a no-op (echo, true, exit 0, etc.)."""
-    stripped = script.strip()
-    return stripped.startswith("echo ") or stripped in ("true", "exit 0", ":")
-
-
-def _parse_pytest_paths(script: str) -> list[str]:
-    """Extract test path arguments from a pytest command.
-
-    Given something like:
-        pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short
-    Returns:
-        ["backend/tests"]
-    """
-    try:
-        parts = shlex.split(script)
-    except ValueError:
-        parts = script.split()
-    if not parts or parts[0] != "pytest":
-        return []
-
-    paths: list[str] = []
-    skip_next = False
-    for part in parts[1:]:
-        if skip_next:
-            skip_next = False
-            continue
-        # flags that consume the next token
-        if part in ("-c", "--rootdir", "-k", "-m", "-p", "--override-ini", "-o"):
-            skip_next = True
-            continue
-        # skip flags
-        if part.startswith("-"):
-            continue
-        paths.append(part)
-    return paths
-
-
-class PackageJsonScriptsCheck(ProductCheck):
-    label = "package.json scripts"
-
-    def run(self, ctx: CheckContext) -> CheckResult:
-        if not ctx.backend_dir.exists():
-            return CheckResult(skip=True)
-
-        package_json = ctx.product_dir / "package.json"
-        try:
-            scripts = json.loads(package_json.read_text()).get("scripts", {}) if package_json.exists() else {}
-        except json.JSONDecodeError:
-            return CheckResult(
-                lines=["✗ package.json is not valid JSON"],
-                issues=["package.json is not valid JSON"],
-            )
-
-        result = CheckResult()
-
-        if "backend:test" not in scripts:
-            result.lines.append("✗ missing 'backend:test'")
-            result.issues.append(
-                "Product has backend/ but package.json is missing 'backend:test' script — "
-                "turbo cannot discover this product"
-            )
-
-        # --- content checks on backend:test ---
-        test_script = scripts.get("backend:test", "")
-        if test_script:
-            # strip trailing || true / || exit 0 before further checks
-            base_script = test_script.split("||")[0].strip()
-
-            # check: || true / || exit 0 swallows failures
-            if "||" in test_script:
-                tail = test_script.split("||", 1)[1].strip()
-                if tail in ("true", "exit 0"):
-                    result.lines.append(f"✗ 'backend:test' uses '|| {tail}'")
-                    result.issues.append(f"'backend:test' script uses '|| {tail}' which swallows test failures in CI")
-
-            # check: no-op script but test files exist
-            if _is_noop_script(base_script) and _has_test_files(ctx.backend_dir):
-                result.lines.append("✗ 'backend:test' is a no-op but test files exist")
-                result.issues.append(
-                    "'backend:test' is a no-op (e.g. echo) but backend/ contains test files "
-                    "that will never run — update the script to use pytest"
-                )
-
-            # check: pytest paths exist on disk
-            if base_script.startswith("pytest"):
-                test_paths = _parse_pytest_paths(base_script)
-                for tp in test_paths:
-                    resolved = ctx.product_dir / tp
-                    if not resolved.exists():
-                        result.lines.append(f"✗ test path '{tp}' does not exist")
-                        result.issues.append(
-                            f"'backend:test' references path '{tp}' which does not exist — "
-                            "pytest will fail or silently collect zero tests"
-                        )
-
-        if not result.issues:
-            result.lines.append("✓ ok")
-        result.file = f"products/{ctx.name}/package.json"
-        return result
-
-
 class ContractCheckTaskCheck(ProductCheck):
     """hoglint judges the Isolated level for every product, and test selection reads its watched
     files from `hoglint watched`. A backend:contract-check task left in turbo.json or package.json,
@@ -258,7 +150,7 @@ class ContractCheckTaskCheck(ProductCheck):
             try:
                 scripts = json.loads(package_json.read_text()).get("scripts", {})
             except json.JSONDecodeError:
-                scripts = {}  # PackageJsonScriptsCheck reports the parse error.
+                scripts = {}  # pnpm install refuses an invalid package.json, so this check leaves it to pnpm.
             if "backend:contract-check" in scripts:
                 leftovers.append("package.json")
         # turbo.json allows comments, so this reads the key as text.
@@ -464,47 +356,49 @@ class ProductYamlOwnersCheck(ProductCheck):
         return result
 
 
+def _subtrees_run_elsewhere(products_dir: Path) -> tuple[str, ...] | None:
+    """The `_SUBTREES_RUN_ELSEWHERE` tuple of products/conftest.py, read from its source so this check
+    and the product runs share one list. Importing the conftest would load Django."""
+    tree = ast_parse_safe(products_dir / "conftest.py")
+    if tree is None:
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "_SUBTREES_RUN_ELSEWHERE" for target in node.targets
+        ):
+            return tuple(ast.literal_eval(node.value))
+    return None
+
+
+def _is_under(rel: str, prefix: str) -> bool:
+    # Compare whole path parts, so that "backend/api" does not match "backend/api_v2/test_x.py".
+    return rel == prefix or rel.startswith(prefix.rstrip("/") + "/")
+
+
 class OrphanedTestFilesCheck(ProductCheck):
-    """Flag pytest test files that no CI runner will pick up.
+    """Flag pytest test files that no CI runner picks up.
 
-    Walks the product directory for `test_*.py` / `*_test.py` and checks each
-    is reachable from either:
-      - the pytest paths listed in `backend:test`, or
-      - a known external runner via `_EXTERNAL_RUNNER_PREFIXES` (e.g. `dags/`
-        directories are picked up by ci-dagster.yml, regardless of the
-        product's package.json).
-
-    Without this check, moving a test file to (say) `products/foo/scripts/test/`
-    or forgetting to add it to `backend:test` silently strands the tests —
-    they collect cleanly when run by hand but never run in CI.
+    A product run collects its whole folder, except the subtrees products/conftest.py ignores:
+    the ones in its `_SUBTREES_RUN_ELSEWHERE` and the product's top-level `dags/`. A test file in
+    one of those subtrees runs only when a workflow in `_EXTERNAL_RUNNERS` names it. Without this
+    check, a test file added under an ignored subtree collects cleanly when run by hand but never
+    runs in CI.
     """
 
     label = "test file coverage"
 
-    # Directories whose test files are run by workflows other than the product
-    # matrix. Keep in sync with the workflows under `.github/workflows/` that
-    # invoke pytest against product paths.
-    _EXTERNAL_RUNNER_PREFIXES = (
-        "dags/",  # ci-dagster.yml: pytest posthog/dags products/**/dags
+    # Product-relative paths inside an ignored subtree that another workflow runs with pytest.
+    # Keep in sync with the workflows under `.github/workflows/` and `.depot/workflows/`.
+    _EXTERNAL_RUNNERS_FOR_EVERY_PRODUCT = (
+        "dags/",  # ci-dagster.yml: pytest posthog/dags products/*/dags
     )
-    # Exempt paths tested outside `backend:test`, including the Temporal tests in
-    # .depot/workflows/ci-backend.yml.
-    _PRODUCT_SPECIFIC_EXEMPTIONS = {
-        # .depot/workflows/ci-backend.yml "Run Temporal tests" step pytest paths:
-        "batch_exports": ("backend/tests/temporal/",),
-        "tasks": ("backend/temporal/",),
-        # backend/temporal/ is the Temporal segment above. sources/ holds the vendor plugins, which
-        # the "Warehouse sources checks and tests" job in ci-python.yml runs.
-        "warehouse_sources": ("backend/temporal/", "sources/"),
-        "signals": ("backend/emission/",),
-        # Covered by the "Run pr-approval-agent (stamphog) tests" step in ci-python.yml. The review
-        # engine is a flat script bundle with bare sibling imports, so it runs as its own pytest
-        # invocation rather than inside the product's Django suite.
-        "stamphog": ("packages/pr-approval-agent/",),
+    _EXTERNAL_RUNNERS = {
+        "signals": ("backend/emission/",),  # the Temporal segment in ci-backend.yml
+        "stamphog": ("packages/pr-approval-agent/",),  # the stamphog job in ci-python.yml
+        "warehouse_sources": ("sources/",),  # the vendor jobs in ci-python.yml
     }
 
     def run(self, ctx: CheckContext) -> CheckResult:
-        # Find every test file under the product.
         test_files = sorted(
             p.relative_to(ctx.product_dir).as_posix()
             for pattern in ("test_*.py", "*_test.py")
@@ -514,57 +408,37 @@ class OrphanedTestFilesCheck(ProductCheck):
         if not test_files:
             return CheckResult(skip=True)
 
-        # Extract the pytest paths from backend:test, if present.
-        package_json = ctx.product_dir / "package.json"
-        scripts = {}
-        if package_json.exists():
-            try:
-                scripts = json.loads(package_json.read_text()).get("scripts", {})
-            except json.JSONDecodeError:
-                pass  # PackageJsonScriptsCheck reports the invalid JSON
-        test_script = scripts.get("backend:test", "")
-        base_script = test_script.split("||")[0].strip() if test_script else ""
-        if base_script.startswith("pytest"):
-            pytest_paths = _parse_pytest_paths(base_script)
-        else:
-            pytest_paths = []
-
-        def _covered_by(rel: str, path: str) -> bool:
-            # pytest path can be a file ("backend/test_max_tools.py") or a
-            # directory ("backend/" or "scripts/test"). Treat as a prefix
-            # match against the trailing slash to avoid "backend/" eating
-            # "backend_tools/foo.py".
-            if rel == path:
-                return True
-            return rel.startswith(path.rstrip("/") + "/")
-
-        result = CheckResult()
-        per_product = self._PRODUCT_SPECIFIC_EXEMPTIONS.get(ctx.name, ())
-        orphans = []
-        for rel in test_files:
-            if any(_covered_by(rel, p) for p in self._EXTERNAL_RUNNER_PREFIXES):
-                continue
-            if any(_covered_by(rel, p) for p in per_product):
-                continue
-            if any(_covered_by(rel, p) for p in pytest_paths):
-                continue
-            orphans.append(rel)
-
-        if orphans:
-            result.lines.append(
-                f"✗ {len(orphans)} test file(s) not reachable from backend:test or any known external runner"
+        subtrees = _subtrees_run_elsewhere(ctx.product_dir.parent)
+        if subtrees is None:
+            issue = (
+                "products/conftest.py has no _SUBTREES_RUN_ELSEWHERE tuple, so this check cannot tell "
+                "which test files a product run skips"
             )
-            for o in orphans:
-                result.lines.append(f"  → {o}")
-            result.issues.extend(
-                f"Test file {o} is not covered by backend:test pytest paths or a known "
-                "external runner (e.g. ci-dagster.yml for dags/). It will never run in CI"
+            return CheckResult(lines=[f"✗ {issue}"], issues=[issue], file="products/conftest.py")
+
+        prefix = f"{ctx.name}/"
+        ignored = [subtree.removeprefix(prefix) for subtree in subtrees if subtree.startswith(prefix)]
+        ignored.append("dags/")
+        runners = [*self._EXTERNAL_RUNNERS_FOR_EVERY_PRODUCT, *self._EXTERNAL_RUNNERS.get(ctx.name, ())]
+        orphans = [
+            rel
+            for rel in test_files
+            if any(_is_under(rel, subtree) for subtree in ignored)
+            and not any(_is_under(rel, runner) for runner in runners)
+        ]
+
+        if not orphans:
+            return CheckResult(lines=["✓ ok"])
+        return CheckResult(
+            lines=[f"✗ {len(orphans)} test file(s) that the product run skips and no other runner runs"]
+            + [f"  → {o}" for o in orphans],
+            issues=[
+                f"Test file {o} sits in a subtree that products/conftest.py keeps out of the product run, "
+                "and no workflow in OrphanedTestFilesCheck._EXTERNAL_RUNNERS runs it. It will never run in CI"
                 for o in orphans
-            )
-            result.file = f"products/{ctx.name}/package.json"
-        else:
-            result.lines.append("✓ ok")
-        return result
+            ],
+            file=f"products/{ctx.name}/{orphans[0]}",
+        )
 
 
 # A string shaped like a Django system check ID: dotted words, then a level letter and three digits.
@@ -736,7 +610,6 @@ CHECKS: list[ProductCheck] = [
     ProductYamlCheck(),
     RequiredRootFilesCheck(),
     BackendPackageMarkerCheck(),
-    PackageJsonScriptsCheck(),
     ContractCheckTaskCheck(),
     MisplacedFilesCheck(),
     FileFolderConflictsCheck(),

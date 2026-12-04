@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-slack-app",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests backend/temporal -v --tb=short"
-    },
     "dependencies": {
         "kea": "catalog:",
         "kea-loaders": "catalog:",

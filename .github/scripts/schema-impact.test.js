@@ -9,8 +9,13 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { spawnSync } = require('child_process')
 
-const { diffDefinitions, affectedProductsFor, buildImportMap } = require('./schema-impact')
+const { diffDefinitions, affectedProductsFor, buildImportMap, schemaReach } = require('./schema-impact')
+
+const SCRIPT = path.join(__dirname, 'schema-impact.js')
+const BASE = 'a'.repeat(40)
+const HEAD = 'b'.repeat(40)
 
 const schema = (defs) => JSON.stringify({ $schema: 'x', definitions: defs })
 
@@ -82,6 +87,53 @@ test('buildImportMap resolves every import shape end-to-end (via the AST scanner
         assert.deepEqual([...map.get('AlertState')], ['alerts'])
         assert.deepEqual([...map.get('*')], ['mystery'])
         assert.equal(map.has('NeverImported'), false)
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true })
+    }
+})
+
+test('schemaReach names Django and each product by its directory, and a fallback as incomplete', () => {
+    const units = new Map([['product-analytics', 'product_analytics']])
+    const impacting = { kind: 'impacting', affectedProducts: ['product-analytics'], wildcardProducts: ['logs'] }
+    assert.deepEqual(schemaReach(impacting, units), {
+        format: 1,
+        complete: true,
+        targets: ['django', 'logs', 'product_analytics'],
+    })
+    assert.deepEqual(schemaReach({ kind: 'additive', affectedProducts: [] }, units), {
+        format: 1,
+        complete: true,
+        targets: ['django'],
+    })
+    assert.deepEqual(schemaReach({ kind: 'fallback', affectedProducts: [] }, units), {
+        format: 1,
+        complete: false,
+        targets: [],
+    })
+})
+
+test('the CLI writes stamped evidence, and nothing when a stamp is not a full commit id', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'schema-impact-cli-'))
+    try {
+        // No schema.json in the tree, so the analysis falls back.
+        fs.mkdirSync(path.join(root, 'products', 'logs'), { recursive: true })
+        const out = path.join(root, 'evidence', 'schema-impact.json')
+        fs.mkdirSync(path.dirname(out))
+
+        const refused = spawnSync('node', [SCRIPT, '--base', 'HEAD^1', '--head', HEAD, '--out', out], { cwd: root })
+        assert.notEqual(refused.status, 0)
+        assert.deepEqual(fs.readdirSync(path.dirname(out)), [])
+
+        const written = spawnSync('node', [SCRIPT, '--base', BASE, '--head', HEAD, '--out', out], { cwd: root })
+        assert.equal(written.status, 0, written.stderr.toString())
+        assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf-8')), {
+            format: 1,
+            complete: false,
+            targets: [],
+            base: BASE,
+            head: HEAD,
+        })
+        assert.deepEqual(fs.readdirSync(path.dirname(out)), ['schema-impact.json'])
     } finally {
         fs.rmSync(root, { recursive: true, force: true })
     }

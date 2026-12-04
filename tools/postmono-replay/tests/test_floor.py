@@ -349,6 +349,7 @@ def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
             },
             {},
         ),
+        (["M\ttools/postmono-posthog/owners.yaml"], RUNS_NOTHING_UNTIL_MASTER, {}),
         (
             ["M\tproducts/data_warehouse/backend/models/test/test_table.py"],
             {
@@ -373,6 +374,7 @@ def test_floor_flags_a_unit_with_the_id_of_a_suite() -> None:
         "vendor-deletion-beside-a-hogli-command-that-starts-no-backend-job",
         "vendor-deletion-beside-hogli-markdown",
         "vendor-test-helper-deletion-beside-an-admitted-file-runs-its-owner",
+        "adapter-owners-file-no-producer-reads",
         "test-inside-a-models-package-runs-its-owner",
     ],
 )

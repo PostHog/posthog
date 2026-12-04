@@ -13,7 +13,6 @@ from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
 
 HERE = Path(__file__).parent
 CASES = HERE.parent / "cases"
-CONFIG = HERE.parents[2] / "postmono.toml"
 STUB = """
 import json, sys
 plan = json.loads(open(sys.argv[1]).read())
@@ -71,22 +70,22 @@ def one_case(tmp_path: Path, name: str) -> list[Case]:
     ids=["runs-nothing", "runs-a-subset-of-a-full-variant", "subset-file-named-like-the-whole-marker"],
 )
 def test_replay_reports_old_items_the_candidate_drops(
-    tmp_path: Path, targets: dict[str, Any], dropped: list[str], kept: list[str]
+    model: Path, tmp_path: Path, targets: dict[str, Any], dropped: list[str], kept: list[str]
 ) -> None:
-    report = Replay(CONFIG, stub_candidate(tmp_path, targets)).run(one_case(tmp_path, "model_file"))
+    report = Replay(model, stub_candidate(tmp_path, targets)).run(one_case(tmp_path, "model_file"))
     run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
     assert report["clean"] is False
     assert set(dropped) <= set(run["missing"])
     assert not set(kept) & set(run["missing"])
 
 
-def test_replay_passes_a_superset_and_lists_its_extras(tmp_path: Path) -> None:
+def test_replay_passes_a_superset_and_lists_its_extras(model: Path, tmp_path: Path) -> None:
     everything = {
         "verdict": "run",
         "variants": {variant: {"run": "full"} for variant in ("core", "temporal", "poe", "compat")},
     }
     targets = {unit: {"verdict": "run"} for unit in json.loads((CASES / "llms_txt.json").read_text())["units"]}
-    report = Replay(CONFIG, stub_candidate(tmp_path, {**targets, "django": everything})).run(
+    report = Replay(model, stub_candidate(tmp_path, {**targets, "django": everything})).run(
         one_case(tmp_path, "llms_txt")
     )
     run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
@@ -95,7 +94,7 @@ def test_replay_passes_a_superset_and_lists_its_extras(tmp_path: Path) -> None:
     assert "surveys:*" in run["extras"]
 
 
-def test_replay_counts_a_run_without_an_old_answer_as_executed_not_clean(tmp_path: Path) -> None:
+def test_replay_counts_a_run_without_an_old_answer_as_executed_not_clean(model: Path, tmp_path: Path) -> None:
     everything = {
         "verdict": "run",
         "variants": {variant: {"run": "full"} for variant in ("core", "temporal", "poe", "compat")},
@@ -106,7 +105,7 @@ def test_replay_counts_a_run_without_an_old_answer_as_executed_not_clean(tmp_pat
     cases.mkdir()
     (cases / "model_file.json").write_text(json.dumps(case))
     (cases / "no_old.json").write_text(json.dumps({**case, "id": "no_old", "old": {}}))
-    replay = Replay(CONFIG, stub_candidate(tmp_path, {**targets, "django": everything}))
+    replay = Replay(model, stub_candidate(tmp_path, {**targets, "django": everything}))
     report = replay.run([Case(path) for path in sorted(cases.glob("*.json"))])
     summary = report["summary"]["simulated"]
     runs_per_case = 2 * len(replay.stages)
@@ -115,9 +114,9 @@ def test_replay_counts_a_run_without_an_old_answer_as_executed_not_clean(tmp_pat
     assert [case["clean"] for case in report["cases"]] == [True, False]
 
 
-def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
+def test_fixture_cases_never_run_less_than_the_old_planner(model: Path) -> None:
     cases = [Case(path) for path in sorted(CASES.rglob("*.json"))]
-    report = Replay(CONFIG, Candidate(DEFAULT_CANDIDATE)).run(cases)
+    report = Replay(model, Candidate(DEFAULT_CANDIDATE)).run(cases)
     problems = [
         (case["id"], run["stage"], run["full_pass"], run.get("error") or run.get("missing"))
         for case in report["cases"]
@@ -134,7 +133,9 @@ def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
     [(["llm_analytics:*"], False), (["llm_analytics:*", "django:core:*", "django:temporal:*"], True)],
     ids=["other-missing-items-still-fail", "every-missing-item-accepted"],
 )
-def test_replay_accepts_only_the_missing_items_a_case_lists(tmp_path: Path, accepted: list[str], clean: bool) -> None:
+def test_replay_accepts_only_the_missing_items_a_case_lists(
+    model: Path, tmp_path: Path, accepted: list[str], clean: bool
+) -> None:
     case = json.loads((CASES / "model_file.json").read_text())
     case["old"]["ready"] = {"units": ["llm_analytics"], "suites": {"django": {"core": "full", "temporal": "full"}}}
     case["accepted_missing"] = {"ready": dict.fromkeys(accepted, "a deliberate change")}
@@ -144,7 +145,7 @@ def test_replay_accepts_only_the_missing_items_a_case_lists(tmp_path: Path, acce
     (tmp_path / "no_floor.toml").write_text(
         "[stages]\neverything = []\nfull_plan = []\n[suites]\n[admission]\npaths = []\n"
     )
-    replay = Replay(CONFIG, stub_candidate(tmp_path, {}), floor=SafetyFloor(tmp_path / "no_floor.toml"))
+    replay = Replay(model, stub_candidate(tmp_path, {}), floor=SafetyFloor(tmp_path / "no_floor.toml"))
     report = replay.run([Case(cases / "model_file.json")])
     run = next(run for run in report["cases"][0]["runs"] if run.get("compared"))
     assert report["clean"] is clean
@@ -181,6 +182,7 @@ def false_planner(tmp_path: Path) -> list[str]:
     ids=["exit-1-with-fallback", "traceback-exit-2-with-fallback", "refusal-without-fallback", "refusal-with-fallback"],
 )
 def test_a_case_with_no_planned_run_never_passes(
+    model: Path,
     tmp_path: Path,
     make_candidate: Callable[[Path], list[str]],
     fallback: bool,
@@ -188,7 +190,7 @@ def test_a_case_with_no_planned_run_never_passes(
     candidate_failures: int,
 ) -> None:
     candidate = Candidate(make_candidate(tmp_path))
-    replay = Replay(CONFIG, candidate, fallback=fallback)
+    replay = Replay(model, candidate, fallback=fallback)
     report = replay.run([Case(tmp_path / "model_file.json")])
     summary = report["summary"]["simulated"]
     runs = 2 * len(replay.stages)
@@ -200,14 +202,14 @@ def test_a_case_with_no_planned_run_never_passes(
 
 @pytest.mark.parametrize("cases", ["empty", "missing", "simulated-only"])
 def test_the_gate_fails_when_a_gate_tier_has_no_case(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: str
+    model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cases: str
 ) -> None:
     directory = tmp_path / "cases"
     if cases != "missing":
         directory.mkdir()
     if cases == "simulated-only":
         shutil.copy(CASES / "model_file.json", directory)
-    monkeypatch.setattr(sys, "argv", ["replay.py", "--config", str(CONFIG), "--cases", str(directory)])
+    monkeypatch.setattr(sys, "argv", ["replay.py", "--model", str(model), "--cases", str(directory)])
     with pytest.raises(SystemExit) as exit_:
         replay.main()
     assert exit_.value.code == 1
@@ -239,18 +241,20 @@ def test_a_case_naming_a_path_outside_its_scratch_directory_is_refused(
 
 
 @pytest.mark.parametrize("path", ["posthog/a\nb.py", "posthog/a\rb.py"], ids=["line-feed", "carriage-return"])
-def test_a_recorded_path_with_a_line_break_reaches_the_planner_whole(tmp_path: Path, path: str) -> None:
+def test_a_recorded_path_with_a_line_break_reaches_the_planner_whole(model: Path, tmp_path: Path, path: str) -> None:
     case = json.loads((CASES / "model_file.json").read_text())
     case["diff"].append(f"A\t{path}")
     (tmp_path / "model_file.json").write_text(json.dumps(case))
 
-    report = Replay(CONFIG, Candidate(DEFAULT_CANDIDATE)).run([Case(tmp_path / "model_file.json")])
+    report = Replay(model, Candidate(DEFAULT_CANDIDATE)).run([Case(tmp_path / "model_file.json")])
 
     assert [run["error"] for run in report["cases"][0]["runs"] if "error" in run] == []
 
 
-def test_a_unit_glob_outside_the_repo_is_refused(tmp_path: Path) -> None:
-    config = tmp_path / "postmono.toml"
-    config.write_text(CONFIG.read_text().replace('glob = "products/*"', 'glob = "../products/*"', 1))
+def test_a_unit_glob_outside_the_repo_is_refused(model: Path, tmp_path: Path) -> None:
+    policy = json.loads(model.read_text())
+    policy["units"]["glob"] = "../products/*"
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps(policy))
     with pytest.raises(ValueError, match="no relative path inside the repo"):
-        Replay(config, Candidate(DEFAULT_CANDIDATE))
+        Replay(path, Candidate(DEFAULT_CANDIDATE))

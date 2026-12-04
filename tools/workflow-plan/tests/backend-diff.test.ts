@@ -75,7 +75,7 @@ function prContext(sha: string, head: string, base: string, queued = false): Con
     github.base_ref = base
     pr.head = { ...(pr.head as object), sha: head }
     pr.base = { ...(pr.base as object), ref: base }
-    return { github, needs: { changes: { outputs: { backend: 'true', legacy: 'false', schema: 'false' } } } }
+    return { github, needs: { changes: { outputs: { backend: 'true', schema: 'false' } } } }
 }
 
 function step(wf: Workflow, name: string): RawStep {
@@ -121,14 +121,14 @@ function selectorArgs(target: RawStep, cwd: string, env: NodeJS.ProcessEnv): str
 }
 
 function requiredGate(wf: Workflow, cwd: string, context: Context): SpawnSyncReturns<string> {
-    const body = wf.jobs.django_tests!.steps!.find((candidate) => candidate.name === 'Check dependency results')!.run!
+    const verdict = wf.jobs.django_tests!.steps!.find((candidate) => candidate.name === 'Check dependency results')!
     const bin = path.join(cwd, 'bin')
     mkdirSync(bin)
     // The Python process renders JUnit details; Bash owns the required-check verdict.
     writeFileSync(path.join(bin, 'python3'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-    return spawnSync('bash', ['-c', evaluateTemplate(body, context, functions)], {
+    return spawnSync('bash', ['-c', evaluateTemplate(verdict.run!, context, functions)], {
         cwd,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        env: { ...process.env, ...envValues(verdict.env, context), PATH: `${bin}:${process.env.PATH}` },
         encoding: 'utf8',
     })
 }
@@ -139,11 +139,11 @@ describe('Backend CI comparison boundaries', () => {
         try {
             const wf = loadWorkflow(path.join(REPO_ROOT, DEPOT_BACKEND))
             const context = prContext(repo.merge, repo.head, 'lower')
-            const discovery = stepEnv(wf, step(wf, 'Discover products to test'), context)
+            const discovery = stepEnv(wf, step(wf, 'Pick the backend tests'), context)
             const selected = repo.git(
                 'diff',
                 '--name-only',
-                `${discovery.TURBO_SCM_BASE}...${discovery.TURBO_SCM_HEAD}`
+                `${discovery.DIFF_BASE}...${repo.merge}`
             )
             expect(selected.split('\n')).toEqual(layerFiles)
             expect(repo.git('diff', '--name-only', 'origin/lower...HEAD').split('\n')).toEqual([
@@ -161,14 +161,14 @@ describe('Backend CI comparison boundaries', () => {
             expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' })
 
             const selector = step(wf, 'Run the backend test selector')
-            const args = selectorArgs(selector, repo.cwd, { ...repo.env, ...stepEnv(wf, selector, context) })
-            expect(args[args.indexOf('--base-ref') + 1]).toBe(discovery.TURBO_SCM_BASE)
+            const stamps = { PM: repo.cwd, BASE_SHA: repo.integration, HEAD_SHA: repo.merge }
+            const args = selectorArgs(selector, repo.cwd, { ...repo.env, ...stepEnv(wf, selector, context), ...stamps })
+            // pick diffs DIFF_BASE too, so the selector and the plan read the same change.
+            expect(args[args.indexOf('--base-ref') + 1]).toBe(discovery.DIFF_BASE)
 
             const ordinary = prContext(repo.integration, repo.lower, 'master')
-            const ordinaryEnv = stepEnv(wf, step(wf, 'Discover products to test'), ordinary)
-            expect(
-                repo.git('diff', '--name-only', `${ordinaryEnv.TURBO_SCM_BASE}...${ordinaryEnv.TURBO_SCM_HEAD}`)
-            ).toBe(lowerFile)
+            const ordinaryEnv = stepEnv(wf, step(wf, 'Pick the backend tests'), ordinary)
+            expect(repo.git('diff', '--name-only', `${ordinaryEnv.DIFF_BASE}...${repo.integration}`)).toBe(lowerFile)
             repo.git('checkout', '--detach', repo.integration)
             const ordinaryCheck = spawnSync('bash', ['-c', verify.run!], {
                 cwd: repo.cwd,
@@ -186,14 +186,14 @@ describe('Backend CI comparison boundaries', () => {
         try {
             const wf = loadWorkflow(path.join(REPO_ROOT, DEPOT_BACKEND))
             const context = prContext(repo.queueMerge, repo.merge, 'master', true)
-            const discovery = stepEnv(wf, step(wf, 'Discover products to test'), context)
-            expect(discovery.TURBO_SCM_BASE).toBe(`${repo.queueMerge}^1`)
-            expect(discovery.SELECTION_APPLIES).toBe('false')
-            expect(discovery.LEGACY_CHANGED).toBe('false')
+            const discovery = stepEnv(wf, step(wf, 'Pick the backend tests'), context)
+            expect(discovery.DIFF_BASE).toBe(`${repo.queueMerge}^1`)
+            // The facts producer names the queue stage, which runs no subset, so the selector stays off.
+            const queueSteps = { facts: { outputs: { stage: 'queue' } }, scope: { outputs: { leaves_products: 'true' } } }
             expect(
                 evaluateCondition(
                     step(wf, 'Run the backend test selector').if,
-                    { ...context, env: discovery, vars: {} },
+                    { ...context, env: discovery, vars: {}, steps: queueSteps },
                     functions
                 )
             ).toBe(false)
@@ -208,7 +208,7 @@ describe('Backend CI comparison boundaries', () => {
             })
             expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' })
             expect(
-                repo.git('diff', '--name-only', `${discovery.TURBO_SCM_BASE}...${discovery.TURBO_SCM_HEAD}`).split('\n')
+                repo.git('diff', '--name-only', `${discovery.DIFF_BASE}...${repo.queueMerge}`).split('\n')
             ).toEqual([layerFiles[0], lowerFile, layerFiles[1]])
         } finally {
             rmSync(repo.cwd, { recursive: true, force: true })
@@ -216,7 +216,7 @@ describe('Backend CI comparison boundaries', () => {
     })
 
     it.each(['wrong-head', 'wrong-checkout', 'shallow'] as const)(
-        'rejects %s rather than selecting from an invalid merge',
+        'rejects %s rather than planning from an invalid merge',
         (failure) => {
             const repo = createGraph()
             try {
@@ -255,7 +255,7 @@ describe('Backend CI comparison boundaries', () => {
                 )
                 const verdict = requiredGate(wf, repo.cwd, { needs })
                 expect(verdict.status).toBe(1)
-                expect(verdict.stdout).toContain('Turbo discover did not succeed')
+                expect(verdict.stdout).toContain('Plan backend tests did not succeed')
             } finally {
                 rmSync(repo.cwd, { recursive: true, force: true })
             }
@@ -286,6 +286,47 @@ describe('Backend CI comparison boundaries', () => {
             )
         } finally {
             rmSync(repo.cwd, { recursive: true, force: true })
+        }
+    })
+
+    // A producer that hangs must not eat the time the full fallback needs, so every step of the plan job
+    // has its own budget and the job's covers them all.
+    it('gives the plan job the sum of its step budgets up to Emit, plus 2', () => {
+        const wf = loadWorkflow(path.join(REPO_ROOT, DEPOT_BACKEND))
+        const job = wf.jobs['turbo-discover']! as { steps: (RawStep & { 'timeout-minutes'?: number })[] } & Record<
+            string,
+            unknown
+        >
+        const emit = job.steps.findIndex((candidate) => candidate.id === 'discover')
+        expect(emit).toBeGreaterThan(0)
+        const budgets = job.steps.map((candidate) => candidate['timeout-minutes'])
+        expect(budgets.filter((budget) => typeof budget !== 'number')).toEqual([])
+        const sum = (budgets.slice(0, emit + 1) as number[]).reduce((total, budget) => total + budget, 0)
+        expect(job['timeout-minutes']).toBe(sum + 2)
+    })
+
+    it.each([
+        ['products', 'expect_products', 'turbo-tests'],
+        ['Django', 'expect_django', 'django'],
+    ])('fails the gate when the plan expected %s tests and their job skipped', (_label, output, skippedJob) => {
+        const cwd = mkdtempSync(path.join(os.tmpdir(), 'backend-gate-'))
+        try {
+            const wf = loadWorkflow(path.join(REPO_ROOT, DEPOT_BACKEND))
+            const needs = Object.fromEntries(
+                (wf.jobs.django_tests!.needs as string[]).map((id) => [
+                    id,
+                    { result: id === skippedJob ? 'skipped' : 'success', outputs: {} as Record<string, string> },
+                ])
+            )
+            needs['turbo-discover']!.outputs = { [output]: 'true' }
+            const verdict = requiredGate(wf, cwd, { needs })
+            expect(verdict.status).toBe(1)
+            expect(verdict.stdout).toContain('did not succeed')
+            needs['turbo-discover']!.outputs = {}
+            rmSync(path.join(cwd, 'bin'), { recursive: true, force: true })
+            expect(requiredGate(wf, cwd, { needs }).status).toBe(0)
+        } finally {
+            rmSync(cwd, { recursive: true, force: true })
         }
     })
 })

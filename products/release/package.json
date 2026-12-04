@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-release",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
-    },
     "devDependencies": {
         "kea-test-utils": "catalog:"
     },

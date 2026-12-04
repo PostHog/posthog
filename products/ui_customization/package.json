@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-ui-customization",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
-    },
     "peerDependencies": {
         "@posthog/icons": "catalog:",
         "@posthog/quill": "workspace:*",

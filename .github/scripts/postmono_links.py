@@ -9,60 +9,34 @@ The paths follow linkedPaths in .github/scripts/turbo-discover.js: each hop of t
 link and of each hop (a symlinked directory on the way names a path that is not the link's own), and the real path
 the chain ends at. A change to any of them reaches the link, so the evidence lists one pair per link and path.
 
-    uv run --no-project .github/scripts/postmono_links.py --root . --under products/ --out links.json
+    uv run --no-project .github/scripts/postmono_links.py --root . --base <sha> --under products/ --out links.json
 
-The file carries a `head` stamp, the commit checked out at --root, when git can resolve it. The reader does not
-know the diff's base, so it writes no `base` stamp.
+The file carries a `base` stamp, the full SHA the caller diffs against, and a `head` stamp, the commit checked out at
+--root. The reader reads the head tree only, so the base is the caller's to give.
 
-A failed `git ls-files`, or a product manifest that is no regular file inside --root, exits nonzero and writes
-nothing, and PostMono widens the plan for missing evidence. The file is written to a temporary name and then renamed, so a failed write never leaves a partial file at --out.
+A failed `git ls-files`, or a checkout whose HEAD git cannot resolve, exits nonzero and writes nothing, and PostMono
+widens the plan for missing evidence. The file is written to a temporary name and then renamed, so a failed write
+never leaves a partial file at --out.
 """
 
 import os
-import json
+import sys
 import argparse
-import tempfile
 import subprocess
 from pathlib import Path
+from typing import Any
 
 MAX_HOPS = 40
 SYMLINK_MODE = "120000"
-PRODUCTS_DIR = "products/"
-PRODUCT_PACKAGE_PREFIX = "@posthog/products-"
-TEST_SCRIPT = "backend:test"
-
-
-class ManifestError(Exception):
-    pass
+# The repo files this producer reads besides the diff and the links themselves. PostMono's producer registry reads
+# this literal list by AST.
+PRODUCER_INPUTS = []
 
 
 class LinkReader:
     def __init__(self, root: Path) -> None:
         self.root = str(root.absolute())
         self.real_root = os.path.realpath(self.root)
-
-    def tested_products(self) -> set[str]:
-        """The dashed product names whose package has a backend test script, as getAllProducts names them."""
-        products: set[str] = set()
-        for package_file in sorted(Path(self.root, PRODUCTS_DIR).glob("*/package.json")):
-            # A checkout can commit the manifest as a symlink to a device or a FIFO outside the tree, where a read
-            # would block.
-            real = Path(os.path.realpath(package_file))
-            if not real.is_relative_to(self.real_root) or not real.is_file():
-                raise ManifestError(f"{package_file} is no regular file inside {self.root}")
-            package = json.loads(real.read_text())
-            name = package.get("name", "")
-            if name.startswith(PRODUCT_PACKAGE_PREFIX) and TEST_SCRIPT in package.get("scripts", {}):
-                products.add(name.removeprefix(PRODUCT_PACKAGE_PREFIX))
-        return products
-
-    def reaches_tests(self, link: str, tested: set[str]) -> bool:
-        if not link.startswith(PRODUCTS_DIR):
-            return True
-        product, _, rest = link.removeprefix(PRODUCTS_DIR).partition("/")
-        if not rest:
-            return True
-        return product.replace("_", "-") in tested
 
     def links(self, under: list[str]) -> list[str]:
         command = ["git", "ls-files", "-s", "-z", "--", *under]
@@ -104,43 +78,37 @@ class LinkReader:
             pass
         return [path for path in dict.fromkeys(paths) if path != link]
 
-    def head(self) -> str | None:
+    def head(self) -> str:
         command = ["git", "rev-parse", "--verify", "HEAD^{commit}"]
-        try:
-            return subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
-        except (OSError, subprocess.CalledProcessError):
-            return None
+        return subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
 
     def evidence(self, under: list[str]) -> dict:
-        tested = self.tested_products()
-        links = [link for link in self.links(under) if self.reaches_tests(link, tested)]
+        # Every link counts, also one in a product without tests: turbo-discover.js kept only products with a
+        # backend:test script, and those scripts are gone, so keeping all of them is the wider reading.
+        links = self.links(under)
         pairs = [{"link": link, "target": target} for link in links for target in self.run_paths(link)]
-        evidence: dict = {"format": 1, "links": pairs}
-        head = self.head()
-        if head is not None:
-            evidence["head"] = head
-        return evidence
+        return {"format": 1, "links": pairs}
 
 
-def write_atomically(path: Path, text: str) -> None:
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(text)
-        os.replace(temporary, path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
+def stamped_writer(base: str, head: str) -> Any:
+    # The envelope lives in PostMono's PostHog adapter, a standalone uv project whose module uses the standard
+    # library only, so a path entry is enough to share it.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "postmono-posthog"))
+    from postmono_posthog.evidence_file import StampedEvidenceWriter  # ty: ignore[unresolved-import]
+
+    return StampedEvidenceWriter(base, head)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", type=Path, default=Path("."), help="the checkout to read")
+    parser.add_argument("--base", required=True, help="the full SHA of the diff's base")
     parser.add_argument("--under", action="append", required=True, help="a directory whose symlinks count")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    evidence = LinkReader(args.root).evidence(args.under)
-    write_atomically(args.out, json.dumps(evidence, indent=2) + "\n")
+    reader = LinkReader(args.root)
+    writer = stamped_writer(args.base, reader.head())
+    writer.write(args.out, reader.evidence(args.under))
 
 
 if __name__ == "__main__":

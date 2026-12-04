@@ -1,7 +1,3 @@
-# /// script
-# requires-python = ">=3.13"
-# dependencies = []
-# ///
 """Injects missing, malformed, incomplete and stale evidence and facts into replay cases.
 
 For each case the candidate first plans with the case's own evidence, for every stage and both full-pass values.
@@ -25,7 +21,7 @@ The tool fails when no case loads or `--only` selects none.
 Stale evidence here means a file in another format version, or one stamped with another revision. An unstamped file
 that describes another revision cannot be told apart from current evidence by the planner.
 
-    uv run --locked --only-group postmono python tools/postmono-replay/faults.py --config postmono.toml \
+    uv run --locked --only-group postmono python tools/postmono-replay/faults.py --model model.json \
         --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 
 It reads cases and snapshots the way replay.py does.
@@ -215,8 +211,9 @@ class CaseHistory:
 class Picker:
     """Runs the candidate on a materialized case with a facts file written as given."""
 
-    def __init__(self, command: list[str]) -> None:
+    def __init__(self, command: list[str], policy: Policy) -> None:
         self.command = command
+        self.policy = policy
 
     def plan(self, workdir: Path, facts_text: str | None, name: str, revisions: Revisions | None = None) -> PickResult:
         """Plans the case's diff file, or with `revisions` the base and head commits of its repo."""
@@ -226,7 +223,8 @@ class Picker:
             facts_file.write_text(facts_text)
         out = workdir / f"plan-{name}.json"
         out.unlink(missing_ok=True)
-        args = ["pick", "--root", str(workdir / REPO_DIR), "--evidence-dir", str(workdir / EVIDENCE_DIR)]
+        args = ["pick", "--root", str(workdir / REPO_DIR), self.policy.flag(), str(workdir / self.policy.file_name())]
+        args += ["--evidence-dir", str(workdir / EVIDENCE_DIR)]
         if revisions is None:
             args += ["--diff-file", str(workdir / "diff.txt")]
         else:
@@ -238,10 +236,9 @@ class Picker:
 
 
 class FaultInjection:
-    def __init__(self, config_path: Path, picker: Picker, floor: SafetyFloor | None = None) -> None:
-        self.config_path = config_path
+    def __init__(self, picker: Picker, floor: SafetyFloor | None = None) -> None:
         self.picker = picker
-        self.policy = Policy(config_path)
+        self.policy = picker.policy
         self.floor = floor or SafetyFloor()
         self.stages = self.policy.stages
 
@@ -258,7 +255,7 @@ class FaultInjection:
         problems: list[str] = []
         with tempfile.TemporaryDirectory(prefix="postmono-faults-") as directory:
             workdir = Path(directory)
-            case.materialize(workdir, self.config_path, self.policy.unit_glob)
+            case.materialize(workdir, self.policy, self.policy.unit_glob)
             intact = self._plans(case, workdir, "intact")
             problems.extend(f"intact: FLOOR {violation}" for violation in self.floor.check(case.data, intact))
             for file, data in sorted(case.data.get("evidence", {}).items()):
@@ -288,7 +285,7 @@ class FaultInjection:
         problems: list[str] = []
         with tempfile.TemporaryDirectory(prefix="postmono-stamps-") as directory:
             workdir = Path(directory)
-            case.materialize(workdir, self.config_path, self.policy.unit_glob)
+            case.materialize(workdir, self.policy, self.policy.unit_glob)
             revisions = CaseHistory().commit(workdir / REPO_DIR, case.data["diff"])
             if revisions is None:
                 return ["stamp faults: cannot commit the diff as a base and a head revision"]
@@ -371,7 +368,9 @@ class FaultInjection:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--config", type=Path, required=True, help="the policy file the candidate plans with")
+    policy = parser.add_mutually_exclusive_group(required=True)
+    policy.add_argument("--config", type=Path, help="a full policy file (TOML) the candidate plans with")
+    policy.add_argument("--model", type=Path, help="a model built by tools/postmono-posthog (JSON) to plan with")
     parser.add_argument(
         "--cases",
         type=Path,
@@ -389,7 +388,7 @@ def main() -> None:
         directories = ", ".join(str(directory) for directory in args.cases)
         sys.stdout.write(f"FAILED: no case{matching} loaded from {directories}\n")
         sys.exit(1)
-    injection = FaultInjection(args.config, Picker(args.candidate or DEFAULT_CANDIDATE))
+    injection = FaultInjection(Picker(args.candidate or DEFAULT_CANDIDATE, Policy(args.model or args.config)))
     problems: list[str] = []
     for case in cases:
         problems.extend(injection.run_case(case))

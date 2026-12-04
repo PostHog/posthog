@@ -5,7 +5,7 @@
 # ///
 """Per-product backend coverage reporter.
 
-Reads the coverage data files produced by the turbo-tests product matrix (one per
+Reads the coverage data files produced by the product legs of backend CI (one per
 product, written into each product's working dir by `--cov=backend`), computes a
 line-coverage percentage per touched product, and renders a bar-chart summary.
 

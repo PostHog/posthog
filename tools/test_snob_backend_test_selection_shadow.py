@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import io
 import os
 import sys
+import json
 import tempfile
 import subprocess
 import importlib.util
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import ModuleType
 
@@ -699,6 +702,65 @@ class TestSnobBackendTestSelectionShadow(unittest.TestCase):
             selection.selected_seconds_by_suite(selected, durations),
             {"django": 380, "product": 100_000},
         )
+
+    def test_postmono_out_writes_the_stamped_answer_beside_the_unchanged_stdout(self) -> None:
+        selection = _load_selection_module()
+        result = {
+            "changed_files": ["posthog/models/a.py"],
+            "durations": {"total_seconds": 10},
+            "snob": {"status": "ok"},
+            "ast": {"full_run_reasons": []},
+            "combined": {
+                "tests": ["posthog/dags/tests/test_e.py", "posthog/models/test/test_a.py"],
+                "segments": {"core": ["posthog/models/test/test_a.py"], "poe": [], "temporal": [], "compat": []},
+                "products": [],
+            },
+        }
+        base, head = "a" * 40, "b" * 40
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / "selection.postmono.json"
+            argv = ["shadow", "--base-ref", "origin/master", "--postmono-out", str(out)]
+            argv += ["--postmono-base", base, "--postmono-head", head]
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(selection, "build_result", return_value=result),
+                mock.patch.object(sys, "argv", argv),
+            ):
+                with redirect_stdout(stdout):
+                    selection.main()
+
+            self.assertEqual(json.loads(stdout.getvalue()), result)
+            self.assertEqual(
+                json.loads(out.read_text()),
+                {
+                    "format": 1,
+                    "base": base,
+                    "head": head,
+                    "status": "ok",
+                    "reason": "",
+                    "full_run": [],
+                    "sees_cascades": True,
+                    "subset": {"core": ["posthog/models/test/test_a.py"]},
+                    "units": [],
+                    # The dags test sits in no subset, so only this list carries it.
+                    "tests": ["posthog/dags/tests/test_e.py", "posthog/models/test/test_a.py"],
+                },
+            )
+
+    def test_postmono_out_is_not_written_when_the_selection_fails(self) -> None:
+        selection = _load_selection_module()
+        failure = subprocess.CalledProcessError(128, ["git", "diff"], stderr="bad revision")
+        with tempfile.TemporaryDirectory() as root:
+            argv = ["shadow", "--base-ref", "nope", "--postmono-out", str(Path(root) / "selection.postmono.json")]
+            argv += ["--postmono-base", "a" * 40, "--postmono-head", "b" * 40]
+            with (
+                mock.patch.object(selection, "build_result", side_effect=failure),
+                mock.patch.object(sys, "argv", argv),
+            ):
+                with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()):
+                    selection.main()
+
+            self.assertEqual(list(Path(root).iterdir()), [])
 
 
 if __name__ == "__main__":

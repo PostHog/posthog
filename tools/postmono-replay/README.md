@@ -1,10 +1,10 @@
 # postmono-replay
 
 The replay gate checks that [PostMono](https://github.com/PostHog/postmono#readme) never runs fewer backend tests than it should.
-It decides whether PostMono may take over from the old planner, and it checks every later change to PostMono's planner or policy.
+It checks every change to PostMono's planner or policy.
 The gate plans many real and generated changes and compares each plan with two references:
 
-- **The old planner.** What `turbo-discover.js`, the planner that PostHog's backend CI used before PostMono, ran for the same change.
+- **The old planner.** What `turbo-discover.js`, the planner that PostHog's backend CI used before PostMono, ran for the same change. The tests that drive the old planner read its scripts from the revision in `OLD_PLANNER_REVISION` (`old_planner.py`), the last one whose `turbo-discover.js` still selected tests.
 - **The safety floor.** A short table of what a plan must run for a kind of change, written by hand from the design.
 
 A test that the old planner ran and PostMono does not run fails the gate, unless the case accepts it with a written reason.
@@ -60,38 +60,46 @@ The floor holds rules ("a change to core Python runs every unit and every Django
 A floor violation fails the case, whether or not the run had an old answer to compare.
 The comments at the top of `safety_floor.toml` explain each rule key.
 
+The comparison covers the units and the four Django variants.
+It does not cover the Django leg that runs against the JSON events table (the `json-targets` jobs), because the scheduler decides that leg, not PostMono. So a clean replay says nothing about it.
+
 ## The tools
 
-| Tool           | What it does                                                                                                                                                                                                                                                           |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `replay.py`    | The gate: replays case folders through the planner and checks each plan against the old answer and the floor.                                                                                                                                                          |
-| `faults.py`    | Breaks each evidence file of a case one way at a time (missing, malformed, incomplete, stale) and checks that the plan only widens and says why. Broken facts must make the planner exit 2 with no plan.                                                               |
-| `simulate.py`  | Generates diffs (`targeted`: one per rule, boundary and kind of product file; `mixed`: seeded multi-file diffs), runs both planners on each, and writes every failing diff as a permanent case. It also shrinks a failing diff to a smaller one with the same failure. |
-| `oracle.py`    | Builds one `generated` case: applies a diff on a scratch worktree and runs the old planner and Hoglint there.                                                                                                                                                          |
-| `record.py`    | Records a past backend CI run as an `original` or `rebuilt` case.                                                                                                                                                                                                      |
-| `snapshots.py` | Packs the shared graph evidence of generated cases into snapshot files.                                                                                                                                                                                                |
-| `floor.py`     | The safety floor check that `replay.py` and `faults.py` run.                                                                                                                                                                                                           |
+| Tool            | What it does                                                                                                                                                                                                                                                           |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `replay.py`     | The gate: replays case folders through the planner and checks each plan against the old answer and the floor.                                                                                                                                                          |
+| `faults.py`     | Breaks each evidence file of a case one way at a time (missing, malformed, incomplete, stale) and checks that the plan only widens and says why. Broken facts must make the planner exit 2 with no plan.                                                               |
+| `simulate.py`   | Generates diffs (`targeted`: one per rule, boundary and kind of product file; `mixed`: seeded multi-file diffs), runs both planners on each, and writes every failing diff as a permanent case. It also shrinks a failing diff to a smaller one with the same failure. |
+| `oracle.py`     | Builds one `generated` case: applies a diff on a scratch worktree and runs the old planner and Hoglint there.                                                                                                                                                          |
+| `record.py`     | Records a past backend CI run as an `original` or `rebuilt` case.                                                                                                                                                                                                      |
+| `snapshots.py`  | Packs the shared graph evidence of generated cases into snapshot files.                                                                                                                                                                                                |
+| `model_diff.py` | Lists every file whose class differs between a hand-written policy and the model that `tools/postmono-posthog` builds. See [Reviewing a reader change](../postmono-posthog/README.md#reviewing-a-reader-change).                                                       |
+| `floor.py`      | The safety floor check that `replay.py` and `faults.py` run.                                                                                                                                                                                                           |
 
 The `--help` of `replay.py`, `faults.py`, `simulate.py`, `record.py` and `snapshots.py` shows the script's full docstring, with the exact commands. `oracle.py` and `floor.py` are modules that the others import; read their docstrings in the file.
 
 ## Running it
 
-Every command runs from the repo root, in the root project's environment with only the `postmono` or `postmono-test` group.
-That installs the planner from the pin in the root `pyproject.toml`, so the gate replays the same PostMono that CI runs.
+Every command runs from the repo root. The gate's scripts and tests run in the root project's environment with only the `postmono` or `postmono-test` group, which installs the planner from the pin in the root `pyproject.toml`, so the gate replays the same PostMono that CI runs.
 
-The hand-written cases replay in the tests, against the repo's own `postmono.toml`:
+The hand-written cases replay in the tests, against the model built from the repo's own `postmono.toml`:
 
 ```sh
 uv run --locked --only-group postmono-test python -m pytest tools/postmono-replay
 ```
 
-The full gate needs a checkout of the private replay corpus at `$CORPUS`:
+In CI, the "PostMono tests" job in `.github/workflows/ci-scripts.yml` runs these tests, with the adapter's, on every pull request that touches the adapter, the gate, the policy, the planner's pin, or a source the adapter reads. The planner's own tests run in PostHog/postmono.
+It needs no corpus, so it is not the full gate.
+
+`postmono.toml` holds PostHog's decisions only, so the full gate plans with the model built from it (`--model`). `--config` takes a full policy file instead, to compare against.
+The full gate needs a checkout of the private replay corpus at `$CORPUS`. From the repo root:
 
 ```sh
-uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
+uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
+uv run --locked --only-group postmono python tools/postmono-replay/replay.py --model model.json \
     --cases tools/postmono-replay/cases \
     --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
-uv run --locked --only-group postmono python tools/postmono-replay/faults.py --config postmono.toml \
+uv run --locked --only-group postmono python tools/postmono-replay/faults.py --model model.json \
     --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded
 ```
 
@@ -101,9 +109,10 @@ The report has one summary line per tier, then one line per run with missing, ac
 The simulation needs `node_modules` (for turbo, js-yaml and picomatch) and uv, and each shard needs its own scratch worktree of about 1.5 GB, so run it on a machine with cores to spare. `simulate.py --help` has the sharded command for a full run.
 
 ```sh
-uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted \
+uv run --no-project tools/postmono-posthog/run.py model --root . --out ~/.cache/postmono-sim/model.json
+uv run --locked --only-group postmono python tools/postmono-replay/simulate.py targeted --model ~/.cache/postmono-sim/model.json \
     --workdir ~/.cache/postmono-sim --sample 20 --failures $CORPUS/postmono/oracle
-uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed \
+uv run --locked --only-group postmono python tools/postmono-replay/simulate.py mixed --model ~/.cache/postmono-sim/model.json \
     --workdir ~/.cache/postmono-sim --seed 1 --budget 200 --failures $CORPUS/postmono/oracle
 ```
 
@@ -117,7 +126,8 @@ The planner's code lives in [PostHog/postmono](https://github.com/PostHog/postmo
 A change to the planner is a pull request there. It runs this gate from a posthog checkout against the unreleased planner, and states the numbers in that pull request:
 
 ```sh
-uv run --locked --only-group postmono python tools/postmono-replay/replay.py --config postmono.toml \
+uv run --no-project tools/postmono-posthog/run.py model --root . --out model.json
+uv run --locked --only-group postmono python tools/postmono-replay/replay.py --model model.json \
     --cases tools/postmono-replay/cases --cases $CORPUS/postmono/oracle --cases $CORPUS/postmono/recorded \
     --candidate env -u UV_PROJECT_ENVIRONMENT uv run --project <postmono checkout> postmono
 ```

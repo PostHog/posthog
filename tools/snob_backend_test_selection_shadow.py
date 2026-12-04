@@ -54,6 +54,12 @@ from typing import Any
 REPO_ROOT = Path(__file__).parent.parent.resolve()
 DURATIONS_PATH = REPO_ROOT / ".test_durations"
 HIGH_FANOUT_PATH = Path(__file__).parent / "testmon_high_fanout_files.txt"
+POSTMONO_ADAPTER = Path(__file__).parent / "postmono-posthog"
+# The repo files this producer reads besides the diff and the Python sources it selects from. PostMono's producer
+# registry reads this literal list by AST, so it must stay a list of plain strings.
+PRODUCER_INPUTS = ["tools/testmon_high_fanout_files.txt", "pytest.ini"]
+# The Django variants PostMono's suites read a subset for, in the order the evidence lists them.
+POSTMONO_VARIANTS = ("core", "temporal", "poe", "compat")
 
 LOCAL_ROOTS = ("posthog", "ee", "products", "common", "dags")
 HTTP_METHODS = {"delete", "get", "head", "options", "patch", "post", "put"}
@@ -1117,6 +1123,50 @@ def format_summary(result: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def postmono_selector_answer(result: dict[str, Any], changed: list[str]) -> dict[str, Any]:
+    """The selector's answer in PostMono's selector evidence format 1, without the revision stamps."""
+    # turbo-discover.js runs the selector on a diff with no Python file too, and reads its answer there as it does
+    # anywhere else. PostMono reads not_run as a trusted empty answer that sees every cascade, so the wrapper writes
+    # it only when the selector gave exactly that. Missing durations keep any diff full even after a full pass, so
+    # they write failed first. On a diff with no Python file, a failed Snob run writes failed too, since it keeps a
+    # product cascade full after a full pass. A full-run request is an answer that turbo-discover.js waives after a
+    # full pass, so it stays an ok answer with its full_run reasons. The selector can name tests without a
+    # Python file in the diff, such as the sibling test of a changed snapshot, and that answer stays ok too.
+    if not float(result.get("durations", {}).get("total_seconds") or 0) > 0:
+        return {"format": 1, "status": "failed", "reason": "no test durations"}
+    sees_cascades = result.get("snob", {}).get("status") == "ok"
+    full_run = sorted(result.get("ast", {}).get("full_run_reasons", []))
+    combined = result.get("combined", {})
+    segments = combined.get("segments", {})
+    names_tests = any(segments.values()) or bool(combined.get("products"))
+    if not any(file.endswith(".py") for file in changed):
+        if not sees_cascades:
+            return {"format": 1, "status": "failed", "reason": "Snob failed"}
+        if not full_run and not names_tests:
+            return {"format": 1, "status": "not_run", "reason": "no Python file in the diff"}
+    return {
+        "format": 1,
+        "status": "ok",
+        "reason": "",
+        "full_run": full_run,
+        "sees_cascades": sees_cascades,
+        "subset": {variant: sorted(segments[variant]) for variant in POSTMONO_VARIANTS if segments.get(variant)},
+        "units": sorted(combined.get("products", [])),
+        # Temporal-segment and no-segment files such as posthog/dags/tests sit in no subset, so a rule that needs
+        # every selected file reads this list.
+        "tests": sorted(combined.get("tests", [])),
+    }
+
+
+def postmono_evidence_writer(base: str, head: str) -> Any:
+    # The envelope lives in PostMono's PostHog adapter, a standalone uv project. Its module uses the standard library
+    # only, so a path entry is enough to share it with this script's environment.
+    sys.path.insert(0, str(POSTMONO_ADAPTER))
+    from postmono_posthog.evidence_file import StampedEvidenceWriter
+
+    return StampedEvidenceWriter(base, head)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-ref", required=True, help="Base ref for git diff, for example origin/master")
@@ -1125,7 +1175,17 @@ def main() -> None:
         "--summary-path",
         help="Append a Markdown summary to this file (e.g. $GITHUB_STEP_SUMMARY)",
     )
+    parser.add_argument("--postmono-out", type=Path, help="Write PostMono's selector evidence to this file")
+    parser.add_argument("--postmono-base", help="The full SHA of the diff's base, stamped into --postmono-out")
+    parser.add_argument("--postmono-head", help="The full SHA of the checked-out head, stamped into --postmono-out")
     args = parser.parse_args()
+
+    writer = None
+    if args.postmono_out is not None:
+        if not args.postmono_base or not args.postmono_head:
+            parser.error("--postmono-out needs --postmono-base and --postmono-head")
+        # Built before the selection runs, so a bad stamp fails fast and writes nothing.
+        writer = postmono_evidence_writer(args.postmono_base, args.postmono_head)
 
     try:
         result = build_result(args.base_ref)
@@ -1139,6 +1199,9 @@ def main() -> None:
     if args.summary_path:
         with Path(args.summary_path).expanduser().open("a") as fh:
             fh.write(format_summary(result))
+
+    if writer is not None:
+        writer.write(args.postmono_out, postmono_selector_answer(result, result["changed_files"]))
 
 
 if __name__ == "__main__":

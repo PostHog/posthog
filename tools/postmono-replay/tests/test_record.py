@@ -1,6 +1,5 @@
 import sys
 import json
-import shutil
 import zipfile
 import subprocess
 from pathlib import Path
@@ -9,6 +8,7 @@ from typing import Any
 import pytest
 
 import record
+from old_planner import copy_old_scripts
 from record import (
     ChangesLog,
     Checkout,
@@ -182,9 +182,22 @@ def test_selector_artifact_never_reads_as_more_trusted_than_turbo_discover_treat
         ({"event_type": "pull_request", "pr_draft": False, "skip_reason": "disabled"}, [], "unnarrowed"),
         ({"event_type": "pull_request", "pr_draft": True}, ["run-ci-backend"], "forced"),
         ({"event_type": "pull_request", "rearmed_by_queue_kick": True}, [], "recovery"),
+        ({"event_type": "pull_request", "queue_kick_state_read": False}, [], "recovery"),
+        ({"event_type": "pull_request", "queue_gated_cascades_disabled": True}, [], "recovery"),
+        ({"event_type": "pull_request"}, [], "ready"),
         ({"event_type": "schedule"}, [], "master"),
     ],
-    ids=["queue-heads-open-as-drafts", "draft-ranks-above-kill-switch", "kill-switch", "label", "rearmed", "cron"],
+    ids=[
+        "queue-heads-open-as-drafts",
+        "draft-ranks-above-kill-switch",
+        "kill-switch",
+        "label",
+        "rearmed",
+        "kick-state-unread",
+        "queue-gate-switch",
+        "predates-kick-lookup",
+        "cron",
+    ],
 )
 def test_stage_follows_the_recorded_run(telemetry: dict[str, Any], labels: list[str], stage: str) -> None:
     assert run_facts(telemetry, labels).stage() == stage
@@ -245,7 +258,7 @@ GRAPH_OUTPUT = json.dumps({"status": "ok", "isolated": [], "watched": {}, "impor
         (lambda reproduction, evidence, files: reproduction.hoglint_answer(), "{}", True),
         (lambda reproduction, evidence, files: evidence.graph(files, files, [], {"links": []}), GRAPH_OUTPUT, True),
         (lambda reproduction, evidence, files: evidence.schema_reach("abc^1"), '{"kind": "fallback"}', True),
-        (lambda reproduction, evidence, files: evidence.links([]), '{"format": 1, "links": []}', False),
+        (lambda reproduction, evidence, files: evidence.links([], "a" * 40), '{"format": 1, "links": []}', False),
     ],
     ids=["hoglint-answer", "graph", "schema-reach", "links-reader"],
 )
@@ -669,10 +682,7 @@ def test_graph_evidence_reads_the_answer_with_the_revisions_own_code(
     tmp_path: Path, graph: dict[str, list[str]] | None, complete: bool, imports: dict[str, list[str]]
 ) -> None:
     checkout = Checkout(tmp_path / "work")
-    scripts = checkout.path / ".github/scripts"
-    scripts.mkdir(parents=True)
-    for script in ("turbo-discover.js", "schema-impact.js", "hoglint-evidence.js"):
-        shutil.copy(record.REPO_ROOT / ".github/scripts" / script, scripts / script)
+    copy_old_scripts(record.REPO_ROOT, checkout.path / ".github/scripts")
     groups = {
         "alpha": {
             "passes": True,
