@@ -515,8 +515,10 @@ def replay_window(
     the data ends."""
     edit = window.edit
     window_data = data.windows[edit.id]
-    actor = data.actor(edit.group_type_index)
     last_tick = min(edit.edited_at + parameters.max_duration + HOUR, data.until)
+    # The actor holds every hour of the backtest, and `advance_with_data` filters them on each tick, so the replay keeps
+    # only the hours of this window once.
+    actor = _hours_between(data.actor(edit.group_type_index), start_of_hour(edit.edited_at), last_tick)
     observed = window.window
     suspicious_at: datetime | None = None
     max_score = 0.0
@@ -545,6 +547,14 @@ def replay_window(
         observed = replace(observed, state=outcome.state)
         tick += HOUR
     return Replay(suspicious_at=suspicious_at, close_reason=None, closed_at=None, max_score=max_score)
+
+
+def _hours_between(actor: ActorHours, start: datetime, end: datetime) -> ActorHours:
+    return replace(
+        actor,
+        hours={hour: counts for hour, counts in actor.hours.items() if start <= hour < end},
+        baseline={hour: baseline for hour, baseline in actor.baseline.items() if start <= hour < end},
+    )
 
 
 @frozen
