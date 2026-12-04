@@ -90035,6 +90035,29 @@ export namespace Schemas {
       readonly steps: readonly ReportPlanStep[];
     }
 
+    export interface ReportOpenCheck {
+      /** The follow-up check's ID. */
+      id: string;
+      /** Short label for what the check expects after the fix ships. */
+      title: string;
+      /** `metric_threshold` compares one query result with a target. `agent` has a scout judge the claim.
+       *
+       * * `metric_threshold` - Metric Threshold
+       * * `agent` - Agent */
+      kind: SignalReportCheckKindEnum;
+      /** `pending` waits for the fix to ship: for Monitoring to start where the organization has it on, otherwise for the report to resolve. `active` is scheduled to run.
+       *
+       * * `pending` - Pending
+       * * `active` - Active
+       * * `passed` - Passed
+       * * `failed` - Failed
+       * * `errored` - Errored
+       * * `inconclusive` - Inconclusive
+       * * `expired` - Expired
+       * * `cancelled` - Cancelled */
+      status: SignalReportCheckStatusEnum;
+    }
+
     export interface ReportMonitoringSummary {
       /** Where the Monitoring period stands. `not_on_track`: a check's latest interim reading misses its target. `awaiting_reading`: a metric check has no interim reading yet. `readings_hidden`: this viewer may not read the data of a metric check whose readings would decide the state. `on_track`: every metric check's latest reading meets its target. `final_check_only`: no metric check takes interim readings, so the outcome waits for the final checks. `window_ended`: every observation window has ended and final verification is due or running.
        *
@@ -90234,6 +90257,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
       /**
          * Sort key from the ranker named by the list response's ranker field, for sort=recommended and sort=personal only. Lower keys rank first, so rows from several requests merge in the order of one request. The priority ranker uses the priority rank only, from 0 (P0) to 5 (no priority). For the personal ranker, a report in the stored personal ranking gets its position in that ranking from 0, and every other report gets the number of those positions plus its priority rank. Null for every other sort.
          * @nullable
@@ -118119,6 +118147,11 @@ export namespace Schemas {
       readonly ranking: ReportRanking;
       /** The plan this report leads or is a step of, with every step in it. A report that other reports link to with `part_of` is a plan. Null when the report is in no plan, and always null in list responses, because finding a plan's steps costs several queries per report. */
       readonly plan: ReportPlan | null;
+      /**
+         * Follow-up checks that will test whether this report's fix worked, and have no verdict yet, newest first. Empty when there are none. Always null in list responses.
+         * @nullable
+         */
+      readonly open_checks: readonly ReportOpenCheck[] | null;
     }
 
     /**
