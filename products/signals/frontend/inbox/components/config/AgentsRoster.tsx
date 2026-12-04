@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
     IconArrowUpRight,
@@ -672,6 +672,7 @@ interface AgentRowProps {
     state: AgentSourceState
     product?: SourceProductStatus
     expanded: boolean
+    linked: boolean
     enablingProduct: boolean
     onExpand: () => void
     onToggle: (source: AgentRosterSource) => void
@@ -685,11 +686,35 @@ interface AgentRowProps {
     onRetryData: () => void
 }
 
+function useScrollIntoViewWhen(active: boolean): React.RefObject<HTMLDivElement> {
+    const ref = useRef<HTMLDivElement>(null)
+    useEffect(() => {
+        if (active) {
+            ref.current?.scrollIntoView({ block: 'center' })
+        }
+    }, [active])
+    return ref
+}
+
+// The open row is the one the URL names, until the person expands or collapses a row.
+function useExpandedSource(
+    linkedSource: AgentRosterSource | null
+): [AgentRosterSource | null, (source: AgentRosterSource) => void] {
+    const [toggledSource, setToggledSource] = useState<AgentRosterSource | null | undefined>(undefined)
+    const expandedSource = toggledSource === undefined ? linkedSource : toggledSource
+    const toggle = useCallback(
+        (source: AgentRosterSource) => setToggledSource(expandedSource === source ? null : source),
+        [expandedSource]
+    )
+    return [expandedSource, toggle]
+}
+
 const AgentRow = memo(function AgentRow({
     agent,
     state,
     product,
     expanded,
+    linked,
     enablingProduct,
     onExpand,
     onToggle,
@@ -703,6 +728,7 @@ const AgentRow = memo(function AgentRow({
     onRetryData,
 }: AgentRowProps): JSX.Element {
     const { armed, loading, requiresSetup, syncStatus, entities } = state
+    const rowRef = useScrollIntoViewWhen(linked)
     const status = resolveAgentStatus(armed, syncStatus)
     const productOff = product?.enabled === false
     // An off product blocks arming (the source would watch nothing), never disarming.
@@ -717,7 +743,7 @@ const AgentRow = memo(function AgentRow({
     const hasMasterSwitch = !agent.entitiesAreUserCreated
     const enabledCount = entities.filter((entity) => entity.enabled).length
     return (
-        <div data-attr="signal-source-row" data-source={agent.source}>
+        <div data-attr="signal-source-row" data-source={agent.source} ref={rowRef}>
             {/* A legacy row stays dimmed even while in use, so it reads as the older option. */}
             <div
                 className={`group flex min-h-13 items-center gap-2 px-2 py-2 transition-colors ${
@@ -847,6 +873,7 @@ export function AgentsRoster(): JSX.Element {
     const {
         externalSourceStates,
         rosterGroups,
+        linkedSource,
         sourcesLoadError,
         dataWarehouseSources,
         dataWarehouseSourcesLoading,
@@ -897,7 +924,7 @@ export function AgentsRoster(): JSX.Element {
         loadSourceConfigs,
         setAnalyticsAlertScope,
     } = useActions(signalSourcesLogic)
-    const [expandedSource, setExpandedSource] = useState<AgentRosterSource | null>(null)
+    const [expandedSource, toggleExpandedSource] = useExpandedSource(linkedSource)
     // Which modal is open is a view concern; the form and save live in sourceSteeringModalLogic.
     const [steeringTarget, setSteeringTarget] = useState<{ configs: SignalSourceConfig[]; label: string } | null>(null)
     const [issueFiltersConfigs, setIssueFiltersConfigs] = useState<SignalSourceConfig[] | null>(null)
@@ -1258,10 +1285,11 @@ export function AgentsRoster(): JSX.Element {
                     state={state}
                     product={productStatusBySource[agent.source]}
                     expanded={expandedSource === agent.source}
+                    linked={linkedSource === agent.source}
                     enablingProduct={
                         !!enablingProduct && enablingProduct === productStatusBySource[agent.source]?.enablement
                     }
-                    onExpand={() => setExpandedSource((current) => (current === agent.source ? null : agent.source))}
+                    onExpand={() => toggleExpandedSource(agent.source)}
                     onToggle={handleToggle}
                     onToggleEntity={handleToggleEntity}
                     onEnableProduct={(product) => product.enablement && enableSourceProduct(product.enablement)}
@@ -1286,6 +1314,8 @@ export function AgentsRoster(): JSX.Element {
             sourceConfigsLoading,
             productStatusBySource,
             expandedSource,
+            toggleExpandedSource,
+            linkedSource,
             enablingProduct,
             handleToggle,
             handleToggleEntity,

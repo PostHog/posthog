@@ -130294,6 +130294,10 @@ export namespace Schemas {
       scouts: ScoutSpend[];
       /** Total scout run usage in the period. */
       scout_spend: SpendAmount;
+      /** Total usage for implementation tasks started in the period, triggered by reviewers or scouts. */
+      implementation_spend: SpendAmount;
+      /** Reports now in the inbox that entered it in the period, counted across the project's environments. A report that new signals reopened counts from its latest promotion. */
+      report_count: number;
     }
 
     /**
