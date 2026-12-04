@@ -112,9 +112,19 @@ def _refs_in_given_order(dashboard_ids: Sequence[int]) -> tuple[DashboardRef, ..
 
 
 def home_dashboard_insights(*, team: "Team", user: User, limit: int) -> DashboardInsights | None:
-    homepage = UserHomeSettings.objects.filter(team=team, user=user).values_list("homepage", flat=True).first()
-    match = re.search(r"/dashboard/(\d+)", str((homepage or {}).get("pathname") or ""))
-    dashboard_id = int(match.group(1)) if match else team.primary_dashboard_id
+    settings = (
+        UserHomeSettings.objects.filter(team=team, user=user)
+        .values("homepage", "primary_dashboard_id", "primary_dashboard_is_personal")
+        .first()
+    ) or {}
+    match = re.search(r"/dashboard/(\d+)", str((settings.get("homepage") or {}).get("pathname") or ""))
+    dashboard_id: int | None
+    if match:
+        dashboard_id = int(match.group(1))
+    elif settings.get("primary_dashboard_is_personal"):
+        dashboard_id = settings["primary_dashboard_id"]
+    else:
+        dashboard_id = team.primary_dashboard_id
     if dashboard_id is None:
         return None
     return dashboard_insights(team=team, user=user, dashboard_id=dashboard_id, limit=limit)

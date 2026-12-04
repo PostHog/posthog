@@ -2472,11 +2472,16 @@ class DashboardSerializer(DashboardMetadataSerializer):
         if validated_data.get("deleted", False):
             self._delete_related_tiles(instance, self.validated_data.get("delete_insights", False))
             from posthog.models.team import Team
+            from posthog.models.user_home_settings import UserHomeSettings
 
             Team.objects.filter(
                 primary_dashboard=instance,
                 id=instance.team_id,
             ).update(primary_dashboard=None)
+            # Users who picked this dashboard go back to the project's dashboard rather than an empty Today page.
+            UserHomeSettings.objects.filter(team_id=instance.team_id, primary_dashboard=instance).update(
+                primary_dashboard=None, primary_dashboard_is_personal=False
+            )
             clear_home_tab_dashboard(team_id=instance.team_id, dashboard_id=instance.id)
             group_dashboard_ids = self.context.get("group_type_mapping_dashboard_ids")
             if group_dashboard_ids is None or instance.id in group_dashboard_ids:

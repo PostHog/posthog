@@ -5,7 +5,7 @@ from posthog.test.base import APIBaseTest
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.models import Organization, UserHomeSettings
+from posthog.models import Organization, Team, UserHomeSettings
 from posthog.test.id_jag import id_jag_access_token
 
 
@@ -40,7 +40,44 @@ class TestUserHomeSettingsAPI(APIBaseTest):
             {
                 "tabs": [],
                 "homepage": None,
+                "primary_dashboard": None,
+                "primary_dashboard_is_personal": False,
             },
+        )
+
+    @parameterized.expand(
+        [
+            ("a dashboard in this project", "own", status.HTTP_200_OK),
+            ("no dashboard", None, status.HTTP_200_OK),
+            ("a dashboard in another project", "other", status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_choosing_a_primary_dashboard_changes_only_the_users_today_page(
+        self, _name: str, pick: str | None, expected_status: int
+    ) -> None:
+        def create_dashboard(team: Team, name: str) -> int:
+            response = self.client.post(f"/api/projects/{team.id}/dashboards/", {"name": name}, format="json")
+            return response.json()["id"]
+
+        project_dashboard_id = create_dashboard(self.team, "Project")
+        self.team.primary_dashboard_id = project_dashboard_id
+        self.team.save()
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        dashboard_id = {
+            "own": create_dashboard(self.team, "Mine"),
+            "other": create_dashboard(other_team, "Elsewhere"),
+            None: None,
+        }[pick]
+
+        response = self.client.patch("/api/user_home_settings/@me/", {"primary_dashboard": dashboard_id}, format="json")
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.primary_dashboard_id, project_dashboard_id)
+        retrieved = self.client.get("/api/user_home_settings/@me/").json()
+        self.assertEqual(
+            (retrieved["primary_dashboard"], retrieved["primary_dashboard_is_personal"]),
+            (dashboard_id, True) if expected_status == status.HTTP_200_OK else (None, False),
         )
 
     def test_update_tabs_and_homepage(self):
@@ -86,6 +123,8 @@ class TestUserHomeSettingsAPI(APIBaseTest):
             {
                 "tabs": [expected_tab],
                 "homepage": expected_homepage,
+                "primary_dashboard": None,
+                "primary_dashboard_is_personal": False,
             },
         )
 

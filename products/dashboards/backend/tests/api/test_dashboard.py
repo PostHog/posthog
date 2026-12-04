@@ -26,7 +26,7 @@ from posthog.api.test.dashboards import DashboardAPI
 from posthog.caching.insight_result import InsightResult
 from posthog.constants import AvailableFeature
 from posthog.ip_restrictions import get_ip_restrictions_for_principal
-from posthog.models import Tag, Team, User
+from posthog.models import Tag, Team, User, UserHomeSettings
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
@@ -1608,12 +1608,17 @@ class TestDashboard(APIBaseTest, QueryMatchingTest):
         self.team.primary_dashboard_id = dashboard_id
         self.team.save()
         dashboards_api.set_home_tab_dashboard(team_id=self.team.id, dashboard_id=dashboard_id)
+        personal = UserHomeSettings.objects.create(
+            team=self.team, user=self.user, primary_dashboard_id=dashboard_id, primary_dashboard_is_personal=True
+        )
 
         self.dashboard_api.soft_delete(dashboard_id, "dashboards")
 
         self.team.refresh_from_db()
+        personal.refresh_from_db()
         assert self.team.primary_dashboard is None
         assert dashboards_api.home_tab_dashboard_id(team_id=self.team.id) is None
+        assert (personal.primary_dashboard_id, personal.primary_dashboard_is_personal) == (None, False)
 
     def test_home_dashboard_ignores_bulk_soft_deleted_dashboard(self):
         dashboard = Dashboard.objects.create(team=self.team, name="Home")
