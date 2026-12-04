@@ -15,6 +15,7 @@ from parameterized import parameterized
 from tools.runtime_test_map import FORMAT_VERSION, merge_command, read_record
 from tools.runtime_test_map_plugin import RuntimeTestMapRecorder
 from tools.runtime_test_selection import (
+    SUBPROCESS_TESTS,
     ChangedPath,
     FileChange,
     ImportGraph,
@@ -70,6 +71,30 @@ def select(changes: list[ChangedPath]) -> frozenset[str] | None:
         ),
         ("deleted test file is not selected", [ChangedPath("D", "posthog/test/test_gone.py")], set()),
         ("frontend file selects nothing", [ChangedPath("M", "frontend/src/app.tsx")], set()),
+        (
+            "python source change runs subprocess tests",
+            [ChangedPath("M", "posthog/api/views.py")],
+            set(SUBPROCESS_TESTS),
+        ),
+        (
+            "migration falls back to snob",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
+        ),
+        (
+            "migration named like a test falls back to snob",
+            [ChangedPath("M", "posthog/clickhouse/migrations/0999_events_test.py")],
+            {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
+        ),
+        (
+            "renamed subprocess test is not selected under its old path",
+            [
+                ChangedPath("M", "posthog/api/views.py"),
+                ChangedPath("D", "posthog/hogql/test/test_no_django_imports.py"),
+                ChangedPath("A", "posthog/hogql/test/test_django_free_imports.py"),
+            ],
+            {"posthog/hogql/test/test_django_free_imports.py", "posthog/api/test/test_event_definition_python.py"},
+        ),
     ]
 )
 def test_selects_tests_for_changed_files(_name: str, changes: list[ChangedPath], expected: set[str] | None) -> None:
@@ -85,6 +110,10 @@ def build():
     return 1
 
 
+def unmapped():
+    return 3
+
+
 class Report:
     kind = "daily"
 
@@ -94,10 +123,10 @@ class Report:
 PYTHON_RECORD = {
     "version": FORMAT_VERSION,
     "units": [
-        "posthog/models/report.py::build",
-        "posthog/models/report.py::Report.render",
-        "posthog/models/report.py::<module>",
-        "posthog/models/report.py::Report",
+        "posthog/queries/report.py::build",
+        "posthog/queries/report.py::Report.render",
+        "posthog/queries/report.py::<module>",
+        "posthog/queries/report.py::Report",
         "posthog/api/views.py::<module>",
     ],
     "global": [2, 3],
@@ -129,18 +158,68 @@ PYTHON_RECORD = {
         ),
         ("global class body under the full policy runs everything", 'kind = "daily"', 'kind = "x"', "full", None),
         ("syntax error runs everything", "return 1", "return (", "reach", None),
+        (
+            "existing function the map has not seen falls back to snob",
+            "return 3",
+            "return 30",
+            "reach",
+            {"posthog/test/test_snob_pick.py"},
+        ),
+        (
+            "method added to an existing class reaches importers",
+            "    def render(self):",
+            "    def summary(self):\n        return 5\n\n    def render(self):",
+            "reach",
+            {"posthog/test/test_build.py", "posthog/test/test_render.py", "posthog/test/test_views.py"},
+        ),
+        (
+            "added function selects nothing on its own",
+            "class Report:",
+            "def added():\n    return 3\n\n\nclass Report:",
+            "reach",
+            set(),
+        ),
+        (
+            "model class body change falls back to snob",
+            'kind = "daily"',
+            'kind = "hourly"',
+            "reach",
+            {"posthog/test/test_snob_pick.py"},
+            "posthog/models/report.py",
+        ),
+        (
+            "standalone models module class body change falls back to snob",
+            'kind = "daily"',
+            'kind = "hourly"',
+            "reach",
+            {"posthog/test/test_snob_pick.py"},
+            "posthog/models.py",
+        ),
+        (
+            "model module constant change stays on the map",
+            "import os",
+            "import os\nLIMIT = 5",
+            "reach",
+            set(),
+            "posthog/models/report.py",
+        ),
     ]
 )
 def test_selects_tests_for_python_changes(
-    _name: str, old: str, new: str, global_policy: str, expected: set[str] | None
+    _name: str,
+    old: str,
+    new: str,
+    global_policy: str,
+    expected: set[str] | None,
+    path: str = "posthog/queries/report.py",
 ) -> None:
     graph = ImportGraph([])
-    graph.importers["posthog/models/report.py"] = {"posthog/models/__init__.py"}
-    graph.importers["posthog/models/__init__.py"] = {"posthog/api/views.py"}
+    graph.importers["posthog/queries/report.py"] = {"posthog/queries/__init__.py"}
+    graph.importers["posthog/queries/__init__.py"] = {"posthog/api/views.py"}
     selector = RuntimeSelector(RuntimeTestMap(PYTHON_RECORD), graph, global_policy)
     selection = RuntimeSelection()
     selector.select_for_python_change(
-        selection, FileChange.between("posthog/models/report.py", REPORT_SOURCE, REPORT_SOURCE.replace(old, new))
+        selection, FileChange.between(path, REPORT_SOURCE, REPORT_SOURCE.replace(old, new))
     )
     selected = hybrid_tests(selection, SNOB)
     assert (None if selected is None else set(selected)) == expected
@@ -170,6 +249,57 @@ def test_unread_file_output_follows_snob(
     _name: str, snob: SnobSelection | None, tests: set[str], full_run_reasons: list[str], used_snob: bool
 ) -> None:
     runtime = RuntimeSelection(unread_files=["posthog/queries/other.sql"])
+    output = selection_output(runtime, snob, Path("map.json.gz"))
+    assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
+    assert output["ast"] == {"full_run_reasons": full_run_reasons}
+    assert output["runtime"]["used_snob"] is used_snob
+
+
+@parameterized.expand(
+    [
+        (
+            "python change without a fallback skips snob",
+            [ChangedPath("M", "posthog/api/views.py")],
+            None,
+            set(SUBPROCESS_TESTS),
+            [],
+            False,
+        ),
+        (
+            "migration with snob uses snob",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            SNOB,
+            {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
+            [],
+            True,
+        ),
+        (
+            "migration without snob names the migration and the missing snob",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            None,
+            set(),
+            ["model_change:posthog/migrations/0999_add_field.py", "snob:no_selection"],
+            False,
+        ),
+        (
+            "migration with failed snob names the migration and the snob failure",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            SnobSelection.from_output({"snob": {"status": "error"}}),
+            set(),
+            ["model_change:posthog/migrations/0999_add_field.py", "snob:snob_error"],
+            False,
+        ),
+    ]
+)
+def test_python_change_output_follows_fallback_reasons(
+    _name: str,
+    changes: list[ChangedPath],
+    snob: SnobSelection | None,
+    tests: set[str],
+    full_run_reasons: list[str],
+    used_snob: bool,
+) -> None:
+    runtime = RuntimeSelector(RuntimeTestMap(RECORD), ImportGraph([])).select("base", "head", changes)
     output = selection_output(runtime, snob, Path("map.json.gz"))
     assert output["combined"] == {"tests": sorted(tests), "count": len(tests)}
     assert output["ast"] == {"full_run_reasons": full_run_reasons}

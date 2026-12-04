@@ -387,6 +387,57 @@ describe('judgeBars', () => {
 
         expect(pickup).toEqual({ ...expected, limit: seconds })
     })
+
+    const READ_BAR: Named[] = [{ name: 'pg_read_bytes_per_minute_under', params: { bytes: 1000 } }]
+    const readAtPerMinute = (perMinute: number): BarEvidence['reads'] =>
+        Array.from({ length: 25 }, (_, i) => ({ at: T + i * 5000, bytes: 50_000 + (perMinute * i) / 12 }))
+
+    it.each<[string, BarEvidence['reads'], Partial<BarResult>]>([
+        ['holds when the reader sent under the bar each minute', readAtPerMinute(600), { passed: true }],
+        [
+            'breaks at the step whose reads crossed the bar',
+            readAtPerMinute(1800),
+            { passed: false, breakingPoint: expect.objectContaining({ scale: 1, value: 1800, part: 'db:reader' }) },
+        ],
+        [
+            'charges the last step for its own minute, not for the quiet convergence after it',
+            [
+                ...Array.from({ length: 25 }, (_, i) => ({
+                    at: T + i * 5000,
+                    bytes: i <= 12 ? 50 * i : 600 + 150 * (i - 12),
+                })),
+                ...[125, 180, 240].map((atS) => ({ at: T + atS * 1000, bytes: 2400 })),
+            ],
+            { passed: false, breakingPoint: expect.objectContaining({ scale: 10, value: 1800 }) },
+        ],
+        [
+            'counts a burst between two samples in the step it may have come from',
+            [
+                { at: T, bytes: 0 },
+                { at: T + 58_000, bytes: 0 },
+                { at: T + 63_000, bytes: 5000 },
+                { at: T + 120_000, bytes: 5000 },
+            ],
+            { passed: false, breakingPoint: expect.objectContaining({ scale: 1, value: 5000 }) },
+        ],
+        [
+            'leaves the last step unread when no sample came at or after its end',
+            Array.from({ length: 23 }, (_, i) => ({
+                at: T + i * 5000,
+                bytes: i <= 12 ? 50 * i : 600 + 150 * (i - 12),
+            })),
+            { passed: false, unjudged: expect.stringContaining('read proxy') },
+        ],
+        [
+            'stays unjudged when the events consumer read past the edge',
+            undefined,
+            { passed: false, unjudged: expect.stringContaining('read proxy') },
+        ],
+    ])('pg_read_bytes_per_minute_under %s', (_story, reads, expected) => {
+        expect(judgeBars(READ_BAR, evidence({ reads }))).toEqual([
+            { name: 'pg_read_bytes_per_minute_under', unit: 'bytes/min', limit: 1000, ...expected },
+        ])
+    })
 })
 
 describe('stepReadingsOf', () => {

@@ -5,9 +5,9 @@ on:
         branches: [master]
     pull_request:
         # Draft PRs run build + unit tests only; the integration tests (which boot
-        # the full PostHog backend and trigger on any non-pytest Python change) run
-        # when the PR is marked ready for review. The merge queue's trunk-merge/**
-        # run is the gate.
+        # the full PostHog backend) run when the PR is marked ready for review. The
+        # merge queue's trunk-merge/** run is the gate, and it is the only PR lane
+        # where a backend-only Python change starts the integration tests.
         # The `no-ci` label silences this workflow on a draft entirely (prototypes).
         # No labeled/unlabeled triggers here, so it takes effect from the next push.
         types: [opened, synchronize, reopened, ready_for_review]
@@ -36,7 +36,7 @@ env:
     SCHEMA_CACHE_EPOCH: v2
     # Bump to abandon every cached ClickHouse schema snapshot (see .github/scripts/clickhouse_schema_cache.py).
     CH_SCHEMA_CACHE_EPOCH: v1
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # Shared by the integration-tests build and warm-feature-flags-binary, and part of the binary's key.
     FEATURE_FLAGS_RUST_TOOLCHAIN: '1.91.1'
     # Debug assertions off: debug_assert! checks intentionally panic on data invariant
@@ -63,6 +63,15 @@ jobs:
         name: Determine need to run MCP checks
         outputs:
             mcp: ${{ steps.filter.outputs.mcp || 'true' }}
+            # The API lists at most 3000 files, and a rename expands to two paths. When the
+            # count disagrees with the pull request, the list may miss a backend file, so
+            # mcp-backend falls back to true and the queue run keeps the integration tests.
+            mcp-backend: >-
+                ${{ (steps.filter.outputs.mcp-backend || 'true') == 'true'
+                    || github.event.pull_request.changed_files == null
+                    || steps.filter.outputs.all_files_count == ''
+                    || steps.filter.outputs.all_files_count >= 3000
+                    || steps.filter.outputs.all_files_count != github.event.pull_request.changed_files }}
             mcp-typescript: ${{ steps.filter.outputs.mcp-typescript || 'true' }}
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -70,9 +79,6 @@ jobs:
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
 
-            # MCP integration tests boot the full PostHog backend (Django web server,
-            # Celery worker, migrations, demo data), so the filter stays broad: any
-            # non-pytest Python change across the app triggers it.
             - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -92,22 +98,29 @@ jobs:
                   token: ${{ steps.app-token.outputs.token || github.token }}
                   reuse-checks: MCP Tests Pass
                   reuse-proof-checks: Build Package
-                  reuse-blocking-labels: ci-no-reuse
+                  # mcp-backend is in scope because the integration tests boot that backend
+                  # code: a push that changes it must not reuse an earlier green result.
+                  # all_files matches every path, so it stays out or reuse never fires.
+                  reuse-filters: |
+                      mcp
+                      mcp-backend
+                      mcp-typescript
+                  reuse-blocking-labels: |
+                      run-ci-mcp
+                      ci-no-reuse
                   reuse-disabled: ${{ vars.DISABLE_CI_REUSE }}
                   filters: |
+                      # Only its count is read, to detect a file list the API truncated.
+                      all_files:
+                        - '**'
                       mcp:
                         # MCP service and per-product tool/UI-app configs
                         - 'services/mcp/**'
                         - 'products/*/mcp/**'
                         # Bundled into the MCP server (parser recipe tools)
                         - 'packages/llm-normalizer/**'
-                        # MCP integration tests exercise the full PostHog backend
-                        - 'posthog/**/*.py'
                         # The personhog gRPC stubs the backend's person reads go through
                         - 'packages/personhog-proto/**'
-                        - 'ee/**/*.py'
-                        - 'common/**/*.py'
-                        - 'products/*/backend/**/*.py'
                         # Query schemas used by MCP analytics tools
                         - 'frontend/src/queries/schema.json'
                         # Widget catalog the notebook cell tools validate against
@@ -160,6 +173,18 @@ jobs:
                         - '.github/scripts/clickhouse_schema_cache.py'
                         - '.github/clickhouse-schema-cache/**'
                         - '.github/workflows/mcp-publish.yml'
+                      # Backend Python source that the integration tests boot (Django web
+                      # server, Celery worker, migrations, demo data). Build and unit tests
+                      # never read these files, so this filter starts only the integration
+                      # tests. On a pull request it starts them only in the merge queue run;
+                      # a regular pull request runs them when an `mcp` file changes. So a
+                      # backend change that breaks an MCP tool fails in the queue, not on its
+                      # pull request.
+                      mcp-backend:
+                        - 'posthog/**/*.py'
+                        - 'ee/**/*.py'
+                        - 'common/**/*.py'
+                        - 'products/*/backend/**/*.py'
                         # The integration tests drive a running Django server over HTTP and
                         # never import pytest modules, so exclude them. Narrow on purpose:
                         #  - modules, not whole test/ dirs: those also hold runtime code, such
@@ -169,10 +194,6 @@ jobs:
                         #    colocated-test convention. Under posthog/ that suffix names
                         #    production code this suite runs (ClickHouse migrations, UDF
                         #    scripts copied into ClickHouse during setup).
-                        #  - per-tree prefixes, because an exclude is tested against every file
-                        #    the filter sees, not just the include it sits next to: a bare
-                        #    '!**/conftest.py' would also veto tools/hogli/tests/conftest.py,
-                        #    which the tools/hogli/** include above covers.
                         - '!posthog/**/test_*.py'
                         - '!posthog/**/conftest.py'
                         - '!ee/**/test_*.py'
@@ -275,7 +296,7 @@ jobs:
 
     unit-tests:
         name: Unit Tests
-        runs-on: depot-ubuntu-24.04-4
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04-4' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         needs: changes
         # Not on master push — master coverage comes from the hourly run (see `schedule`).
@@ -463,7 +484,7 @@ jobs:
     integration-tests:
         name: Integration Tests
         # GitHub's ref-isolated cache keeps the hourly lane on master-produced dumps.
-        runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-24.04' || 'depot-ubuntu-24.04-4' }}
+        runs-on: ${{ (github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && 'ubuntu-24.04' || 'depot-ubuntu-24.04-4' }}
         needs: changes
         # Sized for a schema-cache miss (full migrate from scratch), not just a hit.
         timeout-minutes: 45
@@ -472,14 +493,27 @@ jobs:
             contents: read
             pull-requests: read
             actions: read
-        # Skipped on drafts: these boot the full PostHog backend and trigger on any
-        # non-pytest Python change, so they're the expensive half of this workflow.
-        # Build and unit tests still run on drafts; the `MCP Tests Pass` aggregator
-        # treats skipped as success, and the merge queue's trunk-merge/** run is the gate.
+        # Skipped on drafts: these boot the full PostHog backend, so they're the
+        # expensive half of this workflow. Build and unit tests still run on drafts;
+        # the `MCP Tests Pass` aggregator treats skipped as success, and the merge
+        # queue's trunk-merge/** run is the gate.
+        # A backend-only Python change (mcp-backend) starts them in the merge queue and
+        # on the hourly schedule. On a regular pull request it starts them only with the
+        # `run-ci-mcp` label, which lets an author check a fix after the queue ejects the
+        # pull request. The label takes effect on the next push, because the workflow has
+        # no `labeled` trigger and a re-run reads the labels of the original event.
         # Not on master push either — see the hourly `schedule` trigger.
         if: >-
-            needs.changes.outputs.mcp == 'true' && github.event_name != 'push'
+            github.event_name != 'push'
             && (github.event.pull_request.draft != true || startsWith(github.head_ref, 'trunk-merge/'))
+            && (
+            needs.changes.outputs.mcp == 'true'
+            || (needs.changes.outputs.mcp-backend == 'true' && (
+            github.event_name != 'pull_request'
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || contains(github.event.pull_request.labels.*.name, 'run-ci-mcp')
+            ))
+            )
         env:
             OPT_OUT_CAPTURE: 1
             MCP_CATALOG_SYNC_ON_WORKER_READY: 0
@@ -1209,7 +1243,7 @@ jobs:
                   fi
 
                   # Pass if no MCP changes detected (jobs were skipped)
-                  if [[ "${{ needs.changes.outputs.mcp }}" != "true" && "${{ needs.changes.outputs.mcp-typescript }}" != "true" ]]; then
+                  if [[ "${{ needs.changes.outputs.mcp }}" != "true" && "${{ needs.changes.outputs.mcp-backend }}" != "true" && "${{ needs.changes.outputs.mcp-typescript }}" != "true" ]]; then
                     echo "MCP checks were skipped (no relevant changes)."
                     exit 0
                   fi

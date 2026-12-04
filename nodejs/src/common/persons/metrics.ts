@@ -1,32 +1,4 @@
-import { Counter, Histogram, Summary, exponentialBuckets } from 'prom-client'
-
-import { InternalPerson } from '~/types'
-
-export const personPropertiesSizeViolationCounter = new Counter({
-    name: 'person_properties_size_violations_total',
-    help: 'Number of person properties size violations',
-    labelNames: ['violation_type'],
-})
-
-export const oversizedPersonPropertiesTrimmedCounter = new Counter({
-    name: 'oversized_person_properties_trimmed',
-    help: 'Number of oversized person properties trimmed',
-    labelNames: ['result'],
-})
-
-export const personMethodCallsPerBatchHistogram = new Histogram({
-    name: 'person_method_calls_per_batch',
-    help: 'Number of calls to each person store method per distinct ID per batch',
-    labelNames: ['method'],
-    buckets: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, Infinity],
-})
-
-export const personDatabaseOperationsPerBatchHistogram = new Histogram({
-    name: 'person_database_operations_per_batch',
-    help: 'Number of database operations per distinct ID per batch',
-    labelNames: ['operation'],
-    buckets: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, Infinity],
-})
+import { Counter, Histogram } from 'prom-client'
 
 export const personResolveKeysPerCallHistogram = new Histogram({
     name: 'person_resolve_keys_per_call',
@@ -34,126 +6,6 @@ export const personResolveKeysPerCallHistogram = new Histogram({
     labelNames: ['backend', 'site'],
     buckets: [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, Infinity],
 })
-
-export const totalPersonUpdateLatencyPerBatchHistogram = new Histogram({
-    name: 'total_person_update_latency_per_batch_seconds',
-    help: 'Total latency of person update per distinct ID per batch',
-    labelNames: ['update_type'],
-    buckets: exponentialBuckets(0.025, 4, 7),
-})
-
-export const personCacheOperationsCounter = new Counter({
-    name: 'person_cache_operations_total',
-    help: 'Total number of cache hits and misses',
-    labelNames: ['cache', 'operation'],
-})
-
-export const personFetchForCheckingCacheOperationsCounter = new Counter({
-    name: 'person_fetch_for_checking_cache_operations_total',
-    help: 'Number of operations on the fetchForChecking cache',
-    labelNames: ['operation'],
-})
-
-export const personFetchForUpdateCacheOperationsCounter = new Counter({
-    name: 'person_fetch_for_update_cache_operations_total',
-    help: 'Number of operations on the fetchForUpdate cache',
-    labelNames: ['operation'],
-})
-
-export const personOperationLatencyByVersionSummary = new Summary({
-    name: 'person_operation_latency_by_version',
-    help: 'Latency distribution of person by version',
-    labelNames: ['operation', 'version_bucket'],
-})
-
-export const personPropertyKeyUpdateCounter = new Counter({
-    name: 'person_property_key_update_total',
-    help: 'Number of person updates triggered by this property value changing.',
-    labelNames: ['key'],
-})
-
-export const personMergeFailureCounter = new Counter({
-    name: 'person_merge_failure_total',
-    help: 'Number of person merges that failed',
-    labelNames: ['call'], // $identify, $create_alias, $merge_dangerously
-})
-
-export const personCacheSizeHistogram = new Histogram({
-    name: 'person_cache_size',
-    help: 'Size of the person cache',
-    buckets: [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, Infinity],
-})
-
-export const personOptimisticUpdateConflictsPerBatchCounter = new Counter({
-    name: 'person_optimistic_update_conflicts_per_batch_total',
-    help: 'Number of optimistic update conflicts per batch',
-})
-
-// Flush instrumentation metrics
-export const personFlushOperationsCounter = new Counter({
-    name: 'person_flush_operations_total',
-    help: 'Total number of flush operations by outcome',
-    labelNames: ['db_write_mode', 'outcome'], // outcome: success, error, fallback
-})
-
-export const personFlushLatencyHistogram = new Histogram({
-    name: 'person_flush_latency_seconds',
-    help: 'Latency of flush operations',
-    labelNames: ['db_write_mode'],
-    buckets: exponentialBuckets(0.001, 2, 12), // 1ms to ~4s
-})
-
-export const personFlushBatchSizeHistogram = new Histogram({
-    name: 'person_flush_batch_size',
-    help: 'Number of person updates processed in a single flush',
-    labelNames: ['db_write_mode'],
-    buckets: [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, Infinity],
-})
-
-export const personWriteMethodAttemptCounter = new Counter({
-    name: 'person_write_method_attempt_total',
-    help: 'Number of attempts for each write method',
-    labelNames: ['db_write_mode', 'method', 'outcome'], // method: no_assert, assert_version; outcome: success, retry, fallback
-})
-
-export const personFallbackOperationsCounter = new Counter({
-    name: 'person_fallback_operations_total',
-    help: 'Number of fallback operations triggered',
-    labelNames: ['db_write_mode', 'fallback_reason'], // fallback_reason: max_retries, error, conflict
-})
-
-export function getVersionBucketLabel(version: number): string {
-    if (version === 0) {
-        return 'v0'
-    }
-    if (version <= 50) {
-        return 'v1-50'
-    }
-    if (version <= 100) {
-        return 'v51-100'
-    }
-    if (version <= 1000) {
-        return 'v101-1000'
-    }
-    if (version <= 10000) {
-        return 'v1001-10000'
-    }
-    if (version <= 100000) {
-        return 'v10001-100000'
-    }
-    if (version <= 1000000) {
-        return 'v100001-1000000'
-    }
-    return 'v1000001+'
-}
-
-export function observeLatencyByVersion(person: InternalPerson | undefined, start: number, operation: string) {
-    if (!person) {
-        return
-    }
-    const versionBucket = getVersionBucketLabel(person.version)
-    personOperationLatencyByVersionSummary.labels(operation, versionBucket).observe(performance.now() - start)
-}
 
 export const personProfileUpdateOutcomeCounter = new Counter({
     name: 'person_profile_update_outcome_total',
@@ -167,35 +19,10 @@ export const personProfileIgnoredPropertiesCounter = new Counter({
     labelNames: ['property'],
 })
 
-export const personProfileBatchUpdateOutcomeCounter = new Counter({
-    name: 'person_profile_batch_update_outcome_total',
-    help: 'Outcome of person profile update operations at batch level',
-    labelNames: ['outcome'], // outcome: changed, ignored, no_change
-})
-
-export const personProfileBatchIgnoredPropertiesCounter = new Counter({
-    name: 'person_profile_batch_ignored_properties_total',
-    help: 'Count of specific properties that were ignored during person profile updates at batch level',
-    labelNames: ['property'],
-})
-
 export const personCreateConflictResolvedCounter = new Counter({
     name: 'person_create_conflict_resolved_total',
     help: 'Person creations that lost the (team_id, uuid) key, by how the conflict was resolved',
     // uuid: resolved to the row already holding the uuid, after recovery by distinct ID found nothing
     // none: the holder was gone by the time we looked, so the create failed
     labelNames: ['resolved_by'],
-})
-
-export const personStrayDistinctIdTombstonedCounter = new Counter({
-    name: 'person_stray_distinct_id_tombstoned_total',
-    help: 'Live distinct id mappings on a tombstoned person that a write tombstoned so it could reuse the distinct id',
-    labelNames: ['operation'],
-})
-
-export const personJsonFieldSizeHistogram = new Histogram({
-    name: 'person_json_field_size_bytes',
-    help: 'Approximate size in bytes of serialized JSON fields (using string length as proxy for performance)',
-    labelNames: ['operation', 'field'], // operation: createPerson, updatePerson; field: properties
-    buckets: [100, 500, 1024, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576], // 100B, 500B, 1KB, 4KB, 8KB, 16KB, 32KB, 64KB, 128KB, 256KB, 512KB, 1MB
 })
