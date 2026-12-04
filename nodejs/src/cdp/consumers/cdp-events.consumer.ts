@@ -34,7 +34,7 @@ import {
     counterUnmatchedEventNameInvoked,
 } from './metrics'
 import { PUSH_NOTIFICATION_OPENED_EVENT, buildPushOpenedMetric } from './push-open-tracking'
-import { queueRetryingRefusals } from './queue-retrying-refusals'
+import { MIN_RETRY_BUDGET_MS, queueRetryingRefusals } from './queue-retrying-refusals'
 
 const isEventObject = (value: unknown): value is RawClickHouseEvent =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -242,6 +242,11 @@ export class CdpEventsConsumer<
         const budgetMs = this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS
         if (budgetMs <= 0) {
             return
+        }
+        if (budgetMs < MIN_RETRY_BUDGET_MS) {
+            throw new Error(
+                `CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS (${budgetMs}) must be 0 or at least ${MIN_RETRY_BUDGET_MS}: a shorter budget leaves no room for a retry`
+            )
         }
         const limits = {
             CONSUMER_REBALANCE_TIMEOUT_MS: this.config.CONSUMER_REBALANCE_TIMEOUT_MS,

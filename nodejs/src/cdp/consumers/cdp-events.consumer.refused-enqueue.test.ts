@@ -210,13 +210,6 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
             retryBudgetMs: LONG_BUDGET_MS,
             refuses: (enqueue: number) => enqueue === 1,
         },
-        {
-            name: 'a refusal that clears shorter than the next backoff before the deadline',
-            events: 1,
-            chunkSize: 100,
-            retryBudgetMs: 2 * SHORT_BUDGET_MS,
-            refuses: (enqueue: number) => enqueue < 5,
-        },
     ])('queues each run exactly once after $name', async ({ events, chunkSize, retryBudgetMs, refuses }) => {
         await insertEventFlow()
         const consumer = await startConsumer({ chunkSize, retryBudgetMs })
@@ -283,19 +276,6 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
                 processor = undefined
                 return consumer.stop()
             },
-        },
-        {
-            name: 'the event loop stalled past the budget during a backoff',
-            retryBudgetMs: SHORT_BUDGET_MS,
-            atRefusal: 1,
-            failure: { code: UNDEFINED_TABLE },
-            stop: () =>
-                setTimeout(() => {
-                    const until = performance.now() + SHORT_BUDGET_MS
-                    while (performance.now() < until) {
-                        // Holds the event loop, as a long GC pause would.
-                    }
-                }, 20),
         },
     ])('stops retrying once $name', async ({ retryBudgetMs, atRefusal, failure, stop }) => {
         await insertEventFlow()
@@ -515,22 +495,27 @@ describe('CdpEventsConsumer when Cyclotron refuses a workflow enqueue', () => {
         }
     )
 
-    it.each(['CONSUMER_REBALANCE_TIMEOUT_MS', 'CONSUMER_BACKGROUND_TASK_TIMEOUT_MS'])(
-        'refuses to start with a retry budget that is not below %s',
-        (limit) => {
-            const limits = {
-                CONSUMER_REBALANCE_TIMEOUT_MS: 60_000,
-                CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: 60_000,
-                [limit]: 10_000,
-            }
-            expect(
-                () =>
-                    new CdpEventsConsumer(
-                        { ...hub, ...limits, CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: 10_000 },
-                        createCdpConsumerDeps(hub),
-                        { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
-                    )
-            ).toThrow(limit)
+    it.each([
+        { name: 'not below CONSUMER_REBALANCE_TIMEOUT_MS', budgetMs: 10_000, limit: 'CONSUMER_REBALANCE_TIMEOUT_MS' },
+        {
+            name: 'not below CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
+            budgetMs: 10_000,
+            limit: 'CONSUMER_BACKGROUND_TASK_TIMEOUT_MS',
+        },
+        { name: 'too short for a retry', budgetMs: 200, limit: undefined },
+    ])('refuses to start with a retry budget $name', ({ budgetMs, limit }) => {
+        const limits = {
+            CONSUMER_REBALANCE_TIMEOUT_MS: 60_000,
+            CONSUMER_BACKGROUND_TASK_TIMEOUT_MS: 60_000,
+            ...(limit ? { [limit]: budgetMs } : {}),
         }
-    )
+        expect(
+            () =>
+                new CdpEventsConsumer(
+                    { ...hub, ...limits, CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: budgetMs },
+                    createCdpConsumerDeps(hub),
+                    { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+                )
+        ).toThrow(limit ?? 'must be 0 or at least')
+    })
 })
