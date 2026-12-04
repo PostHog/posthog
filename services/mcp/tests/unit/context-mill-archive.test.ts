@@ -31,7 +31,7 @@ describe('fetchAndExtractEntries', () => {
         vi.restoreAllMocks()
     })
 
-    it('serves the manifest entries whose backing file is in the archive and repacks the omnibus skills', async () => {
+    it('serves the manifest entries whose backing file is in the archive and repacks the omnibus skills, a renamed one once', async () => {
         vi.spyOn(console, 'warn').mockImplementation(() => {})
         const manifest = {
             version: '1.0',
@@ -45,8 +45,15 @@ describe('fetchAndExtractEntries', () => {
             'manifest.json': strToU8(JSON.stringify(manifest)),
             'skills/bundled.md': strToU8('# bundled'),
             'omnibus-instrument-logs.zip': zipSync({
-                'SKILL.md': strToU8('---\nname: omnibus-instrument-logs\ndescription: Add logs.\n---\n\n# Add logs'),
+                'SKILL.md': strToU8(
+                    '---\nname: omnibus-instrument-logs\ndescription: Add logs.\nmetadata:\n  aliases: omnibus-instrument-log-capture\n---\n\n# Add logs'
+                ),
                 'references/go.md': strToU8('# Go'),
+            }),
+            'omnibus-instrument-log-capture.zip': zipSync({
+                'SKILL.md': strToU8(
+                    '---\nname: omnibus-instrument-log-capture\ndescription: Add logs.\n---\n\n# Add logs'
+                ),
             }),
             'omnibus-querying-posthog-data.zip': zipSync({
                 'SKILL.md': strToU8(
@@ -61,6 +68,7 @@ describe('fetchAndExtractEntries', () => {
         const omnibus = SkillCatalog.fromZip(omnibusSkillsArchive!)
         expect(omnibus.listNames()).toEqual(['instrument-logs'])
         expect(omnibus.read('instrument-logs', 'references/go.md')).toContain('# Go')
+        expect(omnibus.resolve('instrument-log-capture')).toBe('instrument-logs')
         expect((await fetchAndExtractEntries(ARCHIVE_URL, false)).omnibusSkillsArchive).toBeNull()
     })
 

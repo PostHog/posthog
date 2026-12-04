@@ -1,6 +1,6 @@
 import { type Unzipped, strFromU8, strToU8, zipSync } from 'fflate'
 
-import { type ExtractionBudget, parseFrontmatter, unzipUntrusted } from '@/skills/skill-catalog'
+import { type ExtractionBudget, parseFrontmatter, type SkillHeader, unzipUntrusted } from '@/skills/skill-catalog'
 
 import { loadContextMillManifest } from './manifest-loader'
 import type { ContextMillManifest, ContextMillResource } from './manifest-types'
@@ -89,8 +89,8 @@ export function filterValidEntries(
 
 // The omnibus zips share one extraction budget, so a release can't pass the limits by splitting its files.
 export function omnibusSkillFiles(archive: Unzipped): Unzipped {
-    const files: Unzipped = {}
     const budget: ExtractionBudget = { files: 0, bytes: 0 }
+    const skills: { name: string; aliases: readonly string[]; files: Unzipped }[] = []
 
     for (const [entryName, entryBytes] of Object.entries(archive)) {
         const match = OMNIBUS_ARCHIVE_PATTERN.exec(entryName)
@@ -101,20 +101,53 @@ export function omnibusSkillFiles(archive: Unzipped): Unzipped {
         const skillName = match[1]!
         const inner = unzipUntrusted(entryBytes, `Omnibus archive "${entryName}"`, undefined, budget)
         const skillFile = inner['SKILL.md']
-        const rewrittenSkillFile = skillFile ? strFromU8(skillFile).replace(/^(name:[ \t]*)omnibus-/m, '$1') : undefined
+        const servedSkillFile = skillFile ? withoutOmnibusPrefix(strFromU8(skillFile)) : undefined
+        const header = servedSkillFile ? declaredHeader(servedSkillFile, entryName) : undefined
 
-        if (!rewrittenSkillFile || declaredSkillName(rewrittenSkillFile, entryName) !== skillName) {
+        if (!servedSkillFile || header?.name !== skillName) {
             // The served name comes from the filename, so a release cannot publish under another skill's name.
             console.warn(`[context-mill] skipping "${entryName}": SKILL.md does not declare the name "${skillName}"`)
             continue
         }
 
-        for (const [path, bytes] of Object.entries(inner)) {
-            files[`${skillName}/${path}`] = path === 'SKILL.md' ? strToU8(rewrittenSkillFile) : bytes
+        skills.push({
+            name: skillName,
+            aliases: header.aliases ?? [],
+            files: { ...inner, 'SKILL.md': strToU8(servedSkillFile) },
+        })
+    }
+
+    // context-mill also ships a renamed skill under each former name, as its own zip. The catalog resolves
+    // that name through the new skill's aliases, so serving the zip too would list the skill twice.
+    const formerNames = new Set(skills.flatMap((skill) => skill.aliases))
+    const files: Unzipped = {}
+    for (const skill of skills) {
+        if (formerNames.has(skill.name)) {
+            continue
+        }
+        for (const [path, bytes] of Object.entries(skill.files)) {
+            files[`${skill.name}/${path}`] = bytes
         }
     }
 
     return files
+}
+
+// context-mill names an omnibus skill and its aliases `omnibus-<name>`, and the catalog serves both as `<name>`.
+// Only the frontmatter is rewritten, so a matching line in the skill's text stays as written.
+function withoutOmnibusPrefix(skillFile: string): string {
+    const end = skillFile.indexOf('\n---', 3)
+    const frontmatter = end === -1 ? skillFile : skillFile.slice(0, end)
+    const served = frontmatter.replace(/^(name:[ \t]*)omnibus-/m, '$1').replace(
+        /^([ \t]+aliases:[ \t]*)(.+)$/m,
+        (_line, key: string, list: string) =>
+            key +
+            list
+                .split(',')
+                .map((alias) => alias.trim().replace(/^omnibus-/, ''))
+                .join(', ')
+    )
+    return served + skillFile.slice(frontmatter.length)
 }
 
 // Inflates only manifest.json, so a resource or omnibus file past the extraction limits can't stop the
@@ -140,10 +173,10 @@ export function buildOmnibusSkillsArchive(archive: Unzipped): Uint8Array | null 
     return Object.keys(files).length > 0 ? zipSync(files, { level: 1, mtime: OMNIBUS_ARCHIVE_MTIME }) : null
 }
 
-// Reads the name the way the catalog will, so a decoy `name:` line outside the frontmatter cannot pass.
-function declaredSkillName(skillFile: string, source: string): string | undefined {
+// Reads the header the way the catalog will, so a decoy `name:` line outside the frontmatter cannot pass.
+function declaredHeader(skillFile: string, source: string): SkillHeader | undefined {
     try {
-        return parseFrontmatter(skillFile, source).name
+        return parseFrontmatter(skillFile, source)
     } catch {
         return undefined
     }
