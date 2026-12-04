@@ -8,6 +8,8 @@ from urllib.parse import urlparse
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
+from django.db.models import Expression
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 
 import structlog
 from opentelemetry import trace
@@ -43,12 +45,17 @@ from posthog.hogql.parser import parse_select
 
 from posthog.clickhouse.client.limit import app_org_concurrency_slot
 from posthog.clickhouse.query_tagging import Feature, Product, tag_contains_user_hogql, tags_context
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.utils import CreatedMetaFields, DeletedMetaFields, UpdatedMetaFields, UUIDTModel
 from posthog.schema_enums import DataWarehouseSavedQueryOrigin
 from posthog.sync import database_sync_to_async
 
-from products.data_modeling.backend.facade.contracts import SchedulingUnavailableError, ViewEngine
+from products.data_modeling.backend.facade.contracts import (
+    VIEW_ENGINE_ANNOTATIONS,
+    SchedulingUnavailableError,
+    ViewEngine,
+)
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.logic.incremental_filter import bind_window_start_sql
 from products.warehouse_sources.backend.facade.hogql import (
@@ -502,10 +509,7 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
     def sql(self) -> str:
         """The stored SQL as every reader outside a materialization run sees it: the incremental
         window start bound to NULL. A run binds the real window start on the parsed query instead."""
-        query = self.query or {}
-        if not isinstance(query, dict) or "query" not in query:
-            raise Exception("Saved query is missing a query definition")
-        return bind_window_start_sql(query["query"])
+        return _bound_sql(self.query.get("query") if isinstance(self.query, dict) else None)
 
     @tracer.start_as_current_span("saved_query.infer_columns")
     def get_columns(
@@ -642,19 +646,17 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
                 table.saved_query_id = str(self.id)
             return table
 
-        query = self.query or {}
-        if not isinstance(query, dict) or "query" not in query:
-            raise Exception("Saved query is missing a query definition")
-
-        return SavedQuery(
-            id=str(self.id),
-            name=self.name,
-            query=self.sql,
-            fields=self.hogql_fields(),
-            # Currently only storing metadata related to the managed viewset, but we can expand this in the future
-            # This is basically just a bag of props that can be used by other methods to properly identify this query
-            metadata=self.managed_viewset.to_saved_query_metadata(self.name) if self.managed_viewset else {},
-        )
+        # Currently only storing metadata related to the managed viewset, but we can expand this in the future
+        # This is basically just a bag of props that can be used by other methods to properly identify this query
+        definition: dict[str, Any] = {
+            "id": str(self.id),
+            "name": self.name,
+            "fields": self.hogql_fields(),
+            "metadata": self.managed_viewset.to_saved_query_metadata(self.name) if self.managed_viewset else {},
+        }
+        if "query" in self.get_deferred_fields():
+            return SavedQuery.with_deferred_query(load_queries=TeamSavedQueryLoader(team_id=self.team_id), **definition)
+        return SavedQuery(query=self.sql, **definition)
 
     def hogql_fields(self) -> dict[str, FieldOrTable]:
         """The HogQL fields this view exposes, built from the stored column types.
@@ -695,6 +697,30 @@ class DataWarehouseSavedQuery(CreatedMetaFields, UUIDTModel, UpdatedMetaFields, 
                 field.scale = clickhouse_decimal_scale(clickhouse_type)
 
         return fields
+
+
+def _bound_sql(sql: Any) -> str:
+    if sql is None:
+        raise Exception("Saved query is missing a query definition")
+    return bind_window_start_sql(sql)
+
+
+def view_engine_annotations() -> dict[str, Expression]:
+    """Annotations that let `ViewEngine.from_annotated` read a row's engine when its `query` is deferred."""
+    return {name: KeyTransform(key, "query") for key, name in VIEW_ENGINE_ANNOTATIONS.items()}
+
+
+@frozen
+class TeamSavedQueryLoader:
+    team_id: int
+
+    def __call__(self, saved_query_ids: list[str]) -> dict[str, str]:
+        rows = (
+            DataWarehouseSavedQuery.objects.filter(team_id=self.team_id, id__in=saved_query_ids)
+            .annotate(stored_sql=KeyTextTransform("query", "query"))
+            .values_list("id", "stored_sql")
+        )
+        return {str(saved_query_id): _bound_sql(sql) for saved_query_id, sql in rows}
 
 
 @database_sync_to_async

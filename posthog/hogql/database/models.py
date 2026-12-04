@@ -1,8 +1,9 @@
 import re
 import datetime
 import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Optional, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol, Self, cast
 from uuid import UUID
 
 from pydantic import (
@@ -697,6 +698,15 @@ class DANGEROUS_NoTeamIdCheckTable(Table):
     pass
 
 
+class SavedQueryLoader(Protocol):
+    def __call__(self, saved_query_ids: list[str]) -> dict[str, str]:
+        """The SQL of each view by id. A view that no longer exists is left out."""
+        ...
+
+
+_QUERY_LOADER_KEY = "_query_loader"
+
+
 class SavedQuery(Table):
     """
     A table that returns a subquery, e.g. my_saved_query -> (SELECT * FROM some_saved_table). The team_id guard is NOT added for the overall subquery
@@ -709,6 +719,50 @@ class SavedQuery(Table):
     # Currently only storing metadata related to the managed viewset, but we can expand this in the future
     # to store any arbitrary data on this that can then be used to check what a specific saved query is about
     metadata: dict[str, Any] = {}
+
+    @classmethod
+    def with_deferred_query(cls, *, load_queries: SavedQueryLoader, **data: Any) -> Self:
+        """A view whose `query` is loaded on first read. A team can store hundreds of MB of view SQL,
+        and a query reads only the views it names, so a database build should not hold all of it."""
+        view = cls(query="", **data)
+        # A missing field falls through to __getattr__, which loads it. Kept in __dict__ like
+        # TableNode's caches, so copies and pickles carry the loader without a pydantic field.
+        del view.__dict__["query"]
+        view.__dict__[_QUERY_LOADER_KEY] = load_queries
+        return view
+
+    @staticmethod
+    def load_deferred_queries(views: Iterable["SavedQuery"]) -> None:
+        """Load the SQL of every deferred view in `views`, one loader call per loader, so a caller
+        that reads many views does not load them one at a time. A view whose row is gone stays
+        deferred, and reading its `query` raises."""
+        pending: dict[SavedQueryLoader, list[SavedQuery]] = {}
+        for view in views:
+            loader = view.__dict__.get(_QUERY_LOADER_KEY)
+            # A copy given its own `query` (model_copy(update=...)) still carries the loader, which must not overwrite it.
+            if loader is not None and "query" not in view.__dict__:
+                pending.setdefault(loader, []).append(view)
+        for loader, deferred in pending.items():
+            queries = loader([view.id for view in deferred])
+            for view in deferred:
+                query = queries.get(view.id)
+                if query is None:
+                    continue
+                view.__dict__["query"] = query
+                # Not `del`: another thread reading the same view, or the same view passed twice, may have dropped it.
+                view.__dict__.pop(_QUERY_LOADER_KEY, None)
+
+    # Defined at runtime only, as pydantic does with its own, because mypy types every unknown
+    # attribute of a class with a __getattr__ as Any, which hides misspelt attribute names.
+    if not TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any:
+            if name == "query" and _QUERY_LOADER_KEY in self.__dict__:
+                SavedQuery.load_deferred_queries([self])
+                if "query" not in self.__dict__:
+                    raise ResolutionError(f"View `{self.name}` no longer exists.")
+                return self.__dict__["query"]
+            return super().__getattr__(name)
 
     # Note: redundancy for safety. This validation is used in the data model already
     def to_printed_clickhouse(self, context):

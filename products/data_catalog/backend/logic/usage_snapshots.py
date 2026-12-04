@@ -19,6 +19,7 @@ from rest_framework.exceptions import ValidationError
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import SavedQuery
 from posthog.hogql.database.schema.information_schema import references_denied_table
+from posthog.hogql.errors import ResolutionError
 
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
@@ -140,11 +141,16 @@ def _denied_tables_and_views(team: Team, user: User, user_access_control: UserAc
     denied = set(database._denied_tables)
     if not denied:
         return denied
+    views = {
+        name: view for name in database.get_view_names() if isinstance(view := database.get_table(name), SavedQuery)
+    }
+    SavedQuery.load_deferred_queries(views.values())
     reads: dict[str, frozenset[str] | None] = {}
-    for name in database.get_view_names():
-        view = database.get_table(name)
-        if isinstance(view, SavedQuery):
+    for name, view in views.items():
+        try:
             reads[name] = tables_named(view.query)
+        except ResolutionError:
+            continue  # deleted after the database was built
     # A view that reads a denied table or a denied view is denied, so denials spread through the readers of each view.
     readers: dict[str, list[str]] = defaultdict(list)
     for name, tables in reads.items():

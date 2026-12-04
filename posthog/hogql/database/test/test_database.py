@@ -1609,6 +1609,12 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         assert "some_field" in db.get_table("events").fields
         assert "timestamp" in db.get_table("whatever0").fields
 
+        assert all("query" in saved_query.get_deferred_fields() for saved_query in sources.saved_queries)
+        views = [cast(SavedQuery, db.get_table(f"whatever_view{i}")) for i in range(3)]
+        with self.assertNumQueries(1):
+            SavedQuery.load_deferred_queries(views)
+        assert [view.query for view in views] == [f"SELECT id FROM whatever{i}" for i in range(3)]
+
     def test_event_modifier_fetch_is_one_query_for_all_names(self):
         found = DataWarehouseSavedQuery.objects.create(
             team=self.team, name="found", query={"query": "SELECT 1 AS id"}, columns={"id": "String"}

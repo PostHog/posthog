@@ -2463,7 +2463,10 @@ class Database(BaseModel):
         from posthog.models.team.team import Team  # noqa: PLC0415
         from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
 
-        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+        from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
+            DataWarehouseSavedQuery,
+            view_engine_annotations,
+        )
         from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
         from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
         from products.mcp_analytics.backend.facade.api import custom_harness_rules  # noqa: PLC0415
@@ -2614,6 +2617,8 @@ class Database(BaseModel):
                         # credential attached in bulk below, not joined per row; the access-control
                         # creator check compares created_by_id, so created_by is not joined either
                         .select_related("table", "managed_viewset")
+                        .defer("query")
+                        .annotate(**view_engine_annotations())
                     )
                     all_saved_queries = list(queryset)
                     saved_queries = [
