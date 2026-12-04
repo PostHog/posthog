@@ -503,13 +503,21 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
     return found
 
 
-def suspicious_flag_windows(team_id: int, limit: int = MAX_WINDOWS_PER_RUN) -> list[FlagWindow]:
-    """The suspicious observation windows of the team, oldest first, for the flag rollback scout."""
-    return suspicious_windows(team_id, limit)
+def suspicious_flag_windows(
+    team_id: int, *, access_control: UserAccessControl | None, limit: int = MAX_WINDOWS_PER_RUN
+) -> list[FlagWindow]:
+    """The suspicious observation windows of the team, oldest first, for the flag rollback scout. Only the windows of
+    the flags that `access_control` lets the caller read."""
+    return suspicious_windows(team_id, access_control, limit)
 
 
 def record_flag_window_verdict(
-    team_id: int, window_id: uuid.UUID, verdict: FlagWindowVerdictInput, now: datetime
+    team_id: int,
+    window_id: uuid.UUID,
+    verdict: FlagWindowVerdictInput,
+    now: datetime,
+    *,
+    access_control: UserAccessControl | None,
 ) -> FlagWindow:
     """Closes a suspicious window with the scout's verdict. Raises `FlagWindowNotFound` or `FlagWindowNotSuspicious`."""
-    return record_verdict(team_id, window_id, verdict, now)
+    return record_verdict(team_id, access_control, window_id, verdict, now)

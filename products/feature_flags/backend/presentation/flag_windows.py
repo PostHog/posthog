@@ -21,8 +21,9 @@ from posthog.schema import ProductKey
 from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer, extend_schema
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.permissions import is_scout_sandbox_request
+from posthog.permissions import is_scout_sandbox_request, is_service_auth
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.feature_flags.backend.facade.api import (
     MAX_WINDOWS_PER_RUN,
     record_flag_window_verdict,
@@ -111,7 +112,11 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         description="The flag edits whose errors look suspicious and wait for a verdict, oldest first.",
     )
     def list(self, request: ValidatedRequest, *args: object, **kwargs: object) -> Response:
-        windows = suspicious_flag_windows(self.team_id, limit=cast(int, request.validated_query_data["limit"]))
+        windows = suspicious_flag_windows(
+            self.team_id,
+            access_control=self._access_control(request),
+            limit=cast(int, request.validated_query_data["limit"]),
+        )
         return Response(FlagWindowListSerializer({"results": windows}).data)
 
     @validated_request(
@@ -142,9 +147,16 @@ class FlagWindowViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             analyzed_commit=data["analyzed_commit"],
         )
         try:
-            window = record_flag_window_verdict(self.team_id, window_id, verdict, timezone.now())
+            window = record_flag_window_verdict(
+                self.team_id, window_id, verdict, timezone.now(), access_control=self._access_control(request)
+            )
         except FlagWindowNotFound:
             raise NotFound("No window with this ID in the project.")
         except FlagWindowNotSuspicious as error:
             return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
         return Response(FlagWindowSerializer(window).data)
+
+    def _access_control(self, request: ValidatedRequest) -> UserAccessControl | None:
+        # The mixin skips the same check for service credentials, because they authenticate as a synthetic user that
+        # `UserAccessControl` cannot evaluate, and their scopes already grant access to the whole project.
+        return None if is_service_auth(request) else self.user_access_control

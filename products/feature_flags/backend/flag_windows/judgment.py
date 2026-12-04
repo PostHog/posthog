@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime
 
 from django.db import transaction
+from django.db.models import QuerySet
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.feature_flags.backend.facade.flag_windows import (
     FlagWindow,
     FlagWindowNotFound,
@@ -17,15 +19,18 @@ from products.feature_flags.backend.facade.flag_windows import (
     FlagWindowVerdictInput,
 )
 from products.feature_flags.backend.flag_windows.window import CloseReason
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow, FlagWindowState
 
 # A scout run has about 15 minutes, so it judges a few windows and leaves the rest for the next run.
 MAX_WINDOWS_PER_RUN = 5
 
 
-def suspicious_windows(team_id: int, limit: int = MAX_WINDOWS_PER_RUN) -> list[FlagWindow]:
+def suspicious_windows(
+    team_id: int, access_control: UserAccessControl | None, limit: int = MAX_WINDOWS_PER_RUN
+) -> list[FlagWindow]:
     rows = (
-        FlagObservationWindow.objects.for_team(team_id)
+        _visible_windows(team_id, access_control)
         .filter(state=FlagWindowState.SUSPICIOUS)
         .select_related("feature_flag")
         .order_by("suspicious_at", "edited_at")[:limit]
@@ -33,12 +38,18 @@ def suspicious_windows(team_id: int, limit: int = MAX_WINDOWS_PER_RUN) -> list[F
     return [_window(row) for row in rows]
 
 
-def record_verdict(team_id: int, window_id: uuid.UUID, verdict: FlagWindowVerdictInput, now: datetime) -> FlagWindow:
-    """Closes the suspicious window with the verdict. Raises `FlagWindowNotFound` for a window of another team, and
-    `FlagWindowNotSuspicious` for a window that is not waiting for a verdict."""
+def record_verdict(
+    team_id: int,
+    access_control: UserAccessControl | None,
+    window_id: uuid.UUID,
+    verdict: FlagWindowVerdictInput,
+    now: datetime,
+) -> FlagWindow:
+    """Closes the suspicious window with the verdict. Raises `FlagWindowNotFound` for a window of another team or of a
+    flag the caller may not read, and `FlagWindowNotSuspicious` for a window that is not waiting for a verdict."""
     with transaction.atomic():
         row = (
-            FlagObservationWindow.objects.for_team(team_id)
+            _visible_windows(team_id, access_control)
             .select_for_update(of=("self",))
             .select_related("feature_flag")
             .filter(id=window_id)
@@ -59,6 +70,19 @@ def record_verdict(team_id: int, window_id: uuid.UUID, verdict: FlagWindowVerdic
         row.closed_at = now
         row.save()
     return _window(row)
+
+
+def _visible_windows(team_id: int, access_control: UserAccessControl | None) -> QuerySet[FlagObservationWindow]:
+    """The windows of the flags that the caller may read. A window holds the targeting config of its flag, so a caller
+    that object-level access control denies a flag must not see its windows. None skips the check, for the service
+    credentials that `UserAccessControl` cannot evaluate."""
+    rows = FlagObservationWindow.objects.for_team(team_id)
+    if access_control is None:
+        return rows
+    flags = access_control.filter_queryset_by_access_level(
+        FeatureFlag.objects_including_soft_deleted.filter(team_id=team_id), include_all_if_admin=True
+    )
+    return rows.filter(feature_flag_id__in=flags.values("id"))
 
 
 def _window(row: FlagObservationWindow) -> FlagWindow:
