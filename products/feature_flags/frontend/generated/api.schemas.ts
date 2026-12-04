@@ -2131,7 +2131,7 @@ export interface FeatureFlagConditionPropertyAnalysisApi {
     key: string
     /** Comparison operator */
     operator: string
-    /** Expected property value */
+    /** Expected property value. Null for operators that take no value, such as `is_set` and `is_not_set`. */
     value: unknown
     /** Property type (person, group, etc.) */
     type: string
