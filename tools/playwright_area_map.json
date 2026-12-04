@@ -345,7 +345,7 @@
             "playwright/e2e/two-factor.spec.ts",
             "playwright/e2e/invite-signup.spec.ts"
         ],
-        "onboarding": ["playwright/e2e/before-onboarding.spec.ts"],
+        "onboarding": ["playwright/e2e/before-onboarding.spec.ts", "playwright/e2e/signup.spec.ts"],
         "data-management": ["playwright/e2e/event-definitions.spec.ts", "playwright/e2e/annotations.spec.ts"],
         "annotations": ["playwright/e2e/annotations.spec.ts"],
         "toolbar-launch": ["playwright/e2e/toolbar.spec.ts"],

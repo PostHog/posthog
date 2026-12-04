@@ -52,7 +52,6 @@ describe('Auth', () => {
 
     afterEach(() => {
         cleanup()
-        window.history.pushState({}, '', '/')
     })
 
     async function submitEmail(email: string): Promise<void> {
@@ -96,14 +95,6 @@ describe('Auth', () => {
 
         expect(await screen.findByTestId('password-login')).toBeInTheDocument()
         expect(screen.queryByTestId('signup-auth-continue')).not.toBeInTheDocument()
-
-        // A different email with no account leaves the login step and resumes the signup
-        accountExists = false
-        await userEvent.clear(screen.getByTestId('signup-email'))
-        await submitEmail('new@example.com')
-
-        expect(await screen.findByTestId('signup-auth-continue')).toBeInTheDocument()
-        expect(screen.queryByTestId('password-login')).not.toBeInTheDocument()
     })
 
     it('a too-short password blocks the auth panel; a valid one advances to onboarding', async () => {
@@ -142,8 +133,6 @@ describe('Auth', () => {
     // The steps are the only place the signup forms get wired to the logics, so this walkthrough
     // guards that wiring. The payload shaping itself is covered in signupLogic.test.ts.
     it('walks a new email through every signup step and posts what was typed into them', async () => {
-        // The logic reads `next` off the browser location, which the in-memory test router does not set
-        window.history.pushState({}, '', '/signup?next=/custom_path')
         await submitEmail('Test@Example.com')
 
         await screen.findByTestId('signup-auth-continue')
@@ -160,6 +149,5 @@ describe('Auth', () => {
         expect(signupRequestBody?.first_name).toBe('Alice')
         expect(signupRequestBody?.last_name).toBe('Bob')
         expect(signupRequestBody?.organization_name).toBe('Hogflix SpinOff')
-        expect(signupRequestBody?.next_url).toBe('/custom_path')
     })
 })

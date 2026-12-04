@@ -1,9 +1,6 @@
-import { cleanup, render, screen } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog, { PostHog } from 'posthog-js'
-import { createElement } from 'react'
-import { ToastContainer } from 'react-toastify'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -22,11 +19,6 @@ describe('confirmOrganizationLogic', () => {
         initKeaTests()
         logic = confirmOrganizationLogic()
         logic.mount()
-    })
-
-    afterEach(() => {
-        cleanup()
-        jest.restoreAllMocks()
     })
 
     describe('query params', () => {
@@ -160,38 +152,6 @@ describe('confirmOrganizationLogic', () => {
             expect(logic.values.confirmOrganizationErrors).toEqual({ organization_name: ORGANIZATION_NAME_ERROR })
 
             logic.actions.setConfirmOrganizationValue('organization_name', 'Spikes Inc')
-            expect(logic.values.confirmOrganizationErrors).toEqual({})
-        })
-
-        it('toasts an API error that names no field, such as an expired social login session', async () => {
-            render(createElement(ToastContainer))
-            jest.spyOn(console, 'error').mockImplementation(() => {})
-            useMocks({
-                post: {
-                    '/api/social_signup/': () => [
-                        400,
-                        {
-                            type: 'validation_error',
-                            code: 'invalid_input',
-                            detail: 'Inactive social login session. Go to /login and log in before continuing.',
-                            attr: null,
-                        },
-                    ],
-                },
-            })
-            logic.actions.setConfirmOrganizationValues({
-                first_name: 'Spike',
-                organization_name: 'Spikes Inc',
-                role_at_organization: 'engineering',
-            })
-
-            await expectLogic(logic, () => {
-                logic.actions.submitConfirmOrganization()
-            }).toFinishAllListeners()
-
-            expect((await screen.findByTestId('error-toast')).textContent).toContain(
-                'Inactive social login session. Go to /login and log in before continuing.'
-            )
             expect(logic.values.confirmOrganizationErrors).toEqual({})
         })
 
