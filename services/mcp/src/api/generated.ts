@@ -13353,6 +13353,8 @@ export namespace Schemas {
       scatter?: ScatterChartSettings | null;
       seriesBreakdownColumn?: string | null;
       showAnnotations?: boolean | null;
+      /** Dashes each line and area series into its last point, for a last row whose period is still in progress. */
+      showLastPointAsIncomplete?: boolean | null;
       showLegend?: boolean | null;
       showMovingAverage?: boolean | null;
       showNullsAsZero?: boolean | null;

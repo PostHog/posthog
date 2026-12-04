@@ -200,6 +200,12 @@ Direct connections group tables by schema. Search matches table and folder names
 In a SQL line or area chart, enable **Show moving average** under **Display** to overlay a trailing average on each series.
 The window defaults to three chart points in result order. Each point averages the available numeric values in its window, including the current point.
 
+## Incomplete last points on SQL charts
+
+In a SQL line or area chart, enable **Show last point as incomplete** under **Display** > **Lines** to dash the line into its last point, the way trends insights mark a period still in progress.
+The setting doesn't read dates, so turn it on when the query's last row covers a period that hasn't ended, such as today.
+Trend lines and moving averages still include the last point.
+
 ## SQL heatmaps
 
 For a 2D heatmap, **X-axis order** in the Series settings sorts columns ascending or descending by their labels, with numeric labels in numeric order.

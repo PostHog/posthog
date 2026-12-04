@@ -18254,6 +18254,12 @@ class ChartSettings(BaseModel):
     scatter: ScatterChartSettings | None = None
     seriesBreakdownColumn: str | None = None
     showAnnotations: bool | None = None
+    showLastPointAsIncomplete: bool | None = Field(
+        default=None,
+        description=(
+            "Dashes each line and area series into its last point, for a last row whose period is still in progress."
+        ),
+    )
     showLegend: bool | None = None
     showMovingAverage: bool | None = None
     showNullsAsZero: bool | None = None
