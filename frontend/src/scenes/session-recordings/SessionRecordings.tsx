@@ -27,6 +27,7 @@ import { sceneConfigurations } from 'scenes/scenes'
 import { Scene, SceneExport } from 'scenes/sceneTypes'
 import { LiveRecordingsCount } from 'scenes/session-recordings/components/LiveRecordingsCount'
 import { ReplayLayoutSwitch } from 'scenes/session-recordings/components/ReplayLayoutSwitch'
+import { ReplayQuickStartButton } from 'scenes/session-recordings/components/ReplayQuickStartButton'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { isNewReplayLayout } from 'scenes/session-recordings/playlist/replayLayout'
 import { teamLogic } from 'scenes/teamLogic'
@@ -59,17 +60,20 @@ function Header(): JSX.Element {
     const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
     const recordingsDisabled = currentTeam && !currentTeam?.session_recording_opt_in
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quill = todayRailNav || isNewReplayLayout(replayLayout)
     const { hasAvailableFeature } = useValues(userLogic)
     const filePlaybackAvailable = hasAvailableFeature(AvailableFeature.RECORDINGS_FILE_EXPORT)
     const { createCollection: handleNewPlaylist, creating: loading } = useNewCollection()
 
     return (
-        <div className="flex items-center gap-2 @max-2xl/main-content:contents">
+        <div className="flex items-center gap-2 @max-2xl/main-content:contents [&>*]:self-center">
+            {isNewReplayLayout(replayLayout) && !todayRailNav && <ReplayQuickStartButton />}
             {tab === ReplayTabs.Home && !recordingsDisabled && (
                 <>
                     <ReplayLayoutSwitch />
                     {watchLayoutOffered && !canOverrideLayout && isNewReplayLayout(replayLayout) && (
                         <FeedbackSurveyButton
+                            quill
                             surveyId={REPLAY_LAYOUT_FEEDBACK_SURVEY_ID}
                             properties={{ replay_layout: replayLayout, trigger: 'button' }}
                             data-attr="replay-layout-feedback-button"
@@ -77,7 +81,7 @@ function Header(): JSX.Element {
                     )}
                     <LiveRecordingsCount />
                     {filePlaybackAvailable &&
-                        (todayRailNav ? (
+                        (quill ? (
                             <Button
                                 variant="outline"
                                 render={<LinkPrimitive to={urls.replayFilePlayback()} />}
@@ -125,7 +129,7 @@ function Header(): JSX.Element {
                         interaction="click"
                         scope={Scene.Replay}
                     >
-                        {todayRailNav ? (
+                        {quill ? (
                             <Button
                                 variant="primary"
                                 onClick={handleNewPlaylist}
@@ -151,7 +155,7 @@ function Header(): JSX.Element {
                 </AccessControlAction>
             )}
 
-            {todayRailNav ? (
+            {quill ? (
                 <Button
                     variant="outline"
                     render={<LinkPrimitive to={urls.replaySettings()} />}
@@ -343,6 +347,7 @@ function ReplayTitleSection(): JSX.Element {
         <SceneTitleSection
             name={collectionsUnderRecordings ? humanFriendlyTabName(tab) : replayName}
             nameCopyable={false}
+            hideProductSetupButton={isNewReplayLayout(replayLayout)}
             className={collectionsUnderRecordings ? undefined : NARROW_TITLE_CLASS}
             resourceType={{
                 type: sceneConfigurations[Scene.Replay].iconType || 'default_icon_type',

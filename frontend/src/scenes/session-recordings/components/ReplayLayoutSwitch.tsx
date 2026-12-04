@@ -1,8 +1,7 @@
 import { useActions, useValues } from 'kea'
 
-import { ToggleGroup, ToggleGroupItem } from '@posthog/quill'
+import { Tabs, TabsList, TabsTrigger } from '@posthog/quill'
 
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { ReplayLayout, STAFF_REPLAY_LAYOUTS } from 'scenes/session-recordings/playlist/replayLayout'
 import { replayLayoutFeedbackLogic } from 'scenes/session-recordings/playlist/replayLayoutFeedbackLogic'
@@ -17,28 +16,27 @@ export function ReplayLayoutSwitch(): JSX.Element | null {
     const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
     const { setStaffLayoutOverride } = useActions(playerSettingsLogic)
     const { switchLayout } = useActions(replayLayoutFeedbackLogic)
-    const size = useFeatureFlag('TODAY_RAIL_NAV') ? 'default' : 'sm'
-    const itemClass = size === 'sm' ? 'text-xs' : undefined
 
     if (canOverrideLayout) {
         return (
-            <ToggleGroup
-                variant="outline"
-                size={size}
-                value={[replayLayout]}
-                onValueChange={(value: string[]) => value[0] && setStaffLayoutOverride(value[0] as ReplayLayout)}
+            <Tabs
+                data-quill
+                value={replayLayout}
+                onValueChange={(value) => setStaffLayoutOverride(value as ReplayLayout)}
             >
-                {STAFF_REPLAY_LAYOUTS.map((layout) => (
-                    <ToggleGroupItem
-                        key={layout}
-                        value={layout}
-                        className={itemClass}
-                        data-attr={`replay-layout-override-${layout}`}
-                    >
-                        {STAFF_REPLAY_LAYOUT_LABELS[layout] ?? layout}
-                    </ToggleGroupItem>
-                ))}
-            </ToggleGroup>
+                <TabsList>
+                    {STAFF_REPLAY_LAYOUTS.map((layout) => (
+                        <TabsTrigger
+                            key={layout}
+                            value={layout}
+                            className="text-xs"
+                            data-attr={`replay-layout-override-${layout}`}
+                        >
+                            {STAFF_REPLAY_LAYOUT_LABELS[layout] ?? layout}
+                        </TabsTrigger>
+                    ))}
+                </TabsList>
+            </Tabs>
         )
     }
 
@@ -47,18 +45,19 @@ export function ReplayLayoutSwitch(): JSX.Element | null {
     }
 
     return (
-        <ToggleGroup
-            variant="outline"
-            size={size}
-            value={[replayLayout === 'classic' ? 'classic' : 'new']}
-            onValueChange={(value: string[]) => value[0] && switchLayout(value[0] === 'classic', 'header_switch')}
+        <Tabs
+            data-quill
+            value={replayLayout === 'classic' ? 'classic' : 'new'}
+            onValueChange={(value) => switchLayout(value === 'classic', 'header_switch')}
         >
-            <ToggleGroupItem value="new" className={itemClass} data-attr="replay-layout-switch-new">
-                New layout
-            </ToggleGroupItem>
-            <ToggleGroupItem value="classic" className={itemClass} data-attr="replay-layout-switch-classic">
-                Legacy
-            </ToggleGroupItem>
-        </ToggleGroup>
+            <TabsList>
+                <TabsTrigger value="new" className="text-xs" data-attr="replay-layout-switch-new">
+                    New layout
+                </TabsTrigger>
+                <TabsTrigger value="classic" className="text-xs" data-attr="replay-layout-switch-classic">
+                    Legacy
+                </TabsTrigger>
+            </TabsList>
+        </Tabs>
     )
 }
