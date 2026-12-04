@@ -220,16 +220,46 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("without_scan", False, {}),
-            ("with_scan", True, {"cache_key": "cache-key-1", "query_scan": {"id": "scan-1"}}),
+            (
+                "without_scan",
+                "timeout",
+                "Query exceeded the time limit.",
+                2,
+                False,
+                {},
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                "query_timeout",
+            ),
+            (
+                "with_scan",
+                "timeout",
+                "Query exceeded the time limit.",
+                2,
+                True,
+                {"cache_key": "cache-key-1", "query_scan": {"id": "scan-1"}},
+                status.HTTP_504_GATEWAY_TIMEOUT,
+                "query_timeout",
+            ),
+            (
+                "too_many_bytes_validation_error",
+                "too_many_bytes",
+                "Limit for bytes to read exceeded: 1.10 TB, maximum: 1.00 TB",
+                1,
+                False,
+                {},
+                status.HTTP_400_BAD_REQUEST,
+                "too_many_bytes",
+            ),
         ]
     )
-    def test_query_failure_cache_replay_carries_retry_after(self, _name, with_scan, scan_fields):
+    def test_query_failure_cache_replay_carries_retry_after(
+        self, _name, kind, detail, consecutive_failures, with_scan, scan_fields, expected_status, expected_code
+    ):
         with time_machine.travel("2020-01-10 12:00:00", tick=False):
             record = QueryFailureRecord(
-                kind="timeout",
-                detail="Query exceeded the time limit.",
-                consecutive_failures=2,
+                kind=kind,
+                detail=detail,
+                consecutive_failures=consecutive_failures,
                 last_failed_at=datetime.now(UTC),
                 open_until=datetime.now(UTC) + timedelta(seconds=120),
                 **scan_fields,
@@ -242,13 +272,17 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                     f"/api/environments/{self.team.id}/query/",
                     {"query": HogQLQuery(query="select 1").model_dump()},
                 )
-        self.assertEqual(response.status_code, status.HTTP_504_GATEWAY_TIMEOUT)
-        self.assertEqual(response.json()["code"], "query_timeout")
+        self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(response.json()["code"], expected_code)
         self.assertEqual(response["Retry-After"], "120")
         self.assertEqual(
             response.json()["extra"],
             {
-                "query_failure_cache": {"kind": "timeout", "consecutive_failures": 2, "retry_after_seconds": 120},
+                "query_failure_cache": {
+                    "kind": kind,
+                    "consecutive_failures": consecutive_failures,
+                    "retry_after_seconds": 120,
+                },
                 **scan_fields,
             },
         )

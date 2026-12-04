@@ -180,8 +180,9 @@ def build_failure_exception(record: QueryFailureRecord, *, with_scan: bool = Fal
     """Rebuild the remembered failure with its original exception class, so status codes and
     frontend error handling stay identical to a fresh failure. The original message leads and
     the breaker context follows it. ``with_scan`` puts the first failure's query scan pointer on
-    the copy, for a reader allowed to see it. The replay carries the wait as ``Retry-After`` and a
-    ``query_failure_cache`` block in ``extra`` so clients can tell it was not run."""
+    the copy, for a reader allowed to see it. It sets ``wait``, which the API exception handler sends as a
+    ``Retry-After`` header, and a ``query_failure_cache`` block in ``extra``, so API clients can
+    tell the query was not run and how long to wait."""
     sentences = [record.detail]
     if record.consecutive_failures == 1:
         sentences.append("This query failed in a way that will repeat, so it was not run again.")
