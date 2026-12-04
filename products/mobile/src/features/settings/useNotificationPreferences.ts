@@ -41,6 +41,7 @@ export function useNotificationPreferences(): {
     const save = useAsyncAction(async (key: NotificationPreferenceKey, enabled: boolean) => {
         const generation = sessionGeneration()
         const isCurrent = (): boolean => generation === sessionGeneration()
+        const account = useAuthStore.getState().activeAccountKey
         setSaveError(null)
         const previousValue = (mode === 'demo' ? demoPreferences : query.data)?.[key]
         if (mode === 'demo') {
@@ -62,7 +63,9 @@ export function useNotificationPreferences(): {
             track('mobile_notification_preference_changed', { preference: key, previous_value: previousValue, enabled })
             if (!snoozeRemindersEnabled(preferences)) {
                 try {
-                    await cancelScheduledSnoozeReminders(isCurrent)
+                    if (account) {
+                        await cancelScheduledSnoozeReminders(account, isCurrent)
+                    }
                 } catch {
                     if (!isCurrent()) {
                         return

@@ -15,7 +15,12 @@ jest.mock('@/api/notificationPreferences', () => ({
 }))
 jest.mock('@/auth/authStore', () => ({
     useAuthStore: (select: (state: unknown) => unknown) =>
-        select({ signedIn: true, host: 'https://example.com', user: { uuid: 'user-1' } }),
+        select({
+            signedIn: true,
+            host: 'https://example.com',
+            user: { uuid: 'user-1' },
+            activeAccountKey: 'example-account',
+        }),
 }))
 jest.mock('@/demo/demoMode', () => ({
     useDemoMode: (select: (state: unknown) => unknown) => select({ enabled: false }),
