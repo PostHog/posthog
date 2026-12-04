@@ -14,6 +14,7 @@ from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 
 SIGNATURE_FIELD = "_signature"
+_NO_KEY_MESSAGE = "PROVISIONING_CACHE_SIGNING_KEYS is empty, so provisioning records cannot be signed"
 _HMAC_KEY_SALT = "posthog.caching.signed_provisioning_records"
 
 
@@ -36,8 +37,8 @@ class RecordCheck(StrEnum):
 
 READS_COUNTER = Counter(
     "posthog_provisioning_cache_record_reads_total",
-    "Provisioning cache records read, by record type and signature check. A malformed, bad_signature or expired "
-    "check means the record was refused.",
+    "Provisioning cache records read, by record type and signature check. Every check except verified means the "
+    "record was refused.",
     labelnames=["record_type", "check"],
 )
 
@@ -79,9 +80,7 @@ class ProvisioningRecordSigner:
         if SIGNATURE_FIELD in record:
             raise ValueError(f"A provisioning record must not contain the {SIGNATURE_FIELD} field")
         if not self.keys:
-            raise ImproperlyConfigured(
-                "PROVISIONING_CACHE_SIGNING_KEYS is empty, so provisioning records cannot be signed"
-            )
+            raise ImproperlyConfigured(_NO_KEY_MESSAGE)
         expires_at = math.ceil(now) + timeout
         mac = _mac(self.keys[0], record_type, cache_key, expires_at, record)
         # The signature is a field next to the record's own fields, so a release that reads the record without
@@ -116,6 +115,11 @@ class ProvisioningRecordSigner:
         if expires_at < now:
             return CheckedRecord(check=RecordCheck.EXPIRED, record=None)
         return CheckedRecord(check=RecordCheck.VERIFIED, record=record)
+
+
+def require_signing_key() -> None:
+    if not settings.PROVISIONING_CACHE_SIGNING_KEYS:
+        raise ImproperlyConfigured(_NO_KEY_MESSAGE)
 
 
 def _signer() -> ProvisioningRecordSigner:

@@ -14,6 +14,7 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.caching.signed_provisioning_records import require_signing_key
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.scopes.ceilings import effective_ceiling
 
@@ -44,6 +45,9 @@ class AccountRequestsView(ProvisioningAPIView):
         charge="manual",
     )
     def post(self, request: Request) -> Response:
+        # The auth code minted at the end needs the key, so refuse before an account is created.
+        require_signing_key()
+
         # --- Identify partner ---
         auth = ProvisioningAuthentication()
         partner = None

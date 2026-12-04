@@ -67,6 +67,13 @@ class TestAccountRequests(ProvisioningTestBase):
         assert res.json()["error"]["code"] == "access_blocked"
         assert not User.objects.filter(email="newuser@example.com").exists()
 
+    @override_settings(PROVISIONING_CACHE_SIGNING_KEYS=[])
+    def test_new_user_gets_no_account_without_a_signing_key(self):
+        res = self._post_account_request(self._account_request_payload())
+
+        assert res.status_code == 500
+        assert not User.objects.filter(email="newuser@example.com").exists()
+
     def test_new_user_creates_org_and_team_attributed_to_partner(self):
         self._post_account_request(self._account_request_payload())
         user = User.objects.get(email="newuser@example.com")
