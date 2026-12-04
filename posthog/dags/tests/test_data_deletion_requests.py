@@ -3895,7 +3895,7 @@ def test_delete_person_profiles_op_records_per_person_errors_in_metadata():
             deleted_count=0,
             failures=[
                 PersonDeletionFailure(
-                    step=PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE,
+                    step=PersonDeletionStep.LOG_ACTIVITY,
                     person_uuid=UUID(p_uuid),
                     error="RuntimeError: x",
                 )
@@ -3931,7 +3931,7 @@ def test_delete_person_profiles_op_raises_when_the_postgres_tombstone_fails():
             deleted_count=0,
             failures=[
                 PersonDeletionFailure(
-                    step=PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE,
+                    step=PersonDeletionStep.LOG_ACTIVITY,
                     person_uuid=tombstone_failed,
                     error="RuntimeError: ch",
                 ),
@@ -4353,7 +4353,7 @@ def test_property_removal_where_omits_event_filter_when_delete_all_events():
     "failed_step,raises",
     [
         (PersonDeletionStep.TOMBSTONE_POSTGRES, True),
-        (PersonDeletionStep.PUBLISH_CLICKHOUSE_TOMBSTONE, False),
+        (PersonDeletionStep.LOG_ACTIVITY, False),
     ],
 )
 def test_delete_person_profiles_op_raises_only_when_the_person_is_still_live(failed_step, raises):
