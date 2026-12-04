@@ -657,11 +657,12 @@ function menuItemsHtml(
         )
     })
     // Hidden on phones, where the links can wrap onto more lines, as in the old editor.
-    const between = separator
-        ? cell(
-              `<span class="${MENU_SEPARATOR_CLASS}" style="${itemCss};color:${textColor}">${escapeText(separator)}</span>`
-          )
-        : ''
+    const between =
+        separator && !vertical
+            ? cell(
+                  `<span class="${MENU_SEPARATOR_CLASS}" style="${itemCss};color:${textColor}">${escapeText(separator)}</span>`
+              )
+            : ''
     const table = `<table role="presentation" border="0" cellpadding="0" cellspacing="0" align="${align}">`
     return `<div style="text-align:${align};font-size:0">${
         vertical ? `<!--[if mso]>${table}<![endif]-->` : `<!--[if mso]>${table}<tr><![endif]-->`
