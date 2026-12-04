@@ -6297,7 +6297,7 @@ Note: Fulcrum's REST reference nav lists 182 pages. PostHog covers nearly every 
 
 ## FullStory — **thin**
 
-Today (4): `events`, `segments`, `sessions`, `users`
+Today (5): `datasets`, `events`, `segments`, `sessions`, `users`
 
 Diffed against: <https://developer.fullstory.com/server/sessions/introduction/>
 
@@ -6305,8 +6305,8 @@ Diffed against: <https://developer.fullstory.com/server/sessions/introduction/>
 - [x] `v2 sessions/{uid} (list sessions per user)` — session replay URLs and session metadata joined to the users already synced; drivable by iterating the users table (high). Added as `sessions` (fan-out over identified `users`). The endpoint is unpaginated and returns each user's most recent sessions only.
 - [x] `v1 segments (list segments)` — lookup naming each segment, and the handle needed to scope any export (high). Added as `segments`.
 - [ ] `v2 sessions/{id}/events (get session events)` — per-session event detail for funnel and rage-click analysis (medium). Skipped: Fullstory documents the real-time Sessions API as not intended for data export, it would need a second fan-out level (one request per session), and `events` already carries the same events in bulk.
-- [ ] `v2 datasets (list datasets)` — lookup describing the exportable datasets available to the account (medium)
-- [ ] `v1 exports/get-user-events` — per-user event history, an alternative to the segment export for smaller pulls (medium)
+- [x] `v2 datasets (list datasets)` — lookup describing the exportable datasets available to the account (medium). Added as `datasets` from the beta `GET /v2beta/datasets` listing (unpaginated, full refresh).
+- [ ] `v1 exports/get-user-events` — per-user event history, an alternative to the segment export for smaller pulls (medium) Skipped: the legacy raw export returns the same indexed events as the `events` segment export, one file per user, and needs an Architect-level key.
 
 Note: `events` uses the v1 segment-export / operations workflow, which is async but resumable. The v2 /sessions list endpoint is per-user (requires uid, email or session_uid) and is not paginated, so `sessions` is driven off the identified users listing rather than listed directly.
 
