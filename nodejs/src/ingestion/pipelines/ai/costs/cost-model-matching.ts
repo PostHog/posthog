@@ -42,10 +42,13 @@ const findManualCost = (model: string): ModelCostRow | undefined => {
     return undefined
 }
 
+const BEDROCK_REGIONAL_KEY = 'amazon-bedrock-regional'
+
 const resolveBedrockInferenceProfileProvider = (
     model: string,
     providerCosts: ModelCostRow['cost'],
-    provider: string | undefined
+    provider: string | undefined,
+    serviceTier: unknown
 ): string | undefined => {
     if (!provider || resolveProviderAliases(provider) !== 'amazon-bedrock') {
         return provider
@@ -72,7 +75,25 @@ const resolveBedrockInferenceProfileProvider = (
         (providerKey) => providerKey.startsWith(`${profileProviderPrefix}-`) && providerCosts[providerKey]
     )
 
-    return regionalProviders.length === 1 ? regionalProviders[0] : provider
+    if (regionalProviders.length === 1) {
+        return regionalProviders[0]
+    }
+
+    // A geographic profile or vendor-namespaced foundation id bills the regional rate;
+    // amazon-bedrock is the gateway's global one. A version dot (claude-opus-4.5) is not a namespace.
+    const namespaced = /^[a-z]/.test(modelId.slice(profilePrefix.length + 1))
+    // A served tier the regional key has no tier key for keeps the base provider and its tier key.
+    const tierSuffixes =
+        typeof serviceTier === 'string' && Object.hasOwn(SERVICE_TIER_KEY_SUFFIXES, serviceTier)
+            ? SERVICE_TIER_KEY_SUFFIXES[serviceTier]
+            : []
+    const tierCovered =
+        tierSuffixes.length === 0 || tierSuffixes.some((suffix) => providerCosts[BEDROCK_REGIONAL_KEY + suffix])
+    if (namespaced && tierCovered && profilePrefix !== 'global' && providerCosts[BEDROCK_REGIONAL_KEY]) {
+        return BEDROCK_REGIONAL_KEY
+    }
+
+    return provider
 }
 
 const getAiProvider = (properties: Properties): string | undefined => {
@@ -101,7 +122,7 @@ export const findCostFromModel = (
     const resolvedManualMatch: ResolvedModelCost | undefined = manualMatch
         ? resolveModelCostForProvider(
               manualMatch.cost,
-              resolveBedrockInferenceProfileProvider(model, manualMatch.cost, provider),
+              resolveBedrockInferenceProfileProvider(model, manualMatch.cost, provider, serviceTier),
               manualMatch.model,
               serviceTier
           )
@@ -116,7 +137,7 @@ export const findCostFromModel = (
     const resolvedGatewayMatch: ResolvedModelCost | undefined = gatewayMatch
         ? resolveModelCostForProvider(
               gatewayMatch.cost,
-              resolveBedrockInferenceProfileProvider(model, gatewayMatch.cost, provider),
+              resolveBedrockInferenceProfileProvider(model, gatewayMatch.cost, provider, serviceTier),
               gatewayMatch.model,
               serviceTier
           )

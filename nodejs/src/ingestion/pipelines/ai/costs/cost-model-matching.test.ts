@@ -434,6 +434,88 @@ describe('findCostFromModel()', () => {
             }
         )
 
+        describe('regional key', () => {
+            const regionalCosts = {
+                'anthropic/claude-bedrock-regional-test': {
+                    model: 'anthropic/claude-bedrock-regional-test',
+                    cost: {
+                        default: { prompt_token: 0.000001, completion_token: 0.000002 },
+                        'amazon-bedrock': { prompt_token: 0.000003, completion_token: 0.000004 },
+                        'amazon-bedrock-global': { prompt_token: 0.000003, completion_token: 0.000004 },
+                        'amazon-bedrock-regional': { prompt_token: 0.0000033, completion_token: 0.0000044 },
+                    },
+                },
+            }
+
+            test.each([
+                ['us.anthropic.claude-bedrock-regional-test', 'amazon-bedrock-regional'],
+                ['eu.anthropic.claude-bedrock-regional-test', 'amazon-bedrock-regional'],
+                ['anthropic.claude-bedrock-regional-test', 'amazon-bedrock-regional'],
+                ['global.anthropic.claude-bedrock-regional-test', 'amazon-bedrock-global'],
+                ['claude-bedrock-regional-test', 'amazon-bedrock'],
+            ])('prices %s from %s', (model, expectedProvider) => {
+                const result = findCostFromModel(model, { $ai_provider: 'bedrock' }, regionalCosts)
+
+                expect(result!.cost.provider).toBe(expectedProvider)
+            })
+
+            test.each([
+                ['arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-bedrock-regional-test'],
+                ['US.Anthropic.Claude-Bedrock-Regional-Test'],
+                ['bedrock/eu.anthropic.claude-bedrock-regional-test'],
+            ])('prices %s from the regional key', (model) => {
+                const result = findCostFromModel(model, { $ai_provider: 'bedrock' }, regionalCosts)
+
+                expect(result!.cost.provider).toBe('amazon-bedrock-regional')
+            })
+
+            it('keeps a served tier the regional key lacks on the base tier key', () => {
+                const costs = {
+                    'anthropic/claude-bedrock-regional-test': {
+                        model: 'anthropic/claude-bedrock-regional-test',
+                        cost: {
+                            ...regionalCosts['anthropic/claude-bedrock-regional-test'].cost,
+                            'amazon-bedrock-priority': { prompt_token: 0.00000525, completion_token: 0.000007 },
+                        },
+                    },
+                }
+                const result = findCostFromModel(
+                    'us.anthropic.claude-bedrock-regional-test',
+                    { $ai_provider: 'bedrock', $ai_service_tier: 'priority' },
+                    costs
+                )
+
+                expect(result!.cost.provider).toBe('amazon-bedrock-priority')
+            })
+
+            it('keeps a global id off the regional key when the global key is absent', () => {
+                const { 'amazon-bedrock-global': _, ...cost } =
+                    regionalCosts['anthropic/claude-bedrock-regional-test'].cost
+                const costs = {
+                    'anthropic/claude-bedrock-regional-test': { model: 'anthropic/claude-bedrock-regional-test', cost },
+                }
+                const result = findCostFromModel(
+                    'global.anthropic.claude-bedrock-regional-test',
+                    { $ai_provider: 'bedrock' },
+                    costs
+                )
+
+                expect(result!.cost.provider).toBe('amazon-bedrock')
+            })
+
+            it('ignores a version dot', () => {
+                const costs = {
+                    'anthropic/claude-regional-4.5': {
+                        ...regionalCosts['anthropic/claude-bedrock-regional-test'],
+                        model: 'anthropic/claude-regional-4.5',
+                    },
+                }
+                const result = findCostFromModel('claude-regional-4.5', { $ai_provider: 'bedrock' }, costs)
+
+                expect(result!.cost.provider).toBe('amazon-bedrock')
+            })
+        })
+
         it('does not infer a Bedrock provider for another provider', () => {
             const result = findCostFromModel('us.anthropic.claude-bedrock-profile-test', {
                 $ai_provider: 'anthropic',
