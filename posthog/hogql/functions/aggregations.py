@@ -175,10 +175,11 @@ HOGQL_AGGREGATIONS: dict[str, HogQLFunctionMeta] = {
     "avgWeightedIf": HogQLFunctionMeta("avgWeightedIf", 3, 3, aggregate=True),
     "avgArray": HogQLFunctionMeta("avgArrayOrNull", 1, 1, aggregate=True),
     "topK": HogQLFunctionMeta("topK", 1, 1, min_params=1, max_params=3, aggregate=True),
-    # "topKIf": HogQLFunctionMeta("topKIf", 2, 2, aggregate=True),
+    "topKIf": HogQLFunctionMeta("topKIf", 2, 2, min_params=1, max_params=3, aggregate=True),
     # "topKWeighted": HogQLFunctionMeta("topKWeighted", 1, 1, aggregate=True),
     # "topKWeightedIf": HogQLFunctionMeta("topKWeightedIf", 2, 2, aggregate=True),
     "groupArrayIf": HogQLFunctionMeta("groupArrayIf", 2, 2, aggregate=True),
+    "groupArrayArray": HogQLFunctionMeta("groupArrayArray", 1, 1, min_params=0, max_params=1, aggregate=True),
     # "groupArrayLast": HogQLFunctionMeta("groupArrayLast", 1, 1, aggregate=True),
     # "groupArrayLastIf": HogQLFunctionMeta("groupArrayLastIf", 2, 2, aggregate=True),
     "groupUniqArray": HogQLFunctionMeta("groupUniqArray", 1, 1, aggregate=True),
@@ -305,6 +306,8 @@ HOGQL_AGGREGATIONS: dict[str, HogQLFunctionMeta] = {
     "percentile_disc": HogQLFunctionMeta(
         "percentile_disc", 0, 0, min_params=1, max_params=1, aggregate=True, requires_within_group=True
     ),
+    "groupArraySorted": HogQLFunctionMeta("groupArraySorted", 1, 1, min_params=1, max_params=1, aggregate=True),
+    "groupArraySortedIf": HogQLFunctionMeta("groupArraySortedIf", 2, 2, min_params=1, max_params=1, aggregate=True),
     "quantile": HogQLFunctionMeta("quantile", 1, 1, min_params=1, max_params=1, aggregate=True),
     "quantileIf": HogQLFunctionMeta("quantileIf", 2, 2, min_params=1, max_params=1, aggregate=True),
     "quantiles": HogQLFunctionMeta("quantiles", 1, None, aggregate=True),

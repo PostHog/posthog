@@ -3,6 +3,7 @@ import json
 import socket
 import threading
 import dataclasses
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime
 from typing import Any, Optional
@@ -37,6 +38,10 @@ MAX_RETRIES = 5
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_DOWNLOAD_SECONDS = 120
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
+# Bounds the child pages read per parent, so a host that always returns a full page cannot loop
+# forever. 200 pages of 500 tags is far above any real project.
+MAX_CHILD_PAGES = 200
 
 # Anti-XSSI magic prefix Gerrit prepends to every JSON response body.
 XSSI_PREFIX = ")]}'"
@@ -261,6 +266,30 @@ def _current_revision_file_rows(config: GerritEndpointConfig, change: dict[str, 
     ]
 
 
+# A reviewer is listed under one state per change; older servers can also list an account under
+# REMOVED next to its current state, so the current state wins.
+REVIEWER_STATE_PRIORITY = ("REVIEWER", "CC", "REMOVED")
+
+
+def _reviewer_rows(config: GerritEndpointConfig, change: dict[str, Any]) -> list[dict[str, Any]]:
+    reviewers = change.get("reviewers") or {}
+    states = [state for state in REVIEWER_STATE_PRIORITY if state in reviewers]
+    states += [state for state in reviewers if state not in REVIEWER_STATE_PRIORITY]
+    parent_columns = _parent_columns(config, change)
+    rows: dict[str, dict[str, Any]] = {}
+    for state in states:
+        for account in reviewers.get(state) or []:
+            if not isinstance(account, dict):
+                continue
+            # Reviewers added by email without a Gerrit account carry only `email`.
+            account_id = account.get("_account_id")
+            reviewer_id = str(account_id) if account_id is not None else account.get("email")
+            if not reviewer_id or reviewer_id in rows:
+                continue
+            rows[reviewer_id] = {**account, "reviewer_id": reviewer_id, "state": state, **parent_columns}
+    return list(rows.values())
+
+
 def _connection_error_message(error: Exception) -> str:
     """Translate a low-level requests connection failure into a short, actionable message
     without echoing the raw error, which embeds the customer's host/IP."""
@@ -381,27 +410,45 @@ def _derive_batches(
     rows: list[dict[str, Any]],
     api_base: str,
     fetch: Callable[[str, frozenset[int]], Optional[str]],
-) -> Iterator[list[dict[str, Any]]]:
+    logger: FilteringBoundLogger,
+) -> Iterator[tuple[int, list[dict[str, Any]]]]:
     """Turn a page of listing rows into the endpoint's rows: the rows themselves, the files of
-    each change's current revision, or the child rows fetched per parent."""
-    if config.expand_current_files:
-        yield [file_row for change in rows for file_row in _current_revision_file_rows(config, change)]
+    each change's current revision, the reviewers of each change, or the child rows fetched per
+    parent. Each batch comes with the number of listing rows of the page already finished."""
+    if config.expand == "current_files":
+        yield 0, [file_row for change in rows for file_row in _current_revision_file_rows(config, change)]
+        return
+    if config.expand == "reviewers":
+        yield 0, [reviewer_row for change in rows for reviewer_row in _reviewer_rows(config, change)]
         return
 
     fanout = config.fanout
     if fanout is None:
-        yield rows
+        yield 0, rows
         return
 
-    # One batch per parent so a page of fan-out children is never held in memory at once.
-    for parent in rows:
+    # One batch per parent (or per child page) so fan-out children are never held in memory at once.
+    for parents_done, parent in enumerate(rows):
         path = _fanout_path(fanout, parent)
         if path is None:
             continue
-        body = fetch(f"{api_base}{path}", fanout.ignore_statuses)
-        if body is None:
-            continue
-        yield _fanout_rows_from_response(config, fanout, parent, parse_gerrit_response(body))
+        start = 0
+        for _ in range(MAX_CHILD_PAGES):
+            page_params = {"n": str(fanout.page_size), **({"S": str(start)} if start else {})}
+            url = f"{api_base}{path}?{urlencode(page_params)}" if fanout.page_size else f"{api_base}{path}"
+            body = fetch(url, fanout.ignore_statuses)
+            if body is None:
+                # An ignored status still yields an empty batch, so the caller reaches a safe point.
+                yield parents_done, []
+                break
+            data = parse_gerrit_response(body)
+            yield parents_done, _fanout_rows_from_response(config, fanout, parent, data)
+            # A short page ends the list; a long one means the server ignored `n` and sent everything.
+            if not fanout.page_size or not isinstance(data, list) or len(data) != fanout.page_size:
+                break
+            start += len(data)
+        else:
+            logger.warning(f"Gerrit: stopped paging {path} after {MAX_CHILD_PAGES} pages")
 
 
 def get_rows(
@@ -432,6 +479,7 @@ def get_rows(
     if config.path == "/changes/":
         params["q"] = build_changes_query(db_incremental_field_last_value if should_use_incremental_field else None)
 
+    skipped_statuses: Counter[int] = Counter()
     offset = 0
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and resume.offset:
@@ -459,6 +507,7 @@ def get_rows(
                     f"Gerrit API returned an unexpected redirect (status={response.status_code}); refusing to follow it"
                 )
             if response.status_code in ignore_statuses:
+                skipped_statuses[response.status_code] += 1
                 return None
             if not response.ok:
                 logger.error(
@@ -482,10 +531,21 @@ def get_rows(
         if not rows:
             break
 
+        page_start = offset
         offset += len(rows)
-        for batch in _derive_batches(config, rows, api_base, fetch):
+        staged = page_start
+        for parents_done, batch in _derive_batches(config, rows, api_base, fetch, logger):
+            # Stage the finished parents of a fan-out page before the next parent's rows, so a
+            # hand-off mid-page re-reads one parent rather than the whole page.
+            if page_start + parents_done > staged:
+                staged = page_start + parents_done
+                resumable_source_manager.save_state(GerritResumeConfig(offset=staged))
             if batch:
                 yield batch
+            else:
+                # The staged offset covers only listing rows whose rows are all yielded, so
+                # resuming from it loses nothing after a request that returned no rows.
+                resumable_source_manager.safe_point()
 
         if not has_more:
             break
@@ -493,6 +553,11 @@ def get_rows(
         # Save AFTER yielding every batch of the page so a crash re-yields the last page rather than skipping it —
         # merge dedupes on the primary key.
         resumable_source_manager.save_state(GerritResumeConfig(offset=offset))
+
+    # Skipped parents otherwise look like a clean sync with fewer rows, e.g. every project when the
+    # account cannot read refs/meta/config.
+    for status, count in sorted(skipped_statuses.items()):
+        logger.info(f"Gerrit: {endpoint} skipped {count} parent resources that answered HTTP {status}")
 
 
 def gerrit_source(

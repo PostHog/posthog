@@ -14,7 +14,6 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.models.file_system.file_system import FileSystem
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.synthetic_user import SyntheticUser
 from posthog.user_permissions import UserPermissions
 
@@ -36,6 +35,7 @@ from products.authorization.backend.presentation.querysets import (
     filter_visible_projects,
 )
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.session_replay.backend.models.session_recording import SessionRecording
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 OBJECT_SCENARIOS = [
@@ -264,17 +264,21 @@ class TestListsMatchCurrentRules(BaseTest):
 
     @parameterized.expand(
         [
-            ("member", False, False),
-            ("private_project", True, False),
-            ("org_admin", True, True),
-            ("effective_org_admin", True, False, True),
+            ("member", False, False, False, False),
+            ("private_project", True, False, False, False),
+            ("org_admin", True, True, False, False),
+            ("member_of_another_organization", True, False, True, False),
+            ("effective_org_admin", True, False, False, True),
         ]
     )
     def test_project_list_matches_visible_teams(
-        self, _name: str, private: bool, admin: bool, effective_admin: bool = False
+        self, _name: str, private: bool, admin: bool, member_elsewhere: bool, effective_admin: bool
     ) -> None:
         private_team = Team.objects.create(organization=self.organization, name="Private")
-        Team.objects.create(organization=Organization.objects.create(name="Elsewhere"), name="Foreign")
+        elsewhere = Organization.objects.create(name="Elsewhere")
+        Team.objects.create(organization=elsewhere, name="Foreign")
+        if member_elsewhere:
+            self.user.join(organization=elsewhere)
         if private:
             self._rule("project", "none", str(private_team.id), team=private_team)
         if admin:
@@ -339,6 +343,18 @@ class TestListsMatchCurrentRules(BaseTest):
             ("no_project", Resource(type=ResourceType.DASHBOARD), Action.VIEW, ValueError),
             ("organizations", Resource(type=ResourceType.ORGANIZATION), Action.VIEW, ValueError),
             ("project_query", Resource(type=ResourceType.PROJECT), Action.QUERY, NotImplementedError),
+            (
+                "view_property_values",
+                Resource(type=ResourceType.PROPERTY_VALUES, project_id=1),
+                Action.VIEW,
+                ValueError,
+            ),
+            (
+                "one_property_value",
+                Resource(type=ResourceType.PROPERTY_VALUES, project_id=1, id="1"),
+                Action.QUERY,
+                ValueError,
+            ),
             (
                 "falls_back_to_a_parent",
                 Resource(type=ResourceType.WAREHOUSE_TABLE, project_id=1),

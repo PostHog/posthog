@@ -9,9 +9,12 @@ from django.test import override_settings
 
 from parameterized import parameterized
 
-from posthog.models.organization import Organization
+from posthog.constants import AvailableFeature
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_provisioning import OrganizationProvisioning
+from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.project_creation_limits import PLAN_PROJECT_LIMIT_MESSAGE, PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.core import ACCOUNT_NOT_LINKABLE_MESSAGE, EMAIL_NOT_VERIFIED_MESSAGE
@@ -19,6 +22,11 @@ from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvi
 
 URL = f"{BASE_PATH}/provisioning/account_requests"
 CAPTURE = "ee.partners.stripe.api.provisioning.analytics.posthoganalytics.capture"
+UNLIMITED_PROJECTS_FEATURE = {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": None}
+MEMBERS_CAN_CREATE_PROJECTS_FEATURE = {
+    "key": AvailableFeature.ORGANIZATION_INVITE_SETTINGS,
+    "name": AvailableFeature.ORGANIZATION_INVITE_SETTINGS,
+}
 
 
 def _account_request_events(capture: MagicMock) -> list[dict[str, Any]]:
@@ -70,7 +78,8 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert welcome.delay.call_args[0][2] == "Stripe"
 
     def test_only_the_organization_created_for_a_new_user_is_recorded_as_stripe_created(self):
-        self._post_signed(URL, data=_account_request(self.user.email))
+        linked = self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
+        assert linked.status_code == 200
         self._post_signed(URL, data=_account_request("brand-new@example.com"))
 
         new_organization = User.objects.get(email="brand-new@example.com").organization
@@ -105,20 +114,14 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert not User.objects.filter(email="brand-new@example.com").exists()
         assert Organization.objects.count() == organization_count
 
-    @parameterized.expand(
-        [
-            ("without_kyc", {}, None),
-            ("with_verified_email", {"kyc": {"verified_fields": ["name", "email"]}}, True),
-        ]
-    )
-    def test_existing_user_gets_silent_code_for_requested_team(
-        self, _name: str, kyc_fields: dict[str, Any], kyc_email_verified: bool | None
-    ) -> None:
+    def test_existing_user_gets_silent_code_for_requested_team(self) -> None:
         with patch(CAPTURE) as capture:
             res = self._post_signed(
                 URL,
                 data=_account_request(
-                    self.user.email, configuration={"region": "US", "team_id": self.team.id}, **kyc_fields
+                    self.user.email,
+                    configuration={"region": "US", "team_id": self.team.id},
+                    kyc={"verified_fields": ["name", "email"]},
                 ),
             )
         assert res.status_code == 200
@@ -128,70 +131,112 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert code_data["user_id"] == self.user.id
         assert code_data["team_id"] == self.team.id
         assert [(event["outcome"], event["kyc_email_verified"]) for event in _account_request_events(capture)] == [
-            ("existing_user", kyc_email_verified)
+            ("existing_user", True)
         ]
 
     @parameterized.expand(
         [
             (
-                "kyc_without_email",
-                {"verified_fields": ["name", "phone"]},
-                True,
-                False,
-                "requires_kyc",
-                EMAIL_NOT_VERIFIED_MESSAGE,
-                ["email_not_verified"],
-            ),
-            (
-                "kyc_without_verified_fields",
+                "without_kyc",
                 {},
                 True,
                 False,
                 "requires_kyc",
                 EMAIL_NOT_VERIFIED_MESSAGE,
-                ["email_not_verified"],
+                [("email_not_verified", None)],
+                2,
             ),
             (
-                "kyc_with_verified_fields_not_a_list",
-                {"verified_fields": "email"},
+                "kyc_without_email",
+                {"kyc": {"verified_fields": ["name", "phone"]}},
                 True,
                 False,
                 "requires_kyc",
                 EMAIL_NOT_VERIFIED_MESSAGE,
-                ["email_not_verified"],
+                [("email_not_verified", False)],
+            ),
+            (
+                "kyc_without_verified_fields",
+                {"kyc": {}},
+                True,
+                False,
+                "requires_kyc",
+                EMAIL_NOT_VERIFIED_MESSAGE,
+                [("email_not_verified", False)],
+            ),
+            (
+                "kyc_with_verified_fields_not_a_list",
+                {"kyc": {"verified_fields": "email"}},
+                True,
+                False,
+                "requires_kyc",
+                EMAIL_NOT_VERIFIED_MESSAGE,
+                [("email_not_verified", False)],
             ),
             (
                 "deactivated_user",
-                {"verified_fields": ["email"]},
+                {"kyc": {"verified_fields": ["email"]}},
                 False,
                 False,
                 "forbidden",
                 ACCOUNT_NOT_LINKABLE_MESSAGE,
-                ["user_inactive"],
+                [("user_inactive", True)],
             ),
             (
                 "concurrent_signup_with_kyc_without_email",
-                {"verified_fields": ["name"]},
+                {"kyc": {"verified_fields": ["name"]}},
                 True,
                 True,
                 "requires_kyc",
                 EMAIL_NOT_VERIFIED_MESSAGE,
-                ["race_condition_existing_user", "email_not_verified"],
+                [("race_condition_existing_user", None), ("email_not_verified", False)],
+            ),
+            (
+                "new_project_over_plan_limit",
+                {"kyc": {"verified_fields": ["email"]}},
+                True,
+                False,
+                "project_limit_reached",
+                PLAN_PROJECT_LIMIT_MESSAGE,
+                [("error", None)],
+                2,
+            ),
+            (
+                "verified_email_differs_beyond_ascii_case",
+                {"kyc": {"verified_fields": ["email"]}},
+                True,
+                False,
+                "forbidden",
+                ACCOUNT_NOT_LINKABLE_MESSAGE,
+                [("email_mismatch", True)],
+                2,
+                "owner@linked.example",
+                "owner@lİnked.example",
             ),
         ]
     )
     def test_existing_user_is_not_linked(
         self,
         _name: str,
-        kyc: Any,
+        kyc_fields: dict[str, Any],
         user_is_active: bool,
         concurrent_signup: bool,
         error_code: str,
         message: str,
-        outcomes: list[str],
+        events: list[tuple[str, bool | None]],
+        project_count: int = 1,
+        stored_email: str | None = None,
+        requested_email: str | None = None,
     ) -> None:
+        if stored_email is not None:
+            self.user.email = stored_email
         self.user.is_active = user_is_active
         self.user.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        for _ in range(project_count - 1):
+            Team.objects.create(organization=self.organization)
+        team_count = Team.objects.filter(organization=self.organization).count()
         view_lookup_misses_user: AbstractContextManager[object] = (
             patch(
                 "ee.partners.stripe.api.provisioning.views.EmailLookupHandler",
@@ -206,12 +251,71 @@ class TestAccountRequests(StripeProvisioningTestBase):
             patch("ee.partners.stripe.api.provisioning.core.cache") as auth_code_cache,
             patch(CAPTURE) as capture,
         ):
-            res = self._post_signed(URL, data=_account_request(self.user.email, kyc=kyc))
+            res = self._post_signed(URL, data=_account_request(requested_email or self.user.email, **kyc_fields))
 
         assert res.status_code == 403
         assert res.json() == {"id": "acctreq_test", "type": "error", "error": {"code": error_code, "message": message}}
         auth_code_cache.set.assert_not_called()
-        assert [event["outcome"] for event in _account_request_events(capture)] == outcomes
+        assert [
+            (event["outcome"], event.get("kyc_email_verified")) for event in _account_request_events(capture)
+        ] == events
+        assert Team.objects.filter(organization=self.organization).count() == team_count
+
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, False, None, "forbidden"),
+            ("member_when_organization_allows_it", OrganizationMembership.Level.MEMBER, True, None, None),
+            (
+                "member_of_a_stripe_created_organization",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                OrganizationProvisioning.Partner.STRIPE_PROJECTS,
+                "forbidden",
+            ),
+            (
+                "member_of_an_organization_another_partner_created",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                OrganizationProvisioning.Partner.VERCEL,
+                "forbidden",
+            ),
+            ("admin", OrganizationMembership.Level.ADMIN, False, None, None),
+            ("owner", OrganizationMembership.Level.OWNER, False, None, None),
+        ]
+    )
+    def test_existing_user_new_project_follows_project_creation_policy(
+        self,
+        _name: str,
+        level: OrganizationMembership.Level,
+        members_can_create_projects: bool,
+        created_by: OrganizationProvisioning.Partner | None,
+        error_code: str | None,
+    ) -> None:
+        self.organization.available_product_features = [UNLIMITED_PROJECTS_FEATURE, MEMBERS_CAN_CREATE_PROJECTS_FEATURE]
+        self.organization.members_can_create_projects = members_can_create_projects
+        self.organization.save()
+        if created_by is not None:
+            OrganizationProvisioning.objects.create(
+                organization=self.organization,
+                partner=created_by,
+                # Vercel provisions without an OAuth application.
+                application=self.stripe_app if created_by == OrganizationProvisioning.Partner.STRIPE_PROJECTS else None,
+            )
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        # With two projects the request picks neither, so it creates one.
+        Team.objects.create(organization=self.organization)
+        team_count = Team.objects.filter(organization=self.organization).count()
+
+        res = self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
+
+        if error_code is not None:
+            assert res.status_code == 403
+            assert res.json()["error"] == {"code": error_code, "message": PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE}
+            assert Team.objects.filter(organization=self.organization).count() == team_count
+        else:
+            assert res.status_code == 200, res.content
+            assert Team.objects.filter(organization=self.organization).count() == team_count + 1
 
     def test_optional_fields_accept_explicit_null(self):
         # Spec JSON tolerance: an explicit null on an optional field is treated
@@ -219,7 +323,7 @@ class TestAccountRequests(StripeProvisioningTestBase):
         res = self._post_signed(
             URL,
             data=_account_request(
-                self.user.email,
+                "brand-new@example.com",
                 id=None,
                 scopes=None,
                 confirmation_secret=None,

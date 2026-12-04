@@ -1,6 +1,6 @@
 import { useValues } from 'kea'
 import posthog from 'posthog-js'
-import { useEffect } from 'react'
+import { Fragment, useEffect } from 'react'
 
 import { LemonBanner, Link, Spinner } from '@posthog/lemon-ui'
 
@@ -45,5 +45,5 @@ export function OnboardingFlowHost(): JSX.Element {
         )
     }
 
-    return currentFlowStep.render()
+    return <Fragment key={currentFlowStep.id}>{currentFlowStep.render()}</Fragment>
 }

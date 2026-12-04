@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Self
 from uuid import UUID
 
 from posthog.dataclasses import frozen
@@ -19,6 +19,16 @@ class UnlayerRenderError(UnlayerError):
     pass
 
 
+@frozen
+class MessageTemplateListFilter:
+    """Which of a team's templates a list returns. Every set field narrows the list, and an empty one leaves it whole."""
+
+    transactional: bool | None = None
+    search: str = ""
+    created_by_id: int | None = None
+    tags: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class EmailTemplateSummary:
     id: UUID
@@ -34,6 +44,13 @@ class EmailTemplateContent:
     email: dict[str, Any]
 
 
+@frozen
+class RefusalExplanation:
+    why: str
+    fix: str
+    docs_url: str | None = None
+
+
 class TransactionalEmailError(Exception):
     """A send the caller has to fix before retrying. `code` is stable for API clients."""
 
@@ -41,6 +58,11 @@ class TransactionalEmailError(Exception):
     attr: str | None = None
     # The total size of the files the CDP service verified before it refused, or None when it didn't verify them all.
     attachment_bytes: int | None = None
+    explanation: RefusalExplanation | None = None
+
+    def explained(self, explanation: RefusalExplanation) -> Self:
+        self.explanation = explanation
+        return self
 
 
 class TemplateNotSendable(TransactionalEmailError):
@@ -147,7 +169,7 @@ class AttachmentsRefused(TransactionalEmailError):
 
     def __init__(self, code: str, message: str, *, why: str, fix: str) -> None:
         super().__init__(message)
-        self.code, self.why, self.fix = code, why, fix
+        self.code, self.explanation = code, RefusalExplanation(why=why, fix=fix)
 
 
 @frozen
@@ -189,6 +211,14 @@ class EmailAttachment:
     content_id: str | None = None
 
 
+@frozen
+class ReplyHeaders:
+    """Message-IDs, each in angle brackets, that thread a reply under the message it answers. At most 100 references."""
+
+    in_reply_to: str
+    references: tuple[str, ...] = ()
+
+
 class SenderRequired(TransactionalEmailError):
     code = "sender_required"
 
@@ -221,6 +251,10 @@ class SandboxSenderNotAvailable(TransactionalEmailError):
     code = "sandbox_sender_unavailable"
 
 
+class BatchUnavailable(TransactionalEmailError):
+    code = "batch_unavailable"
+
+
 @frozen
 class EmailTracking:
     opens: bool = True
@@ -241,6 +275,9 @@ class CodeEmail:
     cc: tuple[str, ...] = ()
     bcc: tuple[str, ...] = ()
     attachments: tuple[EmailAttachment, ...] = ()
+    reply_headers: ReplyHeaders | None = None
+    headers: tuple[tuple[str, str], ...] = ()
+    tags: tuple[tuple[str, str], ...] = ()
 
 
 class DeliveryUnavailable(Exception):
@@ -259,6 +296,11 @@ class SendWarning:
     agent_action: str
 
 
+class QueuedEmailStatus(LabeledStrEnum):
+    QUEUED = "queued", "Queued"
+    SCHEDULED = "scheduled", "Scheduled"
+
+
 @frozen
 class QueuedEmail:
     message_id: str
@@ -267,7 +309,35 @@ class QueuedEmail:
     warnings: tuple[SendWarning, ...] = ()
     # The total size of the email's files, as the CDP service verified them. None when it didn't say.
     attachment_bytes: int | None = None
+    status: QueuedEmailStatus = QueuedEmailStatus.QUEUED
+    # The CDP service's answer as it sent it, so a replay returns the first request's time unchanged.
+    scheduled_at: str | None = None
     sent_from_sandbox: bool = False
+
+
+class BatchTooLarge(Exception):
+    pass
+
+
+@frozen
+class BatchRecipient:
+    to: str
+    idempotency_key: str
+    distinct_id: str | None = None
+    message_data: dict[str, Any] = field(default_factory=dict)
+    refusal: InvalidRecipient | None = None
+
+
+@frozen
+class EmailNotQueued:
+    message_id: str
+    error: TransactionalEmailError | DeliveryUnavailable
+
+
+@frozen
+class EmailBatchSent:
+    results: tuple[QueuedEmail | EmailNotQueued, ...]
+    warnings: tuple[SendWarning, ...] = ()
 
 
 class SupabaseEmailActionType(LabeledStrEnum):
@@ -351,6 +421,13 @@ class EmailStatus:
     reason: str | None = None
 
 
+@frozen
+class SentMessageMatch:
+    # The Message-ID as the reply named it, which SES set on the wire in place of ours.
+    wire_message_id: str
+    send_id: str
+
+
 class EmailLogEventKind(LabeledStrEnum):
     QUEUED = "queued", "Queued"
     FAILED = "failed", "Failed"
@@ -394,6 +471,12 @@ class TransactionalEmailLogEvent:
 
 
 @frozen
+class TransactionalEmailTracking:
+    opens: bool
+    clicks: bool
+
+
+@frozen
 class TransactionalEmailLogDetail:
     entry: TransactionalEmailLogEntry
     timeline: list[TransactionalEmailLogEvent]
@@ -404,6 +487,7 @@ class TransactionalEmailLogDetail:
     action_id: str
     # True when the template keeps no rendered body.
     sensitive: bool
+    tracking: TransactionalEmailTracking
 
 
 class EmailStatsInterval(LabeledStrEnum):
@@ -476,9 +560,26 @@ class TransactionalEmailImpact:
     clicked: int
     not_clicked: int
     untracked: int
+    clicks_untracked: int
     window_days: int
     after_click: TransactionalEmailConversions | None
     without_click: TransactionalEmailConversions | None
+    sessions: int | None
+    sessions_capped_at: int | None
+    link_tagging_enabled: bool
+
+
+@frozen
+class TransactionalEmailImpactSession:
+    session_id: str
+    message_id: str
+    first_pageview_at: datetime
+
+
+@frozen
+class TransactionalEmailImpactSessions:
+    sessions: tuple[TransactionalEmailImpactSession, ...]
+    has_more: bool
 
 
 class CodeEmailSourceOrigin(LabeledStrEnum):
@@ -569,6 +670,19 @@ class TransactionalEmailActivity:
     has_more_before: bool
     has_more_after: bool
     sessions: list[TransactionalEmailActivitySession]
+
+
+@frozen
+class TransactionalEmailClick:
+    at: datetime
+    link_url: str | None
+
+
+@frozen
+class TransactionalEmailSendActivity:
+    recipient: TransactionalEmailActivity
+    clicks: list[TransactionalEmailClick]
+    has_more_clicks: bool
 
 
 @frozen

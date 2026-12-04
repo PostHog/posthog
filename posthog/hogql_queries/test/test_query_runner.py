@@ -61,9 +61,10 @@ from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.errors import QueryError, ResolutionError
 from posthog.hogql.parser import parse_select
-from posthog.hogql.query_stats import get_active, record
+from posthog.hogql.query_stats import get_active, notify_query_started, record
 
 from posthog.api.services.query import _run_query_runner
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
@@ -667,11 +668,15 @@ class TestQueryRunner(BaseTest):
         assert first_snapshot is not second_snapshot
         assert second_database.user_access_control is second_snapshot
 
-    def test_shared_database_kill_switch_disables_sharing(self):
+    @parameterized.expand([("alone", False), ("inside_a_batch_sharing_scope", True)])
+    def test_shared_database_kill_switch_disables_sharing(self, _name: str, in_batch: bool):
         TestQueryRunner = self.setup_test_query_runner_class()
         runner = TestQueryRunner(query={"some_attr": "bla"}, team=self.team)
 
-        with override_instance_config("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED", False):
+        with (
+            override_instance_config("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED", False),
+            sharing_databases(SharedDatabases()) if in_batch else nullcontext(),
+        ):
             first = runner.shared_database
             second = runner.shared_database
 
@@ -1026,6 +1031,7 @@ class TestQueryRunner(BaseTest):
 
         assert fresh_props["cache_hit"] is False
         assert hit_props["cache_hit"] is True
+        assert hit_props["execution_path"] == "cache_hit"
         assert fresh_props["warehouse_tables_referenced"] == []
         assert hit_props["warehouse_tables_referenced"] is None
         assert fresh_props["saved_queries_referenced"] == []
@@ -1039,6 +1045,7 @@ class TestQueryRunner(BaseTest):
         assert hit_props["modifiers"]["useNewEventsSchema"] is True
         assert fresh_props["modifiers"]["typeAwareCastSimplification"] is True
         assert "typeAwareCastSimplification" not in hit_props["modifiers"]
+        assert "computed_query_duration_ms" not in hit_props
 
     def test_fresh_event_carries_clickhouse_counters_with_the_scan_flag_off(self) -> None:
         TestQueryRunner = self.setup_test_query_runner_class()
@@ -1847,6 +1854,32 @@ class TestQueryRunner(BaseTest):
         ]
         self.assertEqual(len(property_payloads), expected_payloads)
 
+    @mock.patch("posthog.hogql_queries.utils.event_usage.get_producer")
+    def test_usage_rows_carry_the_source_of_each_run(self, mock_get_producer: mock.MagicMock) -> None:
+        TestQueryRunner = self.setup_test_query_runner_class()
+        query = {
+            "some_attr": "bla",
+            "other_attr": [{"key": "plan", "type": "person", "value": "pro", "operator": "exact"}],
+        }
+
+        with mock.patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: key == PROPERTY_USAGE_TRACKING_FLAG,
+        ):
+            TestQueryRunner(query=query, team=self.team).run(
+                execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, analytics_props={"source": EventSource.ALERT}
+            )
+            with tags_context(source="mcp"):
+                response = TestQueryRunner(query=query, team=self.team).run(
+                    execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+                )
+        assert isinstance(response, TheTestCachedBasicQueryResponse)
+        assert response.is_cached
+
+        # The fresh run logs first, and the cache hit logs the same definitions again for its own reader.
+        payloads = [call.kwargs["data"] for call in mock_get_producer.return_value.produce.call_args_list]
+        assert [payload["metric_kind"] for payload in payloads] == ["alert", "mcp"]
+
 
 class TestSeriesCustomNameCaching(BaseTest):
     @parameterized.expand(
@@ -1971,6 +2004,25 @@ class TestSharedInsightsExecutionMode(BaseTest):
         expected = sharing_configuration.pk if is_shared_viewer else None
         assert mock_enqueue.call_args.kwargs["sharing_configuration_id"] == expected
 
+    @parameterized.expand([("shared_link_viewer", True), ("member", False)])
+    @mock.patch("posthog.hogql_queries.query_runner.get_query_status")
+    @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
+    def test_a_shared_link_viewer_enqueues_and_polls_its_own_run(
+        self, _name: str, is_shared_viewer: bool, mock_enqueue: mock.MagicMock, mock_get_status: mock.MagicMock
+    ) -> None:
+        sharing_configuration = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        user = SharedLinkUser(sharing_configuration) if is_shared_viewer else self.user
+        runner = setup_test_query_runner_class()(query={"some_attr": "bla"}, team=self.team)
+        cache_manager = mock.MagicMock(cache_key="the_cache_key")
+
+        runner.enqueue_async_calculation(cache_manager=cache_manager, user=user)
+        runner.get_async_query_status(cache_key="the_cache_key", user=user)
+
+        expected = f"the_cache_key-shared-link:{sharing_configuration.pk}" if is_shared_viewer else "the_cache_key"
+        # The run it starts and the run it looks up are the same one, never a member's run of the query.
+        assert mock_enqueue.call_args.kwargs["query_id"] == expected
+        assert mock_get_status.call_args.kwargs["query_id"] == expected
+
     @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
     def test_async_payload_pins_the_resolved_events_table(self, mock_enqueue: mock.MagicMock) -> None:
         with override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True):
@@ -1978,7 +2030,7 @@ class TestSharedInsightsExecutionMode(BaseTest):
             direct.query = direct.query.model_copy(update={"connectionId": "direct"})
             with mock.patch.object(HogQLQueryRunner, "_validate_direct_connection"):
                 direct.enqueue_async_calculation(cache_manager=mock.MagicMock(), user=self.user)
-                assert mock_enqueue.call_args.kwargs["query_json"] == direct.query.model_dump()
+                assert "modifiers" not in mock_enqueue.call_args.kwargs["query_json"]
                 assert "useNewEventsSchema" not in direct.get_cache_payload()["hogql_modifiers"]
             runner = HogQLQueryRunner(query=HogQLQuery(query="SELECT 1"), team=self.team)
             runner.enqueue_async_calculation(cache_manager=mock.MagicMock(), user=self.user)
@@ -1996,6 +2048,25 @@ class TestSharedInsightsExecutionMode(BaseTest):
         assert legacy_worker.get_cache_key() == legacy.get_cache_key()
         assert legacy.get_cache_key() != runner.get_cache_key()
         assert "useNewEventsSchema" not in legacy.get_cache_payload()["hogql_modifiers"]
+
+    @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
+    def test_async_payload_drops_null_fields_that_an_older_worker_rejects(self, mock_enqueue: mock.MagicMock) -> None:
+        query = HogQLQuery(
+            query="SELECT 1",
+            filters=HogQLFilters(),
+            modifiers=HogQLQueryModifiers(optimizeProjections=False),
+        )
+        runner = HogQLQueryRunner(query=query, team=self.team)
+
+        runner.enqueue_async_calculation(cache_manager=mock.MagicMock(), user=self.user)
+
+        query_json = mock_enqueue.call_args.kwargs["query_json"]
+        assert query_json["modifiers"]["optimizeProjections"] is False
+        assert None not in query_json["modifiers"].values()
+        assert query_json["filters"] == {}
+        assert None not in query_json.values()
+        worker = HogQLQueryRunner(query=query_json, team=self.team)
+        assert worker.get_cache_key() == runner.get_cache_key()
 
 
 @pytest.mark.ee
@@ -2060,6 +2131,20 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         key_granted = self._runner(self.user, base).get_cache_key()
 
         assert key_denied != key_granted
+
+    def test_unknown_query_resources_preserve_project_key_scopes(self):
+        from posthog.auth import ProjectSecretAPIKeyUser
+        from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+
+        narrow_user = ProjectSecretAPIKeyUser(ProjectSecretAPIKey(team=self.team, scopes=["endpoint:read"]))
+        wide_user = ProjectSecretAPIKeyUser(
+            ProjectSecretAPIKey(team=self.team, scopes=["endpoint:read", "feature_flag:read"])
+        )
+        narrow = self._runner(narrow_user)
+        wide = self._runner(wide_user)
+        assert "feature_flag" in narrow.get_cache_payload()["restricted_resources"]
+        assert "feature_flag" not in wide.get_cache_payload()["restricted_resources"]
+        assert narrow.get_cache_key() != wide.get_cache_key()
 
     @parameterized.expand(RUNNER_BASES)
     def test_fingerprint_covers_scopes_outside_the_legacy_resource_list(self, _name, base):
@@ -2141,10 +2226,16 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
 
         assert key_denied != key_granted
 
-    def test_default_denied_resource_partitions_cache_without_access_control(self):
-        self.organization.available_product_features = []
+    @parameterized.expand([(False, False), (True, False), (True, True)])
+    def test_default_denied_resource_partitions_cache(self, access_control, unknown_resources):
+        if not access_control:
+            self.organization.available_product_features = []
         self.organization.save()
-        query = {"kind": "HogQLQuery", "query": "select * from system.data_deletion_requests"}
+        query = {
+            "kind": "HogQLQuery",
+            "query": "select (" if unknown_resources else "select * from system.data_deletion_requests",
+            "tags": {"name": "("},
+        }
 
         member_key = HogQLQueryRunner(query=query, team=self.team, user=self.user).get_cache_key()
 
@@ -2166,15 +2257,15 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         shared_key = self._runner(self.user, base, queried_resources=set()).get_cache_key()
         assert self._runner(None, base, queried_resources=set()).get_cache_key() == shared_key
 
-    def test_no_access_controlled_tables_skips_the_preload(self):
-        # The point of the branch: a query that reads no access-controlled table must not even
-        # load access control
+    def test_no_access_controlled_tables_reads_access_control_once(self):
+        # A query that reads no access-controlled table skips the object preload. It still reads the rules
+        # once, because a member's missing product access (logs, tracing, metrics) is always in the key.
         self._ac(resource="notebook", access_level="none")
         runner = self._runner(self.user, AnalyticsQueryRunner, queried_resources=set())
         with CaptureQueriesContext(connection) as ctx:
             runner.get_cache_key()
         ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
-        assert ac_queries == [], ac_queries
+        assert len(ac_queries) == 1, ac_queries
 
     @parameterized.expand(
         [
@@ -2928,7 +3019,6 @@ class TestQuerySingleFlightRunner(BaseTest):
                 FlightWait(outcome="failed", failure=SharedFailure(message="x", class_name="RenamedInANewerDeploy")),
             ),
             ("leader_vanished", FlightWait(outcome="released")),
-            ("wait_timed_out", FlightWait(outcome="timeout")),
             ("published_entry_never_landed", FlightWait(outcome="done", last_refresh=datetime(2026, 1, 1, tzinfo=UTC))),
         ]
     )
@@ -2946,13 +3036,57 @@ class TestQuerySingleFlightRunner(BaseTest):
                     runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
         mock_calculate.assert_not_called()
 
-    def test_follower_runs_alone_when_the_flight_is_unavailable(self):
+    @parameterized.expand(
+        [
+            ("flight_unavailable", FlightWait(outcome="unavailable")),
+            ("leader_held_the_lock_past_the_follower_wait", FlightWait(outcome="timeout")),
+        ]
+    )
+    def test_follower_runs_alone_when_the_leader_cannot_serve_it(self, _name, wait_result):
         runner_class = setup_test_query_runner_class()
         runner = runner_class(query={"some_attr": "bla"}, team=self.team)
-        self._become_follower(FlightWait(outcome="unavailable"))
+        self._become_follower(wait_result)
         with mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag):
             response = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
         assert response.is_cached is False
+
+    @parameterized.expand([("flight_unavailable", "unavailable"), ("leader_held_the_lock_past_the_wait", "timeout")])
+    def test_follower_that_would_run_alone_respects_a_breaker_opened_while_it_waited(self, _name, outcome):
+        runner_class = setup_test_query_runner_class()
+        runner = runner_class(query={"some_attr": "bla"}, team=self.team)
+        failure_cache = QueryFailureCache(runner.get_cache_key())
+
+        def breaker_opens_during_the_wait(*args: Any, **kwargs: Any) -> FlightWait:
+            for _ in range(KIND_POLICIES["timeout"].open_threshold):
+                failure_cache.record_failure("timeout", "timed out", budget=BUDGET_INTERACTIVE)
+            return FlightWait(outcome=outcome)
+
+        self._become_follower(breaker_opens_during_the_wait)
+        with mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag):
+            with mock.patch.object(runner_class, "_calculate", autospec=True) as mock_calculate:
+                with self.assertRaises(ClickHouseQueryTimeOut):
+                    runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        mock_calculate.assert_not_called()
+
+    def test_leader_tells_followers_once_its_calculation_starts_a_clickhouse_query(self):
+        runner_class = setup_test_query_runner_class()
+        runner = runner_class(query={"some_attr": "bla"}, team=self.team)
+        querying_key = self._flight_of(runner).querying_key
+        calculate = runner_class._calculate
+        marked_while_calculating: list[bool] = []
+
+        def calculate_with_a_clickhouse_query(runner_self: Any) -> Any:
+            notify_query_started()
+            marked_while_calculating.append(bool(qc_storage.query_cache_raw_client().exists(querying_key)))
+            return calculate(runner_self)
+
+        with mock.patch("posthoganalytics.feature_enabled", side_effect=_single_flight_flag):
+            with mock.patch.object(
+                runner_class, "_calculate", autospec=True, side_effect=calculate_with_a_clickhouse_query
+            ):
+                runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS)
+        assert marked_while_calculating == [True]
+        assert not qc_storage.query_cache_raw_client().exists(querying_key)
 
     @parameterized.expand(
         [
@@ -2998,6 +3132,7 @@ class TestQuerySingleFlightRunner(BaseTest):
         assert response.last_refresh == datetime(2026, 1, 1, 0, 0, 1, tzinfo=UTC)  # the leader's, not the earlier entry
         assert report.call_args.args[0] == "query executed"
         assert report.call_args.args[1]["cache_hit"] is True
+        assert report.call_args.args[1]["execution_path"] == "single_flight_follower"
 
     def test_follower_serves_the_published_entry_whatever_cache_age_was_requested(self):
         runner_class = setup_test_query_runner_class()

@@ -17,7 +17,7 @@ const providers: WorkloadProvidersResponseApi = {
             key: 'github_actions',
             name: 'GitHub Actions',
             issuer: 'https://token.actions.githubusercontent.com',
-            docs_url: 'https://posthog.com/docs/api/workload-identity/github-actions',
+            docs_url: 'https://posthog.com/docs/api/oidc/github-actions',
             subject_claim: { name: 'repository_id', label: 'Repository ID', help_text: '', placeholder: '' },
             subject_name_claim: { name: 'repository', label: 'Repository', help_text: '', placeholder: '' },
             condition_claims: [],

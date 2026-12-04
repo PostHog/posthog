@@ -2,9 +2,12 @@
 
 Two lanes feed one ranked list. The lexical lane always runs: Postgres full-text search over weighted
 metric fields, exact and acronym matches on names, and a trigram fallback for typos. The semantic lane
-runs only when the caller passes a query embedding: cosine similarity against the vectors stored on the
-metric rows. Every hit carries the reason it matched, and the result says whether any hit is a
+runs only when the caller passes a function that embeds the query: cosine similarity against the vectors
+stored on the metric rows. Every hit carries the reason it matched, and the result says whether any hit is a
 confident match.
+
+Both lanes ignore English stop words in the query, such as "the" and "of". A stop word carries no
+meaning to match on, and in the typo and name checks it must otherwise match a word of the name.
 
 A team holds a few hundred metrics, so the semantic lane ranks in Python with no vector index. Above
 ``SEMANTIC_MAX_CANDIDATES`` it skips itself and logs, so a large catalog costs no more than word matching.
@@ -40,8 +43,9 @@ from posthog.models import Team, User
 from ..facade.contracts import MetricListFilters
 from ..models import Metric
 from .analytics import AnalyticsProps, capture_metric_search_event
-from .metric_embeddings import METRIC_EMBEDDING_MODEL, embed_search_query, embedding_is_current, semantic_search_enabled
+from .metric_embeddings import METRIC_EMBEDDING_MODEL, can_embed, embed_search_query, embedding_is_current
 from .metrics import metrics_visible_to_user
+from .stop_words import ENGLISH_STOP_WORDS, NEGATION_WORDS
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -82,11 +86,29 @@ SEMANTIC_MAX_CANDIDATES = 2000
 
 _ACRONYM_MAX_LENGTH = 6
 _WORD_RE = re.compile(r"[a-z0-9]+")
+# The embedding text keeps the query's own characters, so this match is Unicode-aware. The apostrophe
+# guards keep a contraction such as "don't" whole.
+_EMBEDDING_STOP_WORD_RE = re.compile(
+    rf"(?<![\w'])(?:{'|'.join(sorted(ENGLISH_STOP_WORDS - NEGATION_WORDS))})(?![\w'])", re.IGNORECASE
+)
+# A name that matches only once stop words are gone ranks below a literal name match, because the
+# dropped words can be the ones that tell two names apart, as in "revenue before tax" and "revenue after tax".
+_STOP_WORD_NAME_MATCH_RANK = 0.5
 
 
 class SearchMode(StrEnum):
     LEXICAL = "lexical"
     HYBRID = "hybrid"
+
+
+class SemanticSkipReason(StrEnum):
+    """Why a search ran without the semantic lane."""
+
+    AI_DATA_PROCESSING_NOT_APPROVED = "ai_data_processing_not_approved"
+    ONLY_STOP_WORDS = "only_stop_words"
+    NO_EMBEDDED_METRICS = "no_embedded_metrics"
+    LARGE_CATALOG = "large_catalog"
+    QUERY_EMBEDDING_FAILED = "query_embedding_failed"
 
 
 class MatchTier(IntEnum):
@@ -117,6 +139,8 @@ class MetricSearchResult:
     total: int
     confident_match: bool
     search_mode: SearchMode
+    # Set only when the caller passed embed_query and the lane still did not run.
+    semantic_skip_reason: SemanticSkipReason | None = None
 
 
 @frozen
@@ -150,8 +174,22 @@ def _words(text: str) -> list[str]:
     return _WORD_RE.findall(text.lower())
 
 
-def _squash(text: str) -> str:
-    return " ".join(_words(text))
+def _content_words(text: str, stop_words: frozenset[str] = ENGLISH_STOP_WORDS) -> list[str]:
+    return [word for word in _words(text) if word not in stop_words]
+
+
+def _squash(text: str, stop_words: frozenset[str] = frozenset()) -> str:
+    return " ".join(_content_words(text, stop_words))
+
+
+def _embedding_text(phrasing: str) -> str:
+    text = " ".join(_EMBEDDING_STOP_WORD_RE.sub(" ", phrasing).split())
+    return text if re.search(r"\w", text) else ""
+
+
+def query_embedding_text(queries: Sequence[str]) -> str:
+    """The text the semantic lane embeds: every phrasing without stop words, or empty when only stop words remain."""
+    return "; ".join(text for phrasing in normalize_phrasings(queries) if (text := _embedding_text(phrasing)))
 
 
 def _acronym(text: str) -> str:
@@ -182,14 +220,20 @@ def _definition_vector() -> Func:
 
 def _exact_matches(candidates: list[tuple[UUID, str, str]], phrasing: str) -> dict[UUID, _LexicalMatch]:
     """Name and acronym matches, decided in Python over the team's candidate names."""
-    squashed = _squash(phrasing)
+    literal = _squash(phrasing)
+    squashed = _squash(phrasing, ENGLISH_STOP_WORDS)
     if not squashed:
         return {}
     compact = squashed.replace(" ", "")
     matches: dict[UUID, _LexicalMatch] = {}
     for metric_id, name, display_name in candidates:
-        if squashed in (_squash(name), _squash(display_name)):
+        if literal in (_squash(name), _squash(display_name)):
             matches[metric_id] = _LexicalMatch(tier=MatchTier.NAME, rank=1.0, reason="name match")
+            continue
+        if squashed in (_squash(name, ENGLISH_STOP_WORDS), _squash(display_name, ENGLISH_STOP_WORDS)):
+            matches[metric_id] = _LexicalMatch(
+                tier=MatchTier.NAME, rank=_STOP_WORD_NAME_MATCH_RANK, reason="name match"
+            )
             continue
         if " " not in squashed and 2 <= len(compact) <= _ACRONYM_MAX_LENGTH:
             if compact in (_acronym(name), _acronym(display_name)):
@@ -199,7 +243,7 @@ def _exact_matches(candidates: list[tuple[UUID, str, str]], phrasing: str) -> di
 
 def _full_text_matches(candidates: QuerySet[Metric], phrasing: str) -> dict[UUID, _LexicalMatch]:
     """Weighted full-text matches. All words must match for the ALL_WORDS tier; any word earns SOME_WORDS."""
-    words = _words(phrasing)
+    words = _content_words(phrasing)
     if not words:
         return {}
     # A plain query ANDs the words, so operators a person typed, such as a leading "-", never exclude one.
@@ -268,7 +312,7 @@ def _one_edit_apart(left: str, right: str) -> bool:
 
 def _one_edit_typo_matches(candidates: list[tuple[UUID, str, str]], phrasing: str) -> dict[UUID, _LexicalMatch]:
     """Names that hold every word of the phrasing, where a long word may be one edit away."""
-    words = [word for word in _words(phrasing) if len(word) >= _TYPO_MIN_WORD_LENGTH]
+    words = [word for word in _content_words(phrasing) if len(word) >= _TYPO_MIN_WORD_LENGTH]
     if not any(len(word) >= _ONE_EDIT_MIN_WORD_LENGTH for word in words):
         return {}
 
@@ -289,7 +333,7 @@ def _one_edit_typo_matches(candidates: list[tuple[UUID, str, str]], phrasing: st
 
 def _typo_matches(candidates: QuerySet[Metric], phrasing: str) -> dict[UUID, _LexicalMatch]:
     """Names that hold every word of the phrasing, allowing for spelling. The weakest word sets the score."""
-    words = [word for word in _words(phrasing) if len(word) >= _TYPO_MIN_WORD_LENGTH]
+    words = [word for word in _content_words(phrasing) if len(word) >= _TYPO_MIN_WORD_LENGTH]
     if not words:
         return {}
     per_word = [
@@ -333,13 +377,29 @@ def cosine_similarity(left: Sequence[float], right: Sequence[float]) -> float:
     return dot / norm if norm else 0.0
 
 
-def _semantic_lane(candidates: QuerySet[Metric], query_embedding: list[float], top_k: int) -> dict[UUID, float]:
-    """Cosine similarity for the ``top_k`` closest metrics whose vector still matches their text."""
+def _semantic_lane(
+    candidates: QuerySet[Metric],
+    embedding_text: str,
+    embed_query: Callable[[str], list[float] | None],
+    top_k: int,
+) -> tuple[dict[UUID, float], SemanticSkipReason | None]:
+    """Cosine similarity for the ``top_k`` closest metrics whose vector still matches their text.
+
+    The vector count runs before the query embedding, so a catalog with no vectors, or with too many, makes
+    no call to the embedding worker.
+    """
+    if not embedding_text:
+        return {}, SemanticSkipReason.ONLY_STOP_WORDS
     embedded = candidates.filter(embedding__isnull=False, embedding_model=METRIC_EMBEDDING_MODEL)
     count = embedded.count()
+    if count == 0:
+        return {}, SemanticSkipReason.NO_EMBEDDED_METRICS
     if count > SEMANTIC_MAX_CANDIDATES:
         logger.warning("metric_semantic_search_skipped_large_catalog", embedded_metrics=count)
-        return {}
+        return {}, SemanticSkipReason.LARGE_CATALOG
+    query_embedding = embed_query(embedding_text)
+    if query_embedding is None:
+        return {}, SemanticSkipReason.QUERY_EMBEDDING_FAILED
     # defer(None) drops the embedding deferral that metrics_for_team adds, which only() would keep.
     rows = (
         embedded.defer(None)
@@ -354,7 +414,7 @@ def _semantic_lane(candidates: QuerySet[Metric], query_embedding: list[float], t
         for metric in rows
         if embedding_is_current(metric)
     )
-    return dict(heapq.nlargest(top_k, similarities, key=lambda item: item[1]))
+    return dict(heapq.nlargest(top_k, similarities, key=lambda item: item[1])), None
 
 
 def search_metrics(
@@ -369,7 +429,7 @@ def search_metrics(
     """Rank ``candidates`` against one or more phrasings of the same need, and load one page of hits.
 
     ``candidates`` must already be the metrics the caller may see. ``embed_query`` turns the joined
-    phrasings into a vector, or returns None when embedding fails, in which case only the lexical lane runs.
+    phrasings, without stop words, into a vector, or returns None when embedding fails, in which case only the lexical lane runs.
     """
     phrasings = normalize_phrasings(queries)
     if not phrasings:
@@ -377,8 +437,12 @@ def search_metrics(
 
     lexical = _lexical_lane(candidates, phrasings)
 
-    query_embedding = embed_query("; ".join(phrasings)) if embed_query is not None else None
-    semantic = _semantic_lane(candidates, query_embedding, semantic_top_k) if query_embedding is not None else {}
+    semantic: dict[UUID, float] = {}
+    semantic_skip_reason: SemanticSkipReason | None = None
+    if embed_query is not None:
+        semantic, semantic_skip_reason = _semantic_lane(
+            candidates, query_embedding_text(phrasings), embed_query, semantic_top_k
+        )
 
     # Rank on light rows, then load full metrics only for the hits that are returned.
     names = dict(candidates.filter(id__in=set(lexical) | set(semantic)).values_list("id", "name"))
@@ -419,6 +483,7 @@ def search_metrics(
         reason = lexical[metric_id].reason if metric_id in lexical else f"similar meaning ({similarity:.2f})"
         hits.append(MetricSearchHit(metric=metrics[metric_id], match_reason=reason))
 
+    semantic_ran = embed_query is not None and semantic_skip_reason is None
     confident = any(match.tier >= CONFIDENT_TIER for match in lexical.values()) or any(
         score >= SEMANTIC_CONFIDENT_SIMILARITY for score in semantic.values()
     )
@@ -426,7 +491,8 @@ def search_metrics(
         hits=hits,
         total=len(ranked),
         confident_match=confident,
-        search_mode=SearchMode.HYBRID if query_embedding is not None else SearchMode.LEXICAL,
+        search_mode=SearchMode.HYBRID if semantic_ran else SearchMode.LEXICAL,
+        semantic_skip_reason=semantic_skip_reason,
     )
 
 
@@ -441,18 +507,19 @@ def search_catalog(
     offset: int = 0,
     analytics_props: AnalyticsProps | None = None,
 ) -> MetricSearchResult:
-    """Search the metrics the list would show the user, with the semantic lane when the team has it on.
+    """Search the metrics the list would show the user, by meaning too when AI data processing is approved.
 
     The search is recorded without its text.
     """
     candidates = metrics_visible_to_user(team, user, user_access_control, filters)
     phrasings = split_search(search)
+    team_skip_reason = None if can_embed(team) else SemanticSkipReason.AI_DATA_PROCESSING_NOT_APPROVED
     result = search_metrics(
         candidates,
         phrasings,
         limit=limit,
         offset=offset,
-        embed_query=(lambda text: embed_search_query(team, text)) if semantic_search_enabled(team) else None,
+        embed_query=(lambda text: embed_search_query(team, text)) if team_skip_reason is None else None,
     )
     # Later pages of the same search are not new searches.
     if offset > 0:
@@ -465,6 +532,7 @@ def search_catalog(
         result_count=result.total,
         confident_match=result.confident_match,
         search_mode=result.search_mode,
+        semantic_skip_reason=team_skip_reason or result.semantic_skip_reason,
         top_metric_name=top.metric.name if top else None,
         top_match_reason=top.match_reason if top else None,
         analytics_props=analytics_props,

@@ -58,6 +58,49 @@ def test_insert_with_http_client():
         sync_execute("DROP TABLE IF EXISTS _test_http_insert")
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("use_http", [pytest.param(True, id="http"), pytest.param(False, id="native")])
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        pytest.param(
+            [
+                {"name": "events", "note": None, "count": 3, "ratio": None, "flag": True},
+                {"name": 'it\'s "quoted"\n', "note": "ünïcødé ✓", "count": -1, "ratio": 0.5, "flag": False},
+            ],
+            [("events", None, 3, None, 1), ('it\'s "quoted"\n', "ünïcødé ✓", -1, 0.5, 0)],
+            id="mixed-values",
+        ),
+        pytest.param([], [], id="empty-table"),
+    ],
+)
+def test_sync_execute_sends_external_tables_on_either_transport(settings, use_http, data, expected):
+    settings.CLICKHOUSE_USE_HTTP = use_http
+    external_tables = [
+        {
+            "name": "_test_external",
+            "structure": [
+                ("name", "String"),
+                ("note", "Nullable(String)"),
+                ("count", "Int64"),
+                ("ratio", "Nullable(Float64)"),
+                ("flag", "UInt8"),
+            ],
+            "data": data,
+        },
+        {"name": "_test_external_other", "structure": [("id", "Int64")], "data": [{"id": 7}]},
+    ]
+
+    rows = sync_execute(
+        "SELECT name, note, count, ratio, flag FROM _test_external ORDER BY count DESC",
+        external_tables=external_tables,
+    )
+    other = sync_execute("SELECT id FROM _test_external_other", external_tables=external_tables)
+
+    assert [tuple(row) for row in rows] == expected
+    assert [tuple(row) for row in other] == [(7,)]
+
+
 def test_connection_pool_creation_without_offline_cluster(settings):
     settings.CLICKHOUSE_OFFLINE_CLUSTER_HOST = None
 
@@ -244,7 +287,9 @@ def test_read_password_uses_static_only_for_an_armed_user_with_an_expired_token(
     assert creds.read_password() == (password if expect_static else token)
 
 
-@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.SIGNALS, ClickHouseUser.EXPERIMENTS])
+@pytest.mark.parametrize(
+    "user", [ClickHouseUser.COHORTS, ClickHouseUser.SIGNALS, ClickHouseUser.EXPERIMENTS, ClickHouseUser.WEB_ANALYTICS]
+)
 def test_password_file_env_registers_file_backed_user(monkeypatch, tmp_path, user):
     token = tmp_path / "cohorts-token"
     token.write_text("cohorts-token-value")
@@ -280,7 +325,7 @@ def test_signals_development_credentials_do_not_mask_deployment_config(
     assert (creds.user if creds else None) == expected_user
 
 
-@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.EXPERIMENTS])
+@pytest.mark.parametrize("user", [ClickHouseUser.COHORTS, ClickHouseUser.EXPERIMENTS, ClickHouseUser.WEB_ANALYTICS])
 def test_unregistered_dedicated_user_falls_back_to_default(monkeypatch, user):
     default_creds = ClickHouseCredentials(user="default", password="default-password")
     monkeypatch.setattr(connection, "__user_dict", {ClickHouseUser.DEFAULT: default_creds})

@@ -262,3 +262,117 @@ class TestPermissionsFanout:
         ] == [("1", "read", "user", "u1"), ("1", "update", "group", "g1"), ("3", "read", "user", "u3")]
         assert all("principal" not in row for row in result.rows)
         assert result.requests[2].param("cursor") == "c2"
+
+
+def _version(number: int, created_at: str) -> dict[str, Any]:
+    return {"number": number, "createdAt": created_at, "authorId": "author-1", "minorEdit": False}
+
+
+class TestVersionsFanout:
+    @parameterized.expand(
+        [
+            ("page_versions", "/wiki/api/v2/pages", "pageId"),
+            ("blogpost_versions", "/wiki/api/v2/blogposts", "blogPostId"),
+        ]
+    )
+    def test_walks_each_parent_and_skips_deleted_ones(
+        self, endpoint: str, parent_path: str, parent_column: str
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            route(
+                {
+                    f"{parent_path}/1/versions": [
+                        _response(
+                            [_version(2, "2026-01-02T00:00:00.000Z")],
+                            next_path=f"{parent_path}/1/versions?cursor=v2",
+                        ),
+                        _response([_version(1, "2026-01-01T00:00:00.000Z")]),
+                    ],
+                    f"{parent_path}/2/versions": [ScriptedResponse(status=404)],
+                    f"{parent_path}/3/versions": [_response([_version(1, "2026-01-03T00:00:00.000Z")])],
+                    parent_path: [_response([{"id": "1"}, {"id": "2"}, {"id": "3"}])],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(row[parent_column], row["number"]) for row in result.rows] == [("1", 2), ("1", 1), ("3", 1)]
+        assert result.requests[2].param("cursor") == "v2"
+        assert result.queries[1] == {"limit": ("250",)}
+
+
+def _group(group_id: str) -> dict[str, Any]:
+    return {"type": "group", "id": group_id, "name": f"group-{group_id}"}
+
+
+def _member(account_id: str) -> dict[str, Any]:
+    return {"type": "known", "accountId": account_id, "displayName": f"User {account_id}"}
+
+
+class TestGroups:
+    @parameterized.expand(
+        [
+            # A full page asks for the next offset; a short page ends the walk.
+            ("full_then_short", [200, 3], [0, 200]),
+            ("short_first", [5], [0]),
+            ("full_then_empty", [200, 0], [0, 200]),
+        ]
+    )
+    def test_walks_offsets_until_a_short_page(
+        self, _name: str, page_sizes: list[int], expected_starts: list[int]
+    ) -> None:
+        pages = [_response([_group(f"g{index}-{n}") for n in range(size)]) for index, size in enumerate(page_sizes)]
+        result = _driver().run("groups", pages)
+
+        assert result.raised is None
+        assert len(result.rows) == sum(page_sizes)
+        assert {request.path for request in result.requests} == {"/wiki/rest/api/group"}
+        assert [query["start"] for query in result.queries] == [(str(start),) for start in expected_starts]
+        assert {query["limit"] for query in result.queries} == {("200",)}
+
+    def test_group_members_walks_each_group_and_skips_deleted_ones(self) -> None:
+        result = _driver().run(
+            "group_members",
+            route(
+                {
+                    "/wiki/rest/api/group/g1/membersByGroupId": [
+                        _response([_member(f"u{n}") for n in range(200)]),
+                        _response([_member("u200")]),
+                    ],
+                    "/wiki/rest/api/group/g2/membersByGroupId": [ScriptedResponse(status=404)],
+                    "/wiki/rest/api/group/g3/membersByGroupId": [_response([_member("u1")])],
+                    "/wiki/rest/api/group": [_response([_group("g1"), _group("g2"), _group("g3")])],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 202
+        assert result.rows[-1]["groupId"] == "g3"
+        assert result.rows[-1]["accountId"] == "u1"
+        assert {row["groupId"] for row in result.rows[:201]} == {"g1"}
+        assert [query.get("start") for query in result.queries[:3]] == [("0",), ("0",), ("200",)]
+
+
+class TestPageAnalytics:
+    @parameterized.expand([("page_views", "views"), ("page_viewers", "viewers")])
+    def test_reads_one_count_per_page_from_the_v1_api(self, endpoint: str, metric: str) -> None:
+        result = _driver().run(
+            endpoint,
+            route(
+                {
+                    f"/wiki/rest/api/analytics/content/1/{metric}": [ScriptedResponse(json={"id": 1, "count": 42})],
+                    f"/wiki/rest/api/analytics/content/2/{metric}": [ScriptedResponse(status=404)],
+                    f"/wiki/rest/api/analytics/content/3/{metric}": [ScriptedResponse(json={"id": 3, "count": 0})],
+                    "/wiki/api/v2/pages": [_response([{"id": "1"}, {"id": "2"}, {"id": "3"}])],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [(row["pageId"], row["count"]) for row in result.rows] == [("1", 42), ("3", 0)]
+        assert all(request.origin == "https://acme.atlassian.net" for request in result.requests)
+        assert result.queries[0] == {"limit": ("250",)}
+        # The analytics endpoints take no paging params.
+        assert all(query == {} for query in result.queries[1:])

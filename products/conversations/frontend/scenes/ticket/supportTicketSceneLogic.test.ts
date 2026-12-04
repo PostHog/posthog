@@ -64,6 +64,7 @@ jest.mock('products/conversations/frontend/generated/api', () => ({
     conversationsTicketsDestroy: jest.fn().mockResolvedValue(undefined),
     conversationsTicketsAiFeedbackCreate: jest.fn().mockResolvedValue(undefined),
     conversationsTicketsAiHumanOutcomeCreate: jest.fn().mockResolvedValue(undefined),
+    conversationsTicketsAiRerunCreate: jest.fn().mockResolvedValue({ workflow_id: 'support-reply-ticket-1-m1' }),
     conversationsTicketsMessagesFullEmailRetrieve: jest.fn().mockResolvedValue({ content: 'Full email body' }),
     conversationsTicketsNotesPartialUpdate: jest.fn().mockResolvedValue(undefined),
     conversationsTicketsNotesDestroy: jest.fn().mockResolvedValue(undefined),
@@ -78,10 +79,12 @@ jest.mock('products/conversations/frontend/generated/api', () => ({
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 
 import api from '~/lib/api'
+import { ApiError } from '~/lib/api-error'
 
 import {
     conversationsTicketsAiFeedbackCreate,
     conversationsTicketsAiHumanOutcomeCreate,
+    conversationsTicketsAiRerunCreate,
     conversationsTicketsDestroy,
     conversationsTicketsMessagesFullEmailRetrieve,
     conversationsTicketsNotesPartialUpdate,
@@ -91,6 +94,7 @@ import {
 const submitAiFeedbackMock = conversationsTicketsAiFeedbackCreate as jest.Mock
 const submitAiHumanOutcomeMock = conversationsTicketsAiHumanOutcomeCreate as jest.Mock
 const fullEmailRetrieveMock = conversationsTicketsMessagesFullEmailRetrieve as jest.Mock
+const rerunAiMock = conversationsTicketsAiRerunCreate as jest.Mock
 
 function makeAiComment(id: string, isPrivate: boolean = true): CommentType {
     return {
@@ -202,7 +206,7 @@ describe('supportTicketSceneLogic ai reply feedback', () => {
         })
     })
 
-    it('calls backend relay on bad rating and feedback text separately', async () => {
+    it('calls backend relay on bad rating and its details separately', async () => {
         await expectLogic(logic, () => {
             logic.actions.submitAiReplyFeedback('msg-ai-1', 'bad')
         })
@@ -229,6 +233,19 @@ describe('supportTicketSceneLogic ai reply feedback', () => {
             message_id: 'msg-ai-1',
             rating: 'bad',
             feedback_text: 'Wrong answer',
+        })
+
+        submitAiFeedbackMock.mockClear()
+
+        logic.actions.submitAiReplyFeedback('msg-ai-1', 'bad', undefined, ['wrong_facts'])
+
+        await new Promise((r) => setTimeout(r, 10))
+
+        expect(submitAiFeedbackMock).toHaveBeenCalledTimes(1)
+        expect(submitAiFeedbackMock).toHaveBeenCalledWith('997', 'ticket-1', {
+            message_id: 'msg-ai-1',
+            rating: 'bad',
+            reasons: ['wrong_facts'],
         })
     })
 
@@ -260,6 +277,49 @@ function makeCustomerComment(id: string, itemContext: Record<string, any> = {}):
         created_by: null,
     } as unknown as CommentType
 }
+
+describe('supportTicketSceneLogic rerunAi', () => {
+    let logic: ReturnType<typeof supportTicketSceneLogic.build>
+
+    beforeEach(() => {
+        initKeaTests()
+        rerunAiMock.mockClear()
+        logic = supportTicketSceneLogic({ id: 'new' })
+        logic.mount()
+        logic.actions.setTicket(makeTicket())
+    })
+
+    afterEach(() => {
+        logic.unmount()
+    })
+
+    it('marks the ticket as in progress once the run starts', async () => {
+        const successToast = jest.spyOn(lemonToast, 'success').mockReturnValue('' as never)
+
+        logic.actions.rerunAi()
+        expect(logic.values.aiRerunning).toBe(true)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(rerunAiMock).toHaveBeenCalledWith(expect.any(String), 'ticket-1')
+        expect(logic.values.aiRerunning).toBe(false)
+        expect(logic.values.ticket?.ai_triage).toEqual(expect.objectContaining({ status: 'in_progress' }))
+        successToast.mockRestore()
+    })
+
+    it('shows the server reason and leaves the ticket alone when the run is refused', async () => {
+        const errorToast = jest.spyOn(lemonToast, 'error').mockReturnValue('' as never)
+        const reason = 'Support AI already ran on this ticket and nothing was added since.'
+        rerunAiMock.mockRejectedValueOnce(new ApiError('Conflict', 409, undefined, { detail: reason }))
+
+        logic.actions.rerunAi()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(errorToast).toHaveBeenCalledWith(reason)
+        expect(logic.values.aiRerunning).toBe(false)
+        expect(logic.values.ticket?.ai_triage?.status).toBe('done')
+        errorToast.mockRestore()
+    })
+})
 
 describe('supportTicketSceneLogic chatMessages mapping', () => {
     let logic: ReturnType<typeof supportTicketSceneLogic.build>
@@ -668,12 +728,26 @@ describe('supportTicketSceneLogic sendMessage with statusAfterSend', () => {
     const loadedTicket = (): Ticket => ({ ...makeTicket(), priority: 'medium', assignee: null }) as Ticket
 
     let serverTicket: Ticket
-    // The API answers with the assignee in a fuller shape than the request, as the real one does.
-    const patchServerTicket = (_projectId: string, _id: string, data: Partial<Ticket>): Promise<Ticket> => {
+    // The API answers with the assignee in a fuller shape than the request, as the real one does,
+    // and applies `tags_mode` to the tags it holds.
+    const patchServerTicket = (
+        _projectId: string,
+        _id: string,
+        { tags_mode, ...data }: Partial<Ticket> & { tags_mode?: string }
+    ): Promise<Ticket> => {
         const assignee = data.assignee
             ? ({ ...data.assignee, user: null, role: null } as unknown as TicketAssignee)
             : data.assignee
-        serverTicket = { ...serverTicket, ...data, ...('assignee' in data ? { assignee } : {}) }
+        const held = serverTicket.tags || []
+        const sent = data.tags
+        const tags = !sent
+            ? serverTicket.tags
+            : tags_mode === 'add'
+              ? [...held, ...sent.filter((tag) => !held.includes(tag))]
+              : tags_mode === 'remove'
+                ? held.filter((tag) => !sent.includes(tag))
+                : sent
+        serverTicket = { ...serverTicket, ...data, tags, ...('assignee' in data ? { assignee } : {}) }
         return Promise.resolve(serverTicket)
     }
 
@@ -791,6 +865,31 @@ describe('supportTicketSceneLogic sendMessage with statusAfterSend', () => {
 
         expect(serverTicket).toMatchObject({ priority: 'high', assignee: teammateAssignee })
         expect(logic.values.assignee).toEqual(teammateAssignee)
+    })
+
+    // A workflow tagged the ticket after this page loaded it, so the page's list lacks that tag.
+    it("keeps a workflow's tag when this page adds one", async () => {
+        serverTicket = { ...serverTicket, tags: ['needs_triage'] }
+
+        await expectLogic(logic, () => {
+            logic.actions.setTags(['bug'])
+        }).toFinishAllListeners()
+
+        expect(ticketUpdateMock.mock.calls[0][2]).toEqual({ tags: ['bug'], tags_mode: 'add' })
+        expect(serverTicket.tags).toEqual(['needs_triage', 'bug'])
+        expect(logic.values.tags).toEqual(['needs_triage', 'bug'])
+    })
+
+    it("keeps a workflow's tag when this page removes one", async () => {
+        logic.actions.setTicket({ ...serverTicket, tags: ['bug'] })
+        serverTicket = { ...serverTicket, tags: ['bug', 'needs_triage'] }
+
+        await expectLogic(logic, () => {
+            logic.actions.setTags([])
+        }).toFinishAllListeners()
+
+        expect(ticketUpdateMock.mock.calls[0][2]).toEqual({ tags: ['bug'], tags_mode: 'remove' })
+        expect(serverTicket.tags).toEqual(['needs_triage'])
     })
 
     it('rolls a field back when its autosave fails', async () => {

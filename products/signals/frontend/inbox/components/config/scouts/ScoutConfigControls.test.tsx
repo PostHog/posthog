@@ -18,6 +18,7 @@ const config: SignalScoutConfigApi = {
     description: 'General scout',
     scout_origin: 'canonical',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: true,
     status: 'active',
@@ -33,6 +34,15 @@ const config: SignalScoutConfigApi = {
     write_scopes: [],
     report_actions: [],
     max_report_actions_per_day: 3,
+    max_messages_per_day: null,
+    message_cap: 5,
+    message_cap_default: 5,
+    message_cap_ceiling: 24,
+    spend_limit_usd: null,
+    spend_limit_window: null,
+    spend_in_window_usd: null,
+    spend_limit_reached: false,
+    spend_limit_resumes_at: null,
     allowed_mcp_tools: null,
     tool_preset: null,
     last_run_at: null,
@@ -73,7 +83,7 @@ describe('ScoutConfigForm', () => {
     })
     afterEach(cleanup)
 
-    const emitSwitchLabel = 'signals-scout-general write signals to the inbox'
+    const emitSwitchLabel = 'General write signals to the inbox'
 
     it.each([
         ['live', true, false],
@@ -94,8 +104,8 @@ describe('ScoutConfigForm', () => {
     // the first run out, and the lock decides who may resume a paused scout.
     it.each([
         ['dry-run', emitSwitchLabel],
-        ['owner lock', 'signals-scout-general only the owner can pause or delete'],
-        ['show in inbox', 'signals-scout-general show in inbox'],
+        ['owner lock', 'General only the owner can pause or delete'],
+        ['show in inbox', 'General show in inbox'],
     ])('leaves the %s switch editable while the scout is disabled', (_name, label) => {
         const onUpdate = jest.fn()
         const { getByLabelText } = render(
@@ -134,7 +144,7 @@ describe('ScoutConfigForm', () => {
 
         expect(container.querySelector<HTMLInputElement>('input[type="time"]')?.value).toBe('08:30')
 
-        fireEvent.click(getByLabelText('signals-scout-general run day'))
+        fireEvent.click(getByLabelText('General run day'))
         fireEvent.click(getByText('Thursday'))
         expect(onUpdate).toHaveBeenCalledWith('config-1', { run_cron_schedule: '30 8 * * 4' })
         unmount()
@@ -173,7 +183,7 @@ describe('ScoutConfigForm', () => {
 
         fireEvent.click(getByText('Daily'))
         fireEvent.click(getByText('Custom cron'))
-        expect(getByLabelText('signals-scout-general cron expression')).toBeTruthy()
+        expect(getByLabelText('General cron expression')).toBeTruthy()
         expect(onUpdate).not.toHaveBeenCalled()
         unmount()
     })
@@ -183,7 +193,7 @@ describe('ScoutConfigForm', () => {
         const { getByLabelText, getByText, unmount } = render(
             <ScoutConfigForm config={{ ...config, run_cron_schedule: '0 9 1 2 *' }} onUpdate={onUpdate} />
         )
-        const input = getByLabelText('signals-scout-general cron expression')
+        const input = getByLabelText('General cron expression')
 
         fireEvent.change(input, { target: { value: '0,15 9 * * *' } })
         fireEvent.blur(input)
@@ -205,7 +215,7 @@ describe('ScoutConfigForm', () => {
         const { getByLabelText, rerender, unmount } = render(
             <ScoutConfigForm config={customConfig} onUpdate={onUpdate} />
         )
-        const input = getByLabelText('signals-scout-general cron expression')
+        const input = getByLabelText('General cron expression')
 
         expect(input).toHaveValue('0 9 1 2 *')
 
@@ -234,7 +244,7 @@ describe('ScoutConfigForm', () => {
             [FEATURE_FLAGS.SCOUTS_MODEL_CONFIG]: true,
         })
         const onUpdate = jest.fn()
-        const modelSelectLabel = 'signals-scout-general model'
+        const modelSelectLabel = 'General model'
         const { getByLabelText, getByText, rerender, unmount } = render(
             <ScoutConfigForm config={config} onUpdate={onUpdate} />
         )
@@ -250,6 +260,66 @@ describe('ScoutConfigForm', () => {
         unmount()
     })
 
+    it.each([
+        [true, 1],
+        [false, 0],
+    ])('shows the Messages section only while the send message flag is on (%s)', (enabled, count) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUT_SEND_MESSAGE], {
+            [FEATURE_FLAGS.SCOUT_SEND_MESSAGE]: enabled,
+        })
+
+        const { queryAllByText } = render(<ScoutConfigForm config={config} onUpdate={jest.fn()} />)
+
+        expect(queryAllByText('Messages')).toHaveLength(count)
+    })
+
+    // A half-typed amount must not save, and the API refuses a limit without its window.
+    it.each([
+        ['sets a limit with the default window', null, '7.5', { spend_limit_usd: 7.5, spend_limit_window: 'week' }],
+        ['clears a limit with its window', 5, '', { spend_limit_usd: null, spend_limit_window: null }],
+        ['never saves a zero limit', null, '0', null],
+    ])('%s on blur', (_name, storedLimit, typed, expected) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUTS_SPEND_LIMIT], {
+            [FEATURE_FLAGS.SCOUTS_SPEND_LIMIT]: true,
+        })
+        const onUpdate = jest.fn()
+        const stored = storedLimit === null ? {} : { spend_limit_usd: storedLimit, spend_limit_window: 'week' as const }
+        const { getByLabelText, queryByText, unmount } = render(
+            <ScoutConfigForm config={{ ...config, ...stored }} onUpdate={onUpdate} />
+        )
+        const input = getByLabelText('General spend limit amount')
+
+        fireEvent.change(input, { target: { value: typed } })
+        expect(onUpdate).not.toHaveBeenCalled()
+
+        fireEvent.blur(input)
+        expect(onUpdate.mock.calls).toEqual(expected ? [['config-1', expected]] : [])
+        expect(!!queryByText('Enter an amount above $0, or leave it empty for no limit.')).toBe(expected === null)
+        unmount()
+    })
+
+    it('saves a new window together with the stored amount', () => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUTS_SPEND_LIMIT], {
+            [FEATURE_FLAGS.SCOUTS_SPEND_LIMIT]: true,
+        })
+        const onUpdate = jest.fn()
+        const { getByLabelText, getByText, unmount } = render(
+            <ScoutConfigForm
+                config={{ ...config, spend_limit_usd: 5, spend_limit_window: 'week', spend_in_window_usd: 2 }}
+                onUpdate={onUpdate}
+            />
+        )
+
+        fireEvent.click(getByLabelText('General spend limit window'))
+        fireEvent.click(getByText('per month'))
+
+        expect(onUpdate).toHaveBeenCalledWith('config-1', { spend_limit_usd: 5, spend_limit_window: 'month' })
+        unmount()
+    })
+
     it('keeps showing a stored pin that the picker no longer offers', () => {
         featureFlagLogic.mount()
         featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUTS_MODEL_CONFIG], {
@@ -259,7 +329,7 @@ describe('ScoutConfigForm', () => {
             <ScoutConfigForm config={{ ...config, model: 'claude-opus-5' }} onUpdate={jest.fn()} />
         )
 
-        const select = getByLabelText('signals-scout-general model')
+        const select = getByLabelText('General model')
         expect(select).toHaveTextContent('claude-opus-5')
         expect(select).not.toHaveTextContent('Default')
         unmount()
@@ -280,7 +350,7 @@ describe('ScoutConfigForm', () => {
         const { getByLabelText, unmount } = render(
             <ScoutConfigForm config={{ ...config, output_destinations: outputDestinations }} onUpdate={onUpdate} />
         )
-        const inboxSwitch = getByLabelText(`${config.skill_name} show in inbox`)
+        const inboxSwitch = getByLabelText(`General show in inbox`)
         expect(inboxSwitch).toHaveAttribute('aria-checked', String(inbox))
 
         fireEvent.click(inboxSwitch)
@@ -296,7 +366,7 @@ describe('ScoutConfigForm', () => {
         const { getByLabelText, unmount } = render(
             <ScoutConfigForm config={{ ...config, tags: ['on-call'] }} onUpdate={onUpdate} />
         )
-        const input = getByLabelText(`${config.skill_name} tags`)
+        const input = getByLabelText(`General tags`)
 
         fireEvent.change(input, { target: { value: 'Revenue' } })
         fireEvent.keyDown(input, { key: 'Enter' })
@@ -314,7 +384,7 @@ describe('ScoutConfigForm', () => {
             <ScoutConfigForm config={config} onUpdate={onUpdate} />
         )
         fireEvent.click(getByText('Structured output'))
-        fireEvent.change(getByLabelText(`${config.skill_name} record schema`), { target: { value: draft } })
+        fireEvent.change(getByLabelText(`General record schema`), { target: { value: draft } })
 
         rerender(
             <ScoutConfigForm

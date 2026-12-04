@@ -1,4 +1,4 @@
-import { optionFlags, type CommandTree, type OptionSpec } from './command'
+import { isListed, optionFlags, type CommandTree, type OptionSpec } from './command'
 import { GLOBAL_OPTIONS } from './globals'
 import { kebabCase } from './text'
 
@@ -15,7 +15,14 @@ interface OptionEntry {
 export interface ManifestEntry {
     name: string
     description: string
-    arguments?: { name: string; description: string; required: boolean; variadic: boolean; stdin: boolean }[]
+    arguments?: {
+        name: string
+        description: string
+        required: boolean
+        variadic: boolean
+        stdin: boolean
+        choices?: readonly string[]
+    }[]
     options?: OptionEntry[]
     scopes?: readonly string[]
     // Set when the command fails in CI unless an agent runs it.
@@ -45,6 +52,9 @@ export function describeCommands(tree: CommandTree, prefix = ''): ManifestEntry[
                     ...describeCommands(node.commands, path),
                 ]
             case 'command':
+                if (!isListed(node)) {
+                    return []
+                }
                 return [
                     {
                         name: path,
@@ -55,6 +65,7 @@ export function describeCommands(tree: CommandTree, prefix = ''): ManifestEntry[
                             required: spec.optional !== true,
                             variadic: spec.variadic === true,
                             stdin: spec.stdin === true,
+                            choices: spec.choices,
                         })),
                         options: describeOptions(node.options ?? {}),
                         scopes: node.scopes ?? [],

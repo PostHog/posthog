@@ -1,4 +1,6 @@
+import json
 import dataclasses
+from collections.abc import Callable, Collection, Sequence
 from uuid import UUID
 
 from django.db import IntegrityError, connection
@@ -6,6 +8,7 @@ from django.db import IntegrityError, connection
 import structlog
 from pydantic import TypeAdapter, ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.models.team import Team
@@ -15,39 +18,47 @@ from products.tasks.backend.facade import api as tasks_facade
 from ..facade.contracts import AdapterVerdict, IntakeOutcome, InvalidAdapterVerdict
 from ..feature_flags import is_agent_launch_enabled
 from ..settings import WriterSettings, writer_settings
-from .caps import (
-    OPEN_PULL_REQUEST_CAP,
-    WriterCapReached,
-    alert_cap_reached,
-    daily_run_cap_reached,
-    in_flight_writer_run_count,
-)
-from .grounding import read_source_diff
-from .launch import start_writer
+from .caps import OPEN_PULL_REQUEST_CAP, WriterCapReached, alert_cap_reached, daily_run_cap_reached, in_flight_task_ids
+from .grounding import read_source_diffs
+from .launch import docs_url_path_of, routed_page_keys_of, rules_file_paths, start_writer
 from .pull_requests import (
     GITHUB_READ_ERRORS,
+    OpenDocsPullRequest,
     OpenPullRequestsUnavailable,
+    PageClaim,
+    WriterPullRequestFailed,
+    author_opt_in_state,
     capture_writer_event,
+    close_pull_request_to_rerun,
     docs_github,
-    open_writer_pull_requests,
-    source_github,
+    is_stacked_rerun_wanted,
+    open_docs_pull_requests,
+    open_pull_request_page_claim,
+    source_github_by_change,
     source_repository_github,
+    stacked_task_ids_by_pull_request,
+    stored_published_pull_request,
 )
 from .records import (
     BASE_SHA_STATE_KEY,
     LEGACY_HELD_REQUESTS_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     DocsRequest,
-    source_change_of,
+    batched_request_state_key,
+    stacked_on_state_key,
     stored_request,
     task_request,
 )
-from .routing import route_request
-from .server_commit import docs_branch_head
+from .routing import PageRouting, route_request
+from .server_commit import DocsCommitFailed, base_tree, docs_branch_head
+from .writer_change import docs_folders_of
 
 logger = structlog.get_logger(__name__)
 
 VERDICT_EVENT = "knowledge_writer verdict"
+MAX_RULES_FILE_BYTES = 256 * 1024
+MAX_RULES_TOTAL_BYTES = 1024 * 1024
+DOCS_READ_ERRORS = (*GITHUB_READ_ERRORS, OpenPullRequestsUnavailable, DocsCommitFailed)
 
 _verdict_validator = TypeAdapter(AdapterVerdict)
 
@@ -61,7 +72,28 @@ def parse_verdict(payload: object) -> AdapterVerdict:
 
 def submit(payload: object, *, team_id: int) -> IntakeOutcome:
     verdict = parse_verdict(payload)
-    outcome = intake_outcome(verdict, team_id=team_id)
+    outcome = intake_outcome(verdict, team_id=team_id, decide=launch_outcome)
+    log_intake_outcome(verdict, outcome, team_id=team_id)
+    return outcome
+
+
+def submit_to_queue(payload: object, *, team_id: int, enqueue: Callable[[DocsRequest], None]) -> IntakeOutcome:
+    def queued_outcome(verdict: AdapterVerdict, writer: WriterSettings, team_id: int) -> IntakeOutcome:
+        if verdict.request is None:
+            return IntakeOutcome(status="no_docs")
+        refusal = launch_refusal(verdict.request, writer, Team.objects.get(id=team_id))
+        if refusal is not None:
+            return refusal
+        enqueue(verdict.request)
+        return IntakeOutcome(status="queued")
+
+    verdict = parse_verdict(payload)
+    outcome = intake_outcome(verdict, team_id=team_id, decide=queued_outcome)
+    log_intake_outcome(verdict, outcome, team_id=team_id)
+    return outcome
+
+
+def log_intake_outcome(verdict: AdapterVerdict, outcome: IntakeOutcome, *, team_id: int) -> None:
     logger.info(
         "knowledge_writer_intake_outcome",
         source=verdict.source,
@@ -72,71 +104,314 @@ def submit(payload: object, *, team_id: int) -> IntakeOutcome:
         status=outcome.status,
         task_id=str(outcome.task_id) if outcome.task_id else None,
     )
-    return outcome
 
 
 class WriterLaunchDeferred(Exception):
     pass
 
 
-def intake_outcome(verdict: AdapterVerdict, *, team_id: int) -> IntakeOutcome:
+def intake_outcome(
+    verdict: AdapterVerdict, *, team_id: int, decide: Callable[[AdapterVerdict, WriterSettings, int], IntakeOutcome]
+) -> IntakeOutcome:
     writer = writer_settings()
     if writer is None or writer.team_id != team_id:
         return IntakeOutcome(status="unconfigured")
-    outcome = launch_outcome(verdict, writer, team_id=team_id)
+    outcome = decide(verdict, writer, team_id)
     capture_verdict(verdict, team_id=team_id)
     return outcome
 
 
-def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, *, team_id: int) -> IntakeOutcome:
+def launch_outcome(verdict: AdapterVerdict, writer: WriterSettings, team_id: int) -> IntakeOutcome:
     if verdict.request is None:
         return IntakeOutcome(status="no_docs")
     return launch_request(verdict.request, writer, team_id=team_id)
 
 
-def launch_request(
-    request: DocsRequest, writer: WriterSettings, *, team_id: int, replacing_task_id: UUID | None = None
-) -> IntakeOutcome:
-    existing_task = tasks_facade.get_task_by_origin_key(team_id, request.dedupe_id)
-    if existing_task is not None and existing_task.id != replacing_task_id:
-        return IntakeOutcome(status="duplicate", task_id=existing_task.id)
-    team = Team.objects.get(id=team_id)
+@frozen
+class QueuedLaunch:
+    request: DocsRequest
+    replacing_task_id: UUID | None = None
+
+
+@frozen
+class BatchLaunch:
+    outcome: IntakeOutcome
+    held_back_dedupe_ids: tuple[str, ...] = ()
+
+
+@frozen
+class RoutedLaunch:
+    queued: QueuedLaunch
+    routing: PageRouting
+
+
+def queued_launch(serialized_request: str, *, replacing_task_id: UUID | None) -> QueuedLaunch:
+    return QueuedLaunch(request=stored_request(json.loads(serialized_request)), replacing_task_id=replacing_task_id)
+
+
+def launch_queued_requests(queued: Sequence[QueuedLaunch], *, team_id: int) -> BatchLaunch:
+    writer = writer_settings()
+    if writer is None or writer.team_id != team_id:
+        return BatchLaunch(outcome=IntakeOutcome(status="unconfigured"))
+    launched = batch_already_running(queued, writer) or launch_batch(queued, writer, team_id=team_id)
+    if launched.outcome.status == "duplicate":
+        launched = batch_already_running(queued, writer) or launched
+    logger.info(
+        "knowledge_writer_queue_launch",
+        team_id=team_id,
+        dedupe_ids=[launch.request.dedupe_id for launch in queued],
+        held_back_dedupe_ids=list(launched.held_back_dedupe_ids),
+        status=launched.outcome.status,
+        task_id=str(launched.outcome.task_id) if launched.outcome.task_id else None,
+    )
+    return launched
+
+
+def batch_already_running(queued: Sequence[QueuedLaunch], writer: WriterSettings) -> BatchLaunch | None:
+    task_ids_by_dedupe_id = {
+        launch.request.dedupe_id: request_task_ids(
+            launch.request.dedupe_id, writer, replacing_task_id=launch.replacing_task_id
+        )
+        for launch in queued
+    }
+    running_task_ids = in_flight_task_ids(writer).intersection(set().union(*task_ids_by_dedupe_id.values()))
+    if not running_task_ids:
+        return None
+    return BatchLaunch(
+        outcome=IntakeOutcome(status="started", task_id=next(iter(running_task_ids))),
+        held_back_dedupe_ids=tuple(dedupe_id for dedupe_id, task_ids in task_ids_by_dedupe_id.items() if not task_ids),
+    )
+
+
+def request_task_ids(dedupe_id: str, writer: WriterSettings, *, replacing_task_id: UUID | None = None) -> set[UUID]:
+    batch_task_ids = tasks_facade.owner_origin_task_ids_with_state_entry(
+        team_id=writer.team_id,
+        created_by_id=writer.user_id,
+        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+        key=batched_request_state_key(dedupe_id),
+    )
+    own_task = tasks_facade.get_task_by_origin_key(writer.team_id, dedupe_id, include_latest_run=False)
+    own_task_ids = set() if own_task is None else {own_task.id}
+    return (batch_task_ids | own_task_ids) - {replacing_task_id}
+
+
+def release_request(dedupe_id: str, writer: WriterSettings) -> None:
+    for task_id in request_task_ids(dedupe_id, writer):
+        tasks_facade.update_task_state_entry(
+            task_id, writer.team_id, batched_request_state_key(dedupe_id), lambda _stored: (None, None)
+        )
+    tasks_facade.release_task_origin_key(writer.team_id, dedupe_id)
+
+
+def launch_refusal(
+    request: DocsRequest, writer: WriterSettings, team: Team, *, replacing_task_id: UUID | None = None
+) -> IntakeOutcome | None:
+    task_ids = request_task_ids(request.dedupe_id, writer, replacing_task_id=replacing_task_id)
+    if task_ids:
+        return IntakeOutcome(status="duplicate", task_id=next(iter(task_ids)))
     if not is_agent_launch_enabled(team):
         return IntakeOutcome(status="shadow")
     if daily_run_cap_reached(writer):
-        alert_cap_reached("daily_run", team_id=team_id, dedupe_id=request.dedupe_id)
+        alert_cap_reached("daily_run", team_id=team.id, dedupe_id=request.dedupe_id)
         return IntakeOutcome(status="capped")
-    routing = route_request(request, team_id=team_id, github=source_repository_github(team_id))
-    if routing.is_every_page_in_source_repository:
-        return IntakeOutcome(status="docs_in_source_repo")
+    return None
+
+
+def launch_request(
+    request: DocsRequest,
+    writer: WriterSettings,
+    *,
+    team_id: int,
+    replacing_task_id: UUID | None = None,
+) -> IntakeOutcome:
+    launch = QueuedLaunch(request=request, replacing_task_id=replacing_task_id)
+    return launch_batch((launch,), writer, team_id=team_id).outcome
+
+
+def launch_batch(queued: Sequence[QueuedLaunch], writer: WriterSettings, *, team_id: int) -> BatchLaunch:
+    team = Team.objects.get(id=team_id)
+    outcome = IntakeOutcome(status="duplicate")
+    routed: list[RoutedLaunch] = []
+    for launch in queued:
+        refusal = launch_refusal(launch.request, writer, team, replacing_task_id=launch.replacing_task_id)
+        routing = (
+            None
+            if refusal
+            else route_request(launch.request, team_id=team_id, github=source_repository_github(team_id))
+        )
+        if routing is not None and routing.is_every_page_in_source_repository:
+            refusal = IntakeOutcome(status="docs_in_source_repo")
+        if routing is None or refusal is not None:
+            outcome = refusal or outcome
+            logger.info(
+                "knowledge_writer_request_refused",
+                team_id=team_id,
+                dedupe_id=launch.request.dedupe_id,
+                status=outcome.status,
+            )
+            continue
+        routed.append(RoutedLaunch(queued=launch, routing=routing))
     try:
+        routed = [routed_launch for routed_launch in routed if is_still_wanted(routed_launch.queued, writer)]
+        if not routed:
+            return BatchLaunch(outcome=outcome)
         base_sha = docs_base_sha(writer)
-        open_pull_requests = open_writer_pull_requests(writer)
-    except (*GITHUB_READ_ERRORS, OpenPullRequestsUnavailable) as error:
+        open_pull_requests = open_docs_pull_requests(writer)
+    except (*DOCS_READ_ERRORS, WriterPullRequestFailed) as error:
         raise WriterLaunchDeferred("the docs repository could not be read") from error
     if base_sha is None:
-        return IntakeOutcome(status="unconfigured")
+        return BatchLaunch(outcome=IntakeOutcome(status="unconfigured"))
     if open_pull_requests is None:
-        alert_cap_reached("open_pull_request_lookup", team_id=team_id, dedupe_id=request.dedupe_id)
-        return IntakeOutcome(status="capped")
-    listed_open_count = len(open_pull_requests)
-    source_change = source_change_of(request)
+        requests = [routed_launch.queued.request for routed_launch in routed]
+        return BatchLaunch(outcome=capped_outcome("open_pull_request_lookup", requests, team.id))
+    withdrawn_numbers = withdrawn_pull_request_numbers(routed, writer)
+    open_pull_requests = [
+        listed
+        for listed in open_pull_requests
+        if listed.writer_pull_request is None or listed.writer_pull_request.number not in withdrawn_numbers
+    ]
+    stacked_numbers = stacked_task_ids_by_pull_request(writer).keys()
+    claimable = [listed for listed in open_pull_requests if not is_retargeted_stack(listed, stacked_numbers)]
+    claims = [page_claim_of(routed_launch, claimable, writer) for routed_launch in routed]
+    batch = [
+        routed_launch
+        for routed_launch, claim in zip(routed, claims)
+        if routed_launch is routed[0] or (claim == claims[0] and is_batchable(routed[0], routed_launch))
+    ]
+    held_back_dedupe_ids = tuple(
+        routed_launch.queued.request.dedupe_id for routed_launch in routed if routed_launch not in batch
+    )
+    listed_open_count = sum(1 for listed in open_pull_requests if listed.writer_pull_request is not None)
+    started = launch_routed_batch(batch, writer, claims[0], base_sha, listed_open_count, team=team)
+    return BatchLaunch(outcome=started, held_back_dedupe_ids=held_back_dedupe_ids)
+
+
+def is_still_wanted(queued: QueuedLaunch, writer: WriterSettings) -> bool:
+    if queued.replacing_task_id is None or is_stacked_rerun_wanted(queued.replacing_task_id, writer):
+        return True
+    logger.info("knowledge_writer_rerun_not_needed", team_id=writer.team_id, dedupe_id=queued.request.dedupe_id)
+    return False
+
+
+def withdrawn_pull_request_numbers(routed: Sequence[RoutedLaunch], writer: WriterSettings) -> set[int]:
+    published = [
+        stored_published_pull_request(routed_launch.queued.replacing_task_id, writer.team_id)
+        for routed_launch in routed
+        if routed_launch.queued.replacing_task_id is not None
+    ]
+    return {pull_request.number for pull_request in published if pull_request is not None}
+
+
+def is_retargeted_stack(listed: OpenDocsPullRequest, stacked_numbers: Collection[int]) -> bool:
+    writer_pull_request = listed.writer_pull_request
+    is_on_default_branch = listed.stacked_base_branch is None
+    return writer_pull_request is not None and is_on_default_branch and writer_pull_request.number in stacked_numbers
+
+
+def page_claim_of(
+    routed_launch: RoutedLaunch, open_pull_requests: Sequence[OpenDocsPullRequest], writer: WriterSettings
+) -> PageClaim:
+    return open_pull_request_page_claim(
+        routed_page_keys_of(routed_launch.routing, docs_url_path_of(writer)),
+        open_pull_requests,
+        docs_folders_of(writer, routed_launch.queued.request.docs_content_root),
+        [routed_launch.queued.request.source_url],
+    )
+
+
+def is_batchable(lead: RoutedLaunch, other: RoutedLaunch) -> bool:
+    lead_request, other_request = lead.queued.request, other.queued.request
+    if lead_request.docs_content_root != other_request.docs_content_root:
+        return False
+    if bool(lead.routing.page_urls) != bool(other.routing.page_urls):
+        return False
+    lead_opt_in = author_opt_in_state(lead_request.source_author_login)
+    return lead_opt_in is not None and lead_opt_in == author_opt_in_state(other_request.source_author_login)
+
+
+def launch_routed_batch(
+    batch: Sequence[RoutedLaunch],
+    writer: WriterSettings,
+    claim: PageClaim,
+    base_sha: str,
+    listed_open_count: int,
+    *,
+    team: Team,
+) -> IntakeOutcome:
+    requests = [routed_launch.queued.request for routed_launch in batch]
+    request = requests[0]
+    page_urls = tuple(dict.fromkeys(url for routed_launch in batch for url in routed_launch.routing.page_urls))
+    routing = PageRouting(page_urls=page_urls)
+    try:
+        rules_text_by_path = docs_rules_texts(writer, base_sha, rules_file_paths(request, routing, writer))
+        joined_head_branch = claim.joined.pull_request.head_branch if claim.joined is not None else None
+        if is_open_pull_request_cap_reached(writer, listed_open_count, joined_head_branch):
+            return capped_outcome("open_pull_request", requests, team.id)
+        for routed_launch in batch:
+            if routed_launch.queued.replacing_task_id is not None:
+                close_pull_request_to_rerun(routed_launch.queued.replacing_task_id, writer)
+    except (*DOCS_READ_ERRORS, WriterPullRequestFailed) as error:
+        raise WriterLaunchDeferred("the docs repository could not be read or changed") from error
     try:
         task_id = start_writer(
             request,
             routing,
             team=team,
             writer=writer,
-            base_sha=base_sha,
-            source_diff=read_source_diff(source_github(team_id, source_change), source_change),
-            before_task_create=lambda: admit_launch(writer, listed_open_count, request, replacing_task_id),
+            base_sha=claim.start_sha or base_sha,
+            default_sha=base_sha,
+            source_diff=read_source_diffs(source_github_by_change(team.id, requests, writer.docs_repository)),
+            rules_text_by_path=rules_text_by_path,
+            before_task_create=lambda: admit_launch(
+                writer,
+                listed_open_count,
+                tuple(
+                    routed_launch.queued.request.dedupe_id
+                    for routed_launch in batch
+                    if routed_launch.queued.replacing_task_id is not None
+                ),
+                joined_head_branch=joined_head_branch,
+            ),
+            joined_pull_request=claim.joined.pull_request if claim.joined is not None else None,
+            stacked_pull_request=claim.stacked,
+            extra_requests=requests[1:],
         )
     except WriterCapReached:
-        alert_cap_reached("open_pull_request", team_id=team_id, dedupe_id=request.dedupe_id)
-        return IntakeOutcome(status="capped")
+        return capped_outcome("open_pull_request", requests, team.id)
     except IntegrityError:
         return IntakeOutcome(status="duplicate")
     return IntakeOutcome(status="started", task_id=task_id)
+
+
+def capped_outcome(cap: str, requests: Sequence[DocsRequest], team_id: int) -> IntakeOutcome:
+    for request in requests:
+        alert_cap_reached(cap, team_id=team_id, dedupe_id=request.dedupe_id)
+    return IntakeOutcome(status="capped")
+
+
+@frozen
+class WriterRunTask:
+    task_id: UUID
+    docs_repository: str
+
+
+def writer_task_of_run(task_run_id: UUID, *, team_id: int) -> WriterRunTask | None:
+    run = tasks_facade.get_task_run(task_run_id, team_id)
+    if run is None or run.task_origin_product != tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER:
+        return None
+    launched_on = tasks_facade.get_task_repository_state(run.task_id, team_id, run.created_by_id)
+    if launched_on is None or not launched_on.repository:
+        return None
+    return WriterRunTask(task_id=run.task_id, docs_repository=launched_on.repository)
+
+
+def task_ids_stacked_on(docs_repository: str, pull_request_number: int, *, team_id: int, user_id: int) -> set[UUID]:
+    return tasks_facade.owner_origin_task_ids_with_state_entry(
+        team_id=team_id,
+        created_by_id=user_id,
+        origin_product=tasks_facade.TaskOriginProduct.KNOWLEDGE_WRITER,
+        key=stacked_on_state_key(docs_repository, pull_request_number),
+    )
 
 
 def relaunch_run_without_base(task_run_id: UUID, *, team_id: int) -> bool:
@@ -215,22 +490,30 @@ def remove_held_entry(task_id: UUID, entry: object, team_id: int) -> None:
     tasks_facade.update_task_state_entry(task_id, team_id, LEGACY_HELD_REQUESTS_STATE_KEY, remove)
 
 
+def is_open_pull_request_cap_reached(
+    writer: WriterSettings, open_pull_request_count: int, joined_head_branch: str | None
+) -> bool:
+    if joined_head_branch is not None:
+        return False
+    return open_pull_request_count + len(in_flight_task_ids(writer)) >= OPEN_PULL_REQUEST_CAP
+
+
 def admit_launch(
-    writer: WriterSettings, open_pull_request_count: int, request: DocsRequest, replacing_task_id: UUID | None
+    writer: WriterSettings,
+    open_pull_request_count: int,
+    replaced_dedupe_ids: Sequence[str],
+    *,
+    joined_head_branch: str | None = None,
 ) -> None:
-    admit_under_open_pull_request_cap(writer, open_pull_request_count)
-    if replacing_task_id is not None:
-        tasks_facade.release_task_origin_key(writer.team_id, request.dedupe_id)
-
-
-def admit_under_open_pull_request_cap(writer: WriterSettings, open_pull_request_count: int) -> None:
     with connection.cursor() as cursor:
         cursor.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
             [f"knowledge-writer-open-pull-request-cap:{writer.team_id}:{writer.user_id}"],
         )
-    if open_pull_request_count + in_flight_writer_run_count(writer) >= OPEN_PULL_REQUEST_CAP:
+    if is_open_pull_request_cap_reached(writer, open_pull_request_count, joined_head_branch):
         raise WriterCapReached("open_pull_request")
+    for dedupe_id in replaced_dedupe_ids:
+        release_request(dedupe_id, writer)
 
 
 def docs_base_sha(writer: WriterSettings) -> str | None:
@@ -238,6 +521,22 @@ def docs_base_sha(writer: WriterSettings) -> str | None:
     if github is None:
         return None
     return docs_branch_head(github, writer.docs_repository)
+
+
+def docs_rules_texts(writer: WriterSettings, base_sha: str, rules_paths: frozenset[str]) -> dict[str, str]:
+    github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
+    if github is None:
+        return {}
+    texts = base_tree(github, writer.docs_repository, base_sha, rules_paths, max_text_bytes=MAX_RULES_FILE_BYTES).texts
+    kept_texts: dict[str, str] = {}
+    kept_bytes = 0
+    for path in sorted(texts, key=lambda rules_path: (rules_path.count("/"), rules_path)):
+        text = texts[path]
+        if text is None or kept_bytes + len(text.encode()) > MAX_RULES_TOTAL_BYTES:
+            continue
+        kept_texts[path] = text
+        kept_bytes += len(text.encode())
+    return kept_texts
 
 
 def capture_verdict(verdict: AdapterVerdict, *, team_id: int) -> None:

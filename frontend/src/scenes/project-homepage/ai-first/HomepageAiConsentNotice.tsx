@@ -11,7 +11,19 @@ import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
 export function HomepageAiConsentNotice({ onApproved }: { onApproved?: () => void }): JSX.Element {
     const { dataProcessingApprovalDisabledReason } = useValues(maxGlobalLogic)
+    const { dataProcessingLocked } = useValues(aiConsentLogic)
     const { acceptDataProcessing } = useAsyncActions(aiConsentLogic)
+
+    if (dataProcessingLocked) {
+        return (
+            <div
+                className="border border-primary rounded-lg bg-surface-primary p-4"
+                data-attr="homepage-ai-consent-notice"
+            >
+                <AIAccessRequest size="small" />
+            </div>
+        )
+    }
 
     const isAdmin = !dataProcessingApprovalDisabledReason
     return (

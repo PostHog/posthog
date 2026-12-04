@@ -85,6 +85,18 @@ describe('CohortFlagTargetingNotice', () => {
             turnOn: false,
             planLimits: true,
         },
+        {
+            name: 'off for a time range realtime cohorts can not follow',
+            realtime: readiness('off', { reason: 'unsupported_time_range' }),
+            turnOn: false,
+            planLimits: false,
+        },
+        {
+            name: 'off for a reason this bundle predates',
+            realtime: readiness('off', { reason: 'added_after_this_bundle' as CohortRealtimeReadinessApi['reason'] }),
+            turnOn: false,
+            planLimits: false,
+        },
         { name: 'building', realtime: readiness('building'), turnOn: false, planLimits: false },
         { name: 'rebuilding', realtime: readiness('rebuilding'), turnOn: false, planLimits: false },
         { name: 'needs_attention', realtime: readiness('needs_attention'), turnOn: false, planLimits: false },
@@ -95,8 +107,41 @@ describe('CohortFlagTargetingNotice', () => {
         await waitFor(() => {
             expect(screen.getByText('Viewed pricing this week')).toBeInTheDocument()
         })
-        expect(!!screen.queryByText('Turn on realtime')).toBe(turnOn)
+        expect(!!screen.queryByText('Turn on real-time')).toBe(turnOn)
         expect(!!screen.queryByText('See plan limits')).toBe(planLimits)
+    })
+
+    it.each([
+        {
+            name: 'a reason this bundle words',
+            reason: 'action_criteria',
+            shows: /real-time cohorts can't match on/,
+            generic: false,
+        },
+        {
+            name: 'a reason this bundle predates',
+            reason: 'added_after_this_bundle',
+            shows: /once-a-day calculation/,
+            generic: true,
+        },
+    ])('explains a cohort kept off realtime by $name', async ({ reason, shows, generic }) => {
+        await renderNotice(readiness('daily', { reason: reason as CohortRealtimeReadinessApi['reason'] }))
+
+        await waitFor(() => {
+            expect(screen.getByText('Viewed pricing this week')).toBeInTheDocument()
+        })
+        expect(screen.getByText(shows)).toBeInTheDocument()
+        expect(!!screen.queryByText(/once-a-day calculation/)).toBe(generic)
+    })
+
+    it.each([
+        { state: 'off', reason: 'unsupported_time_range', shows: /whole days back from today/ },
+        { state: 'off', reason: 'added_after_this_bundle', shows: /Real-time can't be turned on for it/ },
+        { state: 'needs_attention', reason: 'unsupported_time_range', shows: /whole days back from today/ },
+    ] as const)('explains a cohort that is $state with the reason $reason', async ({ state, reason, shows }) => {
+        await renderNotice(readiness(state, { reason: reason as CohortRealtimeReadinessApi['reason'] }))
+
+        expect(await screen.findByText(shows)).toBeInTheDocument()
     })
 
     it.each([
@@ -121,7 +166,7 @@ describe('CohortFlagTargetingNotice', () => {
         })
         await renderNotice(readiness('off'))
 
-        fireEvent.click(await screen.findByText('Turn on realtime'))
+        fireEvent.click(await screen.findByText('Turn on real-time'))
 
         expect(await screen.findByText(/PostHog is preparing/)).toBeInTheDocument()
     })
@@ -131,7 +176,7 @@ describe('CohortFlagTargetingNotice', () => {
 
         await renderNotice(readiness('off'))
 
-        expect(await screen.findByText('Turn on realtime')).toBeInTheDocument()
+        expect(await screen.findByText('Turn on real-time')).toBeInTheDocument()
     })
 
     it('reads a cohort the shared model missed again when the tab comes back after its read failed', async () => {
@@ -149,14 +194,14 @@ describe('CohortFlagTargetingNotice', () => {
         setPageHidden(true)
         setPageHidden(false)
 
-        expect(await screen.findByText('Turn on realtime')).toBeInTheDocument()
+        expect(await screen.findByText('Turn on real-time')).toBeInTheDocument()
     })
 
     it('lists a cohort once when the set names it twice', async () => {
         await renderNotice(readiness('off'), [cohortCondition(1), cohortCondition('1')])
 
         await waitFor(() => {
-            expect(screen.getAllByText('Turn on realtime')).toHaveLength(1)
+            expect(screen.getAllByText('Turn on real-time')).toHaveLength(1)
         })
     })
 })

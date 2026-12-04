@@ -1,3 +1,4 @@
+import json
 import uuid
 import contextlib
 
@@ -6,6 +7,7 @@ from posthog.test.base import BaseTest
 from unittest import mock
 
 from django.db import OperationalError
+from django.test import override_settings
 
 from parameterized import parameterized
 
@@ -20,8 +22,10 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     update_sync_type_config_keys,
 )
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.metadata import sql_schema_metadata
+from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import CustomSource
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities import sync_new_schemas as module
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.sync_new_schemas import (
     SyncNewSchemasActivityInputs,
@@ -165,6 +169,27 @@ def test_get_schemas_error_handling(error_msg, non_retryable, retryable, expecte
             _run_activity(source_mock)
 
 
+@override_settings(CLOUD_DEPLOYMENT="US")
+def test_custom_source_refused_domain_skips_discovery() -> None:
+    manifest = {
+        "client": {"base_url": "https://api.example.com"},
+        "resources": [{"name": "users", "endpoint": {"path": "/users"}}],
+    }
+    objects = _patch_db("Custom")
+
+    with (
+        mock.patch.object(module, "close_old_connections"),
+        mock.patch.object(module.ExternalDataSource, "objects", objects),
+        mock.patch.object(module.SourceInputsStore, "load", return_value={"manifest_json": json.dumps(manifest)}),
+        mock.patch.object(module.SourceRegistry, "get_source", return_value=CustomSource()),
+        mock.patch("posthog.security.oob_domains.oob_domains", return_value=frozenset({"example.com"})),
+        mock.patch.object(module, "sync_old_schemas_with_new_schemas") as sync_schemas,
+    ):
+        sync_new_schemas_activity(SyncNewSchemasActivityInputs(source_id="src", team_id=1))
+
+    sync_schemas.assert_not_called()
+
+
 def test_retryable_error_is_reraised_for_temporal_retry():
     # A retryable source error (a transient connect blip) must fail the activity as NonReportableError,
     # not complete it. NonReportableError keeps the workflow's Temporal retry (the activity interceptor
@@ -232,16 +257,29 @@ def test_all_source_non_retryable_error_is_skipped():
     _run_activity(source_mock)
 
 
-def test_undecrypted_integration_secret_error_is_skipped():
-    # Checked by type, not message, so it must be skipped even when get_non_retryable_errors
-    # has no matching entry — otherwise discovery retries forever on an unrecoverable decryption
-    # failure and spams error tracking every cycle.
+@pytest.mark.parametrize(
+    "error",
+    [
+        # Checked by type, not message, so it must be skipped even when get_non_retryable_errors
+        # has no matching entry — otherwise discovery retries forever on an unrecoverable decryption
+        # failure and spams error tracking every cycle.
+        UndecryptedIntegrationSecretError(),
+        # An SSH server at its limit of new connections closed this one. A retry opens another
+        # session to the same busy server, and the error is not a bug to report.
+        SSHGatewayClosedBeforeBannerError(),
+    ],
+    ids=["undecrypted_integration_secret", "ssh_gateway_closed_before_banner"],
+)
+def test_error_checked_by_type_is_skipped(error):
     source_mock = mock.MagicMock()
     source_mock.parse_config.return_value = {}
-    source_mock.get_schemas.side_effect = UndecryptedIntegrationSecretError()
+    source_mock.get_schemas.side_effect = error
     source_mock.get_non_retryable_errors.return_value = {}
+    source_mock.get_retryable_errors.return_value = set()
 
-    _run_activity(source_mock)
+    mocks = _run_activity(source_mock)
+
+    assert not mocks["sync_old_schemas_with_new_schemas"].called
 
 
 @pytest.mark.parametrize(

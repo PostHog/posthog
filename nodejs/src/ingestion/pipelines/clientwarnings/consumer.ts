@@ -4,7 +4,6 @@ import { PostgresRouter } from '~/common/utils/db/postgres'
 import { EventIngestionRestrictionManagerComponent } from '~/common/utils/event-ingestion-restrictions'
 import { TeamManager } from '~/common/utils/team-manager'
 import { EventFilterManagerComponent } from '~/ingestion/common/event-filters'
-import { CommonIngestionConsumerConfig, CommonIngestionConsumerScope } from '~/ingestion/common/ingestion-consumer'
 import { ProducerName } from '~/ingestion/common/outputs/producers'
 import { Scope, extend } from '~/ingestion/common/scopes'
 import { PromiseSchedulerComponent } from '~/ingestion/common/utils/promise-scheduler'
@@ -12,11 +11,9 @@ import { IngestionConsumerConfig, IngestionOutputsConfig } from '~/ingestion/con
 import { RedisPool } from '~/types'
 
 import { createOutputsRegistry } from './outputs/registry'
-import { createClientWarningsPipeline } from './pipeline'
 
-export type ClientWarningsConsumerConfig = CommonIngestionConsumerConfig &
-    IngestionOutputsConfig &
-    Pick<IngestionConsumerConfig, 'DROP_EVENTS_BY_TOKEN_DISTINCT_ID' | 'TEAMS_PREFETCH_ENABLED'>
+export type ClientWarningsScopeConfig = IngestionOutputsConfig &
+    Pick<IngestionConsumerConfig, 'DROP_EVENTS_BY_TOKEN_DISTINCT_ID'>
 
 export type ClientWarningsSharedScope = Scope<{
     postgres: PostgresRouter
@@ -25,12 +22,9 @@ export type ClientWarningsSharedScope = Scope<{
     producerRegistry: KafkaProducerRegistry<ProducerName>
 }>
 
-export function createClientWarningsConsumer(
-    config: ClientWarningsConsumerConfig,
-    sharedScope: ClientWarningsSharedScope
-) {
+export function createClientWarningsScope(config: ClientWarningsScopeConfig, sharedScope: ClientWarningsSharedScope) {
     const staticDropEventTokens = config.DROP_EVENTS_BY_TOKEN_DISTINCT_ID.split(',').filter((x) => !!x)
-    const scope = extend(sharedScope, 'clientwarnings', (container, builder) =>
+    return extend(sharedScope, 'clientwarnings', (container, builder) =>
         builder
             .add('promiseScheduler', new PromiseSchedulerComponent())
             .add(
@@ -48,9 +42,5 @@ export function createClientWarningsConsumer(
                 'outputs',
                 new IngestionOutputsComponent(() => createOutputsRegistry().build(container.producerRegistry, config))
             )
-    )
-
-    return new CommonIngestionConsumerScope('clientwarnings', config, scope, ({ container }) =>
-        createClientWarningsPipeline({ ...container, teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED })
     )
 }

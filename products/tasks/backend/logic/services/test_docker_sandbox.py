@@ -11,11 +11,17 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
-from products.tasks.backend.exceptions import ProcessTaskError, SandboxExecutionError, SandboxProvisionError
+from products.tasks.backend.exceptions import (
+    ProcessTaskError,
+    ProcessTaskFatalError,
+    SandboxExecutionError,
+    SandboxProvisionError,
+)
 from products.tasks.backend.logic.services import sandbox as sandbox_module
 from products.tasks.backend.logic.services.agent_server_launcher import (
     AGENT_SERVER_LAUNCH_CAPABILITIES,
     AGENT_SERVER_PREFLIGHT_CAPABILITY_PREFIX,
+    AGENT_SERVER_PREFLIGHT_REUSE_MARKER,
     AgentServerPreflight,
 )
 from products.tasks.backend.logic.services.docker_sandbox import (
@@ -34,6 +40,7 @@ from products.tasks.backend.logic.services.sandbox import (
     SandboxStatus,
     SandboxTemplate,
     get_sandbox_class,
+    get_sandbox_class_for_backend,
     parse_sandbox_repo_mount_map,
     pinned_agent_version,
     redact_sandbox_command,
@@ -86,6 +93,7 @@ class TestSandboxProviderGuard:
             ("docker_test_context", "docker", False, True, False),
             # MODAL_DOCKER blocked in production — the guard fires before the modal import.
             ("modal_docker_production_blocked", "MODAL_DOCKER", False, False, True),
+            ("modal_evals_production_blocked", "MODAL_EVALS", False, False, True),
         ]
     )
     @patch("products.tasks.backend.logic.services.sandbox.settings")
@@ -100,15 +108,26 @@ class TestSandboxProviderGuard:
         else:
             assert get_sandbox_class() is DockerSandbox
 
+    @parameterized.expand(
+        [
+            ("MODAL_DOCKER", "posthog-sandbox-modal-docker-default", "posthog-sandbox-modal-docker-self-driving"),
+            ("MODAL_EVALS", "posthog-sandbox-evals", "posthog-sandbox-evals"),
+        ]
+    )
     @patch("products.tasks.backend.logic.services.sandbox.settings")
-    def test_modal_evals_provider_uses_dedicated_app(self, mock_settings):
-        mock_settings.SANDBOX_PROVIDER = "MODAL_EVALS"
+    def test_modal_local_build_provider(self, provider, default_app, self_driving_app, mock_settings):
+        mock_settings.SANDBOX_PROVIDER = provider
         mock_settings.DEBUG = False
         mock_settings.TEST = True
 
-        sandbox_class = get_sandbox_class()
-
-        assert getattr(sandbox_class, "DEFAULT_APP_NAME", None) == "posthog-sandbox-evals"
+        for sandbox_class in (
+            get_sandbox_class(),
+            get_sandbox_class_for_backend(provider.lower()),
+            get_sandbox_class_for_backend(provider),
+        ):
+            assert getattr(sandbox_class, "DEFAULT_APP_NAME", None) == default_app
+            assert getattr(sandbox_class, "SELF_DRIVING_APP_NAME", None) == self_driving_app
+            assert sandbox_class.creation_timeout_seconds == 30 * 60
 
 
 @pytest.mark.skipif(is_ci() or not docker_available(), reason="Docker sandbox tests only run locally, not in CI")
@@ -220,9 +239,15 @@ class TestDockerSandboxUnit:
 
         assert redacted == "agent-server --mcpServers <redacted> --port 8080"
 
-    def test_redact_sandbox_command_hides_file_heredoc(self):
-        command = "base64 -d > /tmp/value <<'POSTHOG_FILE_EOF'\nc2VjcmV0\nPOSTHOG_FILE_EOF"
-
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "base64 -d > /tmp/value <<'POSTHOG_FILE_EOF'\nc2VjcmV0\nPOSTHOG_FILE_EOF",
+            "base64 -d >> /tmp/value.tmp <<'POSTHOG_FILE_EOF' && mv /tmp/value.tmp /tmp/value\nc2VjcmV0\nPOSTHOG_FILE_EOF",
+            "python3 - <<'EOF_SANDBOX_WRITE' && mv /tmp/value.tmp /tmp/value\npayload = base64.b64decode('c2VjcmV0')\nEOF_SANDBOX_WRITE",
+        ],
+    )
+    def test_redact_sandbox_command_hides_file_heredoc(self, command: str) -> None:
         redacted = redact_sandbox_command(command)
 
         assert "c2VjcmV0" not in redacted
@@ -319,7 +344,6 @@ class TestDockerSandboxUnit:
             name="test-sandbox",
             template=SandboxTemplate.DEFAULT_BASE,
             environment_variables={
-                "LLM_GATEWAY_URL": "http://localhost:13308",
                 "POSTHOG_API_URL": "http://localhost:8000",
                 "AI_GATEWAY_URL": "http://127.0.0.1:8080",
                 "POSTHOG_PROJECT_ID": "1",
@@ -333,7 +357,6 @@ class TestDockerSandboxUnit:
         docker_args = docker_run_call[0][0]
 
         env_args = " ".join(docker_args)
-        assert "LLM_GATEWAY_URL=http://host.docker.internal:13308" in env_args
         assert "POSTHOG_API_URL=http://host.docker.internal:8000" in env_args
         assert "AI_GATEWAY_URL=http://host.docker.internal:8080" in env_args
         assert "POSTHOG_PROJECT_ID=1" in env_args
@@ -640,6 +663,36 @@ class TestDockerSandboxUnit:
                 "task-123",
                 "run-456",
                 agent_runtime="pi",
+            )
+
+    @parameterized.expand(
+        [
+            ("fresh", ""),
+            ("reused", AGENT_SERVER_PREFLIGHT_REUSE_MARKER),
+        ]
+    )
+    def test_start_agent_server_refuses_a_tool_only_run_on_an_agent_without_it(self, _name: str, stdout: str) -> None:
+        sandbox = DockerSandbox.__new__(DockerSandbox)
+        sandbox._container_id = "abc123"
+        sandbox.id = "abc123"
+        sandbox.config = SandboxConfig(name="test")
+        sandbox._host_port = 12345
+
+        with (
+            patch.object(sandbox, "is_running", return_value=True),
+            patch.object(
+                sandbox, "write_file", return_value=ExecutionResult(stdout="", stderr="", exit_code=0, error=None)
+            ),
+            patch.object(
+                sandbox, "execute", return_value=ExecutionResult(stdout=stdout, stderr="", exit_code=0, error=None)
+            ),
+            pytest.raises(ProcessTaskFatalError, match="tool-only"),
+        ):
+            sandbox.start_agent_server(
+                "posthog/posthog",
+                "task-123",
+                "run-456",
+                run_policy='{"tool_only":true,"run_id":"run-456"}',
             )
 
     def test_parse_repo_mount_map_empty(self):

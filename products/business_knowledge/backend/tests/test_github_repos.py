@@ -21,7 +21,6 @@ BILLING = "acme/billing"
 OTHER = "acme/other"
 
 
-@patch("posthoganalytics.feature_enabled", return_value=True)
 @patch("posthoganalytics.capture")
 class TestBusinessKnowledgeGithubRepos(APIBaseTest):
     def setUp(self) -> None:
@@ -85,7 +84,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
             description=description,
         )
 
-    def test_select_rejects_unknown_bad_and_too_many_repos(self, _capture, _flag) -> None:
+    def test_select_rejects_unknown_bad_and_too_many_repos(self, _capture) -> None:
         self._connect()
         unknown = self._select(["acme/missing"], listed=[BILLING])
         assert unknown.status_code == 400
@@ -98,13 +97,13 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         too_many = self._select([f"acme/repo-{index}" for index in range(MAX_GITHUB_REPOS + 1)])
         assert too_many.status_code == 400
 
-    def test_connect_rejects_another_teams_installation(self, _capture, _flag) -> None:
+    def test_connect_rejects_another_teams_installation(self, _capture) -> None:
         other = self._github_integration(self._other_team())
         response = self._connect(other.id)
         assert response.status_code == 400
         assert get_or_create_team_extension(self.team, TeamBusinessKnowledgeConfig).github_integration_id is None
 
-    def test_availability_reports_own_sources_and_selected_repos(self, _capture, _flag) -> None:
+    def test_availability_reports_own_sources_and_selected_repos(self, _capture) -> None:
         url = f"/api/projects/{self.team.id}/business_knowledge/sources/availability/"
         other = self._other_team()
         with team_scope(other.id, canonical=True):
@@ -121,14 +120,29 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         )
         assert has_sources(child.id)
 
-    def test_select_stores_lowercased_names(self, _capture, _flag) -> None:
+    def test_select_stores_lowercased_names(self, _capture) -> None:
         self._connect()
         response = self._select(["Acme/Billing"], listed=["Acme/Billing"])
         assert response.status_code == 200, response.json()
         assert response.json()["repos"] == [BILLING]
         assert self.warm.called
 
-    def test_search_stays_inside_the_allowlist(self, _capture, _flag) -> None:
+    def test_status_reports_visibility_only_when_github_flag_is_cached(self, _capture) -> None:
+        self._connect()
+        self._select([BILLING, OTHER, "acme/legacy"])
+        self.installation_repos.return_value = [
+            {"full_name": "Acme/Billing", "private": True},
+            {"full_name": OTHER, "private": False},
+            {"full_name": "acme/legacy"},
+        ]
+        response = self.client.get(f"{self.base}/status/")
+        assert response.status_code == 200, response.json()
+        assert response.json()["repo_visibility"] == [
+            {"full_name": BILLING, "visibility": "private"},
+            {"full_name": OTHER, "visibility": "public"},
+        ]
+
+    def test_search_stays_inside_the_allowlist(self, _capture) -> None:
         self._connect()
         assert self._select([BILLING], listed=[BILLING, OTHER]).status_code == 200
         self._cache(
@@ -149,7 +163,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         assert readme_urls == ["https://github.com/acme/billing/tree/abc123#readme"]
         assert self.warm.called is False
 
-    def test_project_secret_key_searches_and_reads_selected_repositories(self, _capture, _flag) -> None:
+    def test_project_secret_key_searches_and_reads_selected_repositories(self, _capture) -> None:
         self._connect()
         assert self._select([BILLING]).status_code == 200
         self._cache(self.team, self.integration, BILLING, tree_paths="src/billing.py")
@@ -177,7 +191,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
 
         assert self.client.post(f"{self.base}/selection/", {"repos": []}, format="json").status_code == 403
 
-    def test_repository_removed_from_installation_is_not_searchable(self, _capture, _flag) -> None:
+    def test_repository_removed_from_installation_is_not_searchable(self, _capture) -> None:
         self._connect()
         assert self._select([BILLING, OTHER]).status_code == 200
         self._cache(self.team, self.integration, BILLING, tree_paths="src/billing.py", readme="Billing prorates.")
@@ -195,7 +209,17 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         self.installation_repos.return_value = []
         assert self.client.get(f"{self.base}/search/", {"query": "billing"}).status_code == 400
 
-    def test_search_returns_the_description_when_no_file_matches(self, _capture, _flag) -> None:
+    def test_search_is_empty_when_no_repository_is_selected(self, _capture) -> None:
+        response = self.client.get(f"{self.base}/search/", {"query": "billing"})
+        assert response.status_code == 200, response.json()
+        assert response.json() == {"results": [], "repositories": []}
+
+        self._connect()
+        connected = self.client.get(f"{self.base}/search/", {"query": "billing"})
+        assert connected.status_code == 200, connected.json()
+        assert connected.json() == {"results": [], "repositories": []}
+
+    def test_search_returns_the_description_when_no_file_matches(self, _capture) -> None:
         self._connect()
         assert self._select([BILLING], listed=[BILLING]).status_code == 200
         self._cache(
@@ -218,7 +242,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
             }
         ]
 
-    def test_search_enqueues_one_refresh_for_a_stale_cache(self, _capture, _flag) -> None:
+    def test_search_enqueues_one_refresh_for_a_stale_cache(self, _capture) -> None:
         # Set the allowlist directly. Selection also queues a warm and would trip the debounce.
         config = get_or_create_team_extension(self.team, TeamBusinessKnowledgeConfig)
         config.github_integration_id = self.integration.id
@@ -239,7 +263,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         assert second.status_code == 200
         assert self.warm.call_count == 1
 
-    def test_file_read_rejects_paths_outside_the_cached_tree(self, _capture, _flag) -> None:
+    def test_file_read_rejects_paths_outside_the_cached_tree(self, _capture) -> None:
         self._connect()
         self._select([BILLING], listed=[BILLING])
         self._cache(self.team, self.integration, BILLING, tree_paths="src/billing.py")
@@ -261,7 +285,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         assert found.json()["url"] == "https://github.com/acme/billing/blob/abc123/src/billing.py"
         read.assert_called_once_with(BILLING, "src/billing.py", ref="abc123")
 
-    def test_library_search_and_file_read_use_the_allowlist_intersection(self, _capture, _flag) -> None:
+    def test_library_search_and_file_read_use_the_allowlist_intersection(self, _capture) -> None:
         self._connect()
         assert self._select([BILLING, OTHER]).status_code == 200
         self._cache(self.team, self.integration, BILLING, tree_paths="src/billing.py", readme="Billing prorates.")
@@ -285,7 +309,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         assert no_hits.status_code == 200, no_hits.json()
         assert no_hits.json()["results"] == []
 
-    def test_a_library_limited_key_reads_only_the_repos_in_its_library(self, _capture, _flag) -> None:
+    def test_a_library_limited_key_reads_only_the_repos_in_its_library(self, _capture) -> None:
         from products.business_knowledge.backend.models import KnowledgeKeyLibrary
 
         self._connect()
@@ -316,7 +340,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
         assert {hit["repo"] for hit in search.json()["results"]} == {BILLING}
         assert read.status_code == 400, read.json()
 
-    def test_a_repo_removed_from_every_environment_loses_its_library_link(self, _capture, _flag) -> None:
+    def test_a_repo_removed_from_every_environment_loses_its_library_link(self, _capture) -> None:
         from products.business_knowledge.backend.models import KnowledgeLibraryRepository
 
         self._connect()
@@ -335,7 +359,7 @@ class TestBusinessKnowledgeGithubRepos(APIBaseTest):
             KnowledgeLibraryRepository.objects.unscoped().filter(library_id=library).values_list("repo", flat=True)
         ) == {OTHER}
 
-    def test_a_repo_another_environment_still_allows_keeps_its_link(self, _capture, _flag) -> None:
+    def test_a_repo_another_environment_still_allows_keeps_its_link(self, _capture) -> None:
         from posthog.models.team.extensions import get_or_create_team_extension
 
         from products.business_knowledge.backend.models import KnowledgeLibraryRepository, TeamBusinessKnowledgeConfig

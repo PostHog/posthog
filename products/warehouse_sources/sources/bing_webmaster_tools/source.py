@@ -25,10 +25,25 @@ from products.warehouse_sources.sources.sdk import (
 
 # ThrottleUser scopes the limit to the API key, ThrottleIP to the caller's egress address.
 # Raised as `BingWebmasterToolsError` by `_request_payload`.
-THROTTLE_ERRORS = ("ERROR!!! ThrottleUser", "ERROR!!! ThrottleIP")
+THROTTLE_USER_ERROR = "ERROR!!! ThrottleUser"
+THROTTLE_IP_ERROR = "ERROR!!! ThrottleIP"
+THROTTLE_ERRORS = (THROTTLE_USER_ERROR, THROTTLE_IP_ERROR)
+# Raised as `BingWebmasterToolsNonJSONError` after the in-process retries, for a body that is not JSON.
+NON_JSON_ERROR = "returned a non-JSON response"
+# Every table of a source shares the key's quota, and the per-page tables send by far the most
+# requests, so the copy names them.
 THROTTLE_RETRY_ERROR = (
-    "Bing Webmaster Tools' API rate limit ran out before this sync finished. "
-    "The next sync runs on schedule; if this keeps happening, sync fewer tables."
+    "Bing Webmaster Tools' API rate limit for this API key ran out before this sync finished. "
+    "The page_query_stats, url_links and link_counts tables use the most requests: page_query_stats sends one "
+    "for each of a site's top 100 pages, link_counts one for each page of link results, and url_links one for "
+    "each page of link results plus up to 10 for each of a site's 100 most linked pages. "
+    "If this keeps happening, turn those tables off or set a longer sync frequency."
+)
+# The IP limit counts every customer that shares PostHog's egress address, so syncing fewer
+# tables does not help.
+THROTTLE_IP_RETRY_ERROR = (
+    "Bing Webmaster Tools limited requests from PostHog's servers before this sync finished. "
+    "This is on PostHog's side and usually clears on its own; the next sync runs on schedule."
 )
 
 
@@ -66,12 +81,15 @@ class BingWebmasterToolsSource(SimpleSource[BingWebmasterToolsSourceConfig]):
         }
 
     def get_retryable_errors(self) -> set[str]:
-        # Either limit clears once its window rolls over, so a Temporal retry with backoff
-        # normally resolves it and it must not page as a bug.
-        return set(THROTTLE_ERRORS)
+        # Either limit clears once its window rolls over, and a non-JSON body is a transient reply,
+        # so a Temporal retry with backoff normally resolves both and they must not page as a bug.
+        return {*THROTTLE_ERRORS, NON_JSON_ERROR}
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
-        return dict.fromkeys(THROTTLE_ERRORS, THROTTLE_RETRY_ERROR)
+        return {
+            THROTTLE_USER_ERROR: THROTTLE_RETRY_ERROR,
+            THROTTLE_IP_ERROR: THROTTLE_IP_RETRY_ERROR,
+        }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.bing_webmaster_tools.canonical_descriptions import (  # noqa: PLC0415 (keeps the descriptions dict off the registry import path; only the enrichment activity reads it)

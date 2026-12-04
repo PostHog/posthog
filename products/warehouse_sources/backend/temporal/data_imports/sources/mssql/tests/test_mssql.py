@@ -11,7 +11,12 @@ from django.test import override_settings
 import pyarrow as pa
 import pymssql
 from parameterized import parameterized
+from sshtunnel import BaseSSHTunnelForwarderError
 
+from products.warehouse_sources.backend.models.ssh_tunnel import (
+    SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE,
+    SSHGatewayClosedBeforeBannerError,
+)
 from products.warehouse_sources.backend.temporal.data_imports.discover_schemas_workflow import (
     DISCOVER_SCHEMAS_ACTIVITY_TIMEOUT,
 )
@@ -48,6 +53,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.mssql.sour
     _CONNECTION_DROPPED_ERROR,
     _FIREWALL_BLOCKED_ERROR,
     _LOCK_TIMEOUT_VALIDATION_ERROR,
+    _SSH_GATEWAY_UNREACHABLE_ERROR,
+    _SSH_TUNNEL_GENERIC_ERROR,
     MSSQLSource,
 )
 from products.warehouse_sources.backend.types import IncrementalFieldType
@@ -685,6 +692,14 @@ class TestConnectDialsTheValidatedAddress:
                 None,
             ),
             (
+                "unreachable_address_falls_over_freetds_1_5",
+                pymssql.OperationalError(
+                    20009, b"Unable to connect: TDS server is unavailable or does not exist (52.1.2.3)"
+                ),
+                ["52.1.2.3", "52.1.2.4"],
+                None,
+            ),
+            (
                 "login_failure_stops",
                 pymssql.OperationalError(18456, b"Login failed for user 'u'."),
                 ["52.1.2.3"],
@@ -914,6 +929,35 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _FIREWALL_BLOCKED_ERROR
         capture.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "ssh_error, expected_error, captured",
+        [
+            (SSHGatewayClosedBeforeBannerError(), SSH_GATEWAY_CLOSED_BEFORE_BANNER_SETUP_MESSAGE, False),
+            (
+                BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"),
+                _SSH_GATEWAY_UNREACHABLE_ERROR,
+                False,
+            ),
+            (
+                BaseSSHTunnelForwarderError("Could not resolve IP address for ssh.example.com, aborting!"),
+                _SSH_TUNNEL_GENERIC_ERROR,
+                True,
+            ),
+        ],
+    )
+    def test_ssh_tunnel_errors_return_actionable_message(self, source, mocker, ssh_error, expected_error, captured):
+        capture = mocker.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
+        )
+        mocker.patch.object(source, "is_database_host_valid", return_value=(True, None))
+        mocker.patch.object(source, "get_schemas", side_effect=ssh_error)
+
+        valid, error = source.validate_credentials(_make_config(), team_id=1)
+
+        assert valid is False
+        assert error == expected_error
+        assert capture.called is captured
+
     def test_lock_timeout_returns_actionable_message_without_capturing(self, source, mocker):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
@@ -934,7 +978,8 @@ class TestMSSQLSourceValidateCredentials:
         assert error == _LOCK_TIMEOUT_VALIDATION_ERROR
         capture.assert_not_called()
 
-    def test_adaptive_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker):
+    @pytest.mark.parametrize("server_name", ["Adaptive Server", "TDS server"], ids=["freetds_1_4", "freetds_1_5"])
+    def test_server_connection_failed_names_likely_causes_without_capturing(self, source, mocker, server_name):
         capture = mocker.patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.mssql.source.capture_exception"
         )
@@ -943,8 +988,8 @@ class TestMSSQLSourceValidateCredentials:
         # FreeTDS reports as both an EOF and a generic "connection failed".
         dropped_connection_error = pymssql.OperationalError(
             20017,
-            b"DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
-            b"DB-Lib error message 20002, severity 9:\nAdaptive Server connection failed (127.0.0.1)\n",
+            "DB-Lib error message 20017, severity 9:\nUnexpected EOF from the server (127.0.0.1)\n"
+            f"DB-Lib error message 20002, severity 9:\n{server_name} connection failed (127.0.0.1)\n".encode(),
         )
         mocker.patch.object(source, "get_schemas", side_effect=dropped_connection_error)
 
@@ -981,6 +1026,12 @@ class TestMSSQLSourceValidateCredentials:
                 ("host and port", "firewall"),
             ),
             (
+                # FreeTDS 1.5 wording of the case above.
+                "DB-Lib error message 20009, severity 9:\nUnable to connect: TDS server is "
+                "unavailable or does not exist (db.example.com)",
+                ("host and port", "firewall"),
+            ),
+            (
                 "DB-Lib error message 20003, severity 6:\nAdaptive Server connection timed out",
                 ("public internet", "firewall", "SSH tunnel"),
             ),
@@ -997,6 +1048,7 @@ class TestMSSQLSourceValidateCredentials:
         for fragment in expected_guidance:
             assert fragment in error
         assert "Adaptive Server" not in error
+        assert "TDS server" not in error
 
 
 class TestRetryOnTransientConnectionError:

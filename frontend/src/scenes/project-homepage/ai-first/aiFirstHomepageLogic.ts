@@ -9,6 +9,7 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { tabUiStateLogic } from 'lib/logic/tabUiStateLogic'
 import { navigateToHref } from 'lib/utils/navigateToHref'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { maxLogic, parseCommandString } from 'scenes/max/maxLogic'
 import { HOMEPAGE_SUGGESTION_TOPICS } from 'scenes/max/suggestionTopics'
@@ -188,10 +189,10 @@ export interface aiFirstHomepageLogicActions {
     gridItemClicked: (item: HomepageGridItem) => {
         item: HomepageGridItem
     }
-    loadLatestWebTask: (_: void) => void
-    requireAiConsent: () => {
-        value: true
+    handOffQuery: (prompt: string) => {
+        prompt: string
     }
+    loadLatestWebTask: (_: void) => void
     loadLatestWebTaskFailure: (
         error: string,
         errorObject?: any
@@ -205,6 +206,9 @@ export interface aiFirstHomepageLogicActions {
     ) => {
         latestWebTask: TaskListItemApi | null
         payload?: void
+    }
+    requireAiConsent: () => {
+        value: true
     }
     returnToIdle: () => {
         value: true
@@ -323,6 +327,7 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
         // organization hasn't approved AI data processing, so the prompt stays in the input.
         submitAiQuery: true,
         requireAiConsent: true,
+        handOffQuery: (prompt: string) => ({ prompt }),
         enterAiMode: (trigger: string) => ({ trigger }),
         setQuery: (query: string) => ({ query }),
         setAnimationPhase: (phase: AnimationPhase) => ({ phase }),
@@ -628,24 +633,40 @@ export const aiFirstHomepageLogic = kea<aiFirstHomepageLogicType>([
             }
             actions.submitQuery('ai')
         },
+        handOffQuery: async ({ prompt }) => {
+            if (cache.launching) {
+                actions.setQuery(prompt)
+                return
+            }
+            cache.launching = true
+            const disposables = cache.disposables
+            const handoff = {}
+            cache.handoff = handoff
+            const opened = await openAiPrompt(prompt, {
+                target: 'scene',
+                isCancelled: () => disposables.isDisposed || cache.handoff !== handoff,
+            })
+            cache.launching = false
+            if (!opened && !disposables.isDisposed && !values.query) {
+                actions.setQuery(prompt)
+            }
+        },
         submitQuery: async ({ mode }, breakpoint) => {
             // A manual submit mid-animation sends what's in the input; the typewriter must not
             // keep typing into the started thread (no-op when the animation already finished)
             cache.disposables.dispose('suggestionTyping')
+            if (mode === 'search') {
+                cache.handoff = null
+            }
 
             // Once the draft has been submitted, it's no longer a draft — clear it so we don't
             // resurrect it as "unsent input" the next time the homepage is mounted.
             actions.setChatDraftForTab(HOMEPAGE_IDLE_DRAFT_KEY, '')
 
-            // The homepage chat only drives the legacy runtime, so on the new PostHog AI surface a prompt
-            // submitted here would start a LangGraph conversation that surface never shows. Hand it to
-            // /ai instead, which seeds its composer from `ask` and submits it. An AI submit with no
-            // prompt is a chat being restored from `?mode=ai&chat=…` — that still opens here.
             if (mode === 'ai' && values.effectivePhaiView === 'new' && values.query.trim()) {
-                router.actions.push(urls.ai(undefined, values.query))
-                // Undo the mode flip the reducers just made, so the legacy homepage thread never mounts
-                // and fires a second, competing send while the route change lands.
+                const prompt = values.query
                 actions.returnToIdle()
+                actions.handOffQuery(prompt)
                 return
             }
 

@@ -1,4 +1,5 @@
 import hashlib
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -20,7 +21,11 @@ from posthog.models.organization import OrganizationMembership
 
 from products.access_control.backend.facade.subject_access_control import restricted_visible_membership_ids
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.dashboards.backend.facade.api import dashboards_by_last_access
+from products.authorization.backend.facade import api as authorization_api
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_projects
+from products.dashboards.backend.facade.api import dashboards_by_last_access, get_dashboards
 
 logger = structlog.get_logger(__name__)
 
@@ -40,6 +45,8 @@ _PRODUCT_KEYS = [
 
 # Activity log scopes surfaced in the "what your team has been doing" card.
 _RECENT_ACTIVITY_SCOPES = ["Insight", "Dashboard", "Notebook", "Experiment", "FeatureFlag", "Survey"]
+
+_DASHBOARD_KEY = "_dashboard"
 
 _SCOPE_URL_BUILDERS = {
     "Insight": lambda team_id, item_id: f"/project/{team_id}/insights/{item_id}",
@@ -163,7 +170,7 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
     is always recomputed on read.
     """
     access_control = UserAccessControl(user=user, organization_id=str(organization.id))
-    accessible_team_ids = _get_accessible_team_ids(organization, access_control)
+    accessible_team_ids = _get_accessible_team_ids(organization, user)
 
     since = timezone.now() - timedelta(days=_RECENT_DAYS)
     latest_activity_id = _probe_latest_activity_id(organization, accessible_team_ids, since)
@@ -187,7 +194,6 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
             "organization_name": organization.name,
             "team_members": _get_team_members(organization),
             "recent_activity": _get_recent_activity(accessible_team_ids, since),
-            "popular_dashboards": _get_popular_dashboards(accessible_team_ids, access_control),
             "products_in_use": _get_products_in_use(organization),
         }
         cache.set(cache_key, cacheable, _CACHE_TTL_SECONDS)
@@ -195,6 +201,9 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
     # Construct the user-specific response fresh each request — never mutate the cached dict.
     return {
         **cacheable,
+        "recent_activity": _filter_viewable_activity(cacheable["recent_activity"], user),
+        # Not cached: the list is scoped to the requesting user's dashboard access.
+        "popular_dashboards": _get_popular_dashboards(accessible_team_ids, access_control),
         "inviter": _get_inviter(user, organization),
         "team_members": _filter_self(_filter_visible(cacheable["team_members"], organization, user), user),
         "suggested_next_steps": _build_suggested_next_steps(user, cacheable["products_in_use"]),
@@ -271,15 +280,16 @@ def _probe_latest_activity_id(
     return latest_activity_id
 
 
-def _get_accessible_team_ids(organization: Organization, access_control: UserAccessControl) -> list[int]:
+def _get_accessible_team_ids(organization: Organization, user: User) -> list[int]:
     """Return team ids visible to the requesting user, capped to keep the aggregation bounded.
 
     Fails closed: if access control filtering raises unexpectedly, we log and return an empty
     list rather than falling back to all org teams (which would leak cross-team data).
     """
-    queryset = organization.teams.all()
     try:
-        queryset = access_control.filter_queryset_by_access_level(queryset, include_all_if_admin=True)
+        queryset = filter_projects(
+            organization.teams.all(), organization_id=organization.id, subject=Subject(user_id=user.pk)
+        )
     except Exception:
         logger.exception(
             "welcome.access_control_filter_failed",
@@ -427,6 +437,8 @@ def _get_recent_activity(team_ids: list[int], since: datetime) -> list[dict[str,
             is_system=False,
             was_impersonated=False,
         )
+        # The payload is cached for the whole org, so per-viewer board rules can't apply here.
+        .exclude(scope="Dashboard", detail__contains={"type": "dashboard_v2"})
         .select_related("user")
         .order_by("-created_at")[: _RECENT_ACTIVITY_MAX_ITEMS * 4]
     )
@@ -489,12 +501,52 @@ def _format_activity_row(row: ActivityLog, team_ids: list[int]) -> dict[str, Any
         timestamp = timezone.make_aware(timestamp, UTC)
 
     return {
+        _DASHBOARD_KEY: (row.team_id, int(row.item_id)) if row.scope == "Dashboard" and row.item_id else None,
         "type": f"{row.scope}.{row.activity}",
         "actor_name": actor_name,
         "entity_name": entity_name,
         "entity_url": entity_url,
         "timestamp": timestamp.isoformat(),
     }
+
+
+def _filter_viewable_activity(entries: list[dict[str, Any]], user: User) -> list[dict[str, Any]]:
+    """Drop dashboards the viewer is blocked from, since the cached list is shared by the whole org."""
+    ids_by_team: dict[int, set[int]] = defaultdict(set)
+    for entry in entries:
+        if entry.get(_DASHBOARD_KEY) is not None:
+            team_id, dashboard_id = entry[_DASHBOARD_KEY]
+            ids_by_team[team_id].add(dashboard_id)
+    dashboards = [
+        dashboard
+        for team_id, ids in ids_by_team.items()
+        for dashboard in get_dashboards(team_id=team_id, dashboard_ids=ids, include_deleted=True).values()
+    ]
+    allowed = authorization_api.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.DASHBOARD, id=str(d.id), project_id=d.team_id, created_by_id=d.created_by_id
+                ),
+                action=Action.VIEW,
+                subject=Subject(user_id=user.id),
+            )
+            for d in dashboards
+        ]
+    )
+    viewable_refs = {(d.team_id, d.id) for d, ok in zip(dashboards, allowed, strict=True) if ok}
+
+    viewable = []
+    for entry in entries:
+        entry = dict(entry)
+        dashboard_ref = entry.pop(_DASHBOARD_KEY, None)
+        # A dashboard entry cached without its reference can't be checked, so it is left out.
+        if entry.get("type", "").startswith("Dashboard.") and (
+            dashboard_ref is None or tuple(dashboard_ref) not in viewable_refs
+        ):
+            continue
+        viewable.append(entry)
+    return viewable
 
 
 def _get_popular_dashboards(team_ids: list[int], access_control: UserAccessControl) -> list[dict[str, Any]]:

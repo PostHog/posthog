@@ -139,6 +139,33 @@ CRUNCHBASE_ENDPOINTS: dict[str, CrunchbaseEndpointConfig] = {
             "rank",
         ],
     ),
+    "degrees": CrunchbaseEndpointConfig(
+        name="degrees",
+        collection="degrees",
+        field_ids=[
+            *_COMMON_FIELD_IDS,
+            "person_identifier",
+            "school_identifier",
+            "type_name",
+            "subject",
+            "started_on",
+            "completed_on",
+        ],
+    ),
+    "press_references": CrunchbaseEndpointConfig(
+        name="press_references",
+        collection="press_references",
+        field_ids=[
+            *_COMMON_FIELD_IDS,
+            "title",
+            "url",
+            "author",
+            "publisher",
+            "posted_on",
+            "language",
+            "activity_entities",
+        ],
+    ),
 }
 
 ENDPOINTS = tuple(CRUNCHBASE_ENDPOINTS.keys())
