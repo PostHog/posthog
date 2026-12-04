@@ -13,7 +13,7 @@ from posthog.models import User
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.scout_permissions import ScoutDataAccessPermission
-from products.replay_vision.backend.models.replay_scanner import ScannerOrigin, ScannerType
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerOrigin, ScannerType
 from products.replay_vision.backend.scanner_access import scanner_for_recording_derived_read
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.replay_vision.backend.scout_template_sync import claim_template_scout
@@ -107,14 +107,14 @@ class ScannerScoutViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     required_scopes = ["replay_scanner:write", "session_recording:read", "llm_skill:write", "signal_scout:write"]
     serializer_class = ScannerScoutCreateSerializer
 
-    def _configured_scanner(self) -> Any:
+    def _configured_scanner(self) -> ReplayScanner:
         scanner = scanner_for_recording_derived_read(self)
         # An inline scanner is never swept, listed or edited, so a scout on it would spend credits on a frozen result nobody can manage.
         if scanner.origin != ScannerOrigin.CONFIGURED:
             raise NotFound()
         return scanner
 
-    def _scanner_for_writing(self) -> Any:
+    def _scanner_for_writing(self) -> ReplayScanner:
         scanner = self._configured_scanner()
         # Creating a scout points an agent at this scanner's observations on a schedule and spends
         # credits doing it, so it takes the same editor access as changing the scanner itself.
