@@ -26,6 +26,7 @@ interface LiveStatsProps {
     onAbout: (text: string) => void
     audience?: 'web' | 'mobile' | 'mixed'
     metrics?: Stat[]
+    wide?: boolean
     online?: boolean
     compact?: boolean
 }
@@ -38,6 +39,7 @@ export function LiveStats({
     audience = 'web',
     metrics,
     compact = false,
+    wide = false,
     online = false,
 }: LiveStatsProps): ReactElement {
     const colors = useColors()
@@ -59,19 +61,19 @@ export function LiveStats({
         { key: 'pageviews', label: 'Pageviews', about: 'Pages viewed in the last 30 minutes.', value: pageviews },
     ]
     return (
-        <View style={[styles.card, !compact && styles.summary]} testID="live-stats">
+        <View style={[styles.card, wide && styles.summary]} testID="live-stats">
             {stats.map((stat, index) => (
                 <Fragment key={stat.key}>
                     {index > 0 ? <View style={styles.divider} /> : null}
                     <Pressable44
-                        style={styles.stat}
+                        style={[styles.stat, !wide && !compact && styles.phoneStat]}
                         onPress={() => onAbout(stat.about)}
                         accessibilityLabel={`${stat.label}: ${stat.value === null ? (stat.loading !== false ? 'Loading' : 'unavailable') : groupThousands(stat.value)}. ${stat.about}`}
                         pressedBackground={colors.pressed}
                         testID={`live-stat-${stat.key}-label`}
                     >
                         <View style={[styles.labelButton, compact && styles.compactLabel]}>
-                            {stat.key === 'users-online' ? (
+                            {wide && stat.key === 'users-online' ? (
                                 <View style={[styles.dot, online && styles.onlineDot]} />
                             ) : null}
                             <Text style={styles.label} numberOfLines={2}>
@@ -88,12 +90,18 @@ export function LiveStats({
                                 />
                             </View>
                         ) : (
-                            <AnimatedCount
-                                online={stat.key === 'users-online'}
-                                value={stat.value}
-                                label={stat.label}
-                                testID={`live-stat-${stat.key}`}
-                            />
+                            <View style={styles.countRow}>
+                                {!wide && stat.key === 'users-online' ? (
+                                    <View style={[styles.dot, online && styles.onlineDot]} />
+                                ) : null}
+                                <AnimatedCount
+                                    wide={wide}
+                                    online={stat.key === 'users-online'}
+                                    value={stat.value}
+                                    label={stat.label}
+                                    testID={`live-stat-${stat.key}`}
+                                />
+                            </View>
                         )}
                     </Pressable44>
                 </Fragment>
@@ -106,11 +114,13 @@ function AnimatedCount({
     value,
     label,
     online,
+    wide,
     testID,
 }: {
     value: number | null
     label: string
     online: boolean
+    wide: boolean
     testID: string
 }): ReactElement {
     const colors = useColors()
@@ -152,7 +162,12 @@ function AnimatedCount({
     }, [value, reduced])
     return (
         <Text
-            style={[styles.value, changing && { color: colors.blue }, online && styles.onlineValue]}
+            style={[
+                styles.value,
+                changing && { color: colors.blue },
+                online && styles.onlineValue,
+                online && wide && styles.largeValue,
+            ]}
             numberOfLines={1}
             adjustsFontSizeToFit
             accessibilityLabel={`${label}: ${value === null ? 'not loaded' : groupThousands(value)}`}
@@ -168,7 +183,9 @@ const useStyles = createStyles(({ colors }) => ({
     summary: { alignItems: 'center' },
     dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
     onlineDot: { backgroundColor: colors.diffGreen },
-    onlineValue: { color: colors.diffGreen, fontSize: 48, lineHeight: 54 },
+    onlineValue: { color: colors.diffGreen },
+    largeValue: { fontSize: 48, lineHeight: 54 },
+    countRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
     loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
         flexDirection: 'row',
@@ -185,7 +202,9 @@ const useStyles = createStyles(({ colors }) => ({
         gap: 4,
         paddingHorizontal: 10,
     },
+    phoneStat: { paddingHorizontal: 5 },
     divider: {
+        alignSelf: 'stretch',
         width: 1,
         marginVertical: 4,
         backgroundColor: colors.hairline,
@@ -208,6 +227,7 @@ const useStyles = createStyles(({ colors }) => ({
     },
     value: {
         ...type.screenTitle,
+        flexShrink: 1,
         color: colors.ink,
         fontVariant: ['tabular-nums'],
     },
