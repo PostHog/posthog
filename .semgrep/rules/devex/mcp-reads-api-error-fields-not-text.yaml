@@ -24,6 +24,11 @@ rules:
           - patterns:
                 - pattern-either:
                       - pattern: $ERR.detail.$METHOD(...)
+                      - pattern: $ERR.detail?.$METHOD(...)
+                      - pattern: ($ERR.detail || $DEFAULT).$METHOD(...)
+                      - pattern: ($ERR.detail ?? $DEFAULT).$METHOD(...)
+                      - pattern: $ERR.detail.$CASE().$METHOD(...)
+                      - pattern: $ERR.detail?.$CASE().$METHOD(...)
                       - pattern: $ERR.body.$METHOD(...)
                 - metavariable-regex:
                       metavariable: $METHOD
@@ -35,5 +40,12 @@ rules:
                 - metavariable-regex:
                       metavariable: $METHOD
                       regex: ^(exec|test)$
+          - pattern-either:
+                - pattern: $ERR.detail === "..."
+                - pattern: $ERR.detail !== "..."
+                - pattern: $ERR.detail == "..."
+                - pattern: $ERR.detail != "..."
+                - pattern: $ERR?.detail === "..."
+                - pattern: $ERR?.detail !== "..."
       metadata:
           category: best-practice

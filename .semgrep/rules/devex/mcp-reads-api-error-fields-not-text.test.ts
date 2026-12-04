@@ -18,6 +18,21 @@ const rejected = /^groups\[(\d+)\]/.test(error.detail)
 // ruleid: mcp-reads-api-error-fields-not-text
 const startsWith = error.detail.startsWith('API key')
 
+// ruleid: mcp-reads-api-error-fields-not-text
+const optional = errorData?.detail?.includes('eventsLimit')
+
+// ruleid: mcp-reads-api-error-fields-not-text
+const defaulted = (error.detail || '').includes('eventsLimit')
+
+// ruleid: mcp-reads-api-error-fields-not-text
+const lowered = error.detail.toLowerCase().includes('not found')
+
+// ruleid: mcp-reads-api-error-fields-not-text
+const equal = error.detail === 'Recording not found'
+
+// ruleid: mcp-reads-api-error-fields-not-text
+const parsed = JSON.parse(error.body)?.detail === 'Recording not found'
+
 // ok: mcp-reads-api-error-fields-not-text
 const billing = error.reason === 'billing_access_required'
 
