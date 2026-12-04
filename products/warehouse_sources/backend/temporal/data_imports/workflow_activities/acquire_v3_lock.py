@@ -142,8 +142,7 @@ def acquire_v3_pipeline_lock_activity(inputs: AcquireV3LockActivityInputs) -> Ac
         "v3_pipeline_lock_acquire_result",
         schema_id=str(inputs.schema_id),
         acquired=acquired,
-        # The lock token is this run's id. A field named `token` is a credential name, so the log scrubber would
-        # redact it.
+        # The lock token is this run's id; the log scrubber redacts a field named `token` as a credential.
         lock_run_id=token,
     )
 

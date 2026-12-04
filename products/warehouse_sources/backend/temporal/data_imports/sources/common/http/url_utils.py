@@ -120,8 +120,7 @@ def scrub_url(url: str) -> str:
         return urlunsplit((parts.scheme, parts.netloc, path, "", parts.fragment))
 
     pairs = parse_qsl(parts.query, keep_blank_values=True)
-    # The marker is the one the shared log scrubber writes, and it stays unencoded, so that scrubber finds a value
-    # it has already redacted and leaves the logged URL as it is.
+    # The shared marker stays unencoded, so the log scrubber sees an already redacted value and keeps the URL.
     new_query = "&".join(
         f"{quote_plus(name)}={REDACTED if name.lower() in _REDACT_PARAM_NAMES else quote_plus(value)}"
         for name, value in pairs

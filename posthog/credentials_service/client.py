@@ -239,8 +239,7 @@ def _log_resolve(
     try:
         status_code = getattr(response, "status_code", None)
         secrets: dict[str, Any] = (body or {}).get("secrets") or {}
-        # Keyed by state and version, not by key name: a name such as `X_CLIENT_SECRET` marks its value as a
-        # credential, and the log scrubber would redact the state and version under it.
+        # Keyed by state and version: the log scrubber redacts any value under a key such as `X_CLIENT_SECRET`.
         # `sorted` so two reads of the same keys produce the same line and diff cleanly.
         states: dict[str, list[str]] = {}
         versions: dict[str, list[str]] = {}
