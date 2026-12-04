@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -12,7 +13,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from posthog.clickhouse.client.execute import sync_execute
-from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded
+from posthog.clickhouse.client.limit import get_api_team_rate_limiter
 from posthog.models import ProjectSecretAPIKey, Team
 from posthog.models.personal_api_key import hash_key_value
 from posthog.models.utils import generate_random_token_secret
@@ -269,7 +270,7 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("send_scope", ["messaging:write"], status.HTTP_200_OK),
-            ("workflow_scope", ["hog_flow:read"], status.HTTP_200_OK),
+            ("workflow_scope", ["hog_flow:read"], status.HTTP_403_FORBIDDEN),
             ("email_status_scope", ["transactional_email:read"], status.HTTP_403_FORBIDDEN),
         ]
     )
@@ -284,10 +285,16 @@ class TestTransactionalPushStatus(ClickhouseTestMixin, APIBaseTest):
     def test_a_full_query_slot_answers_429(self, _flag, _name, path):
         run_id = self._run("succeeded", sent=True, run_id=str(keyed_push_run_id(self.team.id, "order-7")))
 
-        with patch(
-            "products.messaging.backend.presentation.query_concurrency.app_org_concurrency_slot",
-            side_effect=ConcurrencyLimitExceeded("Exceeded maximum concurrency limit"),
+        limiter = get_api_team_rate_limiter()
+        # Tests run with the limiter off, so it is switched on to hold the project's real API key slots. The frozen
+        # clock never reaches the retry deadline, so retries are off and a full limiter answers at once.
+        with (
+            patch("posthog.clickhouse.client.limit.TEST", False),
+            patch.object(limiter, "retry", None),
+            ExitStack() as slots,
         ):
+            for _ in range(limiter.max_concurrency):
+                slots.enter_context(limiter.run(is_api=True, team_id=self.team.pk))
             response = self.client.get(f"/api/projects/{self.team.id}/messaging/pushes/{path.format(run_id=run_id)}")
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS, response.json()
