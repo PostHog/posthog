@@ -93,7 +93,11 @@ import {
     transactionalEmailStageDurationMs,
 } from './services/hogflows/transactional-email'
 import { BATCH_PUBLISH_DEADLINE_MS } from './services/hogflows/transactional-email-batch'
-import { TransactionalPushRequest, transactionalPushFingerprints } from './services/hogflows/transactional-push'
+import {
+    TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE,
+    TransactionalPushRequest,
+    transactionalPushFingerprints,
+} from './services/hogflows/transactional-push'
 import { FINGERPRINT_PURPOSE } from './services/hogflows/transactional-sends'
 import { CyclotronJobQueuePostgresV2 } from './services/job-queue/job-queue-postgres-v2'
 import { SEND_NEEDS_FILES_FOR_MS } from './services/messaging/attachment-horizon'
@@ -7228,6 +7232,7 @@ describe('CDP API', () => {
                     team_id: team.id,
                     hog_flow_id: hogFlowId,
                     distinct_id_sha256: sha256(body.distinct_id),
+                    body_sha256: sha256(JSON.stringify(body)),
                     jti: randomUUID(),
                     ...claims,
                 },
@@ -7239,7 +7244,8 @@ describe('CDP API', () => {
             status: HogFlow['status'] = 'active',
             stepType = 'function_push',
             inputs: Record<string, any> = toRequestPerson,
-            pushSteps = 1
+            pushSteps = 1,
+            afterTrigger = 'push'
         ): HogFlow => {
             const flow = new FixtureHogFlowBuilder()
                 .withTeamId(team.id)
@@ -7257,7 +7263,7 @@ describe('CDP API', () => {
                             },
                         },
                     },
-                    edges: [{ from: 'trigger', to: 'push', type: 'continue' }],
+                    edges: [{ from: 'trigger', to: afterTrigger, type: 'continue' }],
                 })
                 .build()
             const step = flow.actions.find((action) => action.id === 'push')!
@@ -7269,7 +7275,10 @@ describe('CDP API', () => {
         const send = (
             flowId: string,
             payload: Record<string, unknown> = body,
-            token = mintToken(flowId, { distinct_id_sha256: sha256(payload.distinct_id as string) })
+            token = mintToken(flowId, {
+                distinct_id_sha256: sha256(payload.distinct_id as string),
+                body_sha256: sha256(JSON.stringify(payload)),
+            })
         ) =>
             supertest(app)
                 .post(`/api/projects/${team.id}/hog_flows/${flowId}/transactional_push`)
@@ -7356,6 +7365,13 @@ describe('CDP API', () => {
             ],
             ['a token without an id', 'transactional_push', (id) => mintToken(id, { jti: undefined })],
             [
+                'a token signed for another message',
+                'transactional_push',
+                (id) =>
+                    mintToken(id, { body_sha256: sha256(JSON.stringify({ ...body, variables: { order_id: '1' } })) }),
+            ],
+            ['a token without a message hash', 'transactional_push', (id) => mintToken(id, { body_sha256: undefined })],
+            [
                 'a token that outlives the record of its use',
                 'transactional_push',
                 (id) => mintToken(id, {}, { expiresIn: '20m' }),
@@ -7403,6 +7419,45 @@ describe('CDP API', () => {
             expect(produced()).toEqual([])
         })
 
+        it.each<[string, () => Promise<void>, number, string]>([
+            [
+                'is over the rate a project can send at',
+                async () => {
+                    const minute = Math.floor(Date.now() / 60_000)
+                    await api['redis'].useClient({ name: 'test' }, async (client) => {
+                        for (const window of [minute, minute + 1]) {
+                            const key = `@posthog/cdp/transactional-push-rate/${team.id}/${window}`
+                            await client.set(key, TRANSACTIONAL_PUSH_TEAM_REQUESTS_PER_MINUTE, 'EX', 120)
+                        }
+                    })
+                },
+                429,
+                'rate_limited',
+            ],
+            [
+                "can't check the rate",
+                () => {
+                    jest.spyOn(api['redis'], 'usePipeline').mockResolvedValueOnce(null)
+                    return Promise.resolve()
+                },
+                503,
+                'token_check_unavailable',
+            ],
+        ])('refuses a send when the project %s', async (_name, arrange, status, error) => {
+            const hogFlow = await insertHogFlow(pushFlow())
+            await arrange()
+
+            const res = await send(hogFlow.id).finally(() =>
+                api['redis'].useClient({ name: 'test' }, async (client) => {
+                    const keys = await client.keys(`@posthog/cdp/transactional-push-rate/${team.id}/*`)
+                    return keys.length ? client.del(...keys) : 0
+                })
+            )
+
+            expect([res.status, res.body]).toEqual([status, { error }])
+            expect(produced()).toEqual([])
+        })
+
         it('refuses every send while the push key is unset, even one signed with the email key', async () => {
             const unset = new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_SEND_TRANSACTIONAL_PUSH, '')
             jest.replaceProperty(api as any, 'transactionalPushJwt', unset)
@@ -7433,8 +7488,11 @@ describe('CDP API', () => {
                 1,
             ],
             ['a workflow with two push steps', 'active', 'function_push', toRequestPerson, 2],
-        ])('refuses %s', async (_name, status, stepType, inputs, pushSteps) => {
-            const hogFlow = await insertHogFlow(pushFlow(status as HogFlow['status'], stepType, inputs, pushSteps))
+            ['a push step the trigger does not lead to', 'active', 'function_push', toRequestPerson, 1, 'exit'],
+        ])('refuses %s', async (_name, status, stepType, inputs, pushSteps, afterTrigger = 'push') => {
+            const hogFlow = await insertHogFlow(
+                pushFlow(status as HogFlow['status'], stepType, inputs, pushSteps, afterTrigger)
+            )
 
             const res = await send(hogFlow.id)
 

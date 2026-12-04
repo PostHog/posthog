@@ -99,12 +99,14 @@ import {
     TransactionalPushOutcome,
     TransactionalPushRequestSchema,
     expiresBeforeItsUseRecord,
+    isTokenForBody,
     isTokenForPerson,
     sendsOnePushToRequestPerson,
     sendsOnlyPush,
     transactionalPushFingerprints,
     transactionalPushRequestsTotal,
     useTransactionalPushToken,
+    withinTeamPushRate,
 } from './services/hogflows/transactional-push'
 import {
     KeyedTransactionalEmailRequest,
@@ -2007,6 +2009,7 @@ export class CdpApi {
             const unauthorized = { error: 'Unauthorized: Invalid transactional push token' }
             if (
                 !isTokenForPerson(claims, parsed.data.distinct_id) ||
+                !isTokenForBody(claims, req.rawBody) ||
                 !expiresBeforeItsUseRecord(claims) ||
                 typeof claims.jti !== 'string' ||
                 !claims.jti
@@ -2015,6 +2018,9 @@ export class CdpApi {
             }
             let tokenUse: 'first_use' | 'used'
             try {
+                if ((await withinTeamPushRate(this.redis, parseInt(req.params.team_id))) === 'over') {
+                    return reply('rate_limited', 429, { error: 'rate_limited' })
+                }
                 tokenUse = await useTransactionalPushToken(this.redis, claims.jti)
             } catch (error) {
                 logger.error('🔑', 'Transactional push token check failed', {
