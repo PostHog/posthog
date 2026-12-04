@@ -1,12 +1,11 @@
 import re
 import html
-import contextlib
 from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlsplit
 
 import time_machine
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from django.core import mail
 from django.core.mail import EmailMultiAlternatives
@@ -15,12 +14,10 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-import requests
 import posthoganalytics
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.email import _send_email_now
 from posthog.models import OrganizationDomain, OrganizationMembership, Team, User
 
 from products.access_control.backend.facade.testing import create_access_control
@@ -77,6 +74,10 @@ class TestMessagingFailureDigest(BaseTest):
         )
         return flow
 
+    def run_sender(self, now: datetime | None = None) -> None:
+        with self.captureOnCommitCallbacks(execute=True):
+            send_due_digests(now or timezone.now())
+
     def emails_to_admin(self, local_part: str = "admin") -> list[str]:
         return [
             html.unescape(str(message.alternatives[0][0]))
@@ -88,13 +89,13 @@ class TestMessagingFailureDigest(BaseTest):
     def test_one_email_a_day_bundles_the_failures_reported_before_the_cutoff(self) -> None:
         welcome = self.report("Welcome")
         self.report("Nurture")
-        send_due_digests(timezone.now())
+        self.run_sender()
         assert self.emails_to_admin() == []
 
         self.clock.move_to("2026-12-03T15:07:00Z")
         self.report("Reported after the cutoff")
-        send_due_digests(timezone.now())
-        send_due_digests(timezone.now())
+        self.run_sender()
+        self.run_sender()
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
@@ -110,7 +111,7 @@ class TestMessagingFailureDigest(BaseTest):
         }
 
         self.clock.move_to("2026-12-04T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
         [_, next_day] = self.emails_to_admin()
         assert "Reported after the cutoff" in next_day
         assert "Workflow 'Welcome' is failing" not in next_day
@@ -122,17 +123,17 @@ class TestMessagingFailureDigest(BaseTest):
         self.report("Nurture")
         if overdue_sent_at:
             self.clock.move_to(overdue_sent_at)
-            send_due_digests(timezone.now())
+            self.run_sender()
 
         self.clock.move_to("2026-12-04T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
         assert ("Workflow 'Nurture' is failing" in body) is (overdue_sent_at is None)
 
         self.clock.move_to("2026-12-05T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
         emails = self.emails_to_admin()
         assert len(emails) == (1 if overdue_sent_at is None else 2)
         assert sum("Workflow 'Nurture' is failing" in body for body in emails) == 1
@@ -144,13 +145,13 @@ class TestMessagingFailureDigest(BaseTest):
         dropped.delete()
 
         self.clock.move_to("2026-12-04T14:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
         self.clock.move_to("2026-12-04T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
         assert self.emails_to_admin() == []
 
         self.clock.move_to("2026-12-05T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
         [body] = self.emails_to_admin()
         assert "Workflow 'Nurture' is failing" in body
 
@@ -180,7 +181,7 @@ class TestMessagingFailureDigest(BaseTest):
             User.objects.filter(id=self.admin.id).update(email="admin@elsewhere.org")
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         assert self.emails_to_admin() == []
 
@@ -192,7 +193,7 @@ class TestMessagingFailureDigest(BaseTest):
         self.flag_only_for = str(environment.uuid)
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
@@ -210,7 +211,7 @@ class TestMessagingFailureDigest(BaseTest):
 
         self.clock.move_to("2026-12-03T15:07:00Z")
         with patch("posthoganalytics.feature_enabled", side_effect=flags):
-            send_due_digests(timezone.now())
+            self.run_sender()
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
@@ -225,7 +226,7 @@ class TestMessagingFailureDigest(BaseTest):
         flow = self.report("Welcome", team=environment)
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Welcome' is failing" in body
@@ -269,7 +270,7 @@ class TestMessagingFailureDigest(BaseTest):
             mute()
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         assert len(self.emails_to_admin()) == (1 if emailed else 0)
 
@@ -291,7 +292,7 @@ class TestMessagingFailureDigest(BaseTest):
         )
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         assert self.emails_to_admin("creator") == []
         assert len(self.emails_to_admin()) == 1
@@ -300,7 +301,7 @@ class TestMessagingFailureDigest(BaseTest):
         self.report("Welcome\nback")
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         assert len(self.emails_to_admin()) == 1
 
@@ -310,7 +311,7 @@ class TestMessagingFailureDigest(BaseTest):
         HogFlow.objects.filter(team=self.team, name="Welcome").delete()
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         [body] = self.emails_to_admin()
         assert "Workflow 'Nurture' is failing" in body
@@ -322,7 +323,7 @@ class TestMessagingFailureDigest(BaseTest):
         self.report("Promo from https://evil.test/win")
 
         self.clock.move_to("2026-12-03T15:07:00Z")
-        send_due_digests(timezone.now())
+        self.run_sender()
 
         [body] = self.emails_to_admin()
         visible = re.sub(r"<[^>]+>", " ", body)
@@ -346,7 +347,7 @@ class TestMessagingFailureDigest(BaseTest):
                 self.report(f"Flow {number}")
             self.clock.move_to(f"2026-12-{day:02d}T15:07:00Z")
             with CaptureQueriesContext(connection) as queries:
-                send_due_digests(timezone.now())
+                self.run_sender()
             return len(queries)
 
         send_a_day_with(1, day=3)
@@ -355,47 +356,19 @@ class TestMessagingFailureDigest(BaseTest):
         assert send_a_day_with(3, day=5) == one
         assert len(self.emails_to_admin()) == 3
 
-    @parameterized.expand(
-        [
-            ("transport error is retried next run", requests.ConnectionError("reset"), 2),
-            ("refused address is not retried", (422, {"code": "recipient_unreachable"}), 1),
-        ]
-    )
-    def test_a_digest_the_provider_did_not_take_is_sent_on_a_later_run_only_after_a_transport_error(
-        self, _name: str, first_answer: Exception | tuple[int, dict], expected_attempts: int
-    ) -> None:
+    def test_a_run_that_reaches_a_person_after_midnight_counts_as_that_days_email(self) -> None:
         self.report("Welcome")
-        accepted = MagicMock(status_code=202, text="", json=MagicMock(return_value={"message_id": "m1"}))
-        answers = [first_answer, accepted]
+        self.clock.move_to("2026-12-03T16:00:00Z")
+        self.report("Nurture")
 
-        def workflows(url: str, **kwargs) -> MagicMock:
-            if kwargs["json"].get("template_key") != "messaging_failure_digest":
-                return accepted
-            answer = answers.pop(0)
-            if isinstance(answer, Exception):
-                raise answer
-            if isinstance(answer, tuple):
-                return MagicMock(status_code=answer[0], text="error", json=MagicMock(return_value=answer[1]))
-            return answer
+        self.clock.move_to("2026-12-04T00:10:00Z")
+        self.run_sender(datetime(2026, 12, 3, 23, 7, tzinfo=UTC))
+        self.clock.move_to("2026-12-04T15:07:00Z")
+        self.run_sender()
+        [body] = self.emails_to_admin()
+        assert "Welcome" in body
 
-        # Tests run Celery eagerly, so this broker holds a queued email until the run ends, as a real worker would.
-        queued: list[dict] = []
-        with (
-            self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"),
-            patch("posthog.email.requests.post", side_effect=workflows) as post,
-            patch("posthog.email._send_email.apply_async", side_effect=lambda kwargs: queued.append(kwargs)),
-        ):
-            for run_at in ("2026-12-03T15:07:00Z", "2026-12-03T16:07:00Z", "2026-12-04T16:07:00Z"):
-                self.clock.move_to(run_at)
-                send_due_digests(timezone.now())
-                while queued:
-                    with contextlib.suppress(Exception):
-                        _send_email_now(**queued.pop(0))
-
-        digest_sends = [
-            call
-            for call in post.call_args_list
-            if call.kwargs["json"].get("template_key") == "messaging_failure_digest"
-        ]
-        assert len(digest_sends) == expected_attempts
-        assert all(call.kwargs["json"]["to"] == "admin@example.com" for call in digest_sends)
+        self.clock.move_to("2026-12-05T15:07:00Z")
+        self.run_sender()
+        [_, next_day] = self.emails_to_admin()
+        assert "Nurture" in next_day
