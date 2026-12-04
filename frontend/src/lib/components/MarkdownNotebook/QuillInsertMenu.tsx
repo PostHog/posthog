@@ -35,7 +35,8 @@ export function QuillInsertMenu({ id, view }: { id?: string; view: InsertMenuVie
                             data-highlighted={isSelected ? '' : undefined}
                             disabled={command.disabled}
                             type="button"
-                            className="disabled:pointer-events-none disabled:opacity-50"
+                            // Item's xs padding is sized for standalone cards; a menu row matches DropdownMenu's row height.
+                            className="min-h-7 gap-2 px-2 py-0 disabled:pointer-events-none disabled:opacity-50"
                             onClick={() => view.runCommand(command)}
                         >
                             {command.icon ? <ItemMedia variant="icon">{command.icon}</ItemMedia> : null}

@@ -57,6 +57,9 @@ function sortValue(notebook: NotebookListItemType, columnId: string): string {
     if (columnId === 'title') {
         return notebook.title ?? 'Untitled'
     }
+    if (columnId === 'created_by') {
+        return notebook.created_by?.first_name || notebook.created_by?.email || ''
+    }
     return String(notebook[columnId as keyof NotebookListItemType] ?? '')
 }
 
@@ -95,6 +98,8 @@ function NotebookRowMenu({ notebook }: { notebook: NotebookListItemType }): JSX.
 const COLUMNS: ColumnDef<NotebookListItemType>[] = [
     {
         id: 'title',
+        // TanStack only offers a sort on a column that has a value to read.
+        accessorFn: (notebook) => sortValue(notebook, 'title'),
         header: 'Title',
         meta: { expand: true },
         cell: ({ row }) => {
@@ -118,12 +123,13 @@ const COLUMNS: ColumnDef<NotebookListItemType>[] = [
     },
     {
         id: 'created_by',
+        accessorFn: (notebook) => sortValue(notebook, 'created_by'),
         header: 'Created by',
-        enableSorting: false,
         cell: ({ row }) => <AnalyticsOwner owner={row.original.created_by} className="max-w-40" />,
     },
     {
         id: 'created_at',
+        accessorFn: (notebook) => sortValue(notebook, 'created_at'),
         header: 'Created',
         sortDescFirst: true,
         cell: ({ row }) => (
@@ -134,6 +140,7 @@ const COLUMNS: ColumnDef<NotebookListItemType>[] = [
     },
     {
         id: 'last_modified_at',
+        accessorFn: (notebook) => sortValue(notebook, 'last_modified_at'),
         header: 'Last modified',
         sortDescFirst: true,
         cell: ({ row }) =>

@@ -393,6 +393,7 @@ export function QueryWindow({
                         {vimModeFeatureEnabled ? <VimrcModal editorKey={codeEditorKey} /> : null}
                         {mode === SQLEditorMode.Embedded && !hideAiTools && (
                             <SceneTitlePanelButton
+                                embedded
                                 buttonClassName="size-[26px]"
                                 maxToolProps={executeSqlMaxToolProps}
                             />

@@ -4,6 +4,7 @@ import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 
 import { wasNotebookNodeJustInserted } from 'lib/components/MarkdownNotebook/freshlyInserted'
 import { TreeDataItem } from 'lib/lemon-ui/LemonTree/LemonTree'
+import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { OutputTab, outputPaneLogic } from 'scenes/data-warehouse/editor/outputPaneLogic'
 import { SQLEditor, SQLEditorPanel } from 'scenes/data-warehouse/editor/SQLEditor'
 import { sqlEditorLogic } from 'scenes/data-warehouse/editor/sqlEditorLogic'
@@ -446,6 +447,7 @@ export function NotebookSQLEditorOutput<T extends { query: QuerySchema; outputTa
     updateAttributes,
     showOutputToolbar,
 }: NotebookNodeProps<T> & { showOutputToolbar: boolean }): JSX.Element | null {
+    const quillSurface = useQuillSurface()
     const tabId = useMemo(() => getNotebookSqlEditorTabId(attributes.nodeId), [attributes.nodeId])
     const editorSourceQuery = useNotebookQuerySQLEditorOutputSync({ attributes, tabId })
     useNotebookSQLOutputTabSync({ attributes, updateAttributes, tabId })
@@ -461,6 +463,8 @@ export function NotebookSQLEditorOutput<T extends { query: QuerySchema; outputTa
             style={getEmbeddedSqlEditorStyle(attributes.height)}
             onMouseDown={(event) => event.stopPropagation()}
             onDragStart={(event) => event.stopPropagation()}
+            // The SQL editor is LemonUI; under quill it needs PostHog's colour tokens back.
+            data-not-quill={quillSurface || undefined}
         >
             <SQLEditor
                 tabId={tabId}
@@ -477,6 +481,7 @@ export function NotebookSQLEditorSettings<T extends { query: QuerySchema }>({
     attributes,
     updateAttributes,
 }: NotebookNodeAttributeProperties<T>): JSX.Element {
+    const quillSurface = useQuillSurface()
     const tabId = useMemo(() => getNotebookSqlEditorTabId(attributes.nodeId), [attributes.nodeId])
     const editorSourceQuery = useNotebookQuerySQLEditorSync({
         attributes,
@@ -503,6 +508,8 @@ export function NotebookSQLEditorSettings<T extends { query: QuerySchema }>({
             )}
             onMouseDown={(event) => event.stopPropagation()}
             onDragStart={(event) => event.stopPropagation()}
+            // The SQL editor is LemonUI; under quill it needs PostHog's colour tokens back.
+            data-not-quill={quillSurface || undefined}
         >
             <SQLEditor
                 tabId={tabId}
@@ -545,6 +552,7 @@ export function NotebookCodeSQLEditorSettings<T extends { code: string } & Noteb
     /** Store the picked connection on the cell. Only for cells whose run actually honors it. */
     persistConnection?: boolean
 }): JSX.Element {
+    const quillSurface = useQuillSurface()
     const tabId = useMemo(
         () => getNotebookSqlEditorTabId(attributes.nodeId, tabIdSuffix),
         [attributes.nodeId, tabIdSuffix]
@@ -570,6 +578,8 @@ export function NotebookCodeSQLEditorSettings<T extends { code: string } & Noteb
             )}
             onMouseDown={(event) => event.stopPropagation()}
             onDragStart={(event) => event.stopPropagation()}
+            // The SQL editor is LemonUI; under quill it needs PostHog's colour tokens back.
+            data-not-quill={quillSurface || undefined}
         >
             <SQLEditor
                 tabId={tabId}

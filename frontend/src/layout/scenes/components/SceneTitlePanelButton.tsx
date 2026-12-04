@@ -34,10 +34,13 @@ export function SceneTitlePanelButton({
     maxToolProps,
     buttonClassName = 'size-[33px]',
     maxButtonLabel,
+    embedded = false,
 }: {
     maxToolProps?: Omit<UseMaxToolOptions, 'active'>
     buttonClassName?: string
     maxButtonLabel?: string
+    /** Set inside an embedded editor, whose AI tool is scoped to it rather than to the scene. */
+    embedded?: boolean
 }): JSX.Element | null {
     const { defaultTab } = useValues(sidePanelLogic)
     const { openSidePanel } = useActions(sidePanelStateLogic)
@@ -56,7 +59,8 @@ export function SceneTitlePanelButton({
 
     return (
         <>
-            {!sceneMenuBarEnabled && !todayRailEnabled && (
+            {/* The Today rail's top bar opens PostHog AI for the scene, but not with an embedded editor's tool. */}
+            {((!sceneMenuBarEnabled && !todayRailEnabled) || (todayRailEnabled && embedded)) && (
                 <ButtonPrimitive
                     className={cn(buttonClassName, maxButtonLabel && 'w-auto px-2')}
                     onClick={(e) => {

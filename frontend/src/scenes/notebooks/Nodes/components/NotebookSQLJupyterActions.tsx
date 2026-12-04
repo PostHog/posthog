@@ -30,7 +30,8 @@ export function NotebookSQLJupyterActions({
 
     if (quillSurface) {
         return (
-            <span data-quill className="flex items-center gap-1">
+            // The output area is set in the code font, which the controls would otherwise inherit.
+            <span data-quill className="flex items-center gap-1 font-sans">
                 {onToggleChart ? (
                     <Button size="xs" onClick={onToggleChart} data-attr="notebook-jupyter-sql-toggle-chart">
                         {toggleLabel}

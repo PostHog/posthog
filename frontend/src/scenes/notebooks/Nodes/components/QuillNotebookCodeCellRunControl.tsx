@@ -15,13 +15,13 @@ export function QuillNotebookCodeCellRunControl({
     return (
         <Button
             data-attr="notebook-code-cell-run-button"
-            variant="primary"
+            variant="outline"
             onClick={onClick}
             loading={isInterrupting}
             disabledReason={disabledReason}
             tooltip={tooltip}
         >
-            {isRunning ? <IconCancel /> : <IconPlayFilled />}
+            {isRunning ? <IconCancel /> : <IconPlayFilled className="text-success-foreground" />}
             {isRunning ? 'Cancel' : 'Run'}
         </Button>
     )
