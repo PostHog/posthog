@@ -152,31 +152,6 @@ class Migration(migrations.Migration):
             },
         ),
         migrations.CreateModel(
-            name="DeletionReceipt",
-            fields=[
-                (
-                    "id",
-                    models.BigAutoField(
-                        auto_created=True,
-                        primary_key=True,
-                        serialize=False,
-                        verbose_name="ID",
-                    ),
-                ),
-                ("replica", models.UUIDField()),
-                ("revision", models.PositiveBigIntegerField()),
-                (
-                    "topic",
-                    models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, to="meep.topic"),
-                ),
-            ],
-            options={
-                "constraints": [
-                    models.UniqueConstraint(fields=("topic", "replica"), name="meep_unique_deletion_receipt")
-                ],
-            },
-        ),
-        migrations.CreateModel(
             name="CommandReceipt",
             fields=[
                 (
