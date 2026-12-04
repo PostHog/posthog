@@ -745,9 +745,10 @@ async def test_video_cache_creation_is_best_effort() -> None:
 
 
 @pytest.mark.asyncio
-async def test_apply_experiment_scan_context_injects_into_experiment_scanners_only() -> None:
+async def test_apply_experiment_scan_context_injects_into_any_scanner_that_watches_one() -> None:
     # The injected field is exclude=True, so this per-scan context is the only way the prompt
     # ever learns the experiment; a broken injection silently degrades every experiment scan.
+    # A scope puts any answer format on an experiment, so the type is not what decides this.
     from uuid import uuid4
 
     from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
@@ -772,15 +773,23 @@ async def test_apply_experiment_scan_context_injects_into_experiment_scanners_on
     )
 
     experiment_scanner = ExperimentScanner(prompt="p", experiment_id=42)
-    injected = await _apply_experiment_scan_context(experiment_scanner, inputs)
+    injected = await _apply_experiment_scan_context(experiment_scanner, inputs, 42)
     assert isinstance(injected, ExperimentScanner)
     assert injected.experiment_context is not None and injected.experiment_context["name"] == "Checkout CTA copy"
     instruction = injected.core_steps()[0].instruction
     assert "Checkout CTA copy" in instruction
     assert "`test`" not in instruction
 
+    # A scoped monitor reads the same briefing, including the line that keeps it blind to the variant.
+    scoped_monitor = await _apply_experiment_scan_context(MonitorScanner(prompt="p"), inputs, 42)
+    monitor_instruction = scoped_monitor.core_steps()[0].instruction
+    assert "Checkout CTA copy" in monitor_instruction
+    assert "Never name or guess the user's variant" in monitor_instruction
+    assert "`test`" not in monitor_instruction
+
+    # No experiment, no briefing: an ordinary monitor is untouched.
     monitor = MonitorScanner(prompt="p")
-    assert await _apply_experiment_scan_context(monitor, inputs) is monitor
+    assert await _apply_experiment_scan_context(monitor, inputs, None) is monitor
 
 
 @pytest.mark.asyncio
@@ -805,7 +814,7 @@ async def test_evaluation_calls_fall_back_to_the_persisted_attribution() -> None
             "variants": [],
         },
     ):
-        injected = await _apply_experiment_scan_context(ExperimentScanner(prompt="p", experiment_id=42), inputs)
+        injected = await _apply_experiment_scan_context(ExperimentScanner(prompt="p", experiment_id=42), inputs, 42)
 
     assert isinstance(injected, ExperimentScanner)
     assert injected.experiment_context is not None and injected.experiment_context["name"] == "Checkout CTA copy"

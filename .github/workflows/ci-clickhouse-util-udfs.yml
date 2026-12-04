@@ -29,7 +29,7 @@ jobs:
                 working-directory: clickhouse-udfs/util
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/checkout@v6.0.2
+            - uses: actions/checkout@v6.1.0
               with:
                   sparse-checkout: |
                       clickhouse-udfs/util
@@ -37,7 +37,7 @@ jobs:
                       posthog/user_scripts
                   sparse-checkout-cone-mode: false
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-            - uses: actions/setup-go@v6.4.0
+            - uses: actions/setup-go@v6.5.0
               with:
                   go-version-file: clickhouse-udfs/util/go.mod
                   cache: false

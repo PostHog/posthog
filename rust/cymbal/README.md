@@ -133,6 +133,12 @@ Shadow mode measures every `/process` call, so slow overflow-lane batches count 
 | `cymbal_main_lane_budget_exceeded_total` | batches over the budget, by the `stage` that was running when it ran out |
 | `cymbal_main_lane_budget_unfinished_events_total` | events that get an issue after the budget ran out |
 
+## Issue receipts (processing mode)
+
+Set `CYMBAL_ISSUE_RECEIPTS_ENABLED=true` to track the last received exception for every project handled by the worker. The switch defaults to `false` for rollout. Postgres limits receipt writes to once per issue every 12 hours across workers.
+
+Enable receipts on every processing worker before enabling `error-tracking-auto-resolve`. Watch receipt writes and connection wait during rollout. If you need to turn receipts off, disable auto-resolve and let any running sweep finish first.
+
 ## Issue-created rate limit (notifications mode)
 
 Notifications mode caps issue-created workflow starts per team. One Redis token

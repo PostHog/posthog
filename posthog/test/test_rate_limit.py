@@ -1329,6 +1329,20 @@ class TestWidgetTeamPollWriteThrottleSplit(SimpleTestCase):
             self.assertFalse(poll.allow_request(request, view))
         self.assertTrue(rate_limit.WidgetTeamWriteThrottle().allow_request(request, view))
 
+    def test_upload_bucket_of_an_address_is_separate_for_each_widget_token(self) -> None:
+        def upload(token: str) -> Mock:
+            return Mock(
+                headers={"X-Conversations-Token": token},
+                META={"REMOTE_ADDR": "203.0.113.5"},
+                path="/api/conversations/v1/widget/attachments",
+            )
+
+        view = Mock()
+        with patch.object(rate_limit.WidgetUploadIPThrottle, "rate", "1/minute"):
+            self.assertTrue(rate_limit.WidgetUploadIPThrottle().allow_request(upload("token-a"), view))
+            self.assertFalse(rate_limit.WidgetUploadIPThrottle().allow_request(upload("token-a"), view))
+            self.assertTrue(rate_limit.WidgetUploadIPThrottle().allow_request(upload("token-b"), view))
+
     @parameterized.expand(
         [
             ("user_burst", rate_limit.WidgetUserBurstThrottle),

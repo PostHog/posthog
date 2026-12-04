@@ -312,6 +312,10 @@ class ZendeskSource(ResumableSource[ZendeskSourceConfig, ZendeskResumeConfig]):
             sort_mode=endpoint_config.sort_mode if endpoint_config else legacy_sort_mode,
             # Only a walk over the ticket listing saves a checkpoint (see `ZendeskFanoutPlan`).
             supports_resume=fanout_plan is None or fanout_plan.checkpoints,
+            # The walk makes one request per ticket and gets a few comments back, so it fills no
+            # chunk for hours. Without the timed write a shutdown holds the worker for the whole
+            # ride-out, and a preempted run loses every row since the last full chunk.
+            flushes_held_rows_on_a_timer=fanout_plan is not None and fanout_plan.checkpoints,
         )
 
         partition_key = PARTITION_FIELDS.get(inputs.schema_name, None)

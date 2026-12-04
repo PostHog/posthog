@@ -19,6 +19,7 @@ from posthog.hogql.multi_query import (
     uses_materialized_cte,
 )
 from posthog.hogql.query import HogQLQueryExecutor
+from posthog.hogql.shared_subquery import SharedSubqueryRule
 from posthog.hogql.sharing_rules import CountFusionRule, SameAggregationTopNRule
 from posthog.hogql.visitor import clone_expr
 
@@ -76,7 +77,9 @@ class MultiQueryExecutor:
     def __init__(self, *, rules: Sequence[SharingRule] | None = None, cancelled: Event | None = None) -> None:
         self.cancelled = cancelled if cancelled is not None else Event()
         self._planner = MultiQueryPlanner(
-            rules if rules is not None else [SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule()]
+            rules
+            if rules is not None
+            else [SameAggregationTopNRule(), CountFusionRule(), BaseScanFusionRule(), SharedSubqueryRule()]
         )
 
     @staticmethod

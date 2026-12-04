@@ -3802,6 +3802,66 @@ class TestProcessTaskWorkflowUnit:
         assert inject_call_args["input"].sandbox_id == "sandbox-123"
         assert inject_call_args["input"].repository == "posthog/posthog-js"
 
+    @pytest.mark.parametrize(
+        ("snapshot_external_id", "patched", "expected_checkouts"),
+        [
+            ("im-abc123", True, []),
+            (None, True, [("feature-branch", True)]),
+            (None, False, []),
+        ],
+        ids=["task_snapshot_restored", "task_snapshot_expired", "task_snapshot_expired_on_an_older_history"],
+    )
+    async def test_get_sandbox_for_repository_checks_out_the_branch_on_an_unrestored_resume(
+        self, monkeypatch, snapshot_external_id, patched, expected_checkouts
+    ):
+        workflow = ProcessTaskWorkflow()
+        workflow._context = _build_context(
+            github_integration_id=123,
+            state={"snapshot_external_id": "im-abc123", "resume_from_run_id": "previous-run-id"},
+        )
+        prepared = PrepareSandboxForRepositoryOutput(
+            sandbox_name="sandbox-name",
+            repository="posthog/posthog-js",
+            github_token="ghs_fresh",
+            branch="feature-branch",
+            environment_variables={},
+            snapshot_id=None if snapshot_external_id else "repo-snapshot-id",
+            snapshot_external_id=snapshot_external_id,
+            used_snapshot=True,
+            should_create_snapshot=False,
+            shallow_clone=True,
+            image_source="resume_snapshot" if snapshot_external_id else "repository_snapshot",
+            image_source_label="snapshot",
+        )
+        created = CreateSandboxForRepositoryOutput(
+            sandbox_id="sandbox-123",
+            sandbox_url="https://sandbox.example",
+            connect_token="connect-token",
+        )
+        checkouts: list[tuple[str, bool]] = []
+
+        async def fake_execute_activity(activity_fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if activity_fn is prepare_sandbox_for_repository:
+                return prepared
+            if activity_fn is create_sandbox_for_repository:
+                return created
+            if activity_fn is checkout_branch_in_sandbox:
+                checkouts.append((args[0].branch, args[0].used_snapshot))
+            return None
+
+        monkeypatch.setattr(process_task_workflow_module.workflow, "execute_activity", fake_execute_activity)
+        monkeypatch.setattr(
+            process_task_workflow_module.workflow,
+            "patched",
+            lambda patch_id: (
+                patched or patch_id != process_task_workflow_module._PATCH_ID_CHECKOUT_BRANCH_ON_UNRESTORED_RESUME
+            ),
+        )
+
+        await workflow._get_sandbox_for_repository()
+
+        assert checkouts == expected_checkouts
+
     async def test_get_sandbox_for_repository_skips_token_injection_when_not_resuming(self, monkeypatch):
         workflow = ProcessTaskWorkflow()
         workflow._context = _build_context(github_integration_id=123)

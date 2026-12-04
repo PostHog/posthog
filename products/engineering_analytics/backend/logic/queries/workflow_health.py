@@ -20,19 +20,14 @@ from products.engineering_analytics.backend.facade.contracts import (
     WorkflowHealthRunScope,
 )
 from products.engineering_analytics.backend.logic._shared import _prior_window
-from products.engineering_analytics.backend.logic.queries._buckets import (
-    Granularity,
-    bucket_expr,
-    normalize_bucket,
-    pick_granularity,
-    window_buckets,
-)
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity, pick_granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource, opt_float
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     CONCLUSIVE_RUN_CONDITION,
     DECISIVE_FAILURE_CONCLUSIONS_SQL,
     LATEST_COMPLETED_RUN_FAILED,
     LATEST_RUN_ORDER,
+    NO_OP_RUN_FLAG,
     RUN_DURATION_PERCENTILE_CONDITION,
     SUCCESSFUL_RUN_CONDITION,
     UNPAGED_SCAN_LIMIT,
@@ -125,9 +120,11 @@ _BUCKET_SELECT = f"""
 """
 
 
-# A push round is every workflow run of one (repo, head_sha). Its time to green runs from the first
-# run start to the moment the last workflow first completed as success, skipped, or neutral. Each
-# workflow counts its first such completion, so a re-run after the round went green adds nothing.
+# A push round is every workflow run of one (repo, head_sha). A workflow whose runs on the push were all
+# no-ops is left out, because a bot workflow can skip on a review or label event hours after CI went
+# green. Its time to green runs from the first run start to the moment the last workflow first completed
+# as success or neutral. Each workflow counts its first such completion, so a re-run after the round went
+# green adds nothing.
 # A round with any run that has no PR number drops out whole: fork-PR runs carry none, and a per-run
 # filter would read a fork push as green in seconds.
 # Known overstatement: marking a draft ready starts workflows the draft never ran, so the time then
@@ -142,7 +139,7 @@ _TIME_TO_GREEN_CTES = f"""
             min(pr_number > 0) AS attributed,
             min(run_started_at) AS first_start,
             min(if(
-                status = 'completed' AND coalesce(conclusion, '') IN ('success', 'skipped', 'neutral'),
+                status = 'completed' AND coalesce(conclusion, '') IN ('success', 'neutral'),
                 updated_at, NULL
             )) AS first_green_end,
             countIf({SUCCESSFUL_RUN_CONDITION}) > 0 AS has_success
@@ -151,6 +148,7 @@ _TIME_TO_GREEN_CTES = f"""
           AND NOT r.is_merge_queue
           AND NOT {default_branch_predicate()}
         GROUP BY repo_owner, repo_name, head_sha, workflow_name
+        HAVING countIf(NOT {NO_OP_RUN_FLAG}) > 0
     ),
     green_rounds AS (
         SELECT
@@ -202,19 +200,18 @@ def query_time_to_green_series(
         "run_started_floor": run_started_floor_constant(date_from),
     }
     date_to_clause = date_to_filter_clause(date_to, placeholders)
+    bucketing = Bucketing(date_from=date_from, date_to=date_to, granularity=granularity)
     sql = (
         _TIME_TO_GREEN_SELECT.replace("__RUNS_SOURCE__", curated.run_source(started_floor=True, since=date_from))
         .replace("__DATE_TO__", date_to_clause)
-        .replace("__BUCKET_FN__", bucket_expr(granularity, "round_start"))
+        .replace("__BUCKET_FN__", bucketing.bucket_expr("round_start"))
     )
     response = curated.run(sql, query_type="engineering_analytics.time_to_green_series", placeholders=placeholders)
     p50_by_bucket = {
-        normalize_bucket(bucket_start, granularity): opt_float(p50_seconds)
-        for bucket_start, p50_seconds in response.results or []
+        bucketing.start_of(bucket_start): opt_float(p50_seconds) for bucket_start, p50_seconds in response.results or []
     }
     return [
-        TimeToGreenBucket(bucket_start=bucket, p50_seconds=p50_by_bucket.get(bucket))
-        for bucket in window_buckets(date_from, date_to, granularity)
+        TimeToGreenBucket(bucket_start=bucket, p50_seconds=p50_by_bucket.get(bucket)) for bucket in bucketing.starts()
     ]
 
 
@@ -264,6 +261,7 @@ def query_workflow_health(
     workload: Workload = Workload.DEFAULT,
 ) -> list[WorkflowHealthItem]:
     granularity = pick_granularity(date_from, date_to)
+    bucketing = Bucketing(date_from=date_from, date_to=date_to, granularity=granularity)
     placeholders: dict[str, ast.Expr] = {
         "date_from": ast.Constant(value=date_from),
         "run_started_floor": run_started_floor_constant(date_from),
@@ -283,7 +281,7 @@ def query_workflow_health(
             .replace("__BRANCH__", branch_clause)
             .replace("__RUN_SCOPE__", run_scope_clause)
             .replace("__WORKFLOW__", workflow_clause)
-            .replace("__BUCKET_FN__", bucket_expr(granularity))
+            .replace("__BUCKET_FN__", bucketing.bucket_expr("run_started_at"))
         )
 
     with curated.concurrent_reads() as reads:
@@ -341,7 +339,7 @@ def query_workflow_health(
     for repo_owner, repo_name, workflow_name, buckets in bucket_response.results or []:
         by_start = buckets_by_workflow[(repo_owner, repo_name, workflow_name)] = {}
         for bucket_start, run_count, completed, successes, failures in buckets:
-            key = normalize_bucket(bucket_start, granularity)
+            key = bucketing.start_of(bucket_start)
             by_start[key] = WorkflowHealthBucket(
                 bucket_start=key, run_count=run_count, completed=completed, successes=successes, failures=failures
             )
@@ -361,7 +359,7 @@ def query_workflow_health(
             (repo_owner, repo_name, workflow_name): int(count or 0)
             for repo_owner, repo_name, workflow_name, count in gating_response.results or []
         }
-    window = window_buckets(date_from, date_to, granularity)
+    window = bucketing.starts()
     return [
         WorkflowHealthItem(
             repo=RepoRef(provider="github", owner=repo_owner, name=repo_name),

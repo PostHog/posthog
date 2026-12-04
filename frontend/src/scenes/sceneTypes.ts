@@ -131,7 +131,6 @@ export enum Scene {
     McpGatewayAgent = 'McpGatewayAgent',
     McpGatewayMember = 'McpGatewayMember',
     McpGatewayServer = 'McpGatewayServer',
-    Models = 'Models',
     NodeDetail = 'NodeDetail',
     MoveToPostHogCloud = 'MoveToPostHogCloud',
     NewTab = 'NewTab',
@@ -195,6 +194,7 @@ export enum Scene {
     Survey = 'Survey',
     SurveyWizard = 'SurveyWizard',
     SurveyFormBuilder = 'SurveyFormBuilder',
+    SupportAiHandoffs = 'SupportAiHandoffs',
     SupportTickets = 'SupportTickets',
     Surveys = 'Surveys',
     SystemStatus = 'SystemStatus',
@@ -465,6 +465,7 @@ export const sceneToAccessControlResourceType: Partial<
 
     // Support (conversations)
     [Scene.SupportTickets]: AccessControlResourceType.Ticket,
+    [Scene.SupportAiHandoffs]: AccessControlResourceType.Ticket,
     [Scene.SupportOverview]: AccessControlResourceType.Ticket,
     [Scene.SupportTicketDetail]: AccessControlResourceType.Ticket,
 

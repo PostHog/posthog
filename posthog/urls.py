@@ -27,6 +27,7 @@ from posthog.api.integration_connect import integration_connect_redirect
 from posthog.api.livestream import LivestreamAuthorizationView
 from posthog.api.oauth.connected_apps import ConnectedAppsViewSet
 from posthog.api.oauth.toolbar_views import authorize_and_redirect, toolbar_oauth_error
+from posthog.api.product_tours import product_tours
 from posthog.api.scim import views as scim_views
 from posthog.api.sdk_health import sdk_health
 from posthog.api.two_factor_qrcode import CacheAwareQRGeneratorView
@@ -59,7 +60,6 @@ from products.notebooks.backend.facade.sql_v2 import (
     notebook_sql_v2_data_plane,
     notebook_sql_v2_data_plane_status,
 )
-from products.product_tours.backend.api import product_tours
 from products.security.backend.presentation.hub_api import urlpatterns as security_hub_urlpatterns
 from products.signals.backend.facade.urls import (
     internal_urlpatterns as signals_internal_urlpatterns,

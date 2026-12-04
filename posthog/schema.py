@@ -33,6 +33,7 @@ from posthog.schema_enums import (
     AlertState as AlertState,
     AmazonAdsDefaultSources as AmazonAdsDefaultSources,
     AnnotationScope as AnnotationScope,
+    AnnotationsStyle as AnnotationsStyle,
     AppleSearchAdsDefaultSources as AppleSearchAdsDefaultSources,
     ApprovalDecisionStatus as ApprovalDecisionStatus,
     ArtifactContentType as ArtifactContentType,
@@ -7525,6 +7526,10 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupTable: str | None = Field(
+        default=None,
+        description=("Google Ads ad group table, used to tell which ad groups are paused or removed."),
+    )
     adTable: str | None = Field(
         default=None,
         description=("Google Ads ad table, used to read the ad copy and landing pages of each ad group."),
@@ -9151,6 +9156,13 @@ class TrendsFilter(BaseModel):
     annotationsScope: AnnotationScope | None = Field(
         default=None,
         description=("Render only annotations with this scope. Unset renders every scope."),
+    )
+    annotationsStyle: AnnotationsStyle | None = Field(
+        default=AnnotationsStyle.MARKERS,
+        description=(
+            "How annotations are drawn: badges on the x-axis only, badges with a dashed"
+            " line through the plot, or a line only for the badge being hovered."
+        ),
     )
     breakdown_histogram_bin_count: float | None = None
     chartStyle: ChartStyle | None = Field(default=None, description="Chart rendering style overrides (line shape).")

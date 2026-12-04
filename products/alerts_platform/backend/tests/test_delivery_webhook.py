@@ -16,10 +16,17 @@ from urllib3.exceptions import ProtocolError
 
 from posthog.models.scoping import team_scope
 from posthog.security.pinned_requests import SSRFBlockedError
+from posthog.security.url_validation import UNRESOLVED_HOST_REASON
 
 from products.alerts_platform.backend.delivery.dispatch import deliver
 from products.alerts_platform.backend.delivery.thread_store import DatabaseThreadStore
-from products.alerts_platform.backend.delivery.transport import DeliveryAmbiguous, DeliveryError, DestinationRefused
+from products.alerts_platform.backend.delivery.transport import (
+    DeliveryAmbiguous,
+    DeliveryError,
+    DestinationMisconfigured,
+    DestinationRefused,
+    DestinationUnavailable,
+)
 from products.alerts_platform.backend.delivery.webhook import WebhookTransport, alertmanager_body
 from products.alerts_platform.backend.delivery.wire import credential_digest
 from products.alerts_platform.backend.facade.contracts import (
@@ -132,6 +139,7 @@ class TestAlertmanagerBody(SimpleTestCase):
                 "2026-09-30T09:00:00+00:00",
                 "2026-09-30T10:00:00+00:00",
             ),
+            ("appeared", AlertEventKind.APPEARED, "resolved", "2026-09-30T09:00:00+00:00", "2026-09-30T10:00:00+00:00"),
         ]
     )
     def test_each_kind_maps_onto_an_alertmanager_status(
@@ -226,19 +234,25 @@ class TestWebhookTransport(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("bad request", 400, True),
-            ("gone", 410, True),
-            ("request timeout", 408, False),
-            ("rate limited", 429, False),
-            ("server error", 503, False),
+            ("bad request", 400, None, DestinationRefused),
+            ("gone", 410, None, DestinationRefused),
+            ("redirected", 307, None, DestinationMisconfigured),
+            ("blocked", 0, SSRFBlockedError(f"{SECRET_URL} resolves to a private address"), DestinationMisconfigured),
+            ("unresolved", 0, SSRFBlockedError(UNRESOLVED_HOST_REASON), DeliveryError),
+            ("request timeout", 408, None, DestinationUnavailable),
+            ("rate limited", 429, None, DestinationUnavailable),
+            ("server error", 503, None, DestinationUnavailable),
+            ("unreachable", 0, requests.ConnectionError(f"Max retries exceeded with url: {SECRET_URL}"), DeliveryError),
         ]
     )
-    def test_only_a_client_error_a_retry_cannot_fix_is_a_refusal(self, _name: str, status: int, refused: bool) -> None:
-        with pinned_post(status):
+    def test_a_failed_send_names_whether_the_destination_is_at_fault(
+        self, _name: str, status: int, error: Exception | None, expected: type[DeliveryError]
+    ) -> None:
+        with pinned_post(status, error):
             with pytest.raises(DeliveryError) as raised:
                 WebhookTransport().deliver(team_id=2, target=TARGET, message=alert_message())
 
-        assert isinstance(raised.value, DestinationRefused) is refused
+        assert type(raised.value) is expected
 
     @parameterized.expand(
         [

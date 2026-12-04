@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Collection
 from datetime import datetime
 
@@ -17,6 +18,7 @@ from products.wizard.backend.facade.contracts import (
     WizardScanResult,
     WizardScanTool,
 )
+from products.wizard.backend.logic.discovery import discovery_to_mapping
 from products.wizard.backend.models import WizardDetectedTool, WizardScan
 from products.wizard.backend.observability.config import (
     WIZARD_POSTHOG_ALTERNATIVE_DETECTED_EVENT,
@@ -57,11 +59,22 @@ def _classify(row: WizardDetectedTool) -> None:
     row.alternative_to = list(classification.alternative_to) if classification else []
 
 
+def _apps_by_kind(tools: tuple[WizardScanTool, ...]) -> dict[str, list[str]]:
+    apps: dict[str, set[str]] = {}
+    for tool in tools:
+        paths = apps.setdefault(tool.kind, set())
+        if tool.app is not None:
+            paths.add(tool.app)
+    return {kind: sorted(paths) for kind, paths in apps.items()}
+
+
 def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
     # A scan can repeat the same kind when the wizard matches it in two manifests. The first wins.
     tools: dict[str, WizardScanTool] = {}
     for tool in params.tools:
         tools.setdefault(tool.kind, tool)
+    # A kind repeated once per app keeps every app that uses it.
+    apps = _apps_by_kind(params.tools)
 
     # A child environment's scans are stored under its parent team. The lookup, the created row and the lock
     # must use the same id, or a replayed session misses its stored scan and fails on the unique constraint.
@@ -79,6 +92,7 @@ def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
                 "wizard_version": params.wizard_version,
                 "scanned_at": params.scanned_at,
                 "detected_count": len(tools),
+                "discovery": discovery_to_mapping(params.discovery) if params.discovery is not None else None,
             },
         )
         if not created:
@@ -100,7 +114,7 @@ def record_scan(params: RecordWizardScanInput) -> WizardScanResult:
                 .using("default")
                 .filter(workspace_fingerprint=params.workspace_fingerprint)
             }
-            changes = _apply_scan(scan, tools, existing, complete=params.complete)
+            changes = _apply_scan(scan, tools, apps, existing, complete=params.complete)
             # robust: the scan is already stored, so an analytics failure must not turn the request into a 500.
             # A lambda rather than functools.partial, because Django logs a robust callback's failure through
             # its __qualname__, which a partial does not have.
@@ -120,7 +134,12 @@ def _lock_workspace(team_id: int, workspace_fingerprint: str) -> None:
 
 
 def _apply_scan(
-    scan: WizardScan, tools: dict[str, WizardScanTool], existing: dict[str, WizardDetectedTool], *, complete: bool
+    scan: WizardScan,
+    tools: dict[str, WizardScanTool],
+    apps: dict[str, list[str]],
+    existing: dict[str, WizardDetectedTool],
+    *,
+    complete: bool,
 ) -> _ScanChanges:
     scanned_at: datetime = scan.scanned_at
     to_create: list[WizardDetectedTool] = []
@@ -143,6 +162,7 @@ def _apply_scan(
         else:
             to_update.append(row)
         row.signals = _signals_json(tool)
+        row.apps = apps.get(kind, [])
         row.last_seen_scan = scan
         row.last_seen_at = scanned_at
         row.removed_in_scan = None
@@ -179,6 +199,7 @@ def _apply_scan(
         to_update,
         [
             "signals",
+            "apps",
             "warehouse_source_type",
             "alternative_to",
             "last_seen_scan",
@@ -258,6 +279,12 @@ def organization_has_detected_tool(*, organization_id: str, kinds: Collection[st
     )
 
 
+# A Postgres that runs on Supabase would otherwise show up as both, and import the same tables twice.
+def _superseded(kind: str, kinds_in_workspace: set[str]) -> bool:
+    classification = classify_tool(kind)
+    return classification is not None and any(other in kinds_in_workspace for other in classification.superseded_by)
+
+
 def list_detected_warehouse_sources(
     team_id: int, *, seen_since: datetime | None = None
 ) -> tuple[WizardDetectedWarehouseSource, ...]:
@@ -268,11 +295,20 @@ def list_detected_warehouse_sources(
     if seen_since is not None:
         rows = rows.filter(last_seen_at__gte=seen_since)
 
+    detected = list(
+        rows.order_by("-last_seen_at").only(
+            "kind", "workspace_fingerprint", "warehouse_source_type", "first_seen_at", "last_seen_at"
+        )
+    )
+    kinds_by_workspace: dict[str, set[str]] = defaultdict(set)
+    for row in detected:
+        kinds_by_workspace[row.workspace_fingerprint].add(row.kind)
+
     # One workspace per row, so two repositories of one project can report the same source.
     sources: dict[str, WizardDetectedWarehouseSource] = {}
-    for row in rows.order_by("-last_seen_at").only("kind", "warehouse_source_type", "first_seen_at", "last_seen_at"):
+    for row in detected:
         source_type = row.warehouse_source_type
-        if not source_type:
+        if not source_type or _superseded(row.kind, kinds_by_workspace[row.workspace_fingerprint]):
             continue
         sources.setdefault(
             source_type,
