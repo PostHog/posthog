@@ -1445,9 +1445,11 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             deleted=deleted,
         )
 
-    def _template(self, team_id: int | None = None, **fields: Any) -> str:
+    def _template(self, team_id: int | None = None, content: dict | None = None, **fields: Any) -> str:
         return str(
-            create_message_template_for_test(team_id=team_id or self.team.id, name="Welcome", content={}, **fields)
+            create_message_template_for_test(
+                team_id=team_id or self.team.id, name="Welcome", content=content or {}, **fields
+            )
         )
 
     def _test(
@@ -1455,7 +1457,10 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
     ) -> tuple[Any, list[dict]]:
         step = step or _sandbox_step_to_ada()
         flow_id = str(staged_in.id) if staged_in else "new"
-        source = {"use_draft": True} if staged_in else {"configuration": _flow(step)}
+        flow = _flow(step)
+        flow["actions"].append({"id": "exit_node", "name": "Exit", "type": "exit", "config": {}})
+        flow["edges"].append({"from": step["id"], "to": "exit_node", "type": "continue"})
+        source = {"use_draft": True} if staged_in else {"configuration": flow}
         cdp_url = f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations"
         with _flag(True), _runtime(True), responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
             executor.post(cdp_url, json={"status": "success"})
@@ -1553,7 +1558,18 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             template_id = self._template(type="push")
         elif case == "transactional_in_marketing_category":
             category_id = self._category("transactional")
-            template_id = self._template(message_category_id=category_id, transactional_hog_flow_id=uuid4())
+            template_id = self._template(
+                message_category_id=category_id, content={"email": {"subject": "Welcome", "html": "<p>Hi</p>"}}
+            )
+            sender = Integration.objects.create(
+                team=self.team, kind="email", integration_id="hello@example.com", config={"verified": True}
+            )
+            converted = self.client.post(
+                f"/api/projects/{self.team.id}/messaging_templates/{template_id}/make_transactional/",
+                {"from_integration_id": sender.id},
+                format="json",
+            )
+            assert converted.status_code == 200, converted.json()
             turned_marketing = self.client.patch(
                 f"/api/environments/{self.team.id}/messaging_categories/{category_id}/",
                 {"category_type": "marketing"},
