@@ -172,9 +172,8 @@ if [[ "${POSTHOG_WATCH:-1}" != "0" ]] && command -v hogli &>/dev/null; then
     disown
 fi
 
-# Repair git housekeeping. On a partial clone git never consolidates its own pack
-# files. A maintenance run killed by sleep or reboot also leaves a lock, which
-# disables every scheduled task without a message. Reading the state is cheap and
+# A maintenance run killed by sleep or reboot can
+# leave a lock that disables every scheduled task. Reading the state is cheap and
 # the repack runs detached, so start does not wait (see doctor_git in
 # hogli_commands/doctor.py).
 # Set HOGLI_SKIP_GIT_CHECK=1 to skip.

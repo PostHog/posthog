@@ -1,10 +1,47 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import replace
+from io import StringIO
+from pathlib import Path
 
 import pytest
 
-from hogli_commands.watch import ClickHouseIdleStop, ClickHouseUsage
+from hogli_commands.watch import ClickHouseIdleStop, ClickHouseUsage, run_watcher
+
+
+def test_watcher_checks_new_packs_without_clickhouse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    common_dir = tmp_path / ".git"
+    pack_dir = common_dir / "objects" / "pack"
+    pack_dir.mkdir(parents=True)
+    monkeypatch.delenv("HOGLI_SKIP_GIT_CHECK", raising=False)
+    monkeypatch.setattr("hogli_commands.watch.REPO_ROOT", tmp_path)
+    monkeypatch.setattr("hogli_commands.watch._is_partial_clone", lambda _: True)
+    monkeypatch.setattr("hogli_commands.watch._supports_geometric_repack", lambda: True)
+    monkeypatch.setattr("hogli_commands.watch._git_pack_warning_threshold", lambda _: 2)
+    monkeypatch.setattr("hogli_commands.watch._take_lock", StringIO)
+    monkeypatch.setattr("hogli_commands.watch.docker_is_local", lambda: False)
+    monkeypatch.setattr("hogli_commands.watch.WorktreeCleanup.is_due", lambda _: False)
+    monkeypatch.setattr("hogli_commands.watch.MainCheckoutRefresh.is_due", lambda _: False)
+    commands: list[list[str]] = []
+    monkeypatch.setattr("hogli_commands.watch.subprocess.run", lambda cmd, **kwargs: commands.append(cmd))
+    now = 0.0
+    monkeypatch.setattr("hogli_commands.watch.time.monotonic", lambda: now)
+
+    def advance(_: float) -> None:
+        nonlocal now
+        now += 600
+        if now == 1200:
+            for i in range(3):
+                (pack_dir / f"pack-{i}.pack").touch()
+        elif now == 1800:
+            common_dir.rename(tmp_path / "removed")
+
+    monkeypatch.setattr("hogli_commands.watch.time.sleep", advance)
+
+    run_watcher()
+
+    assert commands == [[sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"]] * 2
 
 
 def _idle_usage(tick: int) -> ClickHouseUsage:

@@ -1,9 +1,8 @@
 """`hogli watch`: one background process for dev-environment housekeeping.
 
 Flox activation and the pytest harness start it. A lock file keeps one copy per machine. It runs
-the daily worktree cleanup and the main checkout refresh, and it stops the local ClickHouse
-after a stretch with no use. It exits
-when no job has anything left to watch, so it is not a permanent daemon.
+the daily worktree cleanup, the main checkout refresh and Git housekeeping, and it stops the
+local ClickHouse after a stretch with no use. It exits when no job has anything left to watch.
 """
 
 from __future__ import annotations
@@ -22,13 +21,22 @@ import click
 import requests
 from hogli.manifest import REPO_ROOT
 
-from .doctor import _STOP_GRACE_SECONDS, _compose_project_name
+from .doctor import (
+    _STOP_GRACE_SECONDS,
+    _compose_project_name,
+    _git_health,
+    _git_pack_warning_threshold,
+    _is_partial_clone,
+    _supports_geometric_repack,
+)
+from .git_dirs import git_common_dir
 from .main_checkout import MainCheckoutRefresh, refresh_enabled
 from .worktrees import _UNATTENDED_LOCK
 
 LOCK_PATH = Path.home() / ".config" / "posthog" / "watch.lock"
 LOG_PATH = Path.home() / ".cache" / "posthog" / "watch.log"
 TICK_SECONDS = 60
+GIT_HOUSEKEEPING_INTERVAL_SECONDS = 10 * 60
 CLICKHOUSE_HTTP_URL = "http://localhost:8123"
 DEFAULT_CLICKHOUSE_IDLE_MINUTES = 30
 CLICKHOUSE_READY_TIMEOUT_SECONDS = 60
@@ -226,6 +234,44 @@ class WorktreeCleanup:
             _log(f"worktrees:clean failed: {error}")
 
 
+class GitHousekeeping:
+    def __init__(self, repo_root: Path) -> None:
+        self.repo_root = repo_root
+        self.common_dir = git_common_dir(repo_root)
+        self.last_check: float | None = None
+        self.configured = False
+        self.partial_clone = self.common_dir is not None and _is_partial_clone(repo_root)
+        self.pack_threshold = _git_pack_warning_threshold(_supports_geometric_repack())
+
+    def enabled(self) -> bool:
+        return (
+            not os.environ.get("HOGLI_SKIP_GIT_CHECK")
+            and self.partial_clone
+            and self.common_dir is not None
+            and self.common_dir.is_dir()
+            and self.repo_root.is_dir()
+        )
+
+    def is_due(self, now: float) -> bool:
+        return self.enabled() and (
+            self.last_check is None or now - self.last_check >= GIT_HOUSEKEEPING_INTERVAL_SECONDS
+        )
+
+    def run(self, now: float) -> None:
+        assert self.common_dir is not None
+        self.last_check = now
+        if self.configured:
+            health = _git_health(self.common_dir, self.pack_threshold)
+            if health.pack_count <= self.pack_threshold and health.stale_lock is None:
+                return
+        try:
+            subprocess.run([sys.executable, "-P", "-m", "hogli", "doctor:git", "--wait"], timeout=60 * 60, check=True)
+            self.configured = True
+        except (OSError, subprocess.SubprocessError) as error:
+            self.configured = False
+            _log(f"doctor:git failed: {error}")
+
+
 def _take_lock() -> IO[str] | None:
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     lock = LOCK_PATH.open("a+")
@@ -276,6 +322,7 @@ def run_watcher() -> None:
         return
     cleanup = WorktreeCleanup()
     main_refresh = MainCheckoutRefresh(REPO_ROOT)
+    git_housekeeping = GitHousekeeping(REPO_ROOT)
     clickhouse = ComposeService("clickhouse")
     idle_minutes = clickhouse_idle_minutes()
     if not docker_is_local():
@@ -286,27 +333,33 @@ def run_watcher() -> None:
     _log(f"watcher started (pid {os.getpid()}, ClickHouse idle stop after {idle_minutes} min)")
     try:
         while True:
+            now = time.monotonic()
+            if git_housekeeping.is_due(now):
+                git_housekeeping.run(now)
             if cleanup.is_due():
                 cleanup.run()
             if main_refresh.is_due():
                 main_refresh.run(_log)
             if idle_minutes == 0:
-                _log("nothing left to watch, exiting")
-                return
-            if not clickhouse.is_running():
+                if not git_housekeeping.enabled():
+                    _log("nothing left to watch, exiting")
+                    return
+            elif not clickhouse.is_running():
                 # `hogli start` arms the watcher before its compose step starts ClickHouse.
-                if not _stack_running():
+                if not git_housekeeping.enabled() and not _stack_running():
                     _log("nothing left to watch, exiting")
                     return
-                time.sleep(TICK_SECONDS)
-                continue
-            usage = read_clickhouse_usage()
-            if usage is not None and idle_stop.observe(usage, now=time.monotonic()):
-                _log(f"ClickHouse unused for {idle_minutes} min, stopping it")
-                if clickhouse.stop():
-                    _log("nothing left to watch, exiting")
-                    return
-                _log("docker stop failed, trying again on the next tick")
+                idle_stop = ClickHouseIdleStop(idle_minutes, now=now)
+            else:
+                usage = read_clickhouse_usage()
+                if usage is not None and idle_stop.observe(usage, now=time.monotonic()):
+                    _log(f"ClickHouse unused for {idle_minutes} min, stopping it")
+                    if clickhouse.stop():
+                        if not git_housekeeping.enabled():
+                            _log("nothing left to watch, exiting")
+                            return
+                    else:
+                        _log("docker stop failed, trying again on the next tick")
             time.sleep(TICK_SECONDS)
     finally:
         lock.truncate(0)
@@ -354,6 +407,7 @@ def _print_status() -> None:
         "turned off" if not refresh_enabled() else ("due" if main_refresh.is_due() else "ran in the last 20 min")
     )
     click.echo(f"Main checkout refresh: {refresh_state}")
+    click.echo(f"Git housekeeping: {'every 10 min' if GitHousekeeping(REPO_ROOT).enabled() else 'off'}")
     if not watch_enabled():
         click.echo("POSTHOG_WATCH=0 or CI is set, so nothing starts the watcher.")
     click.echo(f"Log: {LOG_PATH}")

@@ -426,7 +426,8 @@ The output goes to `~/.cache/posthog/watch.log`.
 Flox activation starts `hogli watch`, and one copy runs per machine.
 It runs the daily worktree cleanup above, and it stops the local ClickHouse container after 30 minutes with no queries, no connected clients, and no `hogli start` stack.
 A test that needs ClickHouse starts the container again, which takes a few seconds, so ClickHouse runs only while something uses it.
-The watcher exits when it has nothing left to watch.
+For blobless clones, the watcher checks the shared Git object store every 10 minutes, even when ClickHouse is stopped.
+It starts a background repack when the pack count exceeds 50 with Git 2.53 or later, or 1,000 with older Git, and stays running while the clone exists.
 
 At flox activation and every 20 minutes while it runs, it also keeps the main checkout current, because worktrees reuse its `node_modules` and venv only while their lockfiles match.
 It fetches the default branch and fast-forwards the main checkout when it is on that branch, has no uncommitted or unpushed changes, and no process works in it.
@@ -435,11 +436,13 @@ It stops before the first commit that changes `pnpm-lock.yaml` or `uv.lock`, so 
 It runs no git hooks and installs nothing, so nothing from the fetched commits runs without you.
 A main checkout on another branch stays as it is.
 Once a day it sends one anonymous event about the main checkout's state (branch is the default or not, commits behind, days since the last commit), which follows the telemetry settings of hogli.
+The daily event also records Git version, pack count, and `git status` duration. Automatic repacks record the pack counts before and after, duration, and outcome using the same telemetry settings.
 
 - `hogli watch --status` shows the watcher, its jobs, and the ClickHouse state.
 - `hogli watch --ensure clickhouse` starts ClickHouse by hand.
 - `POSTHOG_CLICKHOUSE_IDLE_STOP_MINUTES` sets the idle window, and `0` turns the stop off.
 - `POSTHOG_MAIN_CHECKOUT_REFRESH=0` turns off the main checkout refresh and its fetch. The daily event still reports the checkout's state.
+- `HOGLI_SKIP_GIT_CHECK=1` turns off Git housekeeping.
 - `POSTHOG_WATCH=0` turns off the whole watcher.
 
 ## Quick Setup Script

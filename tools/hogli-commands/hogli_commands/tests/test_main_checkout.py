@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hogli_commands.main_checkout import Outcome, refresh
+from hogli_commands.main_checkout import Outcome, refresh, track
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -32,6 +32,33 @@ def _push(other: Path, *files: str) -> list[str]:
 
 def _nobody() -> set[Path]:
     return set()
+
+
+def test_daily_checkout_metrics_include_git_health(
+    checkouts: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main, _ = checkouts
+    state, outcome = refresh(main, cwds=_nobody)
+    pack_dir = main / ".git" / "objects" / "pack"
+    (pack_dir / "pack-example.pack").touch()
+    (pack_dir / "pack-example.idx").touch()
+    events: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr("hogli_commands.main_checkout.telemetry.is_active", lambda: True)
+    monkeypatch.setattr(
+        "hogli_commands.main_checkout.telemetry.track", lambda name, props: events.append((name, props))
+    )
+    monkeypatch.setattr("hogli_commands.main_checkout.telemetry.flush", lambda **_: None)
+
+    track(state, outcome, main)
+
+    name, properties = events[0]
+    assert name == "main_checkout_checked"
+    assert properties["git_pack_count"] == len(list(pack_dir.glob("*.pack")))
+    assert properties["git_pack_count_capped"] is False
+    assert properties["git_version"] == _git(main, "--version").split()[2]
+    assert properties["git_partial_clone"] is False
+    assert properties["git_status_succeeded"] is True
+    assert properties["git_status_duration_ms"] == state.git_status_duration_ms
 
 
 @pytest.fixture

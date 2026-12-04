@@ -122,8 +122,10 @@ git clone --filter=blob:none https://github.com/PostHog/posthog && cd posthog/
 File contents are about 95% of this repository, so the clone is a few hundred MB instead of several GB, and it finishes much faster.
 You still get full git history for commands like `git log` and `git diff`. Blobs are fetched on demand as you use them.
 
-`hogli start` keeps a blobless clone healthy, because git does not consolidate the pack files these on-demand fetches create.
-It repacks in the background when they build up. Run `hogli doctor:git` to do it yourself.
+Flox activation and `hogli start` launch `hogli watch`, which checks the shared Git object store every 10 minutes and repacks in the background when too many packs accumulate, even without a running local stack.
+With Git 2.53 or later, it consolidates packs geometrically once the count exceeds 50. Older Git versions use a full repack that preserves fetched commits, triggered above 1,000 packs to avoid frequent large rewrites.
+Run `hogli doctor:git` to start a repack yourself, or `hogli watch` to start background housekeeping if you do not use Flox or the local stack.
+Repack output is written to `.git/hogli-repack.log` in the main checkout.
 If `git fetch` fails with `Could not read <sha>`, the clone is missing commits. Run `hogli doctor:git --fix` to download them again.
 
 > The `feature-flags` container relies on the presence of the GeoLite cities
