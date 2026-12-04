@@ -13,7 +13,6 @@ from structlog import get_logger
 from posthog.schema import RecordingsQuery
 
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
-from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIST_NAMES
 from posthog.redis import get_client
 
 from products.session_replay.backend.api.session_recording_api import list_recordings_from_query
@@ -23,6 +22,7 @@ from products.session_replay.backend.playlist_filters import (
     DEFAULT_RECORDING_FILTERS,
     convert_playlist_to_recordings_query,
 )
+from products.session_replay.backend.playlist_templates import DEFAULT_PLAYLIST_NAMES
 
 logger = get_logger(__name__)
 

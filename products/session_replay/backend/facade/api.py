@@ -1,4 +1,4 @@
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal, cast
 
@@ -101,8 +101,9 @@ async def list_recording_blocks(team_id: int, session_id: str) -> list[Recording
     return await recordings.list_recording_blocks(team_id, session_id)
 
 
-def create_default_playlists(team_id: int, playlists: Iterable[Mapping[str, object]]) -> None:
-    recordings.create_default_playlists(team_id, playlists)
+def create_default_playlists(team_id: int) -> None:
+    """Create the saved filters every new project starts with."""
+    recordings.create_default_playlists(team_id)
 
 
 def store_pinned_recording_metadata(team: Team, session_ids: list[str]) -> None:
