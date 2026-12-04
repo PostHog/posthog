@@ -346,7 +346,8 @@ class TestOauthIntegrationModel(BaseTest):
                 )
 
             mock_post.assert_not_called()
-            assert cache.get("oauth_pkce_verifier/bound_state_token") is None
+            # A refused attempt must not burn the verifier the initiating user still needs.
+            assert cache.get("oauth_pkce_verifier/bound_state_token")["verifier"]
 
     def test_slack_code_exchange_is_recorded_by_the_slack_transport(self):
         labels = {

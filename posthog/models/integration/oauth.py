@@ -1213,9 +1213,11 @@ class OauthIntegration:
             state_token = parse_qs(params.get("state", "")).get("token", [""])[0]
             if state_token:
                 verifier_cache_key = f"oauth_pkce_verifier/{state_token}"
-                pending = cache.get(verifier_cache_key)
+                # Check the binding before consuming, so a refused attempt cannot burn the verifier.
+                code_verifier = _pending_pkce_verifier(
+                    cache.get(verifier_cache_key), team_id=team_id, user_id=created_by.id
+                )
                 cache.delete(verifier_cache_key)  # single-use, per RFC 7636
-                code_verifier = _pending_pkce_verifier(pending, team_id=team_id, user_id=created_by.id)
             # Missing verifier still exchanges without PKCE (Salesforce accepts that until it
             # requires PKCE). Log it so the gap is visible before we enforce PKCE provider-side.
             if not code_verifier:
