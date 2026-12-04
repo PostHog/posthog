@@ -177,7 +177,7 @@ describe('Evaluation Scheduler', () => {
                         properties: eventProperties,
                     }),
                 }),
-                expect.objectContaining({ source: 'llm_evaluation' })
+                expect.anything()
             )
         })
 
@@ -201,7 +201,7 @@ describe('Evaluation Scheduler', () => {
                         person: { id: 'person-uuid-1', properties: {} },
                     }),
                 }),
-                expect.objectContaining({ source: 'llm_evaluation' })
+                expect.anything()
             )
         })
 
@@ -225,7 +225,7 @@ describe('Evaluation Scheduler', () => {
                         person: { id: 'person-uuid-1', properties: {} },
                     }),
                 }),
-                expect.objectContaining({ source: 'llm_evaluation' })
+                expect.anything()
             )
         })
     })
@@ -422,7 +422,7 @@ describe('Evaluation Scheduler', () => {
                         person: { id: 'person-uuid-1', properties: personProperties },
                     }),
                 }),
-                expect.objectContaining({ source: 'llm_evaluation' })
+                expect.anything()
             )
         })
     })

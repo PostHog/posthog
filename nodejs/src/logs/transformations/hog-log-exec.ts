@@ -340,7 +340,7 @@ export function applyTransformResult(
  * (the pipeline fails open per record; the test-invocation API surfaces the error).
  */
 export function resolveLogTransformationInputs(
-    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs'> & Partial<Pick<HogFunctionType, 'id' | 'team_id'>>,
+    fn: Pick<HogFunctionType, 'inputs' | 'encrypted_inputs' | 'id' | 'team_id'>,
     globals: Omit<LogTransformationGlobals, 'inputs'>,
     timeoutMs: number
 ): { inputs: Record<string, unknown>; durationMs: number } {

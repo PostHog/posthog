@@ -165,7 +165,7 @@ const counterHogflowFilterBytecodeError = new Counter({
 
 // Logged as separate fields on a bytecode error so it's filterable by flow/action.
 // actionId is absent for a conversion goal (not an action).
-export type HogFlowBytecodeContext = { hogFlowId: string; teamId?: number; actionId?: string }
+export type HogFlowBytecodeContext = { hogFlowId: string; teamId: number; actionId?: string }
 
 // An "events to wait for" / conversion entry that targets neither events nor actions compiles to
 // always-true bytecode (the UI can leave an empty entry behind when the last event is removed), so

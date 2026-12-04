@@ -48,6 +48,7 @@ import { decodeJobState } from '../services/cyclotron-v2/job-codec'
 import { createCyclotronPool } from '../services/cyclotron-v2/pg-pool'
 import { MAX_CONVERSION_WINDOW_MINUTES, pinConversionGoal } from '../services/hogflows/conversion-watcher'
 import {
+    HogFlowBytecodeContext,
     hasEventOrActionTarget,
     matchesWaitUntilCondition,
     runFilterBytecode,
@@ -538,6 +539,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                         entries ?? [],
                         globals.event.event,
                         filterGlobalsFor(globals),
+                        globals.project.id,
                         eventsOnly,
                         spent
                     )
@@ -641,7 +643,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                             candidateGlobals,
                             filterGlobalsFor,
                             source,
-                            hogflow.id
+                            hogflow
                         )
                         waitWakes.set(key, pending)
                     }
@@ -1130,7 +1132,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 ? { events: row.goal.events?.filter((bytecode: unknown) => !readsPerson(bytecode)) }
                 : row.goal
             for (const globals of candidateGlobals) {
-                const conversionType = await matchesPinnedGoal(goal, filterGlobalsFor(globals), row.function_id)
+                const conversionType = await matchesPinnedGoal(goal, filterGlobalsFor(globals), {
+                    hogFlowId: row.function_id,
+                    teamId: row.team_id,
+                })
                 if (conversionType) {
                     converted.push({
                         row,
@@ -2067,6 +2072,7 @@ async function couldMatchPinnedGoals(
     entries: PinnedGoalEntry[],
     eventName: string,
     filterGlobals: FilterGlobals,
+    teamId: number,
     eventsOnly: boolean,
     spent: () => boolean
 ): Promise<boolean> {
@@ -2083,7 +2089,7 @@ async function couldMatchPinnedGoals(
         const goal: PinnedConversionGoal = eventsOnly
             ? { events: entry.goal.events?.filter((bytecode: unknown) => !readsPerson(bytecode)) }
             : entry.goal
-        if (await matchesPinnedGoal(goal, filterGlobals, entry.functionId)) {
+        if (await matchesPinnedGoal(goal, filterGlobals, { hogFlowId: entry.functionId, teamId })) {
             return true
         }
     }
@@ -2151,9 +2157,8 @@ function stableStringify(value: unknown): string {
 async function matchesPinnedGoal(
     goal: PinnedConversionGoal,
     filterGlobals: FilterGlobals,
-    hogFlowId: string
+    context: HogFlowBytecodeContext
 ): Promise<'property' | 'event' | null> {
-    const context = { hogFlowId }
     if (goal.properties?.length && (await runFilterBytecode(goal.properties, filterGlobals, context))) {
         return 'property'
     }
@@ -2303,7 +2308,7 @@ async function evaluateWaitWake(
     candidateGlobals: HogFunctionInvocationGlobals[],
     filterGlobalsFor: (g: HogFunctionInvocationGlobals) => FilterGlobals,
     source: WakeSource,
-    hogFlowId: string
+    hogflow: HogFlow
 ): Promise<PendingWakeWrite['wakes'][string] | null> {
     if (source === 'person' && conditionNeedsRunGlobals(wait)) {
         return { kind: 'recheck' }
@@ -2312,7 +2317,11 @@ async function evaluateWaitWake(
     for (const globals of candidateGlobals) {
         if (
             matches[0]?.eventUuid !== globals.event.uuid &&
-            (await matchesWaitUntilCondition(wait, filterGlobalsFor(globals), { hogFlowId, actionId: wait.id }))
+            (await matchesWaitUntilCondition(wait, filterGlobalsFor(globals), {
+                hogFlowId: hogflow.id,
+                teamId: hogflow.team_id,
+                actionId: wait.id,
+            }))
         ) {
             matches.push(waitMatchEvent(globals))
             if (matches.length === 2) {
