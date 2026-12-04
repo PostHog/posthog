@@ -199,11 +199,15 @@ class FileChange:
         old, new = SourceUnits.parse(before), SourceUnits.parse(after)
         if old is None or new is None:
             return cls(path, frozenset(), frozenset(), unparsable=True)
+        added_functions = frozenset(new.functions.keys() - old.functions.keys())
+        classes_with_added_methods = {
+            function.rpartition(".")[0] for function in added_functions if function.rpartition(".")[0] in old.containers
+        }
         return cls(
             path,
             frozenset(changed_keys(old.functions, new.functions)),
-            frozenset(changed_keys(old.containers, new.containers)),
-            added_functions=frozenset(new.functions.keys() - old.functions.keys()),
+            frozenset(changed_keys(old.containers, new.containers)) | classes_with_added_methods,
+            added_functions=added_functions,
         )
 
 
@@ -348,6 +352,7 @@ class RuntimeSelector:
     def select(self, base: str, head: str, changes: list[ChangedPath]) -> RuntimeSelection:
         selection = RuntimeSelection()
         changed_python_source = False
+        deleted_paths = {change.path for change in changes if change.status == "D"}
         for change in changes:
             path = change.path
             pattern = full_run_pattern(path)
@@ -358,7 +363,7 @@ class RuntimeSelector:
                 continue
             if change.status in ADDED_OR_DELETED:
                 self.select_directory_listers(selection, path)
-            if is_test_file(path):
+            if is_test_file(path) and not is_migration(path):
                 if change.status != "D":
                     selection.tests.add(path)
                 continue
@@ -372,7 +377,7 @@ class RuntimeSelector:
             self.select_for_python_change(selection, FileChange.between(path, before, after))
             changed_python_source = True
         if changed_python_source:
-            self.select_subprocess_tests(selection)
+            selection.tests.update(test for test in SUBPROCESS_TESTS if test not in deleted_paths)
         if selection.reasons:
             selection.mode = "fallback"
         return selection
@@ -381,9 +386,6 @@ class RuntimeSelector:
         selection.tests |= self.test_map.tests_for_units([unit_id])
         if unit_id in self.test_map.global_unit_ids:
             selection.reasons.append(f"global:{label}")
-
-    def select_subprocess_tests(self, selection: RuntimeSelection) -> None:
-        selection.tests.update(SUBPROCESS_TESTS)
 
     def select_directory_listers(self, selection: RuntimeSelection, path: str) -> None:
         directory = str(PurePosixPath(path).parent)
@@ -478,8 +480,8 @@ def hybrid_tests(runtime: RuntimeSelection, snob: SnobSelection | None) -> froze
 def selection_output(runtime: RuntimeSelection, snob: SnobSelection | None, map_path: Path) -> dict[str, Any]:
     tests = hybrid_tests(runtime, snob)
     full_run_reasons = list(runtime.reasons) if tests is None else []
-    if tests is None and not full_run_reasons:
-        full_run_reasons = [f"snob:{reason}" for reason in (snob.reasons if snob else ("no_selection",))]
+    if tests is None and not runtime.needs_full_run:
+        full_run_reasons += [f"snob:{reason}" for reason in (snob.reasons if snob else ("no_selection",))]
     return {
         "combined": {"tests": sorted(tests or ()), "count": len(tests or ())},
         "ast": {"full_run_reasons": full_run_reasons},

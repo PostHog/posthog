@@ -81,6 +81,20 @@ def select(changes: list[ChangedPath]) -> frozenset[str] | None:
             [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
             {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
         ),
+        (
+            "migration named like a test falls back to snob",
+            [ChangedPath("M", "posthog/clickhouse/migrations/0999_events_test.py")],
+            {"posthog/test/test_snob_pick.py", *SUBPROCESS_TESTS},
+        ),
+        (
+            "renamed subprocess test is not selected under its old path",
+            [
+                ChangedPath("M", "posthog/api/views.py"),
+                ChangedPath("D", "posthog/hogql/test/test_no_django_imports.py"),
+                ChangedPath("A", "posthog/hogql/test/test_django_free_imports.py"),
+            ],
+            {"posthog/hogql/test/test_django_free_imports.py", "posthog/api/test/test_event_definition_python.py"},
+        ),
     ]
 )
 def test_selects_tests_for_changed_files(_name: str, changes: list[ChangedPath], expected: set[str] | None) -> None:
@@ -150,6 +164,13 @@ PYTHON_RECORD = {
             "return 30",
             "reach",
             {"posthog/test/test_snob_pick.py"},
+        ),
+        (
+            "method added to an existing class reaches importers",
+            "    def render(self):",
+            "    def summary(self):\n        return 5\n\n    def render(self):",
+            "reach",
+            {"posthog/test/test_build.py", "posthog/test/test_render.py", "posthog/test/test_views.py"},
         ),
         (
             "added function selects nothing on its own",
@@ -253,11 +274,19 @@ def test_unread_file_output_follows_snob(
             True,
         ),
         (
-            "migration without snob names only the migration",
+            "migration without snob names the migration and the missing snob",
             [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
             None,
             set(),
-            ["model_change:posthog/migrations/0999_add_field.py"],
+            ["model_change:posthog/migrations/0999_add_field.py", "snob:no_selection"],
+            False,
+        ),
+        (
+            "migration with failed snob names the migration and the snob failure",
+            [ChangedPath("A", "posthog/migrations/0999_add_field.py")],
+            SnobSelection.from_output({"snob": {"status": "error"}}),
+            set(),
+            ["model_change:posthog/migrations/0999_add_field.py", "snob:snob_error"],
             False,
         ),
     ]
