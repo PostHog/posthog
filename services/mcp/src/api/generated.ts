@@ -60701,6 +60701,8 @@ export namespace Schemas {
          * @nullable
          */
       ensure_experience_continuity: boolean | null;
+      /** Whether the flag was deleted. */
+      deleted: boolean;
     }
 
     export interface FlagWindow {

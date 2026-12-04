@@ -89,6 +89,18 @@ class TestFlagWindowJudgment(APIBaseTest):
             False,
         )
 
+    def test_lists_whether_the_flag_was_deleted(self) -> None:
+        window = self._window(self.flags[0], FlagWindowState.SUSPICIOUS)
+        FlagObservationWindow.objects.for_team(self.team.pk).filter(id=window.id).update(
+            config_before={**_config(25), "deleted": True}
+        )
+
+        response = self.client.get(self._url())
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        (listed,) = response.json()["results"]
+        assert (listed["config_before"]["deleted"], listed["config_after"]["deleted"]) == (True, False)
+
     def test_lists_no_window_of_a_flag_the_member_is_denied(self) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}

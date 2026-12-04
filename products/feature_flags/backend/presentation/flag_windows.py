@@ -48,6 +48,7 @@ class FlagWindowConfigSerializer(serializers.Serializer):
     ensure_experience_continuity = serializers.BooleanField(
         allow_null=True, help_text="Whether a person keeps their value when they log in."
     )
+    deleted = serializers.BooleanField(help_text="Whether the flag was deleted.")
 
 
 class FlagWindowSerializer(serializers.Serializer):
