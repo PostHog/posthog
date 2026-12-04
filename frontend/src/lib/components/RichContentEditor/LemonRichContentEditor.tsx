@@ -11,7 +11,6 @@ import { useRef, useState } from 'react'
 
 import { IconEye, IconImage, IconPencil } from '@posthog/icons'
 
-import { TextContent } from 'lib/components/Cards/TextCard/TextContent'
 import { EmojiPickerPopover } from 'lib/components/EmojiPicker/EmojiPickerPopover'
 import { useRichContentEditor } from 'lib/components/RichContentEditor'
 import { EmojiSuggestionExtension } from 'lib/components/RichContentEditor/EmojiSuggestionExtension'
@@ -22,6 +21,7 @@ import { createEditor } from 'lib/components/RichContentEditor/utils'
 import { useUploadFiles } from 'lib/hooks/useUploadFiles'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonFileInput } from 'lib/lemon-ui/LemonFileInput'
+import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
 import { emojiUsageLogic } from 'lib/lemon-ui/LemonTextArea/emojiUsageLogic'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { Spinner } from 'lib/lemon-ui/Spinner'
@@ -224,9 +224,10 @@ const RichContent = ({ editor, className }: { editor: TTEditor; className?: stri
     const text = editor?.getText(serializationOptions)
 
     return (
-        <TextContent
-            text={text && text.length != 0 ? text : '_Nothing to preview_'}
-            className={cn('p-2 rounded-t', className)}
-        />
+        <div className={cn('w-full p-2 rounded-t', className)}>
+            <LemonMarkdown className="overflow-auto">
+                {text && text.length != 0 ? text : '_Nothing to preview_'}
+            </LemonMarkdown>
+        </div>
     )
 }

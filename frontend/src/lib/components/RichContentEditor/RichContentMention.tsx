@@ -1,4 +1,5 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
+import { useEffect } from 'react'
 
 import { ProfilePicture, Tooltip } from '@posthog/lemon-ui'
 
@@ -9,8 +10,17 @@ import { membersLogic } from '~/models/membersLogic'
 
 export const RichContentMention = ({ id }: { id?: number }): JSX.Element => {
     const { meFirstMembers } = useValues(membersLogic)
+    const { ensureAllMembersLoaded } = useActions(membersLogic)
 
     const member = meFirstMembers.find((member) => member.user.id === id)
+
+    // A mention can render on a page that never loaded the organization's members.
+    useEffect(() => {
+        if (!member) {
+            ensureAllMembersLoaded()
+        }
+    }, [member, ensureAllMembersLoaded])
+
     const isQuill = useFeatureFlag('TODAY_RAIL_NAV')
     const pill = (
         <span className="ph-no-capture bg-fill-highlight-100 px-1 rounded font-medium">
