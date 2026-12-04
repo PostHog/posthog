@@ -2,7 +2,7 @@
 name: migrating-from-email-providers
 metadata:
   audience: customer
-description: 'Move a team from an email API provider such as Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog: import the suppression list, unsubscribes, topics, mailing lists, templates and automations with the provider-imports tools, then walk through DNS, template review and the cutover. Use when asked to migrate, move, switch, copy or import from Resend, Postmark, SendGrid, Mailgun or Mailchimp to PostHog, "switch to PostHog", or to bring suppressions, unsubscribes, email templates or the images they use from another provider. For Customer.io automations use migrating-from-customer-io.'
+description: 'Move a team from an email API provider such as Resend, Postmark, SendGrid, Mailgun, Mailchimp or Braze to PostHog: import the suppression list, unsubscribes, topics, mailing lists, templates and automations with the provider-imports tools, then walk through DNS, template review and the cutover. Use when asked to migrate, move, switch, copy or import from Resend, Postmark, SendGrid, Mailgun, Mailchimp or Braze to PostHog, "switch to PostHog", or to bring suppressions, unsubscribes, email templates or the images they use from another provider. For Customer.io automations use migrating-from-customer-io.'
 ---
 
 # Moving from another email provider
@@ -11,7 +11,7 @@ PostHog copies a team's data in one background import. The team then sets up DNS
 
 Call `provider-imports-providers` first. It lists the tools this project can import from, the steps of each, and the next steps to read out at the end. If the team's tool isn't listed, the import isn't turned on for this project, so stop and say so.
 
-The sections below use Resend as the example. For Postmark, also read [Postmark](#postmark), for SendGrid, [SendGrid](#sendgrid), for Mailgun, [Mailgun](#mailgun), and for Mailchimp, [Mailchimp](#mailchimp).
+The sections below use Resend as the example. For Postmark, also read [Postmark](#postmark), for SendGrid, [SendGrid](#sendgrid), for Mailgun, [Mailgun](#mailgun), for Mailchimp, [Mailchimp](#mailchimp), and for Braze, [Braze](#braze).
 
 ## What moves
 
@@ -150,3 +150,25 @@ Follow the same steps, with these differences.
 | Campaigns                                               | Library templates in Liquid                                                 | Fixes the notes and sends a test                 |
 
 `*|FNAME|*`, `*|LNAME|*` and `*|EMAIL|*` read the person properties `first_name`, `last_name` and `email`. Other merge tags read the person property of the same name, such as `*|COMPANY|*` reading `COMPANY`, and `contacts` copies those from the merge fields to each subscribed contact's person. The team sends them to PostHog for people who join later. Simple `*|IF:|*` conditions convert to Liquid. Any tag PostHog can't convert stays as written and is named in the template's notes. Images stay on Mailchimp's servers until step 9 copies them, so do that before the team closes the account. Hidden groups, customer journeys, classic automations, signup forms and reports stay behind.
+
+## Braze
+
+Follow the same steps, with these differences.
+
+**Instance and key.** Pass the `instance` setting, such as `US-01` or `EU-01`, from the REST endpoint on the user's Braze API Keys page (Settings, APIs and Identifiers). A key works only on its own instance. Ask for a new REST API key with the permissions the chosen steps need: `email.hard_bounces` for `suppressions`, `email.unsubscribe` for `opt_outs`, `segments.list`, `users.export.segment` and `subscription.groups.get` for `contacts`, `users.export.ids` for `push_devices`, and `templates.email.list`, `templates.email.info`, `content_blocks.list` and `content_blocks.info` for `templates`. Braze can't change a key's permissions later, and a key without one is refused before the run starts, with each missing permission named. Ask the user to delete the key once the import ends.
+
+**Contacts.** Braze lists users only by segment, so `contacts` exports each segment and imports everyone it finds. Users in no segment stay behind, so ask the user to create a segment with no filters in Braze first if they want everyone. Exports take a while, and an hour or more for a very large workspace. A workspace that sends exports to its own S3, Azure or Google Cloud bucket can't use `contacts`, and the step says so. Users match people by email, and users without one are skipped. The Braze external ID and Braze ID become the person properties `braze_external_id` and `braze_id`, and custom attributes keep their Braze names. Users who unsubscribed from email stay out of every cohort and are opted out of marketing email. Braze lists no subscription groups, so each email group a user has a status in becomes a category, and users who left it are opted out of it.
+
+**Push devices.** `push_devices` reads each imported user's iOS and Android push tokens. An Apple device goes to the Apple channel whose bundle ID matches the app's name in Braze, or to the only Apple channel. Devices with notifications turned off, and users who unsubscribed from push, are skipped and counted. Web push stays behind.
+
+| Braze                     | In PostHog                                                 | What the team does                              |
+| ------------------------- | ---------------------------------------------------------- | ----------------------------------------------- |
+| Hard bounces              | Suppression list, blocks all email                         | Nothing                                         |
+| Email unsubscribes        | Opted out of all marketing email                           | Nothing                                         |
+| Spam reports              | Nothing, Braze's API doesn't share them                    | Exports them from Braze and uploads them        |
+| Users in segments         | People, matched by email, and a static cohort per segment  | Checks the people and cohorts                   |
+| Email subscription groups | A category each, opt-outs for who left                     | Puts the matching templates in that category    |
+| Email templates           | Library templates in Liquid, with Content Blocks pasted in | Fixes the notes, chooses a sender, sends a test |
+| Canvases and campaigns    | Nothing                                                    | Rebuilds them as workflows and broadcasts       |
+
+`{{${first_name}}}`, `{{${last_name}}}` and `{{${email_address}}}` read the person properties `first_name`, `last_name` and `email`, `{{custom_attribute.${name}}}` reads the person property of that name, and `{{api_trigger_properties.${name}}}` reads `variables.name`. Connected Content, `abort_message`, catalogs and other Braze-only tags show as text and are named in the template's notes. Drag-and-drop templates stay behind, because Braze's API doesn't share them.

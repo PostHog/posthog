@@ -233,6 +233,11 @@ function keyNoun(provider: ImportProviderOptionApi): 'token' | 'API key' {
 // Catches a value copied with extra characters before Start sends it to the tool.
 // The hint waits for `length` characters, because a shorter value is usually still being typed.
 const API_KEY_FORMATS: Record<string, { pattern: RegExp; length: number; hint: string }> = {
+    braze: {
+        length: 36,
+        pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        hint: "This doesn't look like a Braze REST API key, which has 36 characters in five groups. Check that you copied the key itself, not its name or the REST endpoint.",
+    },
     postmark: {
         length: 36,
         pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
