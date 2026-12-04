@@ -39,7 +39,9 @@ from posthog.dataclasses import frozen
 from posthog.models import Team, User
 from posthog.permissions import get_authenticator_scoped_team_ids
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.artefact_schemas import (
     DISMISSAL_REASON_WRONG_ASSIGNEE,
     DISMISSAL_REASON_WRONG_REPO,
@@ -234,7 +236,11 @@ def user_can_steer_scouts(user: User, canonical_team: Team) -> bool:
     """The user leg of the notes-write gate: access to the canonical project + `llm_skill` editor."""
     if not canonical_team.all_users_with_access().filter(pk=user.pk).exists():
         return False
-    return UserAccessControl(user=user, team=canonical_team).check_access_level_for_resource("llm_skill", "editor")
+    return authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=canonical_team.id),
+        action=Action.EDIT,
+        subject=Subject(user_id=user.pk),
+    )
 
 
 def _describe(reports: Sequence[SignalReport]) -> list[tuple[SignalReport, _Outcome]]:

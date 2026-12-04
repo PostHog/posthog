@@ -89,7 +89,7 @@ def check(requests: Sequence[CheckRequest], context: Context | None) -> list[boo
 def reuse(access: UserAccessControl, permissions: UserPermissions | None = None) -> None:
     """Let the checks in the current session read rules and memberships that a view already loaded."""
     session = current()
-    if session is None or not isinstance(access.user, User) or not session.can_cache():
+    if session is None or session.fresh or not isinstance(access.user, User) or not session.can_cache():
         return
     key = _principal_key(access.user)
     session.users.setdefault(access.user.pk, access.user)
@@ -207,8 +207,18 @@ def _check_membership(session: Session, request: CheckRequest) -> bool:
             return False
     else:
         organization_id = UUID(resource.id)
-    membership = get_cached_organization_membership(organization_id, principal)
+    membership = _organization_membership(session, organization_id, principal)
     return membership is not None and membership.effective_level >= level
+
+
+def _organization_membership(session: Session, organization_id: UUID, user: User) -> OrganizationMembership | None:
+    if session.fresh:
+        return (
+            OrganizationMembership.objects.filter(organization_id=organization_id, user_id=user.pk)
+            .select_related("organization")
+            .first()
+        )
+    return get_cached_organization_membership(organization_id, user)
 
 
 def _check_membership_type(session: Session, request: CheckRequest) -> bool:
@@ -237,6 +247,14 @@ def _check_project(
     team = cast(Team, access.team)
     if action == Action.MANAGE_ACCESS:
         return access.check_can_modify_access_levels_for_object(team)
+    if session.fresh:
+        membership = access.organization_membership
+        if membership is None:
+            return False
+        fresh_level = UserTeamPermissions.resolve_membership_level(
+            organization=membership.organization, organization_membership=membership, team=team, user=user
+        )
+        return fresh_level is not None and fresh_level >= level
     key = (user.pk, project_id)
     user_level = (
         session.project_levels[key]
@@ -302,7 +320,7 @@ def _project_id(resource: Resource) -> int | None:
 
 
 def _load_subjects_by_project(session: Session, requests: Sequence[CheckRequest]) -> None:
-    if len(requests) < 2 or not session.can_cache():
+    if len(requests) < 2 or session.fresh or not session.can_cache():
         return
     user_ids_by_project: dict[int, set[int]] = defaultdict(set)
     for request in requests:
@@ -331,7 +349,7 @@ def _load_subjects_by_project(session: Session, requests: Sequence[CheckRequest]
 
 def _load_projects(session: Session, requests: Sequence[CheckRequest]) -> None:
     """Load every project of a batch with one query, instead of one query for each project."""
-    if len(requests) < 2 or not session.can_cache():
+    if len(requests) < 2 or session.fresh or not session.can_cache():
         return
     project_ids: dict[PrincipalKey, tuple[Any, set[int]]] = {}
     for request in requests:
@@ -356,13 +374,16 @@ def _load_projects(session: Session, requests: Sequence[CheckRequest]) -> None:
 
 def _access(session: Session, principal: Any, team_id: int) -> UserAccessControl | None:
     key = _principal_key(principal)
-    if key in session.access:
+    cached = session.access.get(key)
+    if cached is not None and (not session.fresh or (cached.team is not None and cached.team.pk == team_id)):
         # v1 keeps one instance per team, sharing the user's membership and roles across them.
-        return session.access[key].for_team_ids([team_id]).get(team_id)
+        return cached.for_team_ids([team_id]).get(team_id)
     team = Team.objects.filter(pk=team_id).first()
     if team is None:
         return None
     access = UserAccessControl(user=cast(User, principal), team=team)
+    if session.fresh and isinstance(principal, User):
+        access.__dict__["_organization_membership"] = _organization_membership(session, team.organization_id, principal)
     if session.can_cache():
         session.access[key] = access
     return access

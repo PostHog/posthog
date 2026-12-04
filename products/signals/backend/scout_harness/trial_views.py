@@ -18,10 +18,13 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.auth import OAuthAccessTokenAuthentication
 from posthog.clickhouse.query_tagging import private_capture_context
 from posthog.models import Team, User
+from posthog.permissions import request_subject
 from posthog.storage import object_storage
 from posthog.temporal.common.client import sync_connect
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.scout_harness.run_gates import (
     check_fleet_gates,
@@ -89,8 +92,10 @@ class ScoutTrialConfigMixin(ScoutTrialComparisonMixin):
         ):
             raise exceptions.PermissionDenied("Scout runs cannot start or inspect operator trials.")
         team = self.team.parent_team or self.team
-        if not UserAccessControl(user=cast(User, request.user), team=team).check_access_level_for_resource(
-            "llm_skill", "editor"
+        if not authorization.check(
+            resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+            action=Action.EDIT,
+            subject=request_subject(request),
         ):
             raise exceptions.PermissionDenied("Skill editor access is required to run scout variants.")
         try:

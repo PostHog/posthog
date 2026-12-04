@@ -14,7 +14,9 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.transactional_email import is_transactional_email_configured
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.facade.api import signal_emitting_scanner_ids
 from products.signals.backend.first_report_completion import first_report_completion_notifications_enabled
 from products.signals.backend.first_report_experiment import (
@@ -198,8 +200,10 @@ class InboxOnboarding:
 
         pilot = self._validate_pilot(draft)
         if pilot and self.team.parent_team_id:
-            if not UserAccessControl(user=self.user, team=self.team.parent_team).check_access_level_for_resource(
-                "task", "editor"
+            if not authorization.check(
+                resource=Resource(type=ResourceType.TASK, project_id=self.team.parent_team_id),
+                action=Action.EDIT,
+                subject=Subject(user_id=self.user.pk),
             ):
                 raise InboxOnboardingPermissionError(
                     "Activating this pilot requires task editor access on the parent project."
