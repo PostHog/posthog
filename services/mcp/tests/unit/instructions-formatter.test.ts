@@ -377,6 +377,7 @@ describe('InstructionsFormatter', () => {
             for (const rendered of [
                 formatter.buildToolsInstructions({ ...fullCtx, tools }),
                 formatter.buildExecCommandReference({ ...fullCtx, tools }),
+                formatter.buildCompactExecCommandReference({ ...fullCtx, tools, cliLearnLayout: true }),
             ]) {
                 expect(rendered.includes('use Replay Vision instead of SQL over the replay tables')).toBe(expected)
                 expect(rendered.includes('{replay_vision}')).toBe(false)
@@ -397,6 +398,7 @@ describe('InstructionsFormatter', () => {
             for (const rendered of [
                 formatter.buildToolsInstructions({ ...fullCtx, tools }),
                 formatter.buildExecCommandReference({ ...fullCtx, tools }),
+                formatter.buildCompactExecCommandReference({ ...fullCtx, tools, cliLearnLayout: true }),
             ]) {
                 expect(rendered.includes('Create it with `endpoint-create` only after they agree')).toBe(expected)
                 expect(rendered.includes('{endpoints_routing}')).toBe(false)

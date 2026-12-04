@@ -243,6 +243,9 @@ describe('the cli command reference', () => {
             })
 
             expect(unreachable).toEqual([])
+            for (const guide of guides.keys()) {
+                expect(cliReference).toContain(`- ${guide}: `)
+            }
         }
     )
 })
