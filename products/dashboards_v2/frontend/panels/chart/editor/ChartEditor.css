@@ -1,0 +1,12 @@
+.ChartEditor {
+    /* Cancels the drawer body's side padding, so a section's dividing line runs edge to edge. */
+    margin-inline: -1rem;
+    border-inline: 0;
+    border-radius: 0;
+}
+
+.ChartEditor__note {
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}
