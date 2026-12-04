@@ -66,6 +66,26 @@ describe('emailEditorAdapter', () => {
         expect(emailDocumentFromValue({ html: '<p>a</p>', design }).document?.doc).toEqual(doc)
     })
 
+    it("keeps a stacked menu's separator when it opens again, without sending it", () => {
+        const menu = {
+            type: 'emailMenu',
+            attrs: {
+                items: [
+                    { text: 'Home', url: 'https://example.com' },
+                    { text: 'Blog', url: 'https://example.com/blog' },
+                ],
+                layout: 'vertical',
+                separator: '•',
+            },
+        }
+        const design = designForDocument({ type: 'doc', content: [menu] }, '<p>a</p>')
+
+        const reopened = emailDocumentFromValue({ html: '<p>a</p>', design }).document?.doc
+
+        expect(reopened?.content?.[0].attrs).toMatchObject({ layout: 'vertical', separator: '•' })
+        expect(renderEmailHtmlModule.renderEmailHtml(reopened ?? {})).not.toContain('ph-menu-sep"')
+    })
+
     it('opens as one HTML block holding the stored html in an editor that cannot read its document', () => {
         const doc = {
             type: 'doc',

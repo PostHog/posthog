@@ -39,7 +39,7 @@ export function EmailMenuBlockView({ node, selected, editor }: NodeViewProps): J
                 {items.length ? (
                     items.map((item, index) => (
                         <Fragment key={index}>
-                            {index > 0 && separator ? (
+                            {index > 0 && separator && layout !== 'vertical' ? (
                                 <span style={{ ...itemStyle, color: textColor }}>{separator}</span>
                             ) : null}
                             <span

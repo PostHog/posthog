@@ -304,7 +304,7 @@ function menuContent(node: JSONContent, page: EmailPageStyle, outer: EmailSides)
             linkColor: style.linkColor ?? page.linkColor,
             align: style.textAlign ?? 'center',
             layout,
-            separator,
+            separator: layout === 'vertical' ? '' : separator,
             padding: `${number(style.innerPaddingY, DEFAULT_MENU_PADDING_Y)}px ${number(style.innerPaddingX, DEFAULT_MENU_PADDING_X)}px`,
             containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
         },
