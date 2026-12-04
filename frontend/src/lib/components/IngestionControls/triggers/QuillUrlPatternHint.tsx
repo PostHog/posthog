@@ -2,7 +2,7 @@ import { Item, ItemContent, ItemDescription } from '@posthog/quill'
 
 const CODE_CLASS = 'rounded-sm bg-muted px-1 font-mono'
 
-export function QuillUrlPatternHint(): JSX.Element {
+export function QuillUrlPatternHint({ mentionScreenNames = false }: { mentionScreenNames?: boolean }): JSX.Element {
     return (
         <Item tone="info" size="sm">
             <ItemContent>
@@ -19,6 +19,17 @@ export function QuillUrlPatternHint(): JSX.Element {
                     <code data-quill className={CODE_CLASS}>
                         https://example.com/checkout.*
                     </code>
+                    .
+                    {mentionScreenNames && (
+                        <>
+                            {' '}
+                            On mobile, patterns match the full screen name, for example{' '}
+                            <code data-quill className={CODE_CLASS}>
+                                CheckoutScreen.*
+                            </code>
+                            .
+                        </>
+                    )}
                 </ItemDescription>
             </ItemContent>
         </Item>

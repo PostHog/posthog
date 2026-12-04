@@ -1,4 +1,4 @@
-import type { BreakdownFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
+import type { BreakdownFilter, CompareFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
 import type { BreakdownType } from '~/types'
 import {
     type CohortPropertyFilter,
@@ -14,6 +14,7 @@ import {
     type BreakdownFilterValue,
     breakdownPicks,
 } from '../breakdown/breakdownFilterSpec'
+import { COMPARE_FILTER_TYPE, COMPARE_PREVIOUS, type CompareTo } from '../compare/compareFilterSpec'
 import type { AppliedFilter } from '../filtersContext'
 import {
     PROPERTY_FILTER_TYPE,
@@ -89,4 +90,13 @@ export function analyticsBreakdownFilter(filters: AppliedFilter[], kind: string)
         return { breakdown: picks[0].key, breakdown_type: picks[0].type as BreakdownType }
     }
     return { breakdowns: picks.map(({ key, type }) => ({ property: key, type: type as MultipleBreakdownType })) }
+}
+
+/** The compare filter as the `compareFilter` v1 dashboard filters apply to every query kind that takes one. */
+export function analyticsCompareFilter(filters: AppliedFilter[]): CompareFilter | undefined {
+    const compare = filters.find((filter) => filter.type === COMPARE_FILTER_TYPE)?.value as CompareTo | undefined
+    if (!compare) {
+        return undefined
+    }
+    return compare === COMPARE_PREVIOUS ? { compare: true } : { compare: true, compare_to: compare }
 }
