@@ -251,6 +251,37 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertEqual(len(data["popular_dashboards"]), 1)
         self.assertEqual(data["popular_dashboards"][0]["name"], "Top dashboard")
 
+    @parameterized.expand([("legacy", False), ("most_specific", True)])
+    def test_popular_dashboards_follow_each_users_rules(self, _name: str, most_specific: bool) -> None:
+        Organization.objects.filter(pk=self.organization.pk).update(
+            uses_most_specific_access_resolution=most_specific,
+            available_product_features=[{"key": AvailableFeature.ACCESS_CONTROL, "name": "Access control"}],
+            usage={"events": {"usage": 0, "limit": None}},
+        )
+        now = timezone.now()
+        Dashboard.objects.create(team=self.team, name="Open", last_accessed_at=now)
+        restricted = Dashboard.objects.create(team=self.team, name="Restricted", last_accessed_at=now)
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard", resource_id=str(restricted.id), access_level="none"
+        )
+        admin = User.objects.create_and_join(
+            self.organization, "admin@example.com", "password", level=OrganizationMembership.Level.ADMIN
+        )
+
+        self.client.force_login(admin)
+        admin_names = {
+            d["name"]
+            for d in self.client.get("/api/organizations/@current/welcome/current/").json()["popular_dashboards"]
+        }
+        self.client.force_login(self.user)
+        member_names = {
+            d["name"]
+            for d in self.client.get("/api/organizations/@current/welcome/current/").json()["popular_dashboards"]
+        }
+
+        # The admin's list must not reach the member through the cached part of the payload.
+        assert (admin_names, member_names) == ({"Open", "Restricted"}, {"Open"})
+
     def test_products_in_use_from_ingested_events(self):
         self.team.ingested_event = True
         self.team.save()

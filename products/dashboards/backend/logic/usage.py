@@ -2,7 +2,9 @@ from datetime import datetime
 
 from django.db.models import Count, F, QuerySet
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.dashboards.backend.facade.contracts import TeamDashboardRef
 from products.dashboards.backend.facade.enums import DashboardUsageCount
 from products.dashboards.backend.models.dashboard import Dashboard
@@ -51,8 +53,14 @@ def has_user_created_dashboard(*, team_id: int) -> bool:
     return Dashboard.objects.filter(team__id=team_id, created_by__isnull=False).exists()
 
 
-def by_last_access(*, team_ids: list[int], user_access_control: UserAccessControl, limit: int) -> list[Dashboard]:
-    dashboards = user_access_control.filter_queryset_by_access_level(
-        Dashboard.objects.filter(team_id__in=team_ids), include_all_if_admin=True
-    )
-    return list(dashboards.order_by(F("last_accessed_at").desc(nulls_last=True), "-created_at")[:limit])
+def by_last_access(*, team_ids: list[int], user_id: int, limit: int) -> list[Dashboard]:
+    visible: QuerySet[Dashboard] = Dashboard.objects.none()
+    for team_id in team_ids:
+        # Each team's own rules decide which of its dashboards the user may view.
+        visible |= filter_queryset(
+            Dashboard.objects.filter(team_id__in=[team_id]),
+            resource=Resource(type=ResourceType.DASHBOARD, project_id=team_id),
+            subject=Subject(user_id=user_id),
+            include_all_if_admin=True,
+        )
+    return list(visible.order_by(F("last_accessed_at").desc(nulls_last=True), "-created_at")[:limit])

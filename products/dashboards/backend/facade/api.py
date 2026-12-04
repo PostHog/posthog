@@ -1004,16 +1004,15 @@ def search_dashboards(
     ), total_count
 
 
-def dashboards_by_last_access(
-    *, team_ids: list[int], user_access_control: UserAccessControl, limit: int
-) -> list[DashboardSummary]:
+def dashboards_by_last_access(*, team_ids: list[int], user_id: int, limit: int) -> list[DashboardSummary]:
     """These teams' live dashboards the user may view, most recently opened first.
 
-    Dashboards nobody opened come last, newest first. Org admins see every dashboard.
+    Each team's rules decide its dashboards. Dashboards nobody opened come last, newest first. Org admins see
+    every dashboard.
     """
     if not team_ids:
         return []
-    dashboards = usage_logic.by_last_access(team_ids=team_ids, user_access_control=user_access_control, limit=limit)
+    dashboards = usage_logic.by_last_access(team_ids=team_ids, user_id=user_id, limit=limit)
     return [_to_summary(dashboard) for dashboard in dashboards]
 
 
