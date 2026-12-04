@@ -131,14 +131,7 @@ export function createHogFlowInvocation(
     filterGlobals: HogFunctionFilterGlobals
 ): CyclotronJobInvocationHogFlow {
     // Build default variables from hogFlow, then merge in any provided in globals.variables
-    const defaultVariables =
-        hogFlow.variables?.reduce(
-            (acc, variable) => {
-                acc[variable.key] = variable.default || null
-                return acc
-            },
-            {} as Record<string, any>
-        ) || {}
+    const defaultVariables = buildDefaultVariables(hogFlow)
 
     const mergedVariables = {
         ...defaultVariables,
