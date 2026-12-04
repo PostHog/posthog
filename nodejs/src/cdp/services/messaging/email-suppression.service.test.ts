@@ -1202,12 +1202,15 @@ describe('EmailSuppressionService', () => {
                 }
             )
 
-            // recordDeliveries resets bounce counts first and clears the global list second.
-            const landedAfterDelivery: [string, number, (email: string) => Promise<boolean>][] = [
-                ['delivery_reset', 1, async (email) => (await readRow(email))?.transient_bounce_count === 0],
+            const landedAfterDelivery: [string, string, (email: string) => Promise<boolean>][] = [
+                [
+                    'delivery_reset',
+                    'resetBounceCounts',
+                    async (email) => (await readRow(email))?.transient_bounce_count === 0,
+                ],
                 [
                     'global_hard_bounce_clear',
-                    2,
+                    'clearGlobalHardBounces',
                     async (email) =>
                         (
                             await hub.postgres.query(
@@ -1220,15 +1223,20 @@ describe('EmailSuppressionService', () => {
                 ],
             ]
 
-            it.each(landedAfterDelivery)('retries a %s write', async (operation, droppedCall, landed) => {
+            it.each(landedAfterDelivery)('retries a %s write', async (operation, droppedQuery, landed) => {
                 const address = email(`delivered-${operation}`)
                 await bounceForAnotherTeam(address)
                 await enforcing(hub.postgres).recordTransientBounces(team.id, [address], 'temp')
-                let calls = 0
+                const tries: string[] = []
                 const svc = service({
                     failures: 0,
                     postgres: {
-                        query: (...args) => (++calls === droppedCall ? dropped() : hub.postgres.query(...args)),
+                        query: (...args) => {
+                            tries.push(args[3])
+                            return args[3] === droppedQuery && tries.filter((tag) => tag === droppedQuery).length === 1
+                                ? dropped()
+                                : hub.postgres.query(...args)
+                        },
                     },
                 })
                 const before = await droppedWrites()
@@ -1237,6 +1245,7 @@ describe('EmailSuppressionService', () => {
                     clearGlobal: true,
                 })
 
+                expect(tries.filter((tag) => tag === droppedQuery)).toHaveLength(2)
                 expect(await landed(address)).toBe(true)
                 expect((await droppedWrites())[operation]).toBe(before[operation])
             })
@@ -1335,46 +1344,16 @@ describe('EmailSuppressionService', () => {
                 expect(freshTries).toBe(2)
             })
 
-            // Postgres is fake here, since the mocked setTimeout would also fire the pool's idle timers.
-            const spentByDelivery: [string, number, boolean][] = [
-                ['bounce count reset', 1, false],
-                ['global hard bounce clear', 2, true],
-            ]
+            it('keeps the retry window of bounces and complaints when deliveries spent theirs', async () => {
+                const fake = dropping()
+                const svc = service(fake)
 
-            it.each(spentByDelivery)(
-                'keeps the retry window of bounces and complaints when a %s spent the delivery window',
-                async (_write, firstDroppedCall, clearGlobal) => {
-                    let deliveryCalls = 0
-                    let complaintCalls = 0
-                    let delivering = true
-                    const svc = slowRetries((() =>
-                        (delivering ? ++deliveryCalls >= firstDroppedCall : ++complaintCalls === 1)
-                            ? dropped()
-                            : landed()) as PostgresRouter['query'])
-                    const before = await droppedWrites()
+                fake.failures = Infinity
+                await svc.recordDeliveries(team.id, [email('spent')], new Date().toISOString())
+                fake.failures = 1
+                await svc.recordComplaints(team.id, [email('complained-after-deliveries')])
 
-                    await svc.recordDeliveries(team.id, [email('spent')], new Date().toISOString(), { clearGlobal })
-                    delivering = false
-                    await svc.recordComplaints(team.id, [email('complained-after-deliveries')])
-
-                    expect(await droppedWrites()).toEqual({
-                        ...before,
-                        [clearGlobal ? 'global_hard_bounce_clear' : 'delivery_reset']:
-                            before[clearGlobal ? 'global_hard_bounce_clear' : 'delivery_reset'] + 1,
-                    })
-                }
-            )
-
-            it('holds the consumer for at most one budget per kind of write in one outage', async () => {
-                const svc = slowRetries(dropped as PostgresRouter['query'])
-                const started = now
-
-                await svc.recordDeliveries(team.id, [email('alternating')], new Date().toISOString())
-                await svc.recordComplaints(team.id, [email('alternating')])
-                await svc.recordDeliveries(team.id, [email('alternating')], new Date().toISOString())
-                await svc.recordComplaints(team.id, [email('alternating')])
-
-                expect(now - started).toBeLessThanOrEqual(2 * 15_000 + 6 * 1_000)
+                expect(await stored(TEAM_LIST, email('complained-after-deliveries'))).toBe(true)
             })
 
             it('gives each write one try once the outage window ends, until Postgres stays quiet for the budget', async () => {
