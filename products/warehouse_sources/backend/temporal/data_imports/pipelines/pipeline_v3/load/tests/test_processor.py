@@ -2027,22 +2027,44 @@ class TestPostImportTrigger:
 
     @parameterized.expand(
         [
-            ("cdc_sync_type", "cdc", None),
-            ("scd2_companion_write", "incremental", "scd2_append"),
+            ("post_import_cdc_main_table", "post_import", "cdc", "incremental_merge", 1),
+            ("post_import_cdc_history_lane", "post_import", "cdc", "scd2_append", 0),
+            ("post_import_incremental_history_lane", "post_import", "incremental", "scd2_append", 0),
+            ("ducklake_cdc_main_table", "ducklake", "cdc", "incremental_merge", 1),
+            ("ducklake_cdc_history_lane", "ducklake", "cdc", "scd2_append", 0),
         ]
     )
+    @patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed", return_value=True)
+    @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
-    def test_cdc_finals_do_not_trigger_post_import(
-        self, _case: str, sync_type: str, cdc_write_mode: str | None, mock_connect: AsyncMock
+    def test_only_a_history_lane_skips_the_triggers(
+        self,
+        _case: str,
+        trigger: str,
+        sync_type: str,
+        cdc_write_mode: str,
+        expected_starts: int,
+        mock_connect: AsyncMock,
+        _mock_teams: MagicMock,
+        _mock_allowed: MagicMock,
     ) -> None:
-        # CDC finals land once per flush tick; triggering per tick would spam the fan-out.
+        client = MagicMock()
+        client.start_workflow = AsyncMock(return_value=None)
+        mock_connect.return_value = client
         signal = MagicMock()
         signal.sync_type = sync_type
         signal.cdc_write_mode = cdc_write_mode
+        signal.team_id = 1
+        signal.job_id = "job-1"
+        signal.schema_id = str(uuid.uuid4())
+        signal.source_id = "source-1"
 
-        trigger_post_import_workflow(signal)
+        if trigger == "ducklake":
+            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+        else:
+            trigger_post_import_workflow(signal)
 
-        mock_connect.assert_not_called()
+        assert client.start_workflow.call_count == expected_starts
 
     @parameterized.expand(
         [

@@ -101,13 +101,10 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
     instead. The child starts only when this consumer's `*_load` deployment has Temporal
     client env vars configured; without them the trigger is skipped (load still succeeds).
     """
-    if export_signal.cdc_write_mode == "scd2_append" or export_signal.sync_type == "cdc":
-        # CDC finals land once per flush tick, so registering each one would copy a full
-        # prepared generation into DuckLake continuously. An `incremental_merge` tick does
-        # advance schema.table, so this leaves CDC schemas out of per-generation
-        # registration entirely — a deliberate gap until that cadence is worked out.
-        # scd2_append writes go to the _cdc companion, which the registration's staleness
-        # check discards anyway.
+    if export_signal.cdc_write_mode == "scd2_append":
+        # Next to a main table, a history lane's folder is stale for registration, and its start
+        # would take the schema's one workflow id from the main lane. A history-only schema, whose
+        # table is the history table, stays out until the loader can tell the two apart.
         return
 
     try:
@@ -185,12 +182,10 @@ def trigger_post_import_workflow(export_signal: ExportSignalMessage, table_size_
     start only happens when this `*_load` deployment has Temporal client env vars
     configured; any failure is logged and captured without failing the load.
     """
-    if export_signal.cdc_write_mode == "scd2_append" or export_signal.sync_type == "cdc":
-        # CDC finals land once per flush tick; running the post-import fan-out on every
-        # tick would spam these steps continuously. This also mirrors the pre-existing
-        # workflow behavior: CDC streaming schemas return early from `external-data-job`
-        # with skip_post_import_activities, so these steps never ran per tick there
-        # either. Deliberate gap, same as the DuckLake registration trigger above.
+    if export_signal.cdc_write_mode == "scd2_append":
+        # Next to a main table, a history lane completes its own job while the steps read the main
+        # table, which the main lane's run covers. A history-only schema stays out until the loader
+        # can tell the two apart.
         return
 
     try:
