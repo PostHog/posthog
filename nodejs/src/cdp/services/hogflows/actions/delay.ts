@@ -127,12 +127,21 @@ async function scheduledAtFromInstant(
         throw new Error("'startedAtTimestamp' is not set or is invalid")
     }
 
-    if (!Array.isArray(config.bytecode) || config.bytecode.length === 0) {
+    if (
+        config.bytecode === null ||
+        config.bytecode === undefined ||
+        (Array.isArray(config.bytecode) && config.bytecode.length === 0)
+    ) {
         throw new Error(`Could not read the date to wait for: ${config.bytecode_error ?? 'no compiled expression'}`)
     }
 
     const globals = { ...invocation.filterGlobals, variables: invocation.state.variables }
-    const { execResult, error } = await execHog(config.bytecode, { globals })
+    // Bytecode that is not an array still goes in, so the refusal is counted. It comes back as an error.
+    const { execResult, error } = await execHog(
+        config.bytecode,
+        { globals },
+        { source: 'hog_flow_delay', teamId: invocation.teamId, functionId: invocation.hogFlow.id }
+    )
     const evaluationError = error ?? execResult?.error
     const zone = resolveTimezone(config, invocation.person)
 

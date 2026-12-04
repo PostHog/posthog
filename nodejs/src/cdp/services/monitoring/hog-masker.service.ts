@@ -142,10 +142,11 @@ export class HogMaskerService {
                 const globals = extractGlobals(item)
 
                 // TODO: Catch errors
-                const execHogResult = await execHog(maskingConfig.bytecode, {
-                    globals,
-                    timeout: 50,
-                })
+                const execHogResult = await execHog(
+                    maskingConfig.bytecode,
+                    { globals, timeout: 50 },
+                    { source: 'masking', teamId: item.teamId, functionId: getEntityId(item) }
+                )
 
                 if (!execHogResult.execResult?.result) {
                     continue

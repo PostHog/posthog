@@ -19,7 +19,7 @@ import {
 } from '../types'
 import { currentRuntimeContractHash } from './filter-runtime'
 import { HogErrorClass, classifyHogError } from './hog-error-classification'
-import { execHog } from './hog-exec'
+import { HogInputRejectedError, execHog } from './hog-exec'
 
 // Module-level constants for fixed regex patterns to avoid recompilation
 // These patterns are compiled once at module load and reused for all events
@@ -444,7 +444,11 @@ export async function filterFunctionInstrumented(options: {
         }
 
         reason = 'vm_error'
-        const execHogOutcome = await execHog(filters.bytecode, { globals: filterGlobals })
+        const execHogOutcome = await execHog(
+            filters.bytecode,
+            { globals: filterGlobals },
+            { source: 'filter', teamId: fn.team_id, functionId: fn.id }
+        )
 
         if (execHogOutcome) {
             hogFunctionFilterDuration.observe({ type }, execHogOutcome.durationMs)
@@ -481,6 +485,18 @@ export async function filterFunctionInstrumented(options: {
         const errorClass = classifyFilterError(error, reason, filters)
         hogFunctionFilterErrors.inc({ caller, type, reason, class: errorClass })
 
+        if ((errorClass === 'bug' || errorClass === 'platform') && !(error instanceof HogInputRejectedError)) {
+            // A filter compiled by this runtime, or our own code around it, should not fail this way, so
+            // the bytecode may not be ours. The message can quote the bytecode, so it stays at debug.
+            logger.warn('🦔', `[${fnKind}] Filter failed in a way compiled filters do not`, {
+                functionId: fn.id,
+                teamId: fn.team_id,
+                caller,
+                reason,
+                errorClass,
+                errorName: error instanceof Error ? error.name : typeof error,
+            })
+        }
         logger.debug('🦔', `[${fnKind}] Error filtering function`, {
             functionId: fn.id,
             functionName: fn.name,

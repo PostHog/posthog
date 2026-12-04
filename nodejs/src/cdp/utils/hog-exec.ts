@@ -1,9 +1,11 @@
 import crypto from 'crypto'
+import { Counter } from 'prom-client'
 
-import { DEFAULT_TIMEOUT_MS, ExecOptions, ExecResult, VMState, exec } from '@posthog/hogvm'
+import { DEFAULT_TIMEOUT_MS, ExecOptions, ExecResult, HogVMStateException, VMState, exec } from '@posthog/hogvm'
 
 import { instrumentFn } from '~/common/tracing/tracing-utils'
 import { yieldEventLoopIfNeeded } from '~/common/utils/event-loop-yield'
+import { logger } from '~/common/utils/logger'
 import { createTrackedRE2 } from '~/common/utils/tracked-re2'
 
 import { deadlineError, deadlineRemainingMs } from './deadline'
@@ -17,29 +19,130 @@ type HogExecOutcome = {
     durationMs: number
 }
 
+/** The code path that asked for the run. A label value, so keep the set small. */
+export type HogExecSource =
+    | 'hog_function'
+    | 'filter'
+    | 'hog_flow_filter'
+    | 'hog_flow_delay'
+    | 'masking'
+    | 'inputs'
+    | 'llm_evaluation'
+    | 'logs_transformation'
+
+export type HogExecContext = {
+    source: HogExecSource
+    teamId?: number
+    /** The hog function, hog flow or other config the bytecode belongs to. */
+    functionId?: string
+}
+
+type HogInputRejection = 'bytecode_not_array' | 'bytecode_vm_state' | 'invalid_vm_state' | HogVMStateException['reason']
+
+// Stored config and test runs never produce any of these, so one is someone feeding the VM input it did not make.
+const hogVMRejectedInput = new Counter({
+    name: 'hog_vm_rejected_input_total',
+    help: 'Hog VM input refused before it ran, such as non-array bytecode or a malformed VM state',
+    labelNames: ['reason', 'source'],
+})
+
+/** Input refused before the VM ran. The refusal is already counted and logged where it is created. */
+export class HogInputRejectedError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'HogInputRejectedError'
+    }
+}
+
+function describeShape(value: unknown): { inputType: string; inputSize?: number } {
+    if (Array.isArray(value)) {
+        return { inputType: 'array', inputSize: value.length }
+    }
+    if (value === null) {
+        return { inputType: 'null' }
+    }
+    if (typeof value === 'string') {
+        return { inputType: 'string', inputSize: value.length }
+    }
+    if (typeof value === 'object') {
+        return { inputType: 'object', inputSize: Object.keys(value).length }
+    }
+    return { inputType: typeof value }
+}
+
+function recordRejection(reason: HogInputRejection, input: unknown, context: HogExecContext): void {
+    hogVMRejectedInput.inc({ reason, source: context.source })
+    // The input did not come from the VM or the compiler, so only its shape is logged.
+    logger.warn('🦔', 'Hog VM refused input', {
+        reason,
+        source: context.source,
+        teamId: context.teamId,
+        functionId: context.functionId,
+        ...describeShape(input),
+    })
+}
+
+function looksLikeVMState(value: object): boolean {
+    return 'stack' in value || 'callStack' in value || 'bytecodes' in value
+}
+
 // exec() also accepts a VMState and resumes from it, and a VMState is trusted VM internals. Bytecode
 // comes from stored config, so anything that is not an array is refused here instead of being resumed.
-export async function execHog(bytecode: any, options?: ExecOptions, signal?: AbortSignal): Promise<HogExecOutcome> {
-    if (!Array.isArray(bytecode)) {
-        return invalidBytecodeOutcome()
+// Missing bytecode is not counted: a filter that failed to compile has none.
+function refuseNonArrayBytecode(bytecode: unknown, context: HogExecContext): HogExecOutcome | undefined {
+    if (Array.isArray(bytecode)) {
+        return undefined
     }
-    return await runHog(bytecode, options, signal)
+    if (bytecode !== null && bytecode !== undefined) {
+        const vmState = typeof bytecode === 'object' && looksLikeVMState(bytecode)
+        recordRejection(vmState ? 'bytecode_vm_state' : 'bytecode_not_array', bytecode, context)
+    }
+    return { error: new HogInputRejectedError('Invalid Hog bytecode: expected an array'), durationMs: 0 }
+}
+
+// exec() reads these before it checks anything else, so without this a malformed state throws a
+// TypeError that nobody counts.
+function isResumableState(value: unknown): value is VMState {
+    if (typeof value !== 'object' || value === null || Array.isArray(value) || !('stack' in value)) {
+        return false
+    }
+    const state = value as Partial<VMState>
+    return Array.isArray(state.bytecodes?.root?.bytecode) || Array.isArray(state.bytecode)
+}
+
+export async function execHog(
+    bytecode: unknown,
+    options: ExecOptions | undefined,
+    context: HogExecContext,
+    signal?: AbortSignal
+): Promise<HogExecOutcome> {
+    const refused = refuseNonArrayBytecode(bytecode, context)
+    if (refused) {
+        return refused
+    }
+    return await runHog(bytecode as any[], options, context, signal)
 }
 
 // Only for a VMState that this service produced itself, such as an invocation that an async call suspended.
 export async function resumeHog(
     vmState: VMState,
-    options?: ExecOptions,
+    options: ExecOptions | undefined,
+    context: HogExecContext,
     signal?: AbortSignal
 ): Promise<HogExecOutcome> {
-    return await runHog(vmState, options, signal)
+    if (!isResumableState(vmState)) {
+        recordRejection('invalid_vm_state', vmState, context)
+        return { error: new HogInputRejectedError('Invalid VM state'), durationMs: 0 }
+    }
+    return await runHog(vmState, options, context, signal)
 }
 
-function invalidBytecodeOutcome(): HogExecOutcome {
-    return { error: new Error('Invalid Hog bytecode: expected an array'), durationMs: 0 }
-}
-
-async function runHog(input: any[] | VMState, options?: ExecOptions, signal?: AbortSignal): Promise<HogExecOutcome> {
+async function runHog(
+    input: any[] | VMState,
+    options: ExecOptions | undefined,
+    context: HogExecContext,
+    signal?: AbortSignal
+): Promise<HogExecOutcome> {
     try {
         return await semaphore.run(async () => {
             return await instrumentFn(`hog-exec`, async () => {
@@ -48,7 +151,7 @@ async function runHog(input: any[] | VMState, options?: ExecOptions, signal?: Ab
                     if (passedBefore !== undefined) {
                         return { error: passedBefore, durationMs: 0 }
                     }
-                    return runHogImmediate(input, withinDeadline(options, signal))
+                    return runHogImmediate(input, withinDeadline(options, signal), context)
                 })
                 const passed = deadlineError(signal)
                 return passed !== undefined ? { error: passed, durationMs: result.durationMs } : result
@@ -70,14 +173,23 @@ function withinDeadline(options: ExecOptions | undefined, signal: AbortSignal | 
     return { ...options, timeout: Math.min(options?.timeout ?? DEFAULT_TIMEOUT_MS, Math.ceil(remainingMs) + 1) }
 }
 
-export function execHogImmediate(bytecode: any, options?: ExecOptions): HogExecOutcome {
-    if (!Array.isArray(bytecode)) {
-        return invalidBytecodeOutcome()
+export function execHogImmediate(
+    bytecode: unknown,
+    options: ExecOptions | undefined,
+    context: HogExecContext
+): HogExecOutcome {
+    const refused = refuseNonArrayBytecode(bytecode, context)
+    if (refused) {
+        return refused
     }
-    return runHogImmediate(bytecode, options)
+    return runHogImmediate(bytecode as any[], options, context)
 }
 
-function runHogImmediate(input: any[] | VMState, options?: ExecOptions): HogExecOutcome {
+function runHogImmediate(
+    input: any[] | VMState,
+    options: ExecOptions | undefined,
+    context: HogExecContext
+): HogExecOutcome {
     const now = performance.now()
     let execResult: ExecResult | undefined
     let error: any
@@ -104,6 +216,9 @@ function runHogImmediate(input: any[] | VMState, options?: ExecOptions): HogExec
         })
     } catch (e) {
         error = e
+        if (e instanceof HogVMStateException) {
+            recordRejection(e.reason, input, context)
+        }
     }
 
     return {

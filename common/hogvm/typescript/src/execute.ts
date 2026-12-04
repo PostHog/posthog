@@ -27,6 +27,7 @@ import {
     convertJSToHog,
     getNestedValue,
     HogVMException,
+    HogVMStateException,
     like,
     setNestedValue,
     UncaughtHogVMException,
@@ -208,7 +209,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     if (!Array.isArray(input)) {
         if ('stack' in input) {
             if (!hasValidFrames(input)) {
-                throw new HogVMException('Invalid call frame in VM state', 'contract')
+                throw new HogVMStateException('Invalid call frame in VM state', 'invalid_call_frame')
             }
             vmState = input
         }
@@ -236,7 +237,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
         : []
     for (const upvalue of sortedUpValues) {
         if (!isHogUpValue(upvalue)) {
-            throw new HogVMException('Invalid upvalue in VM state', 'contract')
+            throw new HogVMStateException('Invalid upvalue in VM state', 'invalid_upvalue')
         }
     }
     const upvaluesById: Record<number, HogUpValue> = {}
@@ -359,7 +360,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
 
     function openUpvalueLocation(upvalue: HogUpValue): number {
         if (upvalue.location >= stack.length) {
-            throw new HogVMException(`Invalid upvalue location: ${upvalue.location}`, 'contract')
+            throw new HogVMStateException(`Invalid upvalue location: ${upvalue.location}`, 'invalid_upvalue_location')
         }
         return upvalue.location
     }

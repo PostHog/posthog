@@ -13,9 +13,11 @@ describe('classifyHogError', () => {
 
     const failingFilter = async (hog: string, globals: Partial<HogFunctionFilterGlobals> = {}): Promise<unknown> => {
         const bytecode = await compileHog(hog)
-        const { error, execResult } = await execHog(bytecode, {
-            globals: { event: '$pageview', properties: {}, ...globals },
-        })
+        const { error, execResult } = await execHog(
+            bytecode,
+            { globals: { event: '$pageview', properties: {}, ...globals } },
+            { source: 'filter' }
+        )
         const thrown = error ?? execResult?.error
         expect(thrown).toBeDefined()
         return thrown
@@ -39,7 +41,11 @@ describe('classifyHogError', () => {
         })
 
         it('an aggregate that does not exist in Hog', async () => {
-            const { error, execResult } = await execHog(['_H', 1, 33, 1, 2, 'countDistinctIf', 1], { globals: {} })
+            const { error, execResult } = await execHog(
+                ['_H', 1, 33, 1, 2, 'countDistinctIf', 1],
+                { globals: {} },
+                { source: 'filter' }
+            )
             expect(classifyHogError(error ?? execResult?.error, { runtimeContract: runtime })).toBe('legacy')
         })
     })
@@ -75,7 +81,7 @@ describe('classifyHogError', () => {
         // Replay would time out again, so this is never parked. Read alongside the fleet: many
         // functions hitting it at once is a starved worker, one function is a bad program.
         const bytecode = await compileHog('let i := 0; while (true) { i := i + 1 } return i')
-        const { error, execResult } = await execHog(bytecode, { globals: {}, timeout: 1 })
+        const { error, execResult } = await execHog(bytecode, { globals: {}, timeout: 1 }, { source: 'filter' })
         expect(classifyHogError(error ?? execResult?.error, { runtimeContract: runtime })).toBe('limit')
     })
 

@@ -31,6 +31,19 @@ export class HogVMException extends Error {
     }
 }
 
+export type HogVMStateRejection = 'invalid_call_frame' | 'invalid_upvalue' | 'invalid_upvalue_location'
+
+/** Resume state that the VM refused before indexing anything with it. Valid VM output never produces it. */
+export class HogVMStateException extends HogVMException {
+    reason: HogVMStateRejection
+
+    constructor(message: string, reason: HogVMStateRejection) {
+        super(message, 'contract')
+        this.name = 'HogVMStateException'
+        this.reason = reason
+    }
+}
+
 export class UncaughtHogVMException extends HogVMException {
     type: any
     payload: any

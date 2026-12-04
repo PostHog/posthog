@@ -80,6 +80,7 @@ from products.cdp.backend.presentation.hog_invocations.rerun import (
     HogInvocationRerunRequestSerializer,
     HogInvocationRerunResponseSerializer,
 )
+from products.cdp.backend.services.client_compiled_keys import report_client_compiled_keys
 from products.cdp.backend.services.destination_test_runs import (
     destination_test_run_context,
     record_test_run_request_origins,
@@ -1613,6 +1614,13 @@ class HogFunctionViewSet(
         except Exception:
             hog_function = None
 
+        report_client_compiled_keys(
+            request.data,
+            route="hog_function",
+            team_id=self.team_id,
+            user_id=getattr(request.user, "id", None),
+            authenticator_name=type(request.successful_authenticator).__name__,
+        )
         data = request.data
         tests_saved_config = False
         if data.get("use_draft"):

@@ -1128,6 +1128,8 @@ export class CdpApi {
 
                 const outcome = executeLogTransformation(compoundConfiguration.bytecode, record, hogGlobals, {
                     sensitiveValues,
+                    teamId: team.id,
+                    functionId: compoundConfiguration.id,
                 })
 
                 logs = logs.concat(
@@ -1289,6 +1291,7 @@ export class CdpApi {
             if (currentAction?.type === 'wait_until_condition' && invocation.state.currentAction) {
                 const matched = await matchesWaitUntilCondition(currentAction, filterGlobals, {
                     hogFlowId: isNewHogFlow ? 'new' : id,
+                    teamId: team.id,
                     actionId: currentAction.id,
                 })
                 if (matched) {

@@ -11,14 +11,18 @@ export function execBenchProgram(
     globals: BenchGlobals,
     timeoutMs: number
 ): { execResult?: ExecResult; error?: unknown; durationMs: number } {
-    const { execResult, error, durationMs } = execHogImmediate(bytecode, {
-        globals,
-        timeout: timeoutMs,
-        maxAsyncSteps: 0,
-        functions: {
-            print: () => {},
+    const { execResult, error, durationMs } = execHogImmediate(
+        bytecode,
+        {
+            globals,
+            timeout: timeoutMs,
+            maxAsyncSteps: 0,
+            functions: {
+                print: () => {},
+            },
         },
-    })
+        { source: 'logs_transformation' }
+    )
 
     if (execResult?.finished) {
         execResult.result = convertHogToJS(execResult.result)
