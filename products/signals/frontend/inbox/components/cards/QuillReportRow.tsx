@@ -6,7 +6,7 @@ import { memo } from 'react'
 
 import { canResolveReport } from '@posthog/agent-contracts/signal-report-state'
 import { IconArrowRight, IconEllipsis } from '@posthog/icons'
-import { ProfilePicture } from '@posthog/lemon-ui'
+import { LemonTag, ProfilePicture, Tooltip } from '@posthog/lemon-ui'
 import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
@@ -17,17 +17,37 @@ import { userLogic } from 'scenes/userLogic'
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
+import type { InboxRankingSortField } from '../../logics/inboxFiltersLogic'
 import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
-import { InboxReportSectionKey, SignalReport } from '../../types'
+import { InboxReportSectionKey, SignalReport, SignalReportStatus } from '../../types'
+import { reportOutcomeLabel, reportOutcomeNote } from '../../utils/dismissalReasons'
 import { isReportClaimable, reportClaimant } from '../../utils/reportClaim'
 import { reportOwnerKind } from '../../utils/reportFacts'
 import { QuillReportFacts } from '../detail/QuillReportFacts'
 import { useReportResolve } from '../detail/useReportResolve'
+import { ReportCardLinkStrip } from './ReportCardLinkStrip'
+import { ReportCardPersonalReason } from './ReportCardPersonalReason'
+import { ReportCardRankingPill } from './ReportCardRankingPill'
+import { ReportCardRankingTag } from './ReportCardRankingTag'
+import { ReportCardTagChips } from './ReportCardTagChips'
 import { useReportCardSelection } from './useReportCardSelection'
 import { useReportDismiss } from './useReportDismiss'
 
 // A row stacks its icons in a column, so more than 2 would make the row taller than its text.
 const MAX_ICONS = 2
+
+export interface QuillReportRowDisplay {
+    timestampField: 'created_at' | 'updated_at'
+    /** The active model sort, if any. The row then shows the report's score for that model. */
+    rankingSortField: InboxRankingSortField | null
+    /** The Recommended list asked for score pills. A model sort shows its own tag instead. */
+    rankingPill: boolean
+    /** The list is in the user's personal order. The row then shows the reason for the report's place. */
+    personalSort: boolean
+    hideOwnClaim: boolean
+    showTags: boolean
+    linkStrips: boolean
+}
 
 interface RowAction {
     key: string
@@ -40,11 +60,16 @@ export const QuillReportRow = memo(function QuillReportRow({
     report,
     sectionKey,
     timestampField,
+    rankingSortField,
+    rankingPill,
+    personalSort,
+    hideOwnClaim,
+    showTags,
+    linkStrips,
 }: {
     report: SignalReport
     sectionKey: InboxReportSectionKey
-    timestampField: 'created_at' | 'updated_at'
-}): JSX.Element {
+} & QuillReportRowDisplay): JSX.Element {
     const { user } = useValues(userLogic)
     const { phoneLayout } = useValues(todayShellLogic)
     const listLogic = reportListLogic(sectionListLogicProps(sectionKey))
@@ -52,9 +77,19 @@ export const QuillReportRow = memo(function QuillReportRow({
     const { dismissReport, removeReport, setReportClaimed } = useActions(listLogic)
     const title = reportTitle(report)
     const myUuid = user?.uuid ?? null
-    const claimant = reportClaimant(report)
+    const holder = reportClaimant(report)
+    const claimant = hideOwnClaim && !!myUuid && holder?.uuid === myUuid ? null : holder
     const ownerKind = reportOwnerKind(report, myUuid)
     const open = sectionKey === 'needs-decision' || sectionKey === 'monitoring'
+    const outcomeLabel = reportOutcomeLabel(report)
+    const showsTags = showTags && (report.tags?.length ?? 0) > 0
+    const ranking = rankingSortField ? (
+        <ReportCardRankingTag report={report} sortField={rankingSortField} />
+    ) : rankingPill ? (
+        <ReportCardRankingPill report={report} personalSort={personalSort} />
+    ) : null
+    const personalReason = personalSort ? report.personal_reason : null
+    const linkSummary = linkStrips ? (report.link_summary ?? null) : null
     const sources = reportSourceLine(report)
     const icons = [...new Set(report.source_products?.length ? report.source_products : [undefined])]
         .slice(0, MAX_ICONS)
@@ -117,6 +152,45 @@ export const QuillReportRow = memo(function QuillReportRow({
                         className="mt-0.5 flex flex-wrap items-center gap-x-1.5"
                     />
                 </LinkPrimitive>
+                {(outcomeLabel || ranking || showsTags) && (
+                    <div className="QuillReportRow__extras mt-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-tertiary">
+                        {outcomeLabel && (
+                            <Tooltip title={reportOutcomeNote(report)}>
+                                <LemonTag
+                                    size="small"
+                                    icon={
+                                        <span
+                                            className={
+                                                report.status === SignalReportStatus.RESOLVED
+                                                    ? 'size-1.5 shrink-0 rounded-full bg-success'
+                                                    : 'size-1.5 shrink-0 rounded-full bg-danger'
+                                            }
+                                        />
+                                    }
+                                    data-attr="inbox-report-row-outcome"
+                                >
+                                    {outcomeLabel}
+                                </LemonTag>
+                            </Tooltip>
+                        )}
+                        {ranking}
+                        {showsTags && (
+                            <span className="flex min-w-0 flex-1 items-center">
+                                <ReportCardTagChips report={report} />
+                            </span>
+                        )}
+                    </div>
+                )}
+                {personalReason && (
+                    <div className="QuillReportRow__extras mt-1">
+                        <ReportCardPersonalReason reason={personalReason} />
+                    </div>
+                )}
+                {linkSummary && (
+                    <div className="QuillReportRow__extras @container mt-2 overflow-hidden rounded-md border border-primary [&>*]:border-t-0">
+                        <ReportCardLinkStrip report={report} summary={linkSummary} />
+                    </div>
+                )}
             </div>
             <div className="QuillReportRow__end">
                 {!phoneLayout && (

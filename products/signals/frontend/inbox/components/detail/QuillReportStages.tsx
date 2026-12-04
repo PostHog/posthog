@@ -66,7 +66,7 @@ export function QuillReportStages({
                     <div className="flex flex-wrap items-center gap-1">
                         {/* A report in the Measure stage waits on its checks, so it has no primary action. */}
                         {currentReportStage(report) !== 'measure' && <QuillReportPrimaryAction report={report} />}
-                        <QuillReportAskButton reportId={report.id} />
+                        <QuillReportAskButton report={report} />
                     </div>
                 </div>
                 <Text size="sm" variant="muted" render={<p className="m-0" />} data-attr="inbox-report-stage-question">

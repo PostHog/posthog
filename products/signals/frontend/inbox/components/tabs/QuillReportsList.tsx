@@ -1,7 +1,7 @@
 import './QuillInboxList.scss'
 
 import { useActions, useValues } from 'kea'
-import { ReactNode, Ref } from 'react'
+import { Fragment, ReactNode, Ref } from 'react'
 
 import { Button, Skeleton, Text } from '@posthog/quill'
 
@@ -9,7 +9,7 @@ import 'scenes/project-homepage/today/Today.scss'
 
 import { inboxFiltersLogic } from '../../logics/inboxFiltersLogic'
 import type { MergedReportRow } from '../../utils/flatReportList'
-import { QuillReportRow } from '../cards/QuillReportRow'
+import { QuillReportRow, QuillReportRowDisplay } from '../cards/QuillReportRow'
 import { QuillInboxBulkSelectionBar } from '../shell/QuillInboxBulkSelectionBar'
 import { QuillInboxFilterChips } from '../shell/QuillInboxFilterChips'
 
@@ -19,12 +19,14 @@ function Group({
     title,
     count,
     rows,
-    timestampField,
+    display,
+    firstUnscoredReportId,
 }: {
     title: string
     count: number
     rows: MergedReportRow[]
-    timestampField: 'created_at' | 'updated_at'
+    display: QuillReportRowDisplay
+    firstUnscoredReportId: string | null
 }): JSX.Element | null {
     if (rows.length === 0) {
         return null
@@ -39,12 +41,14 @@ function Group({
             </h2>
             <ol className="QuillReportRows">
                 {rows.map(({ report, sectionKey }) => (
-                    <QuillReportRow
-                        key={report.id}
-                        report={report}
-                        sectionKey={sectionKey}
-                        timestampField={timestampField}
-                    />
+                    <Fragment key={report.id}>
+                        {report.id === firstUnscoredReportId && (
+                            <li className="QuillReportRows__divider" data-attr="inbox-report-list-unscored-divider">
+                                Not scored yet
+                            </li>
+                        )}
+                        <QuillReportRow report={report} sectionKey={sectionKey} {...display} />
+                    </Fragment>
                 ))}
             </ol>
         </section>
@@ -73,7 +77,8 @@ export function QuillReportsList({
     forYou,
     others,
     totalCount,
-    timestampField,
+    display,
+    firstUnscoredReportId,
     emptyCopy,
     emptyInbox,
     banners,
@@ -91,7 +96,9 @@ export function QuillReportsList({
     others: MergedReportRow[]
     /** How many reports the selected states hold on the server, loaded or not. */
     totalCount: number
-    timestampField: 'created_at' | 'updated_at'
+    display: QuillReportRowDisplay
+    /** Under a model sort, the first row the model has not scored. A divider marks where those rows start. */
+    firstUnscoredReportId: string | null
     emptyCopy: string
     emptyInbox: ReactNode
     banners: ReactNode
@@ -149,12 +156,19 @@ export function QuillReportsList({
                 )}
                 {state === 'rows' && (
                     <div className="flex flex-col gap-7">
-                        <Group title="For you" count={forYou.length} rows={forYou} timestampField={timestampField} />
+                        <Group
+                            title="For you"
+                            count={forYou.length}
+                            rows={forYou}
+                            display={display}
+                            firstUnscoredReportId={firstUnscoredReportId}
+                        />
                         <Group
                             title={forYou.length > 0 ? 'All other reports' : 'Reports'}
                             count={count - forYou.length}
                             rows={others}
-                            timestampField={timestampField}
+                            display={display}
+                            firstUnscoredReportId={firstUnscoredReportId}
                         />
                         {pageLoading && <RowsSkeleton count={2} />}
                         {someLoadFailed && (

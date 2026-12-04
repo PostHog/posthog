@@ -477,7 +477,16 @@ export function ReportsTab(): JSX.Element {
                 forYou={groups.forYou}
                 others={groups.others}
                 totalCount={selectedSections.reduce((sum, key) => sum + (sections[key].count ?? 0), 0)}
-                timestampField={timestampField}
+                display={{
+                    timestampField,
+                    rankingSortField,
+                    rankingPill,
+                    personalSort: personalOrder,
+                    hideOwnClaim: scope === INBOX_SCOPE_CLAIMED_BY_YOU,
+                    showTags: tagFilterAvailable,
+                    linkStrips,
+                }}
+                firstUnscoredReportId={firstUnscoredIndex > 0 ? rows[firstUnscoredIndex].report.id : null}
                 emptyCopy={emptyListCopy(scope, narrowed)}
                 emptyInbox={showActivation ? null : <InboxWaitingForWork />}
                 banners={listBanners}

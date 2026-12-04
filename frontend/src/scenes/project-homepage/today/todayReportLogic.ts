@@ -19,6 +19,7 @@ import {
     captureTodayReportOpened,
     discussQuestionProperties,
     parseInboxReportLinkSource,
+    questionSource,
 } from 'products/signals/frontend/inbox/inboxAnalytics'
 import { inboxTaskKickoffLogic } from 'products/signals/frontend/inbox/inboxTaskKickoffLogic'
 import type { ReportDiscussionIntent } from 'products/signals/frontend/inbox/inboxTaskKickoffLogic'
@@ -67,6 +68,14 @@ const INVESTIGATE_QUESTION = 'Investigate this report. Confirm the problem and f
 function marksIn(figureMarks: FigureMarkApi[] | null, text: FigureTextEnumApi): FigureMarkApi[] {
     return (figureMarks ?? []).filter((mark) => mark.text === text)
 }
+
+export interface ReportAskSuggestions {
+    /** The suggestion the box was last filled from, or null when the person typed from scratch. */
+    filledFrom: string | null
+    count: number
+}
+
+const NO_SUGGESTIONS: ReportAskSuggestions = { filledFrom: null, count: 0 }
 
 export interface TodayReportLogicProps {
     reportId: string
@@ -172,10 +181,12 @@ export interface todayReportLogicActions {
     } // todayLogic
     askAboutReport: (
         question: string,
-        surface?: InboxReportActionSurface
+        surface?: InboxReportActionSurface,
+        suggestions?: ReportAskSuggestions
     ) => {
         question: string
         surface: InboxReportActionSurface
+        suggestions: ReportAskSuggestions
     }
     codeQuoteCleared: (signalId: string) => {
         signalId: string
@@ -359,7 +370,11 @@ export const todayReportLogic = kea<todayReportLogicType>([
         codeQuoteRead: (signalId: string, quote: TodayCodeQuoteState) => ({ signalId, quote }),
         codeQuoteCleared: (signalId: string) => ({ signalId }),
         codeQuotePicksCleared: true,
-        askAboutReport: (question: string, surface: InboxReportActionSurface = 'today') => ({ question, surface }),
+        askAboutReport: (
+            question: string,
+            surface: InboxReportActionSurface = 'today',
+            suggestions: ReportAskSuggestions = NO_SUGGESTIONS
+        ) => ({ question, surface, suggestions }),
         expandEvidence: (signalId: string) => ({ signalId }),
         collapseEvidence: (signalId: string) => ({ signalId }),
         openComposer: true,
@@ -665,7 +680,7 @@ export const todayReportLogic = kea<todayReportLogicType>([
                     actions.setDraft(prompt)
                 }
             },
-            askAboutReport: ({ question, surface }) => {
+            askAboutReport: ({ question, surface, suggestions }) => {
                 const report = values.currentReport
                 if (!report || !question || values.askingAi) {
                     return
@@ -676,7 +691,10 @@ export const todayReportLogic = kea<todayReportLogicType>([
                     report,
                     actionType: 'discuss',
                     surface,
-                    extra: discussQuestionProperties({ source: 'typed', suggestionCount: 0 }),
+                    extra: discussQuestionProperties({
+                        source: questionSource(question, suggestions.filledFrom),
+                        suggestionCount: suggestions.count,
+                    }),
                 })
                 actions.askAi(question, surface === 'today' ? 'report_page' : 'inbox_report', report)
             },

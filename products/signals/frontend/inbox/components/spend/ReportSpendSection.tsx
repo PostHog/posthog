@@ -10,7 +10,6 @@ import type { ReportSpendApi } from 'products/signals/frontend/generated/api.sch
 import { reportSpendLogic } from '../../logics/reportSpendLogic'
 import { DetailSection } from '../detail/DetailSection'
 import { RecordedSpend } from './RecordedSpend'
-import { reportSpendLine } from './reportSpendLine'
 
 // Scout runs are shared with the rest of their output, so they stay out of this report's total.
 function reportOwnSpend({ generation, implementation }: ReportSpendApi): number | null {
@@ -37,6 +36,10 @@ export function ReportSpendSection({
     const { spend, spendLoading, failed } = useValues(logic)
     const { refreshSpend } = useActions(logic)
     const ownSpend = spend ? reportOwnSpend(spend) : null
+    // A scout-authored report with no spend of its own has only shared scout runs, so it shows no total.
+    const showsTotal = !!spend && !failed && (ownSpend !== null || !spend.scout_authored)
+    const total = <RecordedSpend amount={ownSpend} description="Report generation and implementation." />
+    const incomplete = ownSpend !== null && !!spend && (spend.generation.incomplete || spend.implementation.incomplete)
 
     return (
         <DetailSection
@@ -46,15 +49,22 @@ export function ReportSpendSection({
             defaultCollapsed
             onToggleCollapsed={onToggleCollapsed}
             meta={
-                spend && !failed && (ownSpend !== null || !spend.scout_authored) ? (
+                showsTotal ? (
                     <span className="text-xs text-secondary" data-attr="report-spend-total">
-                        <RecordedSpend amount={ownSpend} description="Report generation and implementation." />
+                        {total}
                     </span>
                 ) : null
             }
             line={{
                 name: 'Spend',
-                text: failed ? "Couldn't load usage" : spend ? reportSpendLine(spend) : null,
+                text: failed ? (
+                    "Couldn't load usage"
+                ) : showsTotal ? (
+                    <span data-attr="report-spend-total">
+                        {total}
+                        {incomplete && ' so far'}
+                    </span>
+                ) : null,
             }}
         >
             {failed ? (

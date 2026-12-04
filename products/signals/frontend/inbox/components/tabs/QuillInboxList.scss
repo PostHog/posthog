@@ -22,6 +22,22 @@
     list-style: none;
 }
 
+.QuillReportRows__divider {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 12px 12px 4px;
+    font-size: 12px;
+    color: var(--today-muted);
+
+    &::after {
+        flex: 1;
+        height: 1px;
+        content: '';
+        background: var(--today-line);
+    }
+}
+
 .QuillReportRow {
     position: relative;
     display: grid;
@@ -82,6 +98,12 @@
     line-height: 22px;
     color: var(--today-ink);
     text-wrap: pretty;
+}
+
+.QuillReportRow__extras {
+    // Above the link's cover, so the chips, the score and the strip take their own clicks.
+    position: relative;
+    z-index: 1;
 }
 
 .QuillReportRow__end {
