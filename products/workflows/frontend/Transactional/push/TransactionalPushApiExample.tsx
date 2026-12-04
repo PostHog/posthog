@@ -4,6 +4,7 @@ import posthog from 'posthog-js'
 import { Link } from '@posthog/lemon-ui'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
+import { getBackendHost } from 'lib/utils/oauthClient'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -48,7 +49,7 @@ export function TransactionalPushApiExample({
                 thing="code"
                 onCopy={() => posthog.capture('transactional push snippet copied')}
             >
-                {`curl -X POST ${window.location.origin}/api/projects/${currentTeamIdStrict}/messaging/send/push/ \\
+                {`curl -X POST ${getBackendHost() ?? window.location.origin}/api/projects/${currentTeamIdStrict}/messaging/send/push/ \\
   -H "Authorization: Bearer $POSTHOG_PROJECT_SECRET_API_KEY" \\
   -H "Content-Type: application/json" \\
   -H "Idempotency-Key: order-shipped-123" \\

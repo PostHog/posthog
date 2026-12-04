@@ -1,9 +1,10 @@
 import { redactReplayRequests } from './replayRequestRedaction'
 
 const REDACTED_BODY = '[SessionRecording] body redacted as it holds the values of a push send'
-const PUSH_SEND_PATH = /\/messaging\/send\/push(_batch)?\/?(\?|#|$)/
+// The API router also serves each route with a format suffix, such as `.json`.
+const PUSH_SEND_PATH = /\/messaging\/send\/push(_batch)?(\.\w+)?\/?(\?|#|$)/
 // A workflow or broadcast test send, which carries the typed push content and the test person's properties.
-const HOG_FLOW_TEST_SEND_PATH = /\/hog_flows\/[^/?#]+\/invocations\/?(\?|#|$)/
+const HOG_FLOW_TEST_SEND_PATH = /\/hog_flows\/[^/?#]+\/invocations(\.\w+)?\/?(\?|#|$)/
 
 const isSet = (body: unknown): boolean => body !== undefined && body !== null
 
