@@ -28,6 +28,7 @@ from posthog.hogql.constants import LimitContext
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, limit_concurrency
 from posthog.clickhouse.query_tagging import Feature, Product, QueryTags, get_query_tags, tag_queries
 from posthog.cloud_utils import is_cloud, is_hobby
+from posthog.dataclasses import frozen
 from posthog.errors import CH_TRANSIENT_ERRORS, CHQueryErrorUnknownTable
 from posthog.exceptions import ClickHouseAtCapacity, QueryRanConcurrently
 from posthog.exceptions_capture import capture_exception
@@ -1419,6 +1420,321 @@ def _queue_delete_team_recordings(team_ids: list[int], deleted_by: str) -> None:
     asyncio.run(start_all())
 
 
+# Both sources share this checkpoint, so a source switch resumes where the old source stopped.
+# last_called_at only moves forward, so a call that both sources read at the switch changes nothing.
+FEATURE_FLAG_LAST_CALLED_SYNC_KEY = "posthog:feature_flag_last_called_sync:last_timestamp"
+
+
+@frozen
+class _TimeWindow:
+    start: datetime.datetime
+    end: datetime.datetime
+
+
+@frozen
+class _ChunkReads:
+    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]]
+    clickhouse_results: int
+    limit_hit: bool
+    chunk_failures: int
+    first_chunk_error: Exception | None
+    checkpoint: datetime.datetime
+
+
+def _resolve_sync_source() -> str:
+    source = settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_SOURCE
+    if source not in ("events", "flag_evaluations"):
+        logger.warning("Unknown feature flag sync source, reading events instead", source=source)
+        source = "events"
+    return source
+
+
+def _read_sync_checkpoint(redis_client: Redis) -> datetime.datetime:
+    # Get last sync timestamp from Redis or use lookback. A Redis error on this read propagates so
+    # that Celery retries the run. The lookback fallback would rescan up to
+    # FEATURE_FLAG_LAST_CALLED_AT_SYNC_MAX_LOOKBACK_HOURS of chunks that the checkpoint already covers.
+    last_sync_str = redis_client.get(FEATURE_FLAG_LAST_CALLED_SYNC_KEY)
+    last_sync_timestamp = timezone.now() - datetime.timedelta(
+        days=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_LOOKBACK_DAYS
+    )
+    if last_sync_str:
+        try:
+            parsed_timestamp = datetime.datetime.fromisoformat(last_sync_str.decode())
+            # Ensure timezone-aware to avoid comparison issues with timezone.now()
+            last_sync_timestamp = parsed_timestamp if parsed_timestamp.tzinfo else timezone.make_aware(parsed_timestamp)
+        except ValueError as e:
+            logger.warning("Failed to parse last sync timestamp", error=str(e))
+    return last_sync_timestamp
+
+
+def _resolve_sync_window(redis_client: Redis, source: str) -> _TimeWindow:
+    last_sync_timestamp = _read_sync_checkpoint(redis_client)
+
+    # Cap lookback to prevent excessive scanning when checkpoint is stale/missing.
+    # Capture now once to avoid drift between max_lookback and the window end.
+    now = timezone.now()
+    max_lookback = now - datetime.timedelta(hours=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_MAX_LOOKBACK_HOURS)
+    if last_sync_timestamp < max_lookback:
+        logger.warning(
+            "Feature flag sync checkpoint too old, capping lookback",
+            original_checkpoint=last_sync_timestamp.isoformat(),
+            capped_to=max_lookback.isoformat(),
+        )
+        last_sync_timestamp = max_lookback
+
+    # Stop short of now so rows that have not reached ClickHouse or the replica answering this
+    # query yet fall into the next run's window rather than being skipped for good.
+    buffer_seconds = (
+        settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_BUFFER_SECONDS
+        if source == "flag_evaluations"
+        else settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_REPLICATION_BUFFER_SECONDS
+    )
+    return _TimeWindow(start=last_sync_timestamp, end=now - datetime.timedelta(seconds=buffer_seconds))
+
+
+def _split_window(window: _TimeWindow, chunk_size: datetime.timedelta) -> list[_TimeWindow]:
+    chunks: list[_TimeWindow] = []
+    chunk_start = window.start
+    while chunk_start < window.end:
+        chunk_end = min(chunk_start + chunk_size, window.end)
+        chunks.append(_TimeWindow(start=chunk_start, end=chunk_end))
+        chunk_start = chunk_end
+    return chunks
+
+
+def _last_called_query(source: str) -> str:
+    from posthog.models.flag_evaluations.sql import FLAG_EVALUATIONS_TABLE
+
+    # ORDER BY ensures the most recent rows survive if LIMIT truncates results.
+    # Celery forces Workload.OFFLINE, so this query lands on
+    # CLICKHOUSE_OFFLINE_CLUSTER_HOST. There, `events_recent` and
+    # `distributed_events_recent` are both Distributed proxies over the same
+    # `sharded_events_recent` data, but they resolve through different clusters:
+    # `distributed_events_recent` reads the batch-export shard through both of its
+    # replicas, while `events_recent` is pinned to a single replica, so one
+    # unavailable node fails the entire scan with nothing to fall back to.
+    # `posthog/models/event/sql.py` defines the two identically, so dev and CI cannot
+    # tell them apart and no test covers the difference. Check the live offline host
+    # rather than this repo before changing the table.
+    events_query = """
+        SELECT
+            team_id,
+            JSONExtractString(properties, '$feature_flag') as flag_key,
+            max(timestamp) as last_called_at,
+            count() as call_count
+        FROM distributed_events_recent
+        PREWHERE event = '$feature_flag_called'
+          AND inserted_at > %(last_sync_timestamp)s
+          AND inserted_at <= %(current_sync_timestamp)s
+        WHERE JSONExtractString(properties, '$feature_flag') != ''
+          AND timestamp <= %(current_sync_timestamp)s
+        GROUP BY team_id, flag_key
+        ORDER BY last_called_at DESC
+        LIMIT %(limit)s
+    """
+    flag_evaluations_query = f"""
+        SELECT
+            team_id,
+            flag_key,
+            max(timestamp) as last_called_at,
+            count() as call_count
+        FROM {FLAG_EVALUATIONS_TABLE}
+        PREWHERE inserted_at > %(last_sync_timestamp)s
+          AND inserted_at <= %(current_sync_timestamp)s
+        WHERE flag_key != ''
+          AND timestamp <= %(current_sync_timestamp)s
+        GROUP BY team_id, flag_key
+        ORDER BY last_called_at DESC
+        LIMIT %(limit)s
+    """
+    return flag_evaluations_query if source == "flag_evaluations" else events_query
+
+
+def _query_chunk(query: str, chunk: _TimeWindow) -> list[tuple[int, str, datetime.datetime | None, int]]:
+    from posthog.clickhouse.client import sync_execute
+
+    return sync_execute(
+        query,
+        {
+            "last_sync_timestamp": chunk.start,
+            "current_sync_timestamp": chunk.end,
+            "limit": settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT,
+        },
+        settings={
+            "max_execution_time": settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_QUERY_TIMEOUT_SECONDS,
+            # When every replica of a shard lags past max_replica_delay_for_distributed_queries,
+            # the default fallback reads a stale replica and returns a result with rows missing.
+            # The checkpoint would then move past those rows. With the fallback off, ClickHouse
+            # fails the chunk, so the checkpoint stops before it.
+            "fallback_to_stale_replicas_for_distributed_queries": 0,
+        },
+    )
+
+
+def _merge_chunk_rows(
+    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]],
+    rows: list[tuple[int, str, datetime.datetime | None, int]],
+) -> None:
+    for team_id, flag_key, ts, count in rows:
+        key = (team_id, flag_key)
+        existing = merged_results.get(key)
+        if existing is None:
+            merged_results[key] = (ts, count)
+            continue
+        existing_ts, existing_count = existing
+        best_ts: datetime.datetime | None
+        if ts is not None and existing_ts is not None:
+            best_ts = max(ts, existing_ts)
+        else:
+            best_ts = ts if ts is not None else existing_ts
+        merged_results[key] = (best_ts, existing_count + count)
+
+
+def _read_chunks(query: str, chunks: list[_TimeWindow], window_start: datetime.datetime) -> _ChunkReads:
+    # Query ClickHouse in chunks to avoid exceeding max_bytes_to_read.
+    # Merge results across chunks: keep max timestamp per (team_id, flag_key) and sum counts.
+    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]] = {}
+    total_clickhouse_results = 0
+    limit_hit = False
+    chunk_failures = 0
+    first_chunk_error: Exception | None = None
+
+    # The checkpoint may only advance over an unbroken run of successful chunks from
+    # the start of the window. A chunk that fails leaves its window unread, so
+    # everything from that point on has to be retried by the next run rather than
+    # skipped, which would silently lose flag calls.
+    checkpoint_timestamp = window_start
+
+    for chunk in chunks:
+        try:
+            chunk_result = _query_chunk(query, chunk)
+        except Exception as e:
+            # Transient errors are what autoretry_for is for. ClickHouseAtCapacity in
+            # particular means the cluster is already shedding load, so the useful
+            # response is to abandon the run and let Celery retry it with backoff rather
+            # than keep querying. Swallowing one here would report a successful sync and
+            # skip the retry that recovers these runs today.
+            if isinstance(e, FEATURE_FLAG_SYNC_TRANSIENT_ERRORS):
+                raise
+
+            chunk_failures += 1
+            if first_chunk_error is None:
+                first_chunk_error = e
+            logger.warning(
+                "Feature flag sync chunk failed",
+                chunk_start=chunk.start.isoformat(),
+                chunk_end=chunk.end.isoformat(),
+                error=str(e),
+            )
+            # Nothing has been read yet, so the checkpoint cannot advance and the run
+            # re-raises below. Sweeping the rest of the window would query every
+            # remaining chunk against a cluster that just failed one and then discard
+            # every result. A failure after a successful chunk is different: the later
+            # chunks are still worth reading, they just cannot move the checkpoint
+            # past the gap.
+            if checkpoint_timestamp == window_start:
+                break
+            continue
+
+        if not chunk_failures:
+            checkpoint_timestamp = chunk.end
+
+        if chunk_result:
+            total_clickhouse_results += len(chunk_result)
+            if len(chunk_result) >= settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT:
+                limit_hit = True
+            _merge_chunk_rows(merged_results, chunk_result)
+
+    reads = _ChunkReads(
+        merged_results=merged_results,
+        clickhouse_results=total_clickhouse_results,
+        limit_hit=limit_hit,
+        chunk_failures=chunk_failures,
+        first_chunk_error=first_chunk_error,
+        checkpoint=checkpoint_timestamp,
+    )
+    _report_chunk_reads(reads, window_start=window_start, chunks_total=len(chunks))
+    return reads
+
+
+def _report_chunk_reads(reads: _ChunkReads, *, window_start: datetime.datetime, chunks_total: int) -> None:
+    if reads.limit_hit:
+        FEATURE_FLAG_LAST_CALLED_AT_SYNC_LIMIT_HIT_COUNTER.inc()
+
+    if reads.chunk_failures:
+        FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_FAILURE_COUNTER.inc(reads.chunk_failures)
+        logger.warning(
+            "Feature flag sync had failed chunks",
+            chunk_failures=reads.chunk_failures,
+            chunks_total=chunks_total,
+            checkpoint_timestamp=reads.checkpoint.isoformat(),
+        )
+        # The checkpoint did not move, so this run made no forward progress at all and
+        # the next one will rescan the same window. Re-raise the first error rather
+        # than reporting a successful sync, both so the failure is visible and so the
+        # transient ClickHouse errors in autoretry_for still trigger a Celery retry.
+        # Results from any later chunk that did succeed are dropped, which is safe:
+        # they are re-read on the next run, and last_called_at is only ever advanced.
+        if reads.first_chunk_error is not None and reads.checkpoint == window_start:
+            raise reads.first_chunk_error
+
+
+def _flag_last_called_updates(
+    merged_results: dict[tuple[int, str], tuple[datetime.datetime | None, int]],
+) -> dict[tuple[int, str], datetime.datetime]:
+    # Skip flag keys containing NUL bytes: Postgres can't store them, so they can never
+    # match a real FeatureFlag.key, and passing one into the key__in query raises
+    # psycopg.DataError.
+    flag_updates: dict[tuple[int, str], datetime.datetime] = {}
+    for (team_id, flag_key), (ts, _count) in merged_results.items():
+        if ts is not None and "\x00" not in flag_key:
+            flag_updates[(team_id, flag_key)] = ts
+    return flag_updates
+
+
+def _update_flags_last_called_at(flag_updates: dict[tuple[int, str], datetime.datetime]) -> int:
+    from products.feature_flags.backend.models.feature_flag import FeatureFlag
+
+    # Fetch flags matching any (team_id, key) combination from updates.
+    # This may over-fetch cross-product matches (e.g. team A's flag
+    # that shares a key with team B), but the in-memory flag_updates.get()
+    # check below filters those out.
+    team_ids = {team_id for team_id, _ in flag_updates}
+    flag_keys = {flag_key for _, flag_key in flag_updates}
+    flags = FeatureFlag.objects.filter(team_id__in=team_ids, key__in=flag_keys)
+
+    flags_to_update = []
+    for flag in flags:
+        new_timestamp = flag_updates.get((flag.team_id, flag.key))
+        if new_timestamp:
+            # Ensure timestamp from ClickHouse is timezone-aware before comparison
+            new_timestamp = new_timestamp if new_timestamp.tzinfo else timezone.make_aware(new_timestamp)
+            if flag.last_called_at is None or flag.last_called_at < new_timestamp:
+                flag.last_called_at = new_timestamp
+                flags_to_update.append(flag)
+
+    if not flags_to_update:
+        return 0
+
+    try:
+        FeatureFlag.objects.bulk_update(
+            flags_to_update,
+            ["last_called_at"],
+            batch_size=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_BATCH_SIZE,
+        )
+    except Exception as e:
+        capture_exception(
+            e,
+            additional_properties={
+                "feature": "feature_flags",
+                "task": "sync_feature_flag_last_called",
+                "flags_count": len(flags_to_update),
+            },
+        )
+        raise
+    return len(flags_to_update)
+
+
 @shared_task(
     bind=True,
     base=PushGatewayTask,
@@ -1460,18 +1776,8 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
     - FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_MINUTES: Time window per ClickHouse query chunk (default: 5)
     - FEATURE_FLAG_LAST_CALLED_AT_SYNC_MAX_LOOKBACK_HOURS: Cap on how far back a stale/missing checkpoint can reach (default: 6)
     """
-    from datetime import datetime, timedelta
-
     from django.core.cache import cache
 
-    from posthog.clickhouse.client import sync_execute
-    from posthog.models.flag_evaluations.sql import FLAG_EVALUATIONS_TABLE
-
-    from products.feature_flags.backend.models.feature_flag import FeatureFlag
-
-    # Both sources share this checkpoint, so a source switch resumes where the old source stopped.
-    # last_called_at only moves forward, so a call that both sources read at the switch changes nothing.
-    FEATURE_FLAG_LAST_CALLED_SYNC_KEY = "posthog:feature_flag_last_called_sync:last_timestamp"
     LOCK_KEY = "posthog:feature_flag_last_called_sync:lock"
     LOCK_TIMEOUT = 1800  # 30 minutes = schedule interval (prevents concurrent execution)
 
@@ -1483,10 +1789,7 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
 
     start_time = timezone.now()
 
-    source = settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_SOURCE
-    if source not in ("events", "flag_evaluations"):
-        logger.warning("Unknown feature flag sync source, reading events instead", source=source)
-        source = "events"
+    source = _resolve_sync_source()
 
     tag_queries(product=Product.FEATURE_FLAGS, feature=Feature.ENRICHMENT, name="sync_feature_flag_last_called")
 
@@ -1522,216 +1825,31 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
     try:
         redis_client = get_client()
 
-        def save_checkpoint(checkpoint: datetime) -> None:
+        def save_checkpoint(checkpoint: datetime.datetime) -> None:
             redis_client.set(FEATURE_FLAG_LAST_CALLED_SYNC_KEY, checkpoint.isoformat())
             checkpoint_lag_gauge.set((timezone.now() - checkpoint).total_seconds())
             checkpoint_timestamp_gauge.set(checkpoint.timestamp())
 
-        # Get last sync timestamp from Redis or use lookback. A Redis error on this read propagates so
-        # that Celery retries the run. The lookback fallback would rescan up to
-        # FEATURE_FLAG_LAST_CALLED_AT_SYNC_MAX_LOOKBACK_HOURS of chunks that the checkpoint already covers.
-        last_sync_str = redis_client.get(FEATURE_FLAG_LAST_CALLED_SYNC_KEY)
-        last_sync_timestamp = timezone.now() - timedelta(days=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_LOOKBACK_DAYS)
-        if last_sync_str:
-            try:
-                parsed_timestamp = datetime.fromisoformat(last_sync_str.decode())
-                # Ensure timezone-aware to avoid comparison issues with timezone.now()
-                last_sync_timestamp = (
-                    parsed_timestamp if parsed_timestamp.tzinfo else timezone.make_aware(parsed_timestamp)
-                )
-            except ValueError as e:
-                logger.warning("Failed to parse last sync timestamp", error=str(e))
-
-        # Cap lookback to prevent excessive scanning when checkpoint is stale/missing.
-        # Capture now once to avoid drift between max_lookback and current_sync_timestamp.
-        now = timezone.now()
-        max_lookback = now - timedelta(hours=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_MAX_LOOKBACK_HOURS)
-        if last_sync_timestamp < max_lookback:
-            logger.warning(
-                "Feature flag sync checkpoint too old, capping lookback",
-                original_checkpoint=last_sync_timestamp.isoformat(),
-                capped_to=max_lookback.isoformat(),
-            )
-            last_sync_timestamp = max_lookback
-
-        # Stop short of now so rows that have not reached ClickHouse or the replica answering this
-        # query yet fall into the next run's window rather than being skipped for good.
-        buffer_seconds = (
-            settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_FLAG_EVALUATIONS_BUFFER_SECONDS
-            if source == "flag_evaluations"
-            else settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_REPLICATION_BUFFER_SECONDS
-        )
-        current_sync_timestamp = now - timedelta(seconds=buffer_seconds)
-        window_seconds = (current_sync_timestamp - last_sync_timestamp).total_seconds()
+        window = _resolve_sync_window(redis_client, source)
 
         logger.info(
             "Starting feature flag sync",
             source=source,
-            last_sync_timestamp=last_sync_timestamp.isoformat(),
-            current_sync_timestamp=current_sync_timestamp.isoformat(),
-            window_seconds=window_seconds,
+            last_sync_timestamp=window.start.isoformat(),
+            current_sync_timestamp=window.end.isoformat(),
+            window_seconds=(window.end - window.start).total_seconds(),
         )
 
         # Build time chunks to keep each ClickHouse query under the max_bytes_to_read limit
-        chunk_size = timedelta(minutes=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_MINUTES)
-        chunk_start = last_sync_timestamp
-        chunks: list[tuple[datetime, datetime]] = []
-        while chunk_start < current_sync_timestamp:
-            chunk_end = min(chunk_start + chunk_size, current_sync_timestamp)
-            chunks.append((chunk_start, chunk_end))
-            chunk_start = chunk_end
+        chunks = _split_window(
+            window, datetime.timedelta(minutes=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_MINUTES)
+        )
+        reads = _read_chunks(_last_called_query(source), chunks, window.start)
 
-        # Query ClickHouse in chunks to avoid exceeding max_bytes_to_read.
-        # Merge results across chunks: keep max timestamp per (team_id, flag_key) and sum counts.
-        merged_results: dict[tuple[int, str], tuple[datetime | None, int]] = {}
-        total_clickhouse_results = 0
-
-        # ORDER BY ensures the most recent rows survive if LIMIT truncates results.
-        # Celery forces Workload.OFFLINE, so this query lands on
-        # CLICKHOUSE_OFFLINE_CLUSTER_HOST. There, `events_recent` and
-        # `distributed_events_recent` are both Distributed proxies over the same
-        # `sharded_events_recent` data, but they resolve through different clusters:
-        # `distributed_events_recent` reads the batch-export shard through both of its
-        # replicas, while `events_recent` is pinned to a single replica, so one
-        # unavailable node fails the entire scan with nothing to fall back to.
-        # `posthog/models/event/sql.py` defines the two identically, so dev and CI cannot
-        # tell them apart and no test covers the difference. Check the live offline host
-        # rather than this repo before changing the table.
-        events_query = """
-            SELECT
-                team_id,
-                JSONExtractString(properties, '$feature_flag') as flag_key,
-                max(timestamp) as last_called_at,
-                count() as call_count
-            FROM distributed_events_recent
-            PREWHERE event = '$feature_flag_called'
-              AND inserted_at > %(last_sync_timestamp)s
-              AND inserted_at <= %(current_sync_timestamp)s
-            WHERE JSONExtractString(properties, '$feature_flag') != ''
-              AND timestamp <= %(current_sync_timestamp)s
-            GROUP BY team_id, flag_key
-            ORDER BY last_called_at DESC
-            LIMIT %(limit)s
-        """
-        flag_evaluations_query = f"""
-            SELECT
-                team_id,
-                flag_key,
-                max(timestamp) as last_called_at,
-                count() as call_count
-            FROM {FLAG_EVALUATIONS_TABLE}
-            PREWHERE inserted_at > %(last_sync_timestamp)s
-              AND inserted_at <= %(current_sync_timestamp)s
-            WHERE flag_key != ''
-              AND timestamp <= %(current_sync_timestamp)s
-            GROUP BY team_id, flag_key
-            ORDER BY last_called_at DESC
-            LIMIT %(limit)s
-        """
-        chunk_query = flag_evaluations_query if source == "flag_evaluations" else events_query
-
-        limit_hit = False
-        chunk_failures = 0
-        first_chunk_error: Exception | None = None
-
-        # The checkpoint may only advance over an unbroken run of successful chunks from
-        # the start of the window. A chunk that fails leaves its window unread, so
-        # everything from that point on has to be retried by the next run rather than
-        # skipped, which would silently lose flag calls.
-        checkpoint_timestamp = last_sync_timestamp
-
-        for chunk_start_ts, chunk_end_ts in chunks:
-            try:
-                chunk_result = sync_execute(
-                    chunk_query,
-                    {
-                        "last_sync_timestamp": chunk_start_ts,
-                        "current_sync_timestamp": chunk_end_ts,
-                        "limit": settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT,
-                    },
-                    settings={
-                        "max_execution_time": settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_QUERY_TIMEOUT_SECONDS,
-                        # When every replica of a shard lags past max_replica_delay_for_distributed_queries,
-                        # the default fallback reads a stale replica and returns a result with rows missing.
-                        # The checkpoint would then move past those rows. With the fallback off, ClickHouse
-                        # fails the chunk, so the checkpoint stops before it.
-                        "fallback_to_stale_replicas_for_distributed_queries": 0,
-                    },
-                )
-            except Exception as e:
-                # Transient errors are what autoretry_for is for. ClickHouseAtCapacity in
-                # particular means the cluster is already shedding load, so the useful
-                # response is to abandon the run and let Celery retry it with backoff rather
-                # than keep querying. Swallowing one here would report a successful sync and
-                # skip the retry that recovers these runs today.
-                if isinstance(e, FEATURE_FLAG_SYNC_TRANSIENT_ERRORS):
-                    raise
-
-                chunk_failures += 1
-                if first_chunk_error is None:
-                    first_chunk_error = e
-                logger.warning(
-                    "Feature flag sync chunk failed",
-                    chunk_start=chunk_start_ts.isoformat(),
-                    chunk_end=chunk_end_ts.isoformat(),
-                    error=str(e),
-                )
-                # Nothing has been read yet, so the checkpoint cannot advance and the run
-                # re-raises below. Sweeping the rest of the window would query every
-                # remaining chunk against a cluster that just failed one and then discard
-                # every result. A failure after a successful chunk is different: the later
-                # chunks are still worth reading, they just cannot move the checkpoint
-                # past the gap.
-                if checkpoint_timestamp == last_sync_timestamp:
-                    break
-                continue
-
-            if not chunk_failures:
-                checkpoint_timestamp = chunk_end_ts
-
-            if chunk_result:
-                total_clickhouse_results += len(chunk_result)
-                if len(chunk_result) >= settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_CLICKHOUSE_LIMIT:
-                    limit_hit = True
-
-                for row in chunk_result:
-                    team_id, flag_key, ts, count = row
-                    key = (team_id, flag_key)
-                    existing = merged_results.get(key)
-                    if existing is None:
-                        merged_results[key] = (ts, count)
-                    else:
-                        existing_ts, existing_count = existing
-                        if ts is not None and existing_ts is not None:
-                            best_ts = max(ts, existing_ts)
-                        else:
-                            best_ts = ts if ts is not None else existing_ts
-                        merged_results[key] = (best_ts, existing_count + count)
-
-        if limit_hit:
-            FEATURE_FLAG_LAST_CALLED_AT_SYNC_LIMIT_HIT_COUNTER.inc()
-
-        if chunk_failures:
-            FEATURE_FLAG_LAST_CALLED_AT_SYNC_CHUNK_FAILURE_COUNTER.inc(chunk_failures)
-            logger.warning(
-                "Feature flag sync had failed chunks",
-                chunk_failures=chunk_failures,
-                chunks_total=len(chunks),
-                checkpoint_timestamp=checkpoint_timestamp.isoformat(),
-            )
-            # The checkpoint did not move, so this run made no forward progress at all and
-            # the next one will rescan the same window. Re-raise the first error rather
-            # than reporting a successful sync, both so the failure is visible and so the
-            # transient ClickHouse errors in autoretry_for still trigger a Celery retry.
-            # Results from any later chunk that did succeed are dropped, which is safe:
-            # they are re-read on the next run, and last_called_at is only ever advanced.
-            if first_chunk_error is not None and checkpoint_timestamp == last_sync_timestamp:
-                raise first_chunk_error
-
-        if not merged_results:
+        if not reads.merged_results:
             # Advance the checkpoint even when no results, so the next run starts from the
             # end of the window that was read instead of rescanning it
-            save_checkpoint(checkpoint_timestamp)
+            save_checkpoint(reads.checkpoint)
 
             # Emit metrics for no-results case
             updated_count_gauge.set(0)
@@ -1745,80 +1863,37 @@ def sync_feature_flag_last_called(self: PushGatewayTask) -> None:
             )
             return
 
-        # Build lookup map from merged results. Skip flag keys containing NUL bytes:
-        # Postgres can't store them, so they can never match a real FeatureFlag.key,
-        # and passing one into the key__in query below raises psycopg.DataError.
-        flag_updates: dict[tuple[int, str], datetime] = {}
-        for (team_id, flag_key), (ts, _count) in merged_results.items():
-            if ts is not None and "\x00" not in flag_key:
-                flag_updates[(team_id, flag_key)] = ts
+        flag_updates = _flag_last_called_updates(reads.merged_results)
 
         if not flag_updates:
-            save_checkpoint(checkpoint_timestamp)
+            save_checkpoint(reads.checkpoint)
             logger.info(
                 "Feature flag sync: no valid timestamps to update",
                 chunks_processed=len(chunks),
             )
-            clickhouse_results_gauge.set(total_clickhouse_results)
+            clickhouse_results_gauge.set(reads.clickhouse_results)
             updated_count_gauge.set(0)
             events_processed_gauge.set(0)
             return
 
-        # Fetch flags matching any (team_id, key) combination from updates.
-        # This may over-fetch cross-product matches (e.g. team A's flag
-        # that shares a key with team B), but the in-memory flag_updates.get()
-        # check below filters those out.
-        team_ids = {team_id for team_id, _ in flag_updates}
-        flag_keys = {flag_key for _, flag_key in flag_updates}
-        flags = FeatureFlag.objects.filter(team_id__in=team_ids, key__in=flag_keys)
-
-        flags_to_update = []
-        for flag in flags:
-            new_timestamp = flag_updates.get((flag.team_id, flag.key))
-            if new_timestamp:
-                # Ensure timestamp from ClickHouse is timezone-aware before comparison
-                new_timestamp = new_timestamp if new_timestamp.tzinfo else timezone.make_aware(new_timestamp)
-                if flag.last_called_at is None or flag.last_called_at < new_timestamp:
-                    flag.last_called_at = new_timestamp
-                    flags_to_update.append(flag)
-
-        # Perform bulk update
-        updated_count = 0
-        if flags_to_update:
-            try:
-                FeatureFlag.objects.bulk_update(
-                    flags_to_update,
-                    ["last_called_at"],
-                    batch_size=settings.FEATURE_FLAG_LAST_CALLED_AT_SYNC_BATCH_SIZE,
-                )
-                updated_count = len(flags_to_update)
-            except Exception as e:
-                capture_exception(
-                    e,
-                    additional_properties={
-                        "feature": "feature_flags",
-                        "task": "sync_feature_flag_last_called",
-                        "flags_count": len(flags_to_update),
-                    },
-                )
-                raise
+        updated_count = _update_flags_last_called_at(flag_updates)
 
         # Set final checkpoint to the end of the last window that was read successfully
-        save_checkpoint(checkpoint_timestamp)
+        save_checkpoint(reads.checkpoint)
 
         duration = (timezone.now() - start_time).total_seconds()
-        processed_events = sum(count for _ts, count in merged_results.values())
+        processed_events = sum(count for _ts, count in reads.merged_results.values())
 
         # Emit metrics for successful completion
         updated_count_gauge.set(updated_count)
         events_processed_gauge.set(processed_events)
-        clickhouse_results_gauge.set(total_clickhouse_results)
+        clickhouse_results_gauge.set(reads.clickhouse_results)
 
         logger.info(
             "Feature flag sync completed",
             updated_count=updated_count,
             processed_events=processed_events,
-            clickhouse_results=total_clickhouse_results,
+            clickhouse_results=reads.clickhouse_results,
             duration_seconds=duration,
             chunks_processed=len(chunks),
         )
