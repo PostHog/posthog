@@ -12,7 +12,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     HISTORY_PROJECTION_ERROR,
     HistoryProjection,
     HistoryProjectionError,
-    stage_history_projection,
+    Scd2ProjectionWriter,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     SCD2_VALID_FROM_COLUMN_KEY,
@@ -60,6 +60,6 @@ class TestHistoryProjection:
             patch(f"{_MODULE}.is_batch_already_processed", return_value=False),
             pytest.raises(HistoryProjectionError, match=HISTORY_PROJECTION_ERROR),
         ):
-            stage_history_projection(
-                signal, MagicMock(), schema, pa.table({"id": [1], "updated_at": [5]}), None, attempt=1
+            Scd2ProjectionWriter(schema, MagicMock()).stage(
+                signal, pa.table({"id": [1], "updated_at": [5]}), None, attempt=1
             )
