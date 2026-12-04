@@ -78,7 +78,7 @@ export function QuillReportsList({
     others,
     totalCount,
     display,
-    firstUnscoredReportId,
+    firstUnscoredReportIds,
     emptyCopy,
     emptyInbox,
     banners,
@@ -94,11 +94,11 @@ export function QuillReportsList({
     /** The rows of the "For you" group. Empty when the list is not grouped. */
     forYou: MergedReportRow[]
     others: MergedReportRow[]
-    /** How many reports the selected states hold on the server, loaded or not. */
+    /** How many reports the selected states hold on the server, loaded or not. Shown only while the list is not grouped. */
     totalCount: number
     display: QuillReportRowDisplay
-    /** Under a model sort, the first row the model has not scored. A divider marks where those rows start. */
-    firstUnscoredReportId: string | null
+    /** Under a model sort, each group's first row the model has not scored. A divider marks where those rows start. */
+    firstUnscoredReportIds: { forYou: string | null; others: string | null }
     emptyCopy: string
     emptyInbox: ReactNode
     banners: ReactNode
@@ -113,7 +113,9 @@ export function QuillReportsList({
     const { hasActiveFilters } = useValues(inboxFiltersLogic)
     const { clearFilters } = useActions(inboxFiltersLogic)
     const rows = [...forYou, ...others]
-    const count = Math.max(totalCount, rows.length)
+    // The server total covers unloaded pages, which can hold more For you reports. Grouped headings count
+    // loaded rows, so the two groups share one basis.
+    const grouped = forYou.length > 0
 
     return (
         <div className="Today">
@@ -161,14 +163,14 @@ export function QuillReportsList({
                             count={forYou.length}
                             rows={forYou}
                             display={display}
-                            firstUnscoredReportId={firstUnscoredReportId}
+                            firstUnscoredReportId={firstUnscoredReportIds.forYou}
                         />
                         <Group
-                            title={forYou.length > 0 ? 'All other reports' : 'Reports'}
-                            count={count - forYou.length}
+                            title={grouped ? 'All other reports' : 'Reports'}
+                            count={grouped ? others.length : Math.max(totalCount, others.length)}
                             rows={others}
                             display={display}
-                            firstUnscoredReportId={firstUnscoredReportId}
+                            firstUnscoredReportId={firstUnscoredReportIds.others}
                         />
                         {pageLoading && <RowsSkeleton count={2} />}
                         {someLoadFailed && (

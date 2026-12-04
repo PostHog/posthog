@@ -1,3 +1,5 @@
+import type { SignalReportArtefactApi } from 'products/signals/frontend/generated/api.schemas'
+
 import { SignalReport, SignalReportArtefact } from '../../../types'
 import { parsePrUrlParts } from '../../../utils/reportPresentation'
 import { prettifyScoutSkillName } from '../../../utils/scoutRunsWindow'
@@ -7,11 +9,13 @@ import {
     NoteContent,
     selectVisibleReportActivity,
     TaskRunArtefactContent,
+    WorkClaimContent,
 } from '../artefactTypes'
 
 export type ReportActivityActor =
     | { kind: 'person'; name: string; email?: string }
     | { kind: 'scout'; name: string }
+    | { kind: 'agent'; name: string }
     | { kind: 'posthog'; name: string }
 
 export interface ReportActivityEntry {
@@ -33,7 +37,15 @@ const POSTHOG: ReportActivityActor = { kind: 'posthog', name: 'PostHog' }
 
 const VERIFICATION_PLAN_HEADING = /^## Verification plan\s*/
 
-function actorOf(artefact: SignalReportArtefact): ReportActivityActor {
+// The serializer sends `actor_agent`, which the handwritten artefact type does not declare.
+type AttributedArtefact = SignalReportArtefact & Partial<Pick<SignalReportArtefactApi, 'actor_agent'>>
+
+function actorOf(artefact: AttributedArtefact): ReportActivityActor {
+    // An external agent writes as the person who connected it, so `created_by` names that person.
+    if (artefact.actor_kind === 'agent') {
+        const claimName = artefact.type === 'work_claim' ? (artefact.content as WorkClaimContent).display_name : null
+        return { kind: 'agent', name: claimName?.trim() || artefact.actor_agent?.trim() || 'External agent' }
+    }
     if (artefact.created_by) {
         return {
             kind: 'person',
@@ -62,7 +74,7 @@ function entryFor(artefact: SignalReportArtefact): Omit<ReportActivityEntry, 'id
             const url = String(artefact.content.url ?? '')
             const parts = parsePrUrlParts(url)
             return {
-                action: 'opened pull request',
+                action: 'linked pull request',
                 reference: parts ? { text: `${parts.repoSlug}#${parts.number}`, mono: true, url } : undefined,
             }
         }

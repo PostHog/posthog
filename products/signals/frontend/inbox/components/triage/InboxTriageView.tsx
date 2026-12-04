@@ -55,7 +55,8 @@ export type TriageEnterIntent = 'passthrough' | 'open' | 'toggle'
  * Command/Ctrl+Enter opens the report from anywhere in the view — even when a just-clicked control
  * still holds focus — so the modifier is checked before the plain-button guard. A focused link keeps
  * its own Enter (activate it, or open in a new tab with the modifier), a key inside a dialog belongs
- * to the dialog, and plain Enter on a focused button activates it rather than toggling the card.
+ * to the dialog, and plain Enter on a focused button, or an element with the button role, activates it
+ * rather than toggling the card.
  */
 export function triageEnterIntent(target: HTMLElement | null, hasModifier: boolean): TriageEnterIntent {
     if (target?.closest('a, .LemonModal')) {
@@ -64,7 +65,7 @@ export function triageEnterIntent(target: HTMLElement | null, hasModifier: boole
     if (hasModifier) {
         return 'open'
     }
-    if (target?.closest('button')) {
+    if (target?.closest('button, [role="button"]')) {
         return 'passthrough'
     }
     return 'toggle'
@@ -276,7 +277,8 @@ export function InboxTriageView(): JSX.Element {
         ensureLoaded,
     } = useActions(inboxTriageLogic)
 
-    const isClaimedByMe = !!currentReport && reportOwnerKind(currentReport, user?.uuid ?? null) === 'me'
+    const ownerKind = currentReport ? reportOwnerKind(currentReport, user?.uuid ?? null) : 'none'
+    const isClaimedByMe = ownerKind === 'me' || ownerKind === 'my-agent'
 
     useKeyboardHotkeys(
         {
@@ -306,7 +308,7 @@ export function InboxTriageView(): JSX.Element {
                 action: outsideDialogs((event) => {
                     const intent = claimKeyIntent(event, IS_MAC, {
                         canClaim: quillUi,
-                        canUnclaim: true,
+                        canUnclaim: !quillUi || isClaimedByMe,
                     })
                     if (!intent) {
                         return
@@ -315,7 +317,7 @@ export function InboxTriageView(): JSX.Element {
                     event.preventDefault()
                     if (intent === 'claim') {
                         claimCurrent()
-                    } else if (quillUi && isClaimedByMe) {
+                    } else if (quillUi) {
                         unclaimCurrent()
                     } else {
                         unassignCurrent()

@@ -26,12 +26,14 @@ export function TodayImplementMenu({
     disabledReason,
     postHogDisabledReason,
     surface,
+    onStart,
 }: {
     report: SignalReport
     reportUrl: string
     disabledReason: string | null
     postHogDisabledReason: string | null
     surface: InboxReportActionSurface
+    onStart?: () => void
 }): JSX.Element {
     const { isCreatingPr, isDiscussing } = useValues(inboxTaskKickoffLogic)
     const { startWithPostHog } = useActions(todayReportLogic({ reportId: report.id }))
@@ -74,7 +76,7 @@ export function TodayImplementMenu({
     const items = ({ Item, Separator }: TodayMenuParts): JSX.Element => (
         <>
             <Item
-                onClick={() => startWithPostHog(surface)}
+                onClick={() => (onStart ? onStart() : startWithPostHog(surface))}
                 disabled={!!postHogDisabledReason || starting}
                 dataAttr="today-report-start-task"
             >

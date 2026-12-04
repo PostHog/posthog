@@ -222,12 +222,55 @@ describe('todayReportLogic', () => {
             await expectLogic(logic).toFinishAllListeners()
 
             logic.actions.setDraft('Why is checkout failing?')
-            logic.actions.askAboutReport('Why is checkout failing?', 'detail_pane')
+            logic.actions.askAboutReport('Why is checkout failing?')
             await expectLogic(logic).toFinishAllListeners()
 
             expect(logic.values.draft).toEqual(draftAfterAsk)
         }
     )
+
+    test('an inbox question starts a discussion on the report, even when the page request fails', async () => {
+        const report = makeReport({ status: SignalReportStatus.READY })
+        useMocks({
+            get: {
+                '/api/projects/:team_id/signals/reports/:id/': () => [200, report],
+                '/api/projects/:team_id/today/reports/:id/page/': () => [500, {}],
+            },
+        })
+        const openAiPrompt = jest.spyOn(openAiPromptModule, 'openAiPrompt').mockResolvedValue(true)
+        initKeaTests()
+        const capture = jest.spyOn(posthog, 'capture')
+        const kickoffLogic = inboxTaskKickoffLogic()
+        kickoffLogic.mount()
+        const logic = todayReportLogic({ reportId: report.id })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadPageFailure']).toFinishAllListeners()
+        logic.actions.reportChanged(report)
+
+        await expectLogic(kickoffLogic, () =>
+            logic.actions.askAboutReport('Why is checkout failing?', 'detail_pane', { filledFrom: null, count: 2 })
+        ).toDispatchActions([
+            (action: { type: string; payload: Record<string, any> }): boolean =>
+                action.type === kickoffLogic.actionTypes.openReportDiscussion && action.payload.report.id === report.id,
+            (action: { type: string; payload: Record<string, any> }): boolean =>
+                action.type === kickoffLogic.actionTypes.discussReport &&
+                action.payload.report.id === report.id &&
+                action.payload.question === 'Why is checkout failing?',
+        ])
+
+        expect(openAiPrompt).not.toHaveBeenCalled()
+        expect(capture).toHaveBeenCalledWith(
+            'Inbox report action',
+            expect.objectContaining({
+                report_id: report.id,
+                action_type: 'discuss',
+                surface: 'detail_pane',
+                question_source: 'typed',
+                suggestion_count: 2,
+            }),
+            undefined
+        )
+    })
 
     test('a report change from another surface shows without a new fetch', async () => {
         const report = makeReport({ status: SignalReportStatus.READY })

@@ -1,12 +1,13 @@
 import { useValues } from 'kea'
 
-import { startDisabledReason, todayNextStep } from 'scenes/project-homepage/today/todayNextStep'
+import { reportWorkKind, startDisabledReason, todayNextStep } from 'scenes/project-homepage/today/todayNextStep'
 import { todayReportLogic } from 'scenes/project-homepage/today/todayReportLogic'
 import { TodayReportPrimaryAction } from 'scenes/project-homepage/today/TodayReportPrimaryAction'
 
 import { inboxTaskKickoffLogic } from '../../inboxTaskKickoffLogic'
 import { inboxReportDetailLogic } from '../../logics/inboxReportDetailLogic'
 import { SignalReport } from '../../types'
+import { QuillReportImplementAction } from './QuillReportImplementAction'
 
 /** The one primary action of the report. It follows the state of the work, not the stage in view. */
 export function QuillReportPrimaryAction({ report }: { report: SignalReport }): JSX.Element | null {
@@ -28,16 +29,25 @@ export function QuillReportPrimaryAction({ report }: { report: SignalReport }): 
         return null
     }
 
+    const startReason = startDisabledReason(report, taskPickedUp, { createPrDisabledReason, aiConsentDisabledReason })
+    if (primary.kind === 'start' && !isSample && reportWorkKind(report) === 'implement') {
+        return (
+            <QuillReportImplementAction
+                primary={primary}
+                report={report}
+                reportUrl={reportUrl}
+                isSample={isSample}
+                startReason={startReason}
+            />
+        )
+    }
     return (
         <TodayReportPrimaryAction
             primary={primary}
             report={report}
             reportUrl={reportUrl}
             isSample={isSample}
-            startReason={startDisabledReason(report, taskPickedUp, {
-                createPrDisabledReason,
-                aiConsentDisabledReason,
-            })}
+            startReason={startReason}
             surface="detail_pane"
         />
     )

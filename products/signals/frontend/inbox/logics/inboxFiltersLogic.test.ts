@@ -570,5 +570,29 @@ describe('inboxFiltersLogic', () => {
 
             expect(logic.values).toMatchObject({ sortField: 'created_at', sortDirection: 'desc' })
         })
+
+        it('keeps a shared link whole for a first visit to the Quill list', () => {
+            featureFlagLogic.mount()
+            featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.TODAY_RAIL_NAV], {
+                [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+            })
+            const shared = {
+                scope: 'teammate:0199ed4a-5c03-0000-3220-df21df612e95',
+                priority: 'P1',
+                search: 'checkout crash',
+            }
+            router.actions.push(urls.inbox('reports'), shared)
+
+            logic = inboxFiltersLogic()
+            logic.mount()
+
+            expect(logic.values).toMatchObject({
+                scope: shared.scope,
+                priorityFilter: ['P1'],
+                searchQuery: shared.search,
+            })
+            expect(router.values.searchParams).toMatchObject(shared)
+        })
     })
 })

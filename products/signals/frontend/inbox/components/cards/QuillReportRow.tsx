@@ -17,6 +17,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
+import { inboxBulkActionsLogic } from '../../logics/inboxBulkActionsLogic'
 import type { InboxRankingSortField } from '../../logics/inboxFiltersLogic'
 import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
 import { InboxReportSectionKey, SignalReport, SignalReportStatus } from '../../types'
@@ -74,13 +75,14 @@ export const QuillReportRow = memo(function QuillReportRow({
     const { phoneLayout } = useValues(todayShellLogic)
     const listLogic = reportListLogic(sectionListLogicProps(sectionKey))
     const { claimSavingReportIds } = useValues(listLogic)
-    const { dismissReport, removeReport, setReportClaimed } = useActions(listLogic)
+    const { dismissReport, removeReport, restoreReport, setReportClaimed } = useActions(listLogic)
     const title = reportTitle(report)
     const myUuid = user?.uuid ?? null
     const holder = reportClaimant(report)
     const claimant = hideOwnClaim && !!myUuid && holder?.uuid === myUuid ? null : holder
     const ownerKind = reportOwnerKind(report, myUuid)
-    const open = sectionKey === 'needs-decision' || sectionKey === 'monitoring'
+    const isResolved = report.status === SignalReportStatus.RESOLVED
+    const isDismissed = report.status === SignalReportStatus.SUPPRESSED
     const outcomeLabel = reportOutcomeLabel(report)
     const showsTags = showTags && (report.tags?.length ?? 0) > 0
     const ranking = rankingSortField ? (
@@ -95,8 +97,9 @@ export const QuillReportRow = memo(function QuillReportRow({
         .slice(0, MAX_ICONS)
         .map(sourceIcon)
 
-    // Hold a row, or Shift-click it, to select it. A click on a row action is not a selection gesture.
-    const { isSelected, cardHandlers } = useReportCardSelection(report.id, open)
+    // Hold a row, or Shift-click it, to select it. A click on a row action is not a selection gesture. Every row but a
+    // resolved one is selectable, as in the control list.
+    const { isSelected, cardHandlers } = useReportCardSelection(report.id, !isResolved)
 
     const { isDismissing, onDismissClick } = useReportDismiss({
         reportId: report.id,
@@ -108,26 +111,41 @@ export const QuillReportRow = memo(function QuillReportRow({
     const { isResolving, onResolveClick } = useReportResolve({
         report,
         surface: 'list_row',
-        onResolved: () => removeReport(report.id),
+        onResolved: () => {
+            removeReport(report.id)
+            inboxBulkActionsLogic.actions.reportStateChanged()
+        },
     })
 
-    const actions: RowAction[] = open
-        ? [
-              ...(isReportClaimable(report, myUuid)
-                  ? [
-                        {
-                            key: 'claim',
-                            label: 'Claim',
-                            loading: claimSavingReportIds.includes(report.id),
-                            onClick: () => setReportClaimed(report, true, 'list_row'),
-                        },
-                    ]
-                  : canResolveReport(report)
-                    ? [{ key: 'resolve', label: 'Resolve', loading: isResolving, onClick: onResolveClick }]
-                    : []),
-              { key: 'dismiss', label: 'Dismiss', loading: isDismissing, onClick: onDismissClick },
-          ]
-        : []
+    // The same actions per state as the control card and its context menu: a resolved report is terminal, and a
+    // refunded dismissed report cannot be restored.
+    const actions: RowAction[] = isResolved
+        ? []
+        : isDismissed
+          ? report.refund
+              ? []
+              : [
+                    {
+                        key: 'restore',
+                        label: 'Restore',
+                        onClick: () => restoreReport(report.id, 'list_row'),
+                    },
+                ]
+          : [
+                ...(isReportClaimable(report, myUuid)
+                    ? [
+                          {
+                              key: 'claim',
+                              label: 'Claim',
+                              loading: claimSavingReportIds.includes(report.id),
+                              onClick: () => setReportClaimed(report, true, 'list_row'),
+                          },
+                      ]
+                    : canResolveReport(report)
+                      ? [{ key: 'resolve', label: 'Resolve', loading: isResolving, onClick: onResolveClick }]
+                      : []),
+                { key: 'dismiss', label: 'Dismiss', loading: isDismissing, onClick: onDismissClick },
+            ]
 
     return (
         <li className="QuillReportRow group/report" data-selected={isSelected} data-attr="inbox-report-row">
@@ -139,53 +157,56 @@ export const QuillReportRow = memo(function QuillReportRow({
                     </span>
                 ))}
             </span>
-            <div className="min-w-0" {...cardHandlers}>
-                <LinkPrimitive
-                    to={urls.inboxReport('reports', report.id)}
-                    className="QuillReportRow__link"
-                    data-attr="inbox-report-row-link"
-                >
-                    <span className="QuillReportRow__title">{title}</span>
-                    <QuillReportFacts
-                        report={report}
-                        timestampField={timestampField}
-                        className="mt-0.5 flex flex-wrap items-center gap-x-1.5"
-                    />
-                </LinkPrimitive>
-                {(outcomeLabel || ranking || showsTags) && (
-                    <div className="QuillReportRow__extras mt-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-tertiary">
-                        {outcomeLabel && (
-                            <Tooltip title={reportOutcomeNote(report)}>
-                                <LemonTag
-                                    size="small"
-                                    icon={
-                                        <span
-                                            className={
-                                                report.status === SignalReportStatus.RESOLVED
-                                                    ? 'size-1.5 shrink-0 rounded-full bg-success'
-                                                    : 'size-1.5 shrink-0 rounded-full bg-danger'
-                                            }
-                                        />
-                                    }
-                                    data-attr="inbox-report-row-outcome"
-                                >
-                                    {outcomeLabel}
-                                </LemonTag>
-                            </Tooltip>
+            <div className="min-w-0">
+                {/* The related-report strip sits outside the selection gestures, so its links take their own clicks. */}
+                <div {...cardHandlers}>
+                    <LinkPrimitive
+                        to={urls.inboxReport('reports', report.id)}
+                        className="QuillReportRow__link"
+                        data-attr="inbox-report-row-link"
+                    >
+                        <span className="QuillReportRow__title">{title}</span>
+                        <QuillReportFacts
+                            report={report}
+                            timestampField={timestampField}
+                            className="mt-0.5 flex flex-wrap items-center gap-x-1.5"
+                        />
+                        {personalReason && (
+                            <div className="QuillReportRow__reason">
+                                <ReportCardPersonalReason reason={personalReason} />
+                            </div>
                         )}
-                        {ranking}
-                        {showsTags && (
-                            <span className="flex min-w-0 flex-1 items-center">
-                                <ReportCardTagChips report={report} />
-                            </span>
-                        )}
-                    </div>
-                )}
-                {personalReason && (
-                    <div className="QuillReportRow__extras mt-1">
-                        <ReportCardPersonalReason reason={personalReason} />
-                    </div>
-                )}
+                    </LinkPrimitive>
+                    {(outcomeLabel || ranking || showsTags) && (
+                        <div className="QuillReportRow__extras mt-1.5 flex min-w-0 flex-wrap items-center gap-2 text-xs text-tertiary">
+                            {outcomeLabel && (
+                                <Tooltip title={reportOutcomeNote(report)}>
+                                    <LemonTag
+                                        size="small"
+                                        icon={
+                                            <span
+                                                className={
+                                                    report.status === SignalReportStatus.RESOLVED
+                                                        ? 'size-1.5 shrink-0 rounded-full bg-success'
+                                                        : 'size-1.5 shrink-0 rounded-full bg-danger'
+                                                }
+                                            />
+                                        }
+                                        data-attr="inbox-report-row-outcome"
+                                    >
+                                        {outcomeLabel}
+                                    </LemonTag>
+                                </Tooltip>
+                            )}
+                            {ranking}
+                            {showsTags && (
+                                <span className="flex min-w-0 flex-1 items-center">
+                                    <ReportCardTagChips report={report} />
+                                </span>
+                            )}
+                        </div>
+                    )}
+                </div>
                 {linkSummary && (
                     <div className="QuillReportRow__extras @container mt-2 overflow-hidden rounded-md border border-primary [&>*]:border-t-0">
                         <ReportCardLinkStrip report={report} summary={linkSummary} />

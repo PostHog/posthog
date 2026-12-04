@@ -8,8 +8,8 @@ import type { ReportMetricApi } from 'products/signals/frontend/generated/api.sc
 import {
     formatReportMetricParts,
     reportMetricChartType,
+    reportMetricFigureUnit,
     reportMetricGoalUnit,
-    reportMetricUnitWord,
     reportMetricWindowLabel,
 } from '../../../utils/reportMetrics'
 import { ReportStageProse } from './ReportStageProse'
@@ -65,7 +65,7 @@ export function ReportImpactCards({
                         <div className="flex flex-wrap items-baseline gap-x-2">
                             <span className="text-2xl font-semibold tabular-nums">{observed.value}</span>
                             <Text size="sm" variant="muted" render={<span />}>
-                                {observed.unit ?? reportMetricUnitWord(metric)}
+                                {reportMetricFigureUnit(metric, observed.unit)}
                             </Text>
                         </div>
                     )}

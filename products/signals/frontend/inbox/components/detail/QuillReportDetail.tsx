@@ -110,8 +110,8 @@ export function QuillReportDetail({
                                     updatePriority(priority)
                                 }}
                             />
-                            <TodayReportTitle report={liveReport} />
-                            <TodayReportFeedback report={liveReport} />
+                            <TodayReportTitle report={liveReport} followSummary />
+                            <TodayReportFeedback report={liveReport} surface="detail_footer" />
                             {claim.dialog}
                         </header>
                         {banner}

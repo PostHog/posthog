@@ -1117,13 +1117,6 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
     }),
 
     subscriptions(({ actions, values }) => ({
-        // The Quill list groups the reports for the person above the others, so it starts from the whole
-        // project. A scope the person picked stays.
-        allReportsByDefault: (byDefault: boolean) => {
-            if (byDefault && values.scope === INBOX_SCOPE_FOR_YOU && !values.hasUserChosenScope) {
-                actions.applyDefaultScope(INBOX_SCOPE_ENTIRE_PROJECT)
-            }
-        },
         // Rows loaded with a model sort carry no merge key. Without a reload, the Recommended merge
         // would show them in an arbitrary order.
         modelSortAvailable: (available: boolean, wasAvailable: boolean | undefined) => {
@@ -1238,6 +1231,17 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
             [urls.inboxReport(':tab', ':reportId')]: applyFromUrl,
         }
     }),
+
+    // After `urlToAction`, so a shared link hydrates first and counts as the person's chosen scope.
+    subscriptions(({ actions, values }) => ({
+        // The Quill list groups the reports for the person above the others, so it starts from the whole
+        // project. A scope the person picked stays.
+        allReportsByDefault: (byDefault: boolean) => {
+            if (byDefault && values.scope === INBOX_SCOPE_FOR_YOU && !values.hasUserChosenScope) {
+                actions.applyDefaultScope(INBOX_SCOPE_ENTIRE_PROJECT)
+            }
+        },
+    })),
 
     afterMount(({ actions }) => {
         actions.loadAvailableReviewers()

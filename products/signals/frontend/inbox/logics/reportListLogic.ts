@@ -877,7 +877,16 @@ export const reportListLogic = kea<reportListLogicType>([
                     ? {
                           ...state,
                           results: state.results.map((r) =>
-                              ids.has(r.id) ? { ...r, is_suggested_reviewer: isSuggested } : r
+                              ids.has(r.id) && r.is_suggested_reviewer !== isSuggested
+                                  ? {
+                                        ...r,
+                                        is_suggested_reviewer: isSuggested,
+                                        suggested_reviewer_count:
+                                            r.suggested_reviewer_count == null
+                                                ? r.suggested_reviewer_count
+                                                : Math.max(0, r.suggested_reviewer_count + (isSuggested ? 1 : -1)),
+                                    }
+                                  : r
                           ),
                       }
                     : state

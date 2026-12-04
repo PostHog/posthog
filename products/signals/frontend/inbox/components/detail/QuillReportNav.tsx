@@ -10,16 +10,7 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
 import { inboxReportQueue } from '../../utils/reportQueue'
-
-function isTyping(target: EventTarget | null): boolean {
-    return (
-        target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
-    )
-}
-
-function overlayOpen(): boolean {
-    return !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')
-}
+import { isTyping, overlayOpen } from './reportShortcutGuards'
 
 export function QuillReportNav({
     reportId,

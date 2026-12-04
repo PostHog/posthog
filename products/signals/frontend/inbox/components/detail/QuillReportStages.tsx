@@ -1,4 +1,4 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { ReactNode } from 'react'
 
@@ -35,9 +35,10 @@ export function QuillReportStages({
     measureDetails,
     executeNote,
 }: { report: SignalReport } & QuillReportStageSlots): JSX.Element {
-    const { reportSignals, reportArtefacts, reportChecks, selectedPullRequest } = useValues(
-        inboxReportDetailLogic({ reportId: report.id, report })
-    )
+    const detailLogic = inboxReportDetailLogic({ reportId: report.id, report })
+    const { reportSignals, reportSignalsError, reportArtefacts, reportChecks, selectedPullRequest } =
+        useValues(detailLogic)
+    const { loadReportSignals } = useActions(detailLogic)
     const metricsEnabled = useFeatureFlag('SIGNALS_REPORT_METRICS')
     const { location, searchParams, hashParams } = useValues(router)
     // The stage in view is in the URL, so a shared link opens the same stage.
@@ -75,7 +76,12 @@ export function QuillReportStages({
             </div>
             <QuillReportAskComposer reportId={report.id} />
             <TabsContent value="spec">
-                <ReportSpecStage report={stagedReport} signals={reportSignals}>
+                <ReportSpecStage
+                    report={stagedReport}
+                    signals={reportSignals}
+                    signalsError={reportSignalsError}
+                    onSignalsRetry={loadReportSignals}
+                >
                     {specDetails}
                 </ReportSpecStage>
             </TabsContent>

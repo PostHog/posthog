@@ -17,6 +17,7 @@ import {
 import { TZLabel } from 'lib/components/TZLabel'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 
+import { captureInboxReportAction } from '../../../inboxAnalytics'
 import { SignalReport, SignalReportArtefact } from '../../../types'
 import { displayConventionalCommitTitle, parsePrUrlParts, safeHttpUrl } from '../../../utils/reportPresentation'
 import { ReportPullRequest, reportPullRequests } from '../../../utils/reportPullRequests'
@@ -50,6 +51,37 @@ function workState(
 }
 
 /**
+ * The commits of the selected pull request, oldest first, with the attribution checks the diff uses: the
+ * task that attached the PR pushed them to its repository, and that task attached no other PR there.
+ * Null when the commits can't be tied to the PR.
+ */
+function pullRequestCommits(
+    report: SignalReport,
+    artefacts: SignalReportArtefact[],
+    pullRequest: ReportPullRequest | null
+): SignalReportArtefact[] | null {
+    const commits = artefacts
+        .filter((artefact) => artefact.type === 'commit')
+        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+    const linked = pullRequest ? report.pull_requests?.find((pr) => pr.url === pullRequest.url) : undefined
+    if (!pullRequest || !linked) {
+        return commits
+    }
+    const taskId = linked.attached_by?.task_id
+    const repository = parsePrUrlParts(pullRequest.url)?.repoSlug.toLowerCase()
+    const sameTaskAndRepository = report.pull_requests?.filter(
+        (pr) => pr.attached_by?.task_id === taskId && parsePrUrlParts(pr.url)?.repoSlug.toLowerCase() === repository
+    )
+    if (taskId == null || !repository || sameTaskAndRepository?.length !== 1) {
+        return null
+    }
+    return commits.filter(
+        (artefact) =>
+            artefact.task_id === taskId && (artefact.content as CommitContent).repository?.toLowerCase() === repository
+    )
+}
+
+/**
  * The one piece of work a report proposes: what to change, where, and how far it has come. It links the
  * pull request once there is one.
  */
@@ -70,9 +102,7 @@ export function ReportActionCard({
     const pullRequest = reportPullRequests(report).length > 0 ? selectedPullRequest : null
     const pullRequestUrl = safeHttpUrl(pullRequest?.url)
     const pullRequestParts = pullRequestUrl ? parsePrUrlParts(pullRequestUrl) : null
-    const commits = artefacts
-        .filter((artefact) => artefact.type === 'commit')
-        .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
+    const commits = pullRequestCommits(report, artefacts, pullRequest) ?? []
     const firstCommit = commits.length > 0 ? (commits[0].content as CommitContent) : null
     const solution =
         parseReportSummary(report.summary).sections.find((section) => section.kind === 'solution')?.body ?? null
@@ -115,6 +145,9 @@ export function ReportActionCard({
                     <Button
                         variant="outline"
                         render={<LinkPrimitive to={pullRequestUrl} target="_blank" />}
+                        onClick={() =>
+                            captureInboxReportAction({ report, actionType: 'open_pr', surface: 'detail_pane' })
+                        }
                         data-attr="inbox-report-action-open-pr"
                     >
                         Open pull request

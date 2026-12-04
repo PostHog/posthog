@@ -1,4 +1,4 @@
-import { ChangeEvent, useId } from 'react'
+import { ChangeEvent, ReactNode, useId } from 'react'
 
 import {
     Button,
@@ -31,6 +31,7 @@ export interface QuillReportNoteComposerProps {
     saving: boolean
     onCancel: () => void
     onSubmit: () => void
+    editor?: ReactNode
 }
 
 export function QuillReportNoteComposer({
@@ -48,22 +49,25 @@ export function QuillReportNoteComposer({
     saving,
     onCancel,
     onSubmit,
+    editor,
 }: QuillReportNoteComposerProps): JSX.Element {
     const checkboxId = useId()
 
     return (
         <div className="flex flex-col gap-2">
-            <Textarea
-                value={text}
-                disabled={saving}
-                onChange={(event: ChangeEvent<HTMLTextAreaElement>) => onTextChange(event.target.value)}
-                placeholder={placeholder}
-                aria-label="Add a note about this report"
-                maxLength={maxLength}
-                rows={2}
-                autoFocus
-                className="max-h-48 min-h-14! resize-none"
-            />
+            {editor ?? (
+                <Textarea
+                    value={text}
+                    disabled={saving}
+                    onChange={(event: ChangeEvent<HTMLTextAreaElement>) => onTextChange(event.target.value)}
+                    placeholder={placeholder}
+                    aria-label="Add a note about this report"
+                    maxLength={maxLength}
+                    rows={2}
+                    autoFocus
+                    className="max-h-48 min-h-14! resize-none"
+                />
+            )}
             <div className="flex flex-wrap items-center gap-2">
                 <Field orientation="horizontal" className="w-auto">
                     <Checkbox

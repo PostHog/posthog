@@ -65,7 +65,7 @@ describe('reportFacts', () => {
     test.each([
         ['a report suggested to me', { is_suggested_reviewer: true }, true],
         ['a report I claimed', { assignee: myClaim }, true],
-        ['a report my agent claimed', { assignee: myAgentClaim }, true],
+        ['a report my agent claimed', { assignee: myAgentClaim }, false],
         ['a report a teammate claimed', { assignee: teammateClaim }, false],
         ['a report with no relation to me', {}, false],
         [

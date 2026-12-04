@@ -427,6 +427,7 @@ export interface inboxReportDetailLogicValues {
     reportDiffLoading: boolean
     reportReviewers: EnrichedReviewer[] | null
     reportSignals: SignalNode[] | null
+    reportSignalsError: string | null
     reportSignalsLoading: boolean
     reportStateSaving: boolean
     reportSummary: string | null
@@ -1427,6 +1428,13 @@ export const inboxReportDetailLogic = kea<inboxReportDetailLogicType>([
             {
                 loadReportChecksSuccess: () => null,
                 loadReportChecksFailure: () => "Couldn't load the measurements.",
+            },
+        ],
+        reportSignalsError: [
+            null as string | null,
+            {
+                loadReportSignalsSuccess: () => null,
+                loadReportSignalsFailure: () => "Couldn't load the evidence.",
             },
         ],
         // The one in-progress draft thread on a diff line. Reset when the report changes.

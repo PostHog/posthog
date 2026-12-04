@@ -1,5 +1,7 @@
 import type { SignalReportCheckApi } from 'products/signals/frontend/generated/api.schemas'
 
+import { ACTIONABILITY_LABEL } from '../../filterOptions'
+import type { SignalReport, SignalReportActionability } from '../../types'
 import type { RunVariant } from '../cards/runStatusVariant'
 import type { QuillDetailLine } from './QuillDetailSection'
 
@@ -10,14 +12,41 @@ const RUN_VARIANT_PHRASES: Record<RunVariant, string> = {
     completed: 'Finished',
 }
 
-/** What the closed Runs line says. `variants` holds one entry per run, with the newest run first. */
-export function reportRunsLine(variants: RunVariant[]): string {
-    const count = `${variants.length} ${variants.length === 1 ? 'run' : 'runs'}`
-    if (variants.length === 0) {
+export interface ReportRunLineEntry {
+    variant: RunVariant
+    /** When the task's latest run was created. A task with no run timestamp counts as the oldest. */
+    latestRunAt: string | null | undefined
+}
+
+/** What the closed Runs line says, about the run that started last. */
+export function reportRunsLine(runs: ReportRunLineEntry[]): string {
+    const count = `${runs.length} ${runs.length === 1 ? 'run' : 'runs'}`
+    if (runs.length === 0) {
         return count
     }
-    const latest = RUN_VARIANT_PHRASES[variants[0]]
-    return variants.length === 1 ? `${count} · ${latest}` : `${count} · The last one: ${latest.toLowerCase()}`
+    const startedAt = (run: ReportRunLineEntry): number => Date.parse(run.latestRunAt ?? '') || -Infinity
+    const newest = runs.reduce((best, run) => (startedAt(run) > startedAt(best) ? run : best))
+    const latest = RUN_VARIANT_PHRASES[newest.variant]
+    return runs.length === 1 ? `${count} · ${latest}` : `${count} · The last one: ${latest.toLowerCase()}`
+}
+
+export function reportActionabilityLabel(value: string): string {
+    return ACTIONABILITY_LABEL[value as SignalReportActionability] ?? value
+}
+
+type DecidedReport = Pick<SignalReport, 'repo_slug' | 'actionability' | 'already_addressed'>
+
+export function hasReportAgentDecisions(report: DecidedReport): boolean {
+    return !!(report.repo_slug || report.actionability || typeof report.already_addressed === 'boolean')
+}
+
+/** The agent's decisions in row order, as the closed Agent decisions line lists them. */
+export function reportAgentDecisionValues(report: DecidedReport): string[] {
+    return [
+        report.repo_slug,
+        report.actionability && reportActionabilityLabel(report.actionability),
+        report.already_addressed ? 'Already addressed' : null,
+    ].filter((value): value is string => !!value)
 }
 
 // The Measure stage lists the checks above this line, so the line is named for what it adds.

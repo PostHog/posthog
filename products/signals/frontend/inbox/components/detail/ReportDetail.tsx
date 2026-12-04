@@ -49,6 +49,7 @@ import { PrChecksSection } from './PrChecksSection'
 import { PrCommentsSection } from './PrCommentsSection'
 import { PullRequestDiffPending, PullRequestDiffStat, PullRequestDiffStatSkeleton } from './PullRequestDiffPanel'
 import { PullRequestFilesChanged } from './PullRequestFilesChanged'
+import { QuillReportAgentDecisionsLine } from './QuillReportAgentDecisionsLine'
 import { QuillReportDetail } from './QuillReportDetail'
 import { QuillReportDetailHeader } from './QuillReportDetailHeader'
 import { QuillReportFilesChangedLine } from './QuillReportFilesChangedLine'
@@ -70,6 +71,7 @@ import { ReportSourceSuggestion } from './ReportSourceSuggestion'
 import { ReportStatusSection } from './ReportStatusSection'
 import { ReportSummaryBody } from './ReportSummaryBody'
 import { ReportTasksSection } from './ReportTasksSection'
+import { availableReportStages } from './stages/reportStages'
 import { SuggestedReviewersSection } from './SuggestedReviewersSection'
 import { TrackerIssueNote } from './TrackerIssueNote'
 
@@ -796,6 +798,13 @@ export function InboxDetailFrame({
                 {content}
             </BindLogic>
         )
+        const reportDetails = (
+            <>
+                {reviewersAndSpend}
+                <ReportTasksSection report={report} />
+            </>
+        )
+        const hasExecuteStage = availableReportStages(activeReport).includes('execute')
         return (
             <QuillReportDetail
                 report={report}
@@ -815,6 +824,16 @@ export function InboxDetailFrame({
                         >
                             {reportBody}
                         </QuillReportFullReportLine>
+                        <QuillReportAgentDecisionsLine
+                            report={activeReport}
+                            decisionAttributions={decisionAttributions}
+                            onRepositoryChange={updateRepository}
+                            repositorySaving={repositorySaving}
+                            onActionabilityChange={updateActionability}
+                            actionabilitySaving={actionabilitySaving}
+                            onToggleCollapsed={captureSectionToggle('agent_decisions')}
+                        />
+                        {!hasExecuteStage && reportDetails}
                     </>
                 )}
                 executeNote={
@@ -826,12 +845,21 @@ export function InboxDetailFrame({
                     <>
                         {prMonitoringGuidance}
                         {pullRequestPicker}
-                        {reviewersAndSpend}
-                        <ReportTasksSection report={report} />
+                        {reportDetails}
                         {showFilesTab && (
                             <QuillReportFilesChangedLine
                                 diffStat={diffStat}
-                                onToggleCollapsed={captureSectionToggle('files_changed')}
+                                onToggleCollapsed={(collapsed) => {
+                                    captureSectionToggle('files_changed')(collapsed)
+                                    // The flag-off page sends this when its Files changed tab opens.
+                                    if (!collapsed) {
+                                        captureInboxReportAction({
+                                            report,
+                                            actionType: 'view_diff',
+                                            surface: 'detail_pane',
+                                        })
+                                    }
+                                }}
                             >
                                 {diffSection}
                             </QuillReportFilesChangedLine>

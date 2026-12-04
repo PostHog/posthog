@@ -5,7 +5,8 @@ import { Button, Skeleton, Text } from '@posthog/quill'
 import { SignalNode } from 'scenes/debug/signals/types'
 
 import { SignalReport } from '../../../types'
-import { parseReportSummary, ReportSummarySectionKind } from '../../../utils/reportSummary'
+import { parseReportSummary, reportProblemMarkdown, ReportSummarySectionKind } from '../../../utils/reportSummary'
+import { ReportSourceSuggestion } from '../ReportSourceSuggestion'
 import { ReportEvidenceRow } from './ReportEvidenceRow'
 import { ReportImpactCards } from './ReportImpactCards'
 import { ReportStageDetails } from './ReportStageDetails'
@@ -20,18 +21,22 @@ const EVIDENCE_PAGE_SIZE = 20
 export function ReportSpecStage({
     report,
     signals,
+    signalsError,
+    onSignalsRetry,
     children,
 }: {
     report: SignalReport
-    /** Null while the evidence loads. */
+    /** Null while the evidence loads or after it failed to load. */
     signals: SignalNode[] | null
+    signalsError?: string | null
+    onSignalsRetry?: () => void
     /** The detail lines of this stage. */
     children?: ReactNode
 }): JSX.Element {
     const summary = parseReportSummary(report.summary)
     const sectionBody = (kind: ReportSummarySectionKind): string | null =>
         summary.sections.find((section) => section.kind === kind)?.body ?? null
-    const problem = sectionBody('problem')
+    const problem = reportProblemMarkdown(report.summary)
     const impact = sectionBody('impact')
     const primaryMetric = report.metrics?.find((metric) => metric.role === 'primary') ?? null
     const [shownCount, setShownCount] = useState(EVIDENCE_PREVIEW_COUNT)
@@ -44,8 +49,8 @@ export function ReportSpecStage({
             <section className="flex flex-col gap-3" aria-label="Problem">
                 <ReportStageSectionTitle>Problem</ReportStageSectionTitle>
                 {/* The lead is under the title on every stage, so the problem does not repeat it. */}
-                {problem || summary.lead ? (
-                    <ReportStageProse markdown={problem ?? summary.lead ?? ''} />
+                {problem ? (
+                    <ReportStageProse markdown={problem} />
                 ) : (
                     <Text size="sm" variant="muted" render={<p className="m-0" />}>
                         No summary yet. An agent is still investigating.
@@ -71,7 +76,18 @@ export function ReportSpecStage({
                         {String(report.signal_count)}
                     </Text>
                 </div>
-                {signals === null ? (
+                {signals === null && signalsError ? (
+                    <div className="flex flex-wrap items-center gap-2 py-2" data-attr="inbox-report-evidence-error">
+                        <Text size="sm" variant="muted" render={<p className="m-0" />}>
+                            {signalsError}
+                        </Text>
+                        {onSignalsRetry && (
+                            <Button size="sm" variant="outline" onClick={() => onSignalsRetry()}>
+                                Try again
+                            </Button>
+                        )}
+                    </div>
+                ) : signals === null ? (
                     <div className="flex flex-col gap-2 py-2" aria-busy>
                         <Skeleton className="h-3.5 w-full" />
                         <Skeleton className="h-3.5 w-2/3" />
@@ -99,6 +115,11 @@ export function ReportSpecStage({
                             </Button>
                         )}
                     </>
+                )}
+                {report.source_suggestion && (
+                    <div className="pt-2">
+                        <ReportSourceSuggestion report={report} suggestion={report.source_suggestion} />
+                    </div>
                 )}
             </section>
             <ReportStageDetails>{children}</ReportStageDetails>

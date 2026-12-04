@@ -7,18 +7,23 @@ import { todayReportLogic } from 'scenes/project-homepage/today/todayReportLogic
 
 import { Composer } from 'products/posthog_ai/frontend/api/composer'
 
-import { isActionCapableReport } from '../../inboxTaskKickoffLogic'
+import {
+    REPORT_DISCUSSION_QUESTION_MAX_LENGTH,
+    inboxTaskKickoffLogic,
+    isActionCapableReport,
+} from '../../inboxTaskKickoffLogic'
 
 /** The question box that "Ask about it" opens. It stays closed until then, so the report leads the page. */
 export function QuillReportAskComposer({ reportId }: { reportId: string }): JSX.Element | null {
     const logic = todayReportLogic({ reportId })
-    const { askingAi, composerOpen, draft, currentReport, reportFailed } = useValues(logic)
+    const { composerOpen, draft, actionReport, reportFailed } = useValues(logic)
     const { askAboutReport, setDraft } = useActions(logic)
+    const { isDiscussing, isCreatingPr, aiConsentDisabledReason } = useValues(inboxTaskKickoffLogic)
     const textAreaRef = useRef<HTMLTextAreaElement>(null)
     const [filledFrom, setFilledFrom] = useState<string | null>(null)
     // A suggestion can ask for an action, and only an action-capable report carries actions out.
     const suggestions =
-        currentReport && isActionCapableReport(currentReport) ? (currentReport.suggested_prompts ?? []) : []
+        actionReport && isActionCapableReport(actionReport) ? (actionReport.suggested_prompts ?? []) : []
 
     useEffect(() => {
         if (composerOpen) {
@@ -31,7 +36,15 @@ export function QuillReportAskComposer({ reportId }: { reportId: string }): JSX.
     }
 
     const failedReason = "The report didn't load, so the question can't be sent. Refresh the page to try again."
-    const disabledReason = currentReport ? undefined : reportFailed ? failedReason : 'The report is still loading.'
+    const disabledReason = !actionReport
+        ? reportFailed
+            ? failedReason
+            : 'The report is still loading.'
+        : (aiConsentDisabledReason ??
+          (isCreatingPr ? 'An implementation is starting.' : undefined) ??
+          (Array.from(draft.trim()).length > REPORT_DISCUSSION_QUESTION_MAX_LENGTH
+              ? `Shorten the question to ${REPORT_DISCUSSION_QUESTION_MAX_LENGTH.toLocaleString()} characters.`
+              : undefined))
 
     return (
         <div className="flex flex-col gap-2">
@@ -63,8 +76,8 @@ export function QuillReportAskComposer({ reportId }: { reportId: string }): JSX.
                     setFilledFrom(null)
                 }}
                 textAreaRef={textAreaRef}
-                loading={askingAi}
-                disabled={askingAi}
+                loading={isDiscussing}
+                disabled={isDiscussing}
                 disabledReason={disabledReason}
             >
                 <Composer.Frame>
@@ -80,7 +93,7 @@ export function QuillReportAskComposer({ reportId }: { reportId: string }): JSX.
                 <Composer.Submit data-attr="inbox-report-prompt-submit" />
             </Composer.Root>
             {/* The send button explains this only on hover, so a phone needs it in the page. */}
-            {!currentReport && reportFailed && (
+            {!actionReport && reportFailed && (
                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                     {failedReason}
                 </Text>

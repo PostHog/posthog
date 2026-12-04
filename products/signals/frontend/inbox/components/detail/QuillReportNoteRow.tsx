@@ -2,7 +2,7 @@ import { ProfilePicture } from '@posthog/lemon-ui'
 import { Badge, Text } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { TodayMarkedText } from 'scenes/project-homepage/today/TodayMarkedText'
+import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
 
 import { SignalReportArtefact } from '../../types'
 import { ScoutNoteLeftContent } from './artefactTypes'
@@ -39,9 +39,9 @@ export function QuillReportNoteRow({
                         </>
                     )}
                 </Text>
-                <Text size="sm" render={<p />} className="leading-relaxed whitespace-pre-wrap">
-                    <TodayMarkedText markdown={text} marked={[]} keyClauses={[]} reportId={reportId} plainLinks />
-                </Text>
+                <LemonMarkdown className="text-sm leading-relaxed text-foreground" disableImages>
+                    {text}
+                </LemonMarkdown>
             </div>
         </div>
     )

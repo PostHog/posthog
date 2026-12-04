@@ -85,7 +85,7 @@ export function ReportMeasureStage({
                     <ReportStageSectionTitle>Follow-up checks</ReportStageSectionTitle>
                     <div className="flex flex-col gap-2">
                         {openChecks.map((check) => (
-                            <ReportCheckItem key={check.id} check={check} />
+                            <ReportCheckItem key={check.id} check={check} reportStatus={report.status} />
                         ))}
                     </div>
                 </section>

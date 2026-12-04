@@ -11,6 +11,7 @@ import { TodayReportSignalRow } from 'scenes/project-homepage/today/TodayReportS
 import { TodayReportTitle } from 'scenes/project-homepage/today/TodayReportTitle'
 import { userLogic } from 'scenes/userLogic'
 
+import { captureInboxReportAction } from '../../inboxAnalytics'
 import { inboxTriageLogic } from '../../logics/inboxTriageLogic'
 import { reportGithubAccessLogic } from '../../logics/reportGithubAccessLogic'
 import { SignalReport } from '../../types'
@@ -70,7 +71,15 @@ function CreatePrKeyButton({ report }: { report: SignalReport }): JSX.Element {
         <KeyButton
             label="Create PR"
             shortcut="C"
-            onClick={createPrForCurrent}
+            onClick={() => {
+                captureInboxReportAction({
+                    report,
+                    actionType: 'implementation_button_clicked',
+                    surface: 'triage_mode',
+                    extra: { button_action: 'implement' },
+                })
+                createPrForCurrent()
+            }}
             // A repair opens the GitHub connection on click, so it leaves the button enabled.
             disabledReason={
                 createPrDisabledReason ??
@@ -149,7 +158,7 @@ function ReportLoadFailed({ report, expanded }: { report: SignalReport; expanded
 /** The triage card: the top of the report page, a count line, and the first evidence. It has no primary button. */
 export function QuillTriageCard({ report, expanded }: { report: SignalReport; expanded: boolean }): JSX.Element {
     const { user } = useValues(userLogic)
-    const { canCreatePr } = useValues(inboxTriageLogic)
+    const { canCreatePr, claimSavingReportIds } = useValues(inboxTriageLogic)
     const { claimCurrent, resolveCurrent, dismissCurrent, toggleExpanded, openCurrent } = useActions(inboxTriageLogic)
     const { page, reportFailed, shownEvidence, evidenceCount } = useValues(todayReportLogic({ reportId: report.id }))
     const myUuid = user?.uuid ?? null
@@ -198,7 +207,13 @@ export function QuillTriageCard({ report, expanded }: { report: SignalReport; ex
             </div>
             <footer className="QuillTriage__keys">
                 {isReportClaimable(report, myUuid) && (
-                    <KeyButton label="Claim" shortcut="U" onClick={claimCurrent} dataAttr="inbox-triage-claim" />
+                    <KeyButton
+                        label="Claim"
+                        shortcut="U"
+                        onClick={claimCurrent}
+                        disabledReason={claimSavingReportIds.includes(report.id) ? 'Claiming' : null}
+                        dataAttr="inbox-triage-claim"
+                    />
                 )}
                 <KeyButton label="Resolve" shortcut="R" onClick={resolveCurrent} dataAttr="inbox-triage-resolve" />
                 <KeyButton label="Dismiss" shortcut="A" onClick={dismissCurrent} dataAttr="inbox-triage-dismiss" />

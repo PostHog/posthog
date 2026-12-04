@@ -56,6 +56,17 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
         }
     }
 
+    const mentionEditor = mentionsEnabled ? (
+        <Suspense fallback={<LemonSkeleton className="h-16 w-full" />}>
+            <ReportNoteEditor
+                maxLength={maxLength}
+                placeholder="e.g. @someone can you check this before Friday?"
+                onChange={setText}
+                onPressCmdEnter={() => void submit()}
+            />
+        </Suspense>
+    ) : null
+
     if (quillUi) {
         return (
             <QuillReportNoteComposer
@@ -73,24 +84,14 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
                 saving={savingNote}
                 onCancel={onClose}
                 onSubmit={() => void submit()}
+                editor={mentionEditor}
             />
         )
     }
 
     return (
         <div className="flex flex-col gap-2 rounded border border-primary bg-surface-primary p-2">
-            {mentionsEnabled ? (
-                <Suspense fallback={<LemonSkeleton className="h-16 w-full" />}>
-                    <ReportNoteEditor
-                        maxLength={maxLength}
-                        placeholder="e.g. @someone can you check this before Friday?"
-                        onChange={setText}
-                        onPressCmdEnter={() => void submit()}
-                    />
-                </Suspense>
-            ) : (
-                <ScoutNoteComposer maxLength={maxLength} placeholder={placeholder} onChange={setText} />
-            )}
+            {mentionEditor ?? <ScoutNoteComposer maxLength={maxLength} placeholder={placeholder} onChange={setText} />}
             <div className="flex flex-wrap items-center gap-2">
                 <LemonCheckbox
                     size="small"

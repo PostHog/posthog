@@ -7,8 +7,10 @@ import {
     monitoringChartMarkers,
     monitoringChartPoints,
     monitoringChartQuery,
+    formatMonitoringOutcome,
     monitoringChartTargetLines,
     monitoringOutcome,
+    monitoringOutcomeQuery,
 } from './reportMonitoringChart'
 
 const now = Date.parse('2026-08-29T12:00:00Z')
@@ -308,5 +310,32 @@ describe('Monitoring chart context', () => {
                 timezone: 'UTC',
             })
         ).toEqual({ value, from: '2026-08-27', aggregation })
+    })
+
+    it.each([
+        ['a stored range that starts after the fix merged', '2026-08-20', '2026-08-03T00:00:00.000Z'],
+        ['a stored range that already covers the release', '2026-08-01', '2026-08-01T00:00:00.000Z'],
+    ])('reads the outcome from %s without smoothing', (_name, dateFrom, expectedFrom) => {
+        const result = monitoringOutcomeQuery(
+            { ...query, dateRange: { date_from: dateFrom }, trendsFilter: { smoothingIntervals: 7 } },
+            '2026-08-12T12:00:00Z',
+            now,
+            'UTC'
+        )
+        expect(result.dateRange?.date_from).toEqual(expectedFrom)
+        expect(result.dateRange?.date_to).toBeUndefined()
+        expect(result.trendsFilter?.smoothingIntervals).toEqual(1)
+    })
+
+    it.each([
+        ['an average of a count', 'count', 'average', 1 / 3, '0.33 users'],
+        ['a total of a count', 'count', 'total', 4, '4 users'],
+    ] as const)('formats %s', (_name, valueFormat, aggregation, value, expected) => {
+        expect(
+            formatMonitoringOutcome(
+                { unit: 'users', value_format: valueFormat },
+                { value, from: '2026-08-27', aggregation }
+            )
+        ).toEqual(expected)
     })
 })

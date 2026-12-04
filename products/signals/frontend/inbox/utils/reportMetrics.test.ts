@@ -232,6 +232,23 @@ describe('reportMetrics', () => {
     })
 
     test.each([
+        ['a duration in milliseconds', 'ms', 'whole_window', ''],
+        ['a duration in seconds', 's', 'whole_window', ''],
+        ['a duration goal per bucket', 'ms', 'per_interval', 'per day'],
+    ] as const)('adds no unit after the formatted figure of %s', (_name, unit, goalGrain, expected) => {
+        const metric = {
+            kind: 'duration',
+            unit,
+            value_format: 'duration',
+            goal_grain: goalGrain,
+            query: { kind: 'InsightVizNode', source: { kind: 'TrendsQuery', series: [] } },
+        } as const
+        const parts = formatReportMetricParts(metric, 1250)
+        expect(parts?.unit).toBeNull()
+        expect(reportMetricGoalUnit(metric, parts?.unit ?? null)).toBe(expected)
+    })
+
+    test.each([
         [
             'a count',
             { kind: 'occurrences', unit: null, value_format: 'count' } as const,

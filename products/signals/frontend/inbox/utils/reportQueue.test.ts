@@ -7,6 +7,7 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { inboxBulkActionsLogic } from '../logics/inboxBulkActionsLogic'
 import { inboxFiltersLogic } from '../logics/inboxFiltersLogic'
 import { reportListLogic, sectionListLogicProps } from '../logics/reportListLogic'
 import { INBOX_REPORT_SECTION_KEYS, INBOX_SCOPE_ENTIRE_PROJECT, SignalReport, SignalReportStatus } from '../types'
@@ -29,6 +30,23 @@ function makeReport(id: string, isSuggestedReviewer = false): SignalReport {
     } satisfies SignalReport
 }
 
+function planLayer(id: string, leadId: string): SignalReport {
+    return {
+        ...makeReport(id),
+        link_summary: {
+            kind: 'part_of',
+            report: null,
+            plan: {
+                id: 'plan',
+                title: 'plan',
+                steps: ['a', 'b'].map((step) => ({ id: step, title: step, state: 'waiting' as const })),
+                lead_step_id: leadId,
+            },
+            other_links: [],
+        },
+    }
+}
+
 describe('reportQueuePosition', () => {
     test.each([
         ['the first report', 'a', { position: 1, total: 54, previousId: null, nextId: 'b' }],
@@ -43,11 +61,7 @@ describe('reportQueuePosition', () => {
         expect(reportQueuePosition(['a', 'b', 'c'], 0, 'c')?.total).toBe(3)
     })
 
-    test.each([
-        ['leads with the For you group in the Quill list', true, { position: 2, previousId: 'b', nextId: 'c' }],
-        ['keeps the merged order in the control arm', false, { position: 1, previousId: null, nextId: 'b' }],
-    ])('%s', async (_name, quillUi, expected) => {
-        const reports = [makeReport('a'), makeReport('b', true), makeReport('c')]
+    async function mountLists(reports: SignalReport[], flags: Record<string, boolean | string>): Promise<void> {
         useMocks({
             get: {
                 '/api/projects/:team_id/signals/reports/available_reviewers': {},
@@ -56,10 +70,7 @@ describe('reportQueuePosition', () => {
         })
         initKeaTests()
         featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], {
-            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
-            [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: quillUi ? 'test' : 'control',
-        })
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true, ...flags })
         inboxFiltersLogic.mount()
         inboxFiltersLogic.actions.setScope(INBOX_SCOPE_ENTIRE_PROJECT)
         const lists = INBOX_REPORT_SECTION_KEYS.map((sectionKey) => reportListLogic(sectionListLogicProps(sectionKey)))
@@ -68,7 +79,30 @@ describe('reportQueuePosition', () => {
             list.actions.ensureLoaded()
         })
         await waitFor(() => expect(lists.every((list) => list.values.isLoaded)).toBe(true))
+    }
+
+    test.each([
+        ['leads with the For you group in the Quill list', true, { position: 2, previousId: 'b', nextId: 'c' }],
+        ['keeps the merged order in the control arm', false, { position: 1, previousId: null, nextId: 'b' }],
+    ])('%s', async (_name, quillUi, expected) => {
+        await mountLists([makeReport('a'), makeReport('b', true), makeReport('c')], {
+            [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: quillUi ? 'test' : 'control',
+        })
 
         expect(inboxReportQueue('a')).toMatchObject(expected)
+    })
+
+    test.each([
+        ['steps over the layers a plan card stands for', [], 'c', { position: 2, previousId: 'b', nextId: null }],
+        ['keeps a selected layer on its own card', ['a'], 'a', { position: 1, previousId: null, nextId: 'c' }],
+    ])('with plan cards, %s', async (_name, selected, reportId, expected) => {
+        await mountLists([planLayer('a', 'b'), planLayer('b', 'b'), makeReport('c')], {
+            [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
+            [FEATURE_FLAGS.INBOX_CARDS_LINK_RELATED_REPORTS]: true,
+        })
+        inboxBulkActionsLogic.mount()
+        selected.forEach((id) => inboxBulkActionsLogic.actions.toggleReportSelection(id))
+
+        expect(inboxReportQueue(reportId)).toMatchObject(expected)
     })
 })

@@ -21,10 +21,23 @@ describe('reportDetailLines', () => {
     })
 
     test.each([
-        [['completed'], '1 run · Finished'],
-        [['live', 'completed'], '2 runs · The last one: in progress'],
+        [[['completed', '2026-01-01T00:00:00Z']], '1 run · Finished'],
+        [
+            [
+                ['completed', '2026-01-02T00:00:00Z'],
+                ['live', '2026-01-03T00:00:00Z'],
+            ],
+            '2 runs · The last one: in progress',
+        ],
+        [
+            [
+                ['live', null],
+                ['failed', '2026-01-01T00:00:00Z'],
+            ],
+            '2 runs · The last one: failed',
+        ],
         [[], '0 runs'],
-    ] as const)('summarizes runs %j', (variants, expected) => {
-        expect(reportRunsLine([...variants])).toBe(expected)
+    ] as const)('summarizes runs %j', (runs, expected) => {
+        expect(reportRunsLine(runs.map(([variant, latestRunAt]) => ({ variant, latestRunAt })))).toBe(expected)
     })
 })

@@ -19,21 +19,26 @@ export interface QuillDetailLine {
 
 export function QuillDetailSection({
     title,
+    afterTitle,
     line: givenLine,
     meta,
     rightSlot,
     children,
+    defaultOpen = false,
     onToggleCollapsed,
 }: {
     title: string
+    /** A marker shown before the line's text, such as a billing badge. */
+    afterTitle?: ReactNode
     line?: QuillDetailLine | null
     /** The flag-off header summary. It is the closed line's text when the section gives no `line`. */
     meta?: ReactNode | ((open: boolean) => ReactNode)
     rightSlot?: ReactNode
     children: ReactNode
+    defaultOpen?: boolean
     onToggleCollapsed?: (collapsed: boolean) => void
 }): JSX.Element {
-    const [open, setOpen] = useState(false)
+    const [open, setOpen] = useState(defaultOpen)
     const line = givenLine ?? { text: typeof meta === 'function' ? meta(false) : meta }
     const toggle = (next: boolean): void => {
         setOpen(next)
@@ -53,18 +58,19 @@ export function QuillDetailSection({
                 >
                     <span className="QuillDetailSection__row">
                         <span className="QuillDetailSection__name">{line?.name ?? title}</span>
-                        {line?.text && (
+                        {(line?.text || afterTitle) && (
                             <Text
                                 size="sm"
                                 variant="muted"
                                 render={<span />}
                                 className={cn(
                                     'QuillDetailSection__line flex min-w-0 items-center gap-1 font-normal',
-                                    line.tone === 'risk' && 'QuillDetailSection__line--risk'
+                                    line?.tone === 'risk' && 'QuillDetailSection__line--risk'
                                 )}
                             >
-                                {line.tone === 'risk' && <span aria-hidden className="QuillDetailSection__pip" />}
-                                {line.text}
+                                {line?.tone === 'risk' && <span aria-hidden className="QuillDetailSection__pip" />}
+                                {afterTitle && <span className="shrink-0">{afterTitle}</span>}
+                                {line?.text}
                             </Text>
                         )}
                     </span>

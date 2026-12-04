@@ -10,13 +10,17 @@ import type { ReportMetricApi } from 'products/signals/frontend/generated/api.sc
 
 import {
     formatReportMetricParts,
-    formatReportMetricValue,
     reportMetricChartType,
     reportMetricGoalUnit,
     reportMetricInterval,
     ReportMetricSeriesPoints,
 } from '../../../utils/reportMetrics'
-import { monitoringChartMarkers, monitoringChartPoints, monitoringOutcome } from '../../../utils/reportMonitoringChart'
+import {
+    formatMonitoringOutcome,
+    monitoringChartMarkers,
+    monitoringChartPoints,
+    monitoringOutcome,
+} from '../../../utils/reportMonitoringChart'
 import { ReportObservationChart } from '../ReportObservationChart'
 
 const SUB_DAY_INTERVALS = new Set(['second', 'minute', 'hour'])
@@ -60,7 +64,7 @@ export function ReportOutcomeCard({
     }, [metric, points, monitoringStartedAt, interval, timezone])
     const goal = formatReportMetricParts(metric, metric.goal_value)
     const observed = chart.observed
-    const observedValue = observed ? (formatReportMetricValue(metric, observed.value) ?? String(observed.value)) : null
+    const observedValue = observed ? formatMonitoringOutcome(metric, observed) : null
     const observedFrom = observed
         ? dayjs(observed.from).format(SUB_DAY_INTERVALS.has(interval) ? 'MMM D, HH:mm' : 'MMM D')
         : null
@@ -94,11 +98,7 @@ export function ReportOutcomeCard({
                     </Text>
                     {observed && (
                         <Text size="xs" variant="muted" render={<p className="m-0" />} className="flex gap-1.5">
-                            <Dot
-                                variant={observed.value === 0 ? 'success' : 'warning'}
-                                aria-hidden
-                                className="mt-1 self-start"
-                            />
+                            <Dot aria-hidden className="mt-1 self-start" />
                             <span>
                                 {observed.aggregation === 'total'
                                     ? `${observedValue} since ${observedFrom}, the first full ${interval} after the fix merged`

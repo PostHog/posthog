@@ -621,7 +621,9 @@ describe('reportListLogic', () => {
         ] as { scope: InboxScope; dropped: boolean }[])(
             'unassigning me under $scope drops the row: $dropped',
             async ({ scope, dropped }) => {
-                const mine = FIRST_PAGE.map((r, i) => (i === 3 ? { ...r, is_suggested_reviewer: true } : r))
+                const mine = FIRST_PAGE.map((r, i) =>
+                    i === 3 ? { ...r, is_suggested_reviewer: true, suggested_reviewer_count: 1 } : r
+                )
                 useMocks({
                     get: { [REPORTS_URL]: { count: mine.length, next: null, previous: null, results: mine } },
                 })
@@ -634,7 +636,9 @@ describe('reportListLogic', () => {
                 await expectLogic(logic).toFinishAllListeners()
 
                 const row = logic.values.reports.find((r) => r.id === mine[3].id)
-                expect(row ? row.is_suggested_reviewer : 'dropped').toEqual(dropped ? 'dropped' : false)
+                expect(row ? [row.is_suggested_reviewer, row.suggested_reviewer_count] : 'dropped').toEqual(
+                    dropped ? 'dropped' : [false, 0]
+                )
                 bulkLogic.unmount()
             }
         )

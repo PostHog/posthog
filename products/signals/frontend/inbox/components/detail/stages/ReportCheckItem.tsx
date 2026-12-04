@@ -5,27 +5,41 @@ import { Badge, Button, Item, ItemActions, ItemContent, ItemMedia, ItemTitle, Te
 
 import { TZLabel } from 'lib/components/TZLabel'
 
-import type { SignalReportCheckApi } from 'products/signals/frontend/generated/api.schemas'
+import type { SignalReportCheckApi, SignalReportStatusEnumApi } from 'products/signals/frontend/generated/api.schemas'
 
-import { monitoringPeriodLabel } from '../reportCheckPresentation'
+import { buildReportCheckRows, monitoringPeriodLabel } from '../reportCheckPresentation'
 
 type BadgeVariant = 'default' | 'info' | 'success' | 'warning' | 'destructive'
 
-const CHECK_STATUS: Record<SignalReportCheckApi['status'], { label: string; variant: BadgeVariant }> = {
-    pending: { label: 'Waiting', variant: 'default' },
-    active: { label: 'Scheduled', variant: 'info' },
-    passed: { label: 'Passed', variant: 'success' },
-    failed: { label: 'Failed', variant: 'destructive' },
-    errored: { label: 'Errored', variant: 'destructive' },
-    inconclusive: { label: 'Inconclusive', variant: 'warning' },
-    expired: { label: 'Expired', variant: 'default' },
-    cancelled: { label: 'Canceled', variant: 'default' },
+const TAG_BADGE_VARIANTS: Partial<Record<string, BadgeVariant>> = {
+    primary: 'info',
+    info: 'info',
+    success: 'success',
+    warning: 'warning',
+    danger: 'destructive',
 }
 
-export function ReportCheckItem({ check }: { check: SignalReportCheckApi }): JSX.Element {
+// The phases that still wait for the window to end, so the final check is still ahead.
+const AWAITING_FINAL_CHECK = new Set(['monitoring', 'scheduled', 'due', 'no_interim_measurements', 'waiting'])
+
+export function ReportCheckItem({
+    check,
+    reportStatus,
+}: {
+    check: SignalReportCheckApi
+    reportStatus: SignalReportStatusEnumApi
+}): JSX.Element {
     const [rationaleOpen, setRationaleOpen] = useState(false)
-    const status = CHECK_STATUS[check.status]
-    const endsAt = check.monitoring_timing?.ends_at ?? null
+    const [row] = buildReportCheckRows([check], new Map(), reportStatus)
+    const timing = check.monitoring_timing
+    const phase = timing ? (timing.final_verification_state ?? timing.state) : null
+    const endsAt = timing?.ends_at ?? null
+    const finalCheckAhead =
+        reportStatus === 'monitoring' &&
+        !!phase &&
+        AWAITING_FINAL_CHECK.has(phase) &&
+        !!endsAt &&
+        Date.parse(endsAt) > Date.now()
     const rationaleId = `inbox-report-check-rationale-${check.id}`
 
     return (
@@ -46,12 +60,19 @@ export function ReportCheckItem({ check }: { check: SignalReportCheckApi }): JSX
                             <span>{`Observes for ${monitoringPeriodLabel(check.soak_minutes)}`}</span>
                         </>
                     )}
-                    {endsAt && (
+                    {finalCheckAhead && endsAt ? (
                         <>
                             <span aria-hidden>·</span>
-                            <span>Runs</span>
+                            <span>Final check</span>
                             <TZLabel time={endsAt} />
                         </>
+                    ) : (
+                        row.detail && (
+                            <>
+                                <span aria-hidden>·</span>
+                                <span>{row.detail}</span>
+                            </>
+                        )
                     )}
                 </Text>
                 {check.rationale && (
@@ -83,7 +104,7 @@ export function ReportCheckItem({ check }: { check: SignalReportCheckApi }): JSX
                 )}
             </ItemContent>
             <ItemActions className="self-start">
-                <Badge variant={status.variant}>{status.label}</Badge>
+                <Badge variant={TAG_BADGE_VARIANTS[row.tag.type] ?? 'default'}>{row.tag.label}</Badge>
             </ItemActions>
         </Item>
     )

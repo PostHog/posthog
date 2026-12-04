@@ -194,14 +194,16 @@ describe('inboxTriageLogic', () => {
         expect(bodies).toEqual([{ removal_reason: 'wrong_area' }])
     })
 
-    it('moves to the next report after a claim, and sends one claim for the report it left', async () => {
+    it('moves to the next report after a claim, and sends no second claim while the first one saves', async () => {
         const reports = FIRST_PAGE.slice(0, 5)
         const claimed: string[] = []
+        let finishClaim: () => void = () => {}
         useMocks({
             get: { [REPORTS_URL]: { count: reports.length, next: null, previous: null, results: reports } },
             post: {
-                '/api/projects/:team_id/signals/reports/:id/claim/': ({ params }) => {
+                '/api/projects/:team_id/signals/reports/:id/claim/': async ({ params }) => {
                     claimed.push(String(params.id))
+                    await new Promise<void>((resolve) => (finishClaim = resolve))
                     return [200, { ...reports[2], assignee: null }]
                 },
             },
@@ -209,10 +211,15 @@ describe('inboxTriageLogic', () => {
         await mountAt({ report: 'r-2', at: 2 })
 
         logic.actions.claimCurrent()
+        expect(logic.values.currentReport?.id).toBe('r-3')
+        // Stepping back while the claim saves must not send a second claim for the same report.
+        logic.actions.navigate(-1)
+        logic.actions.claimCurrent()
+        await waitFor(() => expect(claimed).toEqual(['r-2']))
+        finishClaim()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(logic.values.currentReport?.id).toBe('r-3')
-        await waitFor(() => expect(claimed).toEqual(['r-2']))
+        expect(claimed).toEqual(['r-2'])
     })
 
     test.each([

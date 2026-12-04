@@ -136,7 +136,8 @@ const FOR_YOU_STATUSES: SignalReportStatus[] = [SignalReportStatus.READY, Signal
 
 /**
  * Whether a report belongs in the list's "For you" group. Mirrors `reports_for_person` on the server, which
- * picks the Home "For you" reports, so the two pages agree on what is for the person.
+ * picks the Home "For you" reports and the header count, so they agree on what is for the person. Like the
+ * server, only the person's own claim counts: a claim their agent holds does not.
  */
 export function isForYouReport(
     report: Pick<SignalReport, 'status' | 'actionability' | 'already_addressed' | 'is_suggested_reviewer' | 'assignee'>,
@@ -149,6 +150,5 @@ export function isForYouReport(
     ) {
         return false
     }
-    const owner = reportOwnerKind(report, currentUserUuid)
-    return report.is_suggested_reviewer === true || owner === 'me' || owner === 'my-agent'
+    return report.is_suggested_reviewer === true || reportOwnerKind(report, currentUserUuid) === 'me'
 }

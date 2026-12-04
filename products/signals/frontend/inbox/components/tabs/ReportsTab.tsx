@@ -26,9 +26,8 @@ import {
     InboxScope,
     SignalReport,
 } from '../../types'
-import { mergeReportRows, selectedFlatListSections } from '../../utils/flatReportList'
-import { inboxListGroups } from '../../utils/reportFacts'
-import { rankingSortScore } from '../../utils/reportOrdering'
+import { selectedFlatListSections } from '../../utils/flatReportList'
+import { firstUnscoredRowId, inboxListRows } from '../../utils/inboxListRows'
 import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { CardSkeleton } from '../cards/CardSkeleton'
 import { ReportCard } from '../cards/ReportCard'
@@ -341,29 +340,26 @@ export function ReportsTab(): JSX.Element {
         SignalReport[]
     >
     const linkStrips = useFeatureFlag('INBOX_CARDS_LINK_RELATED_REPORTS')
-    const mergedRows = mergeReportRows(reportsBySection, selectedSections, activeSortField, activeSortDirection, {
-        collapsePlans: linkStrips,
-        selectedReportIds,
-    })
     // The Quill list shows the reports for the person as their own group, and only when the whole project is
     // in the list. The rows take that order here, so range selection and impressions follow what is on screen.
-    const groups = inboxListGroups(mergedRows, {
+    const { forYou, others, rows } = inboxListRows(reportsBySection, {
+        selectedSections,
+        sortField: activeSortField,
+        sortDirection: activeSortDirection,
+        collapsePlans: linkStrips,
+        selectedReportIds,
         quillUi,
         scope,
         hasActiveFilters,
         currentUserUuid: user?.uuid ?? null,
     })
-    const rows = [...groups.forYou, ...groups.others]
     // Every state's request comes from one flag arm, so any loaded response can say whether to show pills.
     const rankingPill =
         isMergeKeySortField(activeSortField) && selectedSections.some((key) => sections[key].loadedRankingPill)
     // The Recommended sort shows the personal order to the users of one flag arm.
     const personalOrder =
         isMergeKeySortField(activeSortField) && selectedSections.some((key) => sections[key].loadedPersonalOrder)
-    // Under a model sort the unscored rows trail the scored ones. A divider marks where they start.
-    const firstUnscoredIndex = rankingSortField
-        ? rows.findIndex(({ report, slotReport }) => rankingSortScore(slotReport ?? report, rankingSortField) === null)
-        : -1
+    const unscoredDividerId = firstUnscoredRowId(rows, rankingSortField)
     useReportImpressions(rows, selectedSections, linkStrips)
     // Multi-select ranges over this order, and drops any id the merged list no longer holds.
     useSelectableReportList(rows.map(({ report }) => report.id))
@@ -474,8 +470,8 @@ export function ReportsTab(): JSX.Element {
                     hasRows: rows.length > 0,
                     failed: anyLoadFailed,
                 })}
-                forYou={groups.forYou}
-                others={groups.others}
+                forYou={forYou}
+                others={others}
                 totalCount={selectedSections.reduce((sum, key) => sum + (sections[key].count ?? 0), 0)}
                 display={{
                     timestampField,
@@ -486,7 +482,10 @@ export function ReportsTab(): JSX.Element {
                     showTags: tagFilterAvailable,
                     linkStrips,
                 }}
-                firstUnscoredReportId={firstUnscoredIndex > 0 ? rows[firstUnscoredIndex].report.id : null}
+                firstUnscoredReportIds={{
+                    forYou: firstUnscoredRowId(forYou, rankingSortField),
+                    others: firstUnscoredRowId(others, rankingSortField),
+                }}
                 emptyCopy={emptyListCopy(scope, narrowed)}
                 emptyInbox={showActivation ? null : <InboxWaitingForWork />}
                 banners={listBanners}
@@ -558,9 +557,9 @@ export function ReportsTab(): JSX.Element {
                 )
             ) : (
                 <div className="@container flex flex-col gap-1.5">
-                    {rows.map(({ report, sectionKey }, index) => (
+                    {rows.map(({ report, sectionKey }) => (
                         <Fragment key={report.id}>
-                            {index > 0 && index === firstUnscoredIndex && (
+                            {report.id === unscoredDividerId && (
                                 <LemonDivider label="Not scored yet" className="my-2 text-xs text-tertiary" />
                             )}
                             <ReportRow

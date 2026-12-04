@@ -4,6 +4,11 @@ describe('triageEnterIntent', () => {
     const button = (): HTMLElement => document.createElement('button')
     const link = (): HTMLElement => document.createElement('a')
     const plain = (): HTMLElement => document.createElement('div')
+    const roleButton = (): HTMLElement => {
+        const element = document.createElement('span')
+        element.setAttribute('role', 'button')
+        return element
+    }
     const buttonInDialog = (): HTMLElement => {
         const dialog = document.createElement('div')
         dialog.className = 'LemonModal'
@@ -18,6 +23,8 @@ describe('triageEnterIntent', () => {
         ['a focused button with a modifier opens the report', button, true, 'open'],
         // Plain Enter on a focused button still activates the button, not the card toggle.
         ['a focused button without a modifier is passed through', button, false, 'passthrough'],
+        // A key clause in the proposal is a span with the button role, and its Enter opens its own popover.
+        ['a focused element with the button role is passed through', roleButton, false, 'passthrough'],
         // A focused link keeps its own Enter (activate it, or open in a new tab with the modifier).
         ['a focused link with a modifier is passed through', link, true, 'passthrough'],
         ['a focused link without a modifier is passed through', link, false, 'passthrough'],

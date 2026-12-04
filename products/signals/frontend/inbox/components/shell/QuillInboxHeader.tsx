@@ -5,6 +5,7 @@ import { router } from 'kea-router'
 
 import { Heading, Tabs, TabsList, TabsTrigger, Text } from '@posthog/quill'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import 'scenes/project-homepage/today/Today.scss'
 import { urls } from 'scenes/urls'
 
@@ -26,6 +27,8 @@ export function QuillInboxHeader(): JSX.Element {
     const { count: monitoring } = useValues(reportListLogic(sectionListLogicProps('monitoring')))
     const openCount = needsDecision === null || monitoring === null ? null : needsDecision + monitoring
     const { forYouCount } = useValues(forYouCountLogic)
+    const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
+    const tabKeys = INBOX_TAB_KEYS.filter((key) => key !== 'monitoring' || monitoringEnabled)
     const subtitle =
         activeTab !== 'reports' || openCount === null
             ? INBOX_TAB_DESCRIPTION[activeTab]
@@ -55,7 +58,7 @@ export function QuillInboxHeader(): JSX.Element {
                             data-attr="inbox-tabs"
                         >
                             <TabsList variant="line" aria-label="Inbox pages">
-                                {INBOX_TAB_KEYS.map((key) => (
+                                {tabKeys.map((key) => (
                                     <TabsTrigger key={key} value={key} data-attr={`inbox-tab-${key}`}>
                                         {INBOX_TAB_LABEL[key]}
                                     </TabsTrigger>

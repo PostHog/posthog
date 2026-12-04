@@ -30,6 +30,8 @@ interface DetailSectionProps {
     defaultCollapsed?: boolean
     /** Called with the new collapsed state whenever the header toggle is pressed. */
     onToggleCollapsed?: (collapsed: boolean) => void
+    /** Start open on the Quill surface, where every line otherwise starts closed. Read only on mount. */
+    quillDefaultOpen?: boolean
 }
 
 /**
@@ -51,6 +53,7 @@ export function DetailSection({
     collapsible = false,
     defaultCollapsed = false,
     onToggleCollapsed,
+    quillDefaultOpen = false,
 }: DetailSectionProps): JSX.Element {
     const [collapsed, setCollapsed] = useState(defaultCollapsed)
     const quillSurface = useQuillSurface()
@@ -62,9 +65,11 @@ export function DetailSection({
         return (
             <QuillDetailSection
                 title={title}
+                afterTitle={afterTitle}
                 line={line}
                 meta={meta}
                 rightSlot={rightSlot}
+                defaultOpen={quillDefaultOpen}
                 onToggleCollapsed={onToggleCollapsed}
             >
                 {children}

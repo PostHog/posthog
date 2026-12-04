@@ -1,18 +1,22 @@
 import { useActions, useValues } from 'kea'
 import { useEffect, useRef, useState } from 'react'
 
+import { lemonToast } from '@posthog/lemon-ui'
 import { toast } from '@posthog/quill'
 
 import { useKeyboardHotkeys } from 'lib/hooks/useKeyboardHotkeys'
 import { isMac } from 'lib/utils/dom'
 import { fullNameOrEmail } from 'lib/utils/strings'
+import { teamLogic } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import type { _UserApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { captureInboxReportAction } from '../../inboxAnalytics'
+import { inboxBulkActionsLogic } from '../../logics/inboxBulkActionsLogic'
 import { inboxReportDetailLogic } from '../../logics/inboxReportDetailLogic'
 import { SignalReport } from '../../types'
+import { requestReportClaim } from '../../utils/reportClaim'
 import {
     ReportOwnerKind,
     claimKeyIntent,
@@ -21,11 +25,26 @@ import {
     suggestedOwnerName,
 } from '../../utils/reportFacts'
 import { QuillTakeOverReportDialog } from './QuillTakeOverReportDialog'
+import { overlayOpen } from './reportShortcutGuards'
 
 const IS_MAC = isMac()
 
-function overlayOpen(): boolean {
-    return !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')
+/** Releases the claim from the toast. The toast outlives the report page, so the release must not need the page's logic. */
+async function undoClaim(teamId: number, report: SignalReport, currentUserUuid: string | null): Promise<void> {
+    const detail = inboxReportDetailLogic.findMounted({ reportId: report.id, report })
+    if (detail) {
+        detail.actions.setReportClaimed(false)
+        return
+    }
+    captureInboxReportAction({ report, actionType: 'unclaim', surface: 'detail_pane' })
+    const outcome = await requestReportClaim(String(teamId), report, false, { currentUserUuid })
+    const bulkActions = inboxBulkActionsLogic.findMounted()
+    if (!outcome.ok) {
+        lemonToast.error(outcome.message)
+        bulkActions?.actions.reportWriteFailed([report.id])
+        return
+    }
+    bulkActions?.actions.reportClaimChanged(report.id, outcome.updated.assignee)
 }
 
 export interface QuillReportClaim {
@@ -52,7 +71,8 @@ export function useQuillReportClaim(report: SignalReport): QuillReportClaim {
     const claimRequested = useRef(false)
 
     const ownerKind = reportOwnerKind(report, user?.uuid ?? null)
-    const canUnclaim = ownerKind === 'me'
+    // The server lets the responsible person release their agent's claim too.
+    const canUnclaim = ownerKind === 'me' || ownerKind === 'my-agent'
     const canTakeOver = !!teammateClaimHolder
     const unclaim = (): void => setReportClaimed(false)
     const claim = (): void => {
@@ -62,14 +82,16 @@ export function useQuillReportClaim(report: SignalReport): QuillReportClaim {
 
     // The claim listener reports no result, so the toast waits for the report to show the user's claim.
     useEffect(() => {
-        if (ownerKind === 'me' && claimRequested.current) {
+        const teamId = teamLogic.values.currentTeamId
+        if (ownerKind === 'me' && claimRequested.current && teamId) {
             claimRequested.current = false
+            const userUuid = user?.uuid ?? null
             toast.success({
                 title: 'You claimed this report',
-                action: { label: 'Undo', onClick: () => setReportClaimed(false) },
+                action: { label: 'Undo', onClick: () => void undoClaim(teamId, report, userUuid) },
             })
         }
-    }, [ownerKind, setReportClaimed])
+    }, [ownerKind, report, user])
 
     useKeyboardHotkeys(
         {

@@ -100,6 +100,13 @@
     text-wrap: pretty;
 }
 
+.QuillReportRow__reason {
+    // Inside the link, so a click opens the report, but above its cover, so a clamped reason's tooltip opens.
+    position: relative;
+    z-index: 1;
+    margin-top: 4px;
+}
+
 .QuillReportRow__extras {
     // Above the link's cover, so the chips, the score and the strip take their own clicks.
     position: relative;

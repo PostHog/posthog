@@ -2,16 +2,18 @@ import './QuillInboxTriage.scss'
 
 import { useActions, useValues } from 'kea'
 
-import { IconArrowLeft } from '@posthog/icons'
+import { IconArrowLeft, IconChevronDown } from '@posthog/icons'
 import { Button, Heading, Kbd, Skeleton, Text } from '@posthog/quill'
 
 import 'scenes/project-homepage/today/Today.scss'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { isMac } from 'lib/utils/dom'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
 import { inboxTriageLogic } from '../../logics/inboxTriageLogic'
 import { reportListLogic, sectionListLogicProps } from '../../logics/reportListLogic'
+import { reportOwnerKind } from '../../utils/reportFacts'
 import { QuillTriageCard } from './QuillTriageCard'
 
 const COMMAND_KEY = isMac() ? '⌘' : 'Ctrl'
@@ -28,10 +30,21 @@ function Hint({ keys, label }: { keys: string[]; label: string }): JSX.Element {
 }
 
 export function QuillInboxTriageView(): JSX.Element {
-    const { reports, isLoaded, isRestoringPosition, reportsLoadFailed, currentReport, currentIndex, expanded } =
-        useValues(inboxTriageLogic)
-    const { ensureLoaded } = useActions(inboxTriageLogic)
+    const {
+        reports,
+        isLoaded,
+        isRestoringPosition,
+        reportsLoadFailed,
+        currentReport,
+        previousReport,
+        nextReport,
+        currentIndex,
+        expanded,
+    } = useValues(inboxTriageLogic)
+    const { ensureLoaded, navigate } = useActions(inboxTriageLogic)
     const { count } = useValues(reportListLogic(sectionListLogicProps('needs-decision')))
+    const { user } = useValues(userLogic)
+    const ownerKind = currentReport ? reportOwnerKind(currentReport, user?.uuid ?? null) : 'none'
     const total = Math.max(count ?? 0, reports.length)
     const position = currentReport ? currentIndex + 1 : 0
 
@@ -49,9 +62,33 @@ export function QuillInboxTriageView(): JSX.Element {
                         <Kbd>Esc</Kbd>
                     </LinkPrimitive>
                     {currentReport && (
-                        <Text size="sm" variant="muted" render={<span />} className="tabular-nums" translate="no">
-                            {`${position} of ${total}`}
-                        </Text>
+                        <span className="TodayReportNav__steps">
+                            <Text size="sm" variant="muted" render={<span />} className="tabular-nums" translate="no">
+                                {`${position} of ${total}`}
+                            </Text>
+                            <Button
+                                variant="link-muted"
+                                size="icon-sm"
+                                aria-label="Previous report"
+                                tooltip="Previous report (↑)"
+                                disabled={!previousReport}
+                                onClick={() => navigate(-1)}
+                                data-attr="inbox-triage-peek-previous"
+                            >
+                                <IconChevronDown className="rotate-180" />
+                            </Button>
+                            <Button
+                                variant="link-muted"
+                                size="icon-sm"
+                                aria-label="Next report"
+                                tooltip="Next report (↓)"
+                                disabled={!nextReport}
+                                onClick={() => navigate(1)}
+                                data-attr="inbox-triage-peek-next"
+                            >
+                                <IconChevronDown />
+                            </Button>
+                        </span>
                     )}
                 </div>
                 <div
@@ -99,7 +136,9 @@ export function QuillInboxTriageView(): JSX.Element {
                         <Text size="xs" variant="muted" render={<div />} className="QuillTriage__hints">
                             <Hint keys={['↓']} label="next" />
                             <Hint keys={['↑']} label="previous" />
-                            <Hint keys={[COMMAND_KEY, 'U']} label="unclaim" />
+                            {(ownerKind === 'me' || ownerKind === 'my-agent') && (
+                                <Hint keys={[COMMAND_KEY, 'U']} label="unclaim" />
+                            )}
                             <Hint keys={['X']} label="remove me as reviewer" />
                         </Text>
                     </>

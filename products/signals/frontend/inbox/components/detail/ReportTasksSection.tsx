@@ -42,7 +42,12 @@ export function ReportTasksSection({ report }: { report: SignalReport }): JSX.El
             icon={<IconTerminal />}
             title="Runs"
             line={{
-                text: reportRunsLine(reportTasks.map((entry) => resolveRunVariant(entry.task.latest_run?.status))),
+                text: reportRunsLine(
+                    reportTasks.map((entry) => ({
+                        variant: resolveRunVariant(entry.task.latest_run?.status),
+                        latestRunAt: entry.task.latest_run?.created_at,
+                    }))
+                ),
             }}
             collapsible
             defaultCollapsed

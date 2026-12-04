@@ -49,6 +49,7 @@ function clampIndex(index: number, length: number): number {
 export interface inboxTriageLogicValues {
     createPrDisabledReason: string | null // inboxTaskKickoffLogic
     isCreatingPr: boolean // inboxTaskKickoffLogic
+    claimSavingReportIds: string[] // reportListLogic
     hasMore: boolean // reportListLogic
     isLoaded: boolean // reportListLogic
     isScopedToMe: boolean // reportListLogic
@@ -277,6 +278,7 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
                 'reportsResponseLoading',
                 'reportsLoadFailed',
                 'unassigningReportIds',
+                'claimSavingReportIds',
                 'isScopedToMe',
             ],
             inboxTaskKickoffLogic,
@@ -545,7 +547,11 @@ export const inboxTriageLogic = kea<inboxTriageLogicType>([
             },
             claimCurrent: () => {
                 const report = values.currentReport
-                if (!report || !isReportClaimable(report, userLogic.values.user?.uuid ?? null)) {
+                if (
+                    !report ||
+                    values.claimSavingReportIds.includes(report.id) ||
+                    !isReportClaimable(report, userLogic.values.user?.uuid ?? null)
+                ) {
                     return
                 }
                 // A claim is a triage decision, so triage moves on. The report stays in the queue, which
