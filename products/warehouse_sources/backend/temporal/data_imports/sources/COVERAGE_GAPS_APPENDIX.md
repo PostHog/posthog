@@ -7239,10 +7239,10 @@ Today (10): `account`, `audio_voices`, `avatar_groups`, `avatar_looks`, `lipsync
 Diffed against: <https://developers.heygen.com/openapi/external-api.json>
 
 - [x] `Lipsyncs (GET /v3/lipsyncs)` — track dubbing jobs, completion status, failures, and output duration alongside generated videos (high)
-- [ ] `Workflow runs (GET /v3/workflow-runs)` — measure automated video workflows by run status, creation time, and failure rate (medium)
-- [ ] `Workflow run nodes (GET /v3/workflow-runs/{run_id}/nodes)` — identify slow or failed workflow steps from node status and timestamps (medium)
-- [ ] `AI Clipping (GET /v3/ai-clipping)` — analyze clipping job outcomes and the clips produced from each source video (medium)
-- [ ] `HyperFrames renders (GET /v3/hyperframes/renders)` — track composition renders that the videos endpoint does not list (medium)
+- [ ] `Workflow runs (GET /v3/workflow-runs)` — measure automated video workflows by run status, creation time, and failure rate (medium) Skipped: marked excluded in the vendor spec and absent from the public API reference.
+- [ ] `Workflow run nodes (GET /v3/workflow-runs/{run_id}/nodes)` — identify slow or failed workflow steps from node status and timestamps (medium) Skipped: marked excluded in the vendor spec and absent from the public API reference.
+- [x] `AI Clipping (GET /v3/ai-clipping)` — analyze clipping job outcomes and the clips produced from each source video (medium)
+- [x] `HyperFrames renders (GET /v3/hyperframes/renders)` — track composition renders that the videos endpoint does not list (medium)
 - [ ] `Proofread sessions (GET /v3/video-translations/proofreads)` — track subtitle review status before translated videos reach final generation (medium)
 - [ ] `Podcasts (GET /v3/podcasts)` — analyze podcast generation outcomes and output across the workspace (medium)
 - [ ] `Background removals (GET /v3/background-removals)` — measure background removal job volume, outcomes, and failures (medium)

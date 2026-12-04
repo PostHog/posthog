@@ -980,6 +980,19 @@ class AEOTopicRelabelSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "60/hour"
 
 
+# A prompt list that filters on coverage or a brand, or carries each row's brands, aggregates the window's
+# answers and brand rows for the project, however small the page. A filter change in the Prompts tab is one
+# request, so the rates clear a few people working the list while bounding a loop of cold reads.
+class AEOPromptCoverageBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_prompt_coverage_burst"
+    rate = "120/minute"
+
+
+class AEOPromptCoverageSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_prompt_coverage_sustained"
+    rate = "1200/hour"
+
+
 class AEOKeywordReportBurstRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_keyword_report_burst"
     rate = "30/minute"
