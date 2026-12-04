@@ -54,8 +54,8 @@ export function BoardListScene(): JSX.Element {
 }
 
 function BoardList(): JSX.Element {
-    const { deleteBoard, createBoard } = useActions(boardListSceneLogic)
-    const { creatingBoard } = useValues(boardListSceneLogic)
+    const { deleteBoard, createBoard, loadBoards } = useActions(boardListSceneLogic)
+    const { creatingBoard, boardsLoadFailed } = useValues(boardListSceneLogic)
     const editDisabledReason = getAccessControlDisabledReason(
         AccessControlResourceType.Dashboard,
         AccessControlLevel.Editor
@@ -99,45 +99,7 @@ function BoardList(): JSX.Element {
                     </div>
                 }
             />
-            <Table fullWidth>
-                <TableHeader>
-                    <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>Folder</TableHead>
-                        <TableHead>Last saved</TableHead>
-                        <TableHead />
-                    </TableRow>
-                </TableHeader>
-                <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
-            </Table>
-        </SceneContent>
-    )
-}
-
-function BoardRows({
-    onDelete,
-    editDisabledReason,
-}: {
-    onDelete: (board: BoardSummaryApi) => void
-    editDisabledReason: string | null
-}): JSX.Element {
-    const { boards, boardsLoading, boardsLoadFailed } = useValues(boardListSceneLogic)
-    const { loadBoards } = useActions(boardListSceneLogic)
-
-    if (boardsLoading && boards.length === 0) {
-        return (
-            <TableBody>
-                <TableRow>
-                    <TableCell colSpan={4}>
-                        <Skeleton className="h-4 w-full" />
-                    </TableCell>
-                </TableRow>
-            </TableBody>
-        )
-    }
-    if (boardsLoadFailed) {
-        return (
-            <TableEmpty colSpan={4}>
+            {boardsLoadFailed ? (
                 <Empty>
                     <EmptyHeader>
                         <EmptyTitle>Could not load dashboards</EmptyTitle>
@@ -149,7 +111,41 @@ function BoardRows({
                         </Button>
                     </EmptyContent>
                 </Empty>
-            </TableEmpty>
+            ) : (
+                <Table fullWidth>
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Name</TableHead>
+                            <TableHead>Folder</TableHead>
+                            <TableHead>Last saved</TableHead>
+                            <TableHead />
+                        </TableRow>
+                    </TableHeader>
+                    <BoardRows onDelete={deleteBoard} editDisabledReason={editDisabledReason} />
+                </Table>
+            )}
+        </SceneContent>
+    )
+}
+
+function BoardRows({
+    onDelete,
+    editDisabledReason,
+}: {
+    onDelete: (board: BoardSummaryApi) => void
+    editDisabledReason: string | null
+}): JSX.Element {
+    const { boards, boardsLoading } = useValues(boardListSceneLogic)
+
+    if (boardsLoading && boards.length === 0) {
+        return (
+            <TableBody>
+                <TableRow>
+                    <TableCell colSpan={4}>
+                        <Skeleton className="h-4 w-full" />
+                    </TableCell>
+                </TableRow>
+            </TableBody>
         )
     }
     if (boards.length === 0) {
