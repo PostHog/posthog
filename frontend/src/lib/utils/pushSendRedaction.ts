@@ -1,13 +1,14 @@
 import { redactReplayRequests } from './replayRequestRedaction'
 
 const REDACTED_BODY = '[SessionRecording] body redacted as it holds the values of a push send'
-const PUSH_SEND_PATH = /\/messaging\/send\/push(_batch)?\/?(\?|#|$)/
+// The API router also serves each route with a format suffix, such as `.json`.
+const PUSH_SEND_PATH = /\/messaging\/send\/push(_batch)?(\.\w+)?\/?(\?|#|$)/
 // A workflow, broadcast or destination test send, which carries the typed push content and the test person's properties.
-const HOG_FLOW_TEST_SEND_PATH = /\/hog_(flows|functions)\/[^/?#]+\/invocations\/?(\?|#|$)/
+const HOG_FLOW_TEST_SEND_PATH = /\/hog_(flows|functions)\/[^/?#]+\/invocations(\.\w+)?\/?(\?|#|$)/
 // The push log lists each send's title and recipient.
-const PUSH_LOG_PATH = /\/transactional_push_log\/?(\?|#|$)/
+const PUSH_LOG_PATH = /\/transactional_push_log(\.\w+)?\/?(\?|#|$)/
 // The email log lists each send's recipient address. Its counts under stats/ hold no recipient.
-const EMAIL_LOG_PATH = /\/transactional_email_log\/(?!stats)[^?#]*(\?|#|$)/
+const EMAIL_LOG_PATH = /\/transactional_email_log(\.\w+|\/(?!stats)[^?#]*)(\?|#|$)/
 
 const isSet = (body: unknown): boolean => body !== undefined && body !== null
 
