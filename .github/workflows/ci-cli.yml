@@ -176,6 +176,7 @@ jobs:
                       /products/notebooks/
                       /products/product_analytics/mcp/apps/explainChart/
                       /products/*/mcp/instructions/
+                      /products/*/mcp/tools/
                   sparse-checkout-cone-mode: false
 
             - name: Install pnpm dependencies
