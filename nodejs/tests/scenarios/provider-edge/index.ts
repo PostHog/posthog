@@ -130,7 +130,7 @@ export type ProviderEdge = {
     caCertPath?: string
     pgProxyOf(upstream: string): Promise<string>
     pgReaderOf(upstream: string): Promise<string>
-    pgReadBytes(): Promise<number>
+    pgReadBytes(): Promise<{ at: number; bytes: number }>
     sent: readonly SesMessage[]
     addFault(rule: FaultRule): string
     firstAppliedAt(faultId: string): number | undefined
@@ -526,8 +526,10 @@ export async function startProviderEdge(options: ProviderEdgeOptions): Promise<P
         caCertPath: certificates?.caCertPath,
         pgProxyOf: async (upstream) => (await pgProxyOf(upstream)).url,
         pgReaderOf: async (upstream) => (await pgReaderOf(upstream)).url,
-        pgReadBytes: async () =>
-            (await Promise.all(pgReaders.values())).reduce((sum, reader) => sum + reader.bytesSent(), 0),
+        pgReadBytes: async () => {
+            const readers = await Promise.all(pgReaders.values())
+            return { at: Date.now(), bytes: readers.reduce((sum, reader) => sum + reader.bytesSent(), 0) }
+        },
         sent,
         addFault: (rule) => faults.add(rule),
         setConfigurationSets: (sets) => {

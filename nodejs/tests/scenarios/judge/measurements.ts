@@ -168,11 +168,18 @@ export const roleRestarts: MeasurementDefinition = {
 export const NOT_THROUGH_READ_PROXY =
     'the read proxy took no sample before the window and after it, so the events consumer may have read past the edge'
 
-export function readBytesBetween(reads: readonly ReadSample[] | undefined, from: number, to: number) {
+export function readBytesBetween(
+    reads: readonly ReadSample[] | undefined,
+    from: number,
+    to: number,
+    toLastSample = false
+): number | undefined {
     const samples = reads ?? []
     const start = samples.filter(({ at }) => at <= from).at(-1)
-    const end = to === Infinity ? samples.at(-1) : samples.find(({ at }) => at >= to)
-    return start === undefined || end === undefined || end.at <= start.at ? undefined : end.bytes - start.bytes
+    const end = toLastSample ? samples.at(-1) : samples.find(({ at }) => at >= to)
+    return start === undefined || end === undefined || end.at < to || end.at <= start.at
+        ? undefined
+        : end.bytes - start.bytes
 }
 
 export const pgReadBytes: MeasurementDefinition = {

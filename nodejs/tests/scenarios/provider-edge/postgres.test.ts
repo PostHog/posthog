@@ -449,7 +449,7 @@ describe('the edge in front of the main read database', () => {
 
         await timedRead(reader)
 
-        expect((await edge.pgReadBytes()) - before).toBeGreaterThanOrEqual(ROW_BYTES)
+        expect((await edge.pgReadBytes()).bytes - before.bytes).toBeGreaterThanOrEqual(ROW_BYTES)
     })
 
     test('holds an answer back for the latency, and lets it pass once the throttle is released', async () => {

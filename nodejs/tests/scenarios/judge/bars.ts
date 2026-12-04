@@ -159,7 +159,7 @@ export const pgReadBytesPerMinuteUnder: BarDefinition = {
     limit: (params) => ReadBytesParams.parse(params).bytes,
     unit: 'bytes/min',
     read: ({ reads }, { from, to, last }, params) => {
-        const bytes = readBytesBetween(reads, from, last ? Infinity : to)
+        const bytes = readBytesBetween(reads, from, to, last)
         if (bytes === undefined) {
             return { unsourced: NOT_THROUGH_READ_PROXY }
         }

@@ -82,7 +82,7 @@ export interface Environment {
     dependencyHealth(): Promise<{ healthy: boolean; down: ProbeFailure[] }>
     runConfig(): Promise<RunConfig>
     exits(): RoleExit[]
-    readBytes?(): Promise<number | undefined>
+    readBytes?(): Promise<{ at: number; bytes: number } | undefined>
     groupLag(group: string): Promise<number>
     wiring(signal: AbortSignal): Promise<Wiring>
     writerCpu(manifest: RunManifest, window: DriveWindow, signal: AbortSignal): Promise<CpuPoint[]>

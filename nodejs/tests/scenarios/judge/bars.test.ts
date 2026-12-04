@@ -421,6 +421,14 @@ describe('judgeBars', () => {
             { passed: false, breakingPoint: expect.objectContaining({ scale: 1, value: 5000 }) },
         ],
         [
+            'leaves the last step unread when no sample came at or after its end',
+            Array.from({ length: 23 }, (_, i) => ({
+                at: T + i * 5000,
+                bytes: i <= 12 ? 50 * i : 600 + 150 * (i - 12),
+            })),
+            { passed: false, unjudged: expect.stringContaining('read proxy') },
+        ],
+        [
             'stays unjudged when the events consumer read past the edge',
             undefined,
             { passed: false, unjudged: expect.stringContaining('read proxy') },

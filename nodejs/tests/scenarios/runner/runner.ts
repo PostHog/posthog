@@ -197,7 +197,7 @@ async function startProbes(
     probe: CyclotronProbe,
     teams: number[],
     aurora: boolean,
-    readBytes?: () => Promise<number | undefined>
+    readBytes?: () => Promise<ReadSample | undefined>
 ): Promise<Probes> {
     const writerProbe: WriterProbe = await createWriterProbe(cyclotronUrl, { aurora })
     const writer: Sampling<WriterSample> = sampleEvery(WRITER_PROBE_EVERY_MS, () => writerProbe.sample())
@@ -215,11 +215,8 @@ async function startProbes(
     const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
         readActivity(() => probe.activity())
     )
-    const readSample = async (): Promise<ReadSample | undefined> => {
-        const at = Date.now()
-        const bytes = await readBytes?.().catch(() => undefined)
-        return bytes === undefined ? undefined : { at, bytes }
-    }
+    // The edge stamps a count when it reads it, since the call to it can take longer than a sample's spacing.
+    const readSample = async (): Promise<ReadSample | undefined> => readBytes?.().catch(() => undefined)
     const reads: Sampling<ReadSample | undefined> | undefined =
         readBytes && sampleEvery(QUEUE_PROBE_EVERY_MS, readSample)
     let stopping: Promise<Probed> | undefined

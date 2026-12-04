@@ -232,7 +232,7 @@ export async function startEdgeProcess(
         caCertPath,
         pgProxyOf: (upstream) => call<string>({ op: 'pg-proxy', upstream }),
         pgReaderOf: (upstream) => call<string>({ op: 'pg-reader', upstream }),
-        pgReadBytes: () => call<number>({ op: 'pg-read-bytes' }),
+        pgReadBytes: () => call<{ at: number; bytes: number }>({ op: 'pg-read-bytes' }),
         hold: async (rule) => {
             const faultId = await call<string>({ op: 'add', rule })
             return holdOf(
