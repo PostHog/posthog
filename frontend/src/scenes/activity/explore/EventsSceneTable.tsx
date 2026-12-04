@@ -31,7 +31,6 @@ export function EventsSceneTable(): JSX.Element {
     const eventsTableQuery = asEventsTableQuery(query)
     const widened = useMemo(() => (eventsTableQuery ? widenedEventsQuery(eventsTableQuery) : null), [eventsTableQuery])
 
-    // Stable across renders, so the quill table keeps its columns and memoized rows while it loads.
     const queryContext = useMemo<QueryContext<DataTableNode>>(
         () => ({
             showOpenEditorButton: true,

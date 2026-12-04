@@ -102,10 +102,7 @@ function QuillEventRowActionsMenuItems({ event }: { event: EventType }): JSX.Ele
     )
 }
 
-/**
- * A real link, so cmd-click, middle-click and "Open in new tab" work as in the Lemon menu.
- * It keeps the row `Button` that `DropdownMenuItem` renders by default, which a bare `render` would replace.
- */
+// A link, so cmd-click and middle-click open a new tab. A bare `render` would replace the item's default row `Button`.
 function menuItemLink(to: string, targetBlank: boolean | undefined): JSX.Element {
     return (
         <Button

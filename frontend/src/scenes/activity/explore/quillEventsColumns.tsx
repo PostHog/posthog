@@ -15,10 +15,9 @@ import { EventType } from '~/types'
 import { QuillEventRowActions } from './QuillEventRowActions'
 import { QuillEventUrlCell } from './QuillEventUrlCell'
 
+/** Where each result row holds the whole event, or -1 when that feature is off. */
 export interface EventColumnIndexes {
-    /** Index of the whole event in each result row, when the row actions show; -1 otherwise. */
     actionsEventIndex: number
-    /** Index of the whole event, when exception rows are marked; -1 otherwise. */
     exceptionEventIndex: number
 }
 

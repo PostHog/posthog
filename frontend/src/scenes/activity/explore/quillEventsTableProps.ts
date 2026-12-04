@@ -11,10 +11,8 @@ export interface QuillEventsTableLogicProps {
     dataTableLogicProps: DataTableLogicProps
 }
 
-/**
- * The logic props the query `DataTable` derives for this `uniqueKey`, so saved queries, column changes and exports
- * reach the same logics.
- */
+// Must match what the query `DataTable` derives for the same `uniqueKey`, or saved views, column changes and exports
+// reach different logics.
 export function quillEventsTableLogicProps(
     uniqueKey: string,
     query: DataTableNode & { source: EventsQuery },
