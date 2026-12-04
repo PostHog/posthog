@@ -13104,6 +13104,10 @@ export namespace Schemas {
         early_exit: boolean;
     }>;
     export type FeatureFlagCreateRequestSchema = Partial<{
+        replicate_to: Array<number>;
+        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
+        take_over_existing_flags: boolean;
+        condition_ids: Array<string | null> | null;
         key: string;
         name: string;
         filters: FeatureFlagFiltersSchema;
@@ -13115,10 +13119,6 @@ export namespace Schemas {
         ensure_experience_continuity: boolean | null;
         evaluation_runtime: EvaluationRuntimeEnum | NullEnum;
         bucketing_identifier: BucketingIdentifierEnum | NullEnum;
-        replicate_to: Array<number>;
-        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
-        take_over_existing_flags: boolean;
-        condition_ids: Array<string | null> | null;
     }>;
     export type FeatureFlagRolloutSummary = {
         /**
@@ -17330,6 +17330,10 @@ export namespace Schemas {
         ask_rollback_reason: boolean;
         rollback_reason: RollbackReasonEnum | NullEnum;
         rollback_reason_note: string | null;
+        replicate_to: Array<number>;
+        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
+        take_over_existing_flags: boolean;
+        condition_ids: Array<string | null> | null;
         key: string;
         name: string;
         filters: FeatureFlagFiltersSchema;
@@ -17342,10 +17346,6 @@ export namespace Schemas {
         evaluation_runtime: EvaluationRuntimeEnum | NullEnum;
         bucketing_identifier: BucketingIdentifierEnum | NullEnum;
         version: number;
-        replicate_to: Array<number>;
-        replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
-        take_over_existing_flags: boolean;
-        condition_ids: Array<string | null> | null;
     }>;
     export type PatchedHogFlowSchedule = Partial<{
         id: string;

@@ -230,6 +230,34 @@ export const FeatureFlagsCreateParams = () => zod.object({
 export const featureFlagsCreateBodyFiltersOneEarlyExitDefault = false
 
 export const FeatureFlagsCreateBody = () => zod.object({
+    replicate_to: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
+        ),
+    replicated_parts: zod
+        .array(
+            zod
+                .enum(['conditions', 'payloads'])
+                .describe('\* `conditions` - Release conditions\n\* `payloads` - Payloads')
+        )
+        .optional()
+        .describe(
+            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that.'
+        ),
+    take_over_existing_flags: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
+        ),
+    condition_ids: zod
+        .array(zod.string().nullable())
+        .nullish()
+        .describe(
+            'Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.'
+        ),
     key: zod.string().optional().describe('Feature flag key.'),
     name: zod
         .string()
@@ -597,34 +625,6 @@ export const FeatureFlagsCreateBody = () => zod.object({
         .describe(
             "Identifier used to bucket users into rollout percentages and variants: 'distinct_id' (user ID, the default) or 'device_id'. Using 'device_id' is incompatible with ensure_experience_continuity=True.\n\n\* `distinct_id` - User ID (default)\n\* `device_id` - Device ID"
         ),
-    replicate_to: zod
-        .array(zod.number())
-        .optional()
-        .describe(
-            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
-        ),
-    replicated_parts: zod
-        .array(
-            zod
-                .enum(['conditions', 'payloads'])
-                .describe('\* `conditions` - Release conditions\n\* `payloads` - Payloads')
-        )
-        .optional()
-        .describe(
-            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that.'
-        ),
-    take_over_existing_flags: zod
-        .boolean()
-        .optional()
-        .describe(
-            "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
-        ),
-    condition_ids: zod
-        .array(zod.string().nullable())
-        .nullish()
-        .describe(
-            'Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.'
-        ),
 })
 
 /**
@@ -685,6 +685,34 @@ export const FeatureFlagsPartialUpdateBody = () => zod.object({
         .max(featureFlagsPartialUpdateBodyRollbackReasonNoteMax)
         .nullish()
         .describe('A free-text note for `rollback_reason`. Requires `rollback_reason`.'),
+    replicate_to: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
+        ),
+    replicated_parts: zod
+        .array(
+            zod
+                .enum(['conditions', 'payloads'])
+                .describe('\* `conditions` - Release conditions\n\* `payloads` - Payloads')
+        )
+        .optional()
+        .describe(
+            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that.'
+        ),
+    take_over_existing_flags: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
+        ),
+    condition_ids: zod
+        .array(zod.string().nullable())
+        .nullish()
+        .describe(
+            'Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.'
+        ),
     key: zod.string().optional().describe('Feature flag key.'),
     name: zod
         .string()
@@ -1058,34 +1086,6 @@ export const FeatureFlagsPartialUpdateBody = () => zod.object({
         .optional()
         .describe(
             "The `version` from your most recent read of this flag. Required when the flag's `filters.version` is 2: the update is then refused with 409 if anyone else changed the flag after that version. Other flags do not check it."
-        ),
-    replicate_to: zod
-        .array(zod.number())
-        .optional()
-        .describe(
-            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
-        ),
-    replicated_parts: zod
-        .array(
-            zod
-                .enum(['conditions', 'payloads'])
-                .describe('\* `conditions` - Release conditions\n\* `payloads` - Payloads')
-        )
-        .optional()
-        .describe(
-            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part when the flag starts replicating, and to the parts it keeps in sync after that.'
-        ),
-    take_over_existing_flags: zod
-        .boolean()
-        .optional()
-        .describe(
-            "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
-        ),
-    condition_ids: zod
-        .array(zod.string().nullable())
-        .nullish()
-        .describe(
-            'Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.'
         ),
 })
 
