@@ -8,12 +8,8 @@ from django.conf import settings
 import aiohttp
 import structlog
 
-from products.session_replay.backend.recordings.errors import (
-    BlockFetchError,
-    BlockNotFoundError,
-    RecordingApiConfigurationError,
-    RecordingDeletedError,
-)
+from products.session_replay.backend.facade.contracts import RecordingApiConfigurationError, RecordingDeletedError
+from products.session_replay.backend.recordings.errors import BlockFetchError, BlockNotFoundError
 from products.session_replay.backend.recordings.recording_api_jwt import (
     recording_api_auth_headers,
     recording_api_jwt_enabled,
