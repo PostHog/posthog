@@ -1,8 +1,15 @@
 import dataclasses
 from collections.abc import Mapping
+from datetime import datetime
+from typing import Any
+
+from posthog.test.base import BaseTest
+
+from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.feature_flags.backend.flag_windows.exposure import ExposureCounts
 from products.feature_flags.backend.flag_windows.query import ConditionMatch, SplitCounts
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
 def split(exposed: int, unexposed: int, errors: tuple[int, int] = (0, 0)) -> SplitCounts:
@@ -22,3 +29,28 @@ def exposure_counts(
     in_condition: Mapping[ConditionMatch, SplitCounts] | None = None,
 ) -> ExposureCounts:
     return ExposureCounts(**dataclasses.asdict(counts), by_variant=by_variant or {}, in_condition=in_condition or {})
+
+
+def rollout_filters(rollout: int) -> dict[str, Any]:
+    return {"groups": [{"properties": [], "rollout_percentage": rollout}]}
+
+
+class FlagEdits(BaseTest):
+    def _flag(self, rollout: int, key: str = "new-checkout", **fields: Any) -> FeatureFlag:
+        flag = FeatureFlag.objects.create(team=self.team, key=key, filters=rollout_filters(rollout), **fields)
+        # Creating the row logs an entry of its own, now.
+        ActivityLog.objects.filter(team_id=self.team.pk, item_id=str(flag.pk)).delete()
+        return flag
+
+    def _edit(self, flag: FeatureFlag, before: int, after: int, at: datetime) -> None:
+        FeatureFlag.objects.filter(pk=flag.pk).update(filters=rollout_filters(after))
+        entry = ActivityLog.objects.create(
+            team_id=self.team.pk,
+            scope="FeatureFlag",
+            item_id=str(flag.pk),
+            activity="updated",
+            detail={
+                "changes": [{"field": "filters", "before": rollout_filters(before), "after": rollout_filters(after)}]
+            },
+        )
+        ActivityLog.objects.filter(pk=entry.pk).update(created_at=at)
