@@ -109,7 +109,7 @@ ENTITY_MAP: dict[str, EntityConfig] = {
         "search_fields": {"name": "A", "description": "C"},
         "extra_fields": ["name", "description"],
         "match_id": True,
-        "excludes": [{"deleted": True}],
+        "filters": {"deleted": False},
     },
     # PostHog AI's entity search shares FEATURE_FLAG_SEARCH_CONFIG, so ID matching is set here for this search only.
     "feature_flag": {**FEATURE_FLAG_SEARCH_CONFIG, "match_id": True},
@@ -123,7 +123,7 @@ ENTITY_MAP: dict[str, EntityConfig] = {
         "search_fields": {"name": "A", "description": "C"},
         "extra_fields": ["name", "description"],
         "match_id": True,
-        "excludes": [{"deleted": True}],
+        "filters": {"deleted": False},
     },
     "event_definition": {
         "klass": EventDefinition,
