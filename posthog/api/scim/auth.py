@@ -37,7 +37,7 @@ def _verify_bearer_token(config_id: UUID, token: str, encoded_token: str, *, dig
         return check_password(token, encoded_token)
 
     cache = SCIMTokenVerificationCache(config_id, encoded_token)
-    signer = TimestampSigner(key=keys[0], salt="posthog.scim.token_verification.proof.v1", fallback_keys=keys[1:])
+    signer = TimestampSigner(key=keys[0], salt="posthog.scim.token_verification.proof.v1", fallback_keys=[*keys[1:]])
     # A proof only applies to the supplied token under the current credential and hasher policy.
     credential = json.dumps((str(config_id), token, encoded_token, settings.PASSWORD_HASHERS), separators=(",", ":"))
     fingerprints = [
