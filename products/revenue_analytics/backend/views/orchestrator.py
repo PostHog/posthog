@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Optional
 
 from posthog.schema import DatabaseSchemaManagedViewTableKind
@@ -16,12 +16,15 @@ from products.revenue_analytics.backend.views.schemas import SCHEMAS
 from products.revenue_analytics.backend.views.sources.helpers import events_expr_for_team
 from products.revenue_analytics.backend.views.sources.registry import BUILDERS
 from products.warehouse_sources.backend.facade.api import list_revenue_sources
+from products.warehouse_sources.backend.facade.contracts import RevenueSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 SUPPORTED_SOURCES: list[ExternalDataSourceType] = [ExternalDataSourceType.STRIPE]
 
 
-def _iter_source_handles(team: Team, timings: HogQLTimings) -> Iterable[SourceHandle]:
+def _iter_source_handles(
+    team: Team, timings: HogQLTimings, sources: Sequence[RevenueSource] | None = None
+) -> Iterable[SourceHandle]:
     with timings.measure("for_events", emit_span=True):
         events = team.revenue_analytics_config.events
         if events:
@@ -39,8 +42,10 @@ def _iter_source_handles(team: Team, timings: HogQLTimings) -> Iterable[SourceHa
                     yield SourceHandle(type="events", team=team, event=event, events_filter_expr=events_filter_expr)
 
     with timings.measure("for_schema_sources", emit_span=True):
-        for source in list_revenue_sources(team.pk, source_types=SUPPORTED_SOURCES):
-            if source.enabled:
+        if sources is None:
+            sources = list_revenue_sources(team.pk, source_types=SUPPORTED_SOURCES)
+        for source in sources:
+            if source.enabled and source.source_type in SUPPORTED_SOURCES:
                 with timings.measure(f"source.{source.id}"):
                     yield SourceHandle(
                         type=source.source_type.lower(),  # type: ignore[arg-type]
@@ -72,19 +77,22 @@ def _query_to_view(
     )
 
 
-def list_revenue_source_handles(team: Team, timings: Optional[HogQLTimings] = None) -> list[SourceHandle]:
+def list_revenue_source_handles(
+    team: Team, timings: Optional[HogQLTimings] = None, sources: Sequence[RevenueSource] | None = None
+) -> list[SourceHandle]:
     """The I/O half of view building: one handle per configured revenue event and enabled source.
 
     Callers that defer view construction fetch these up front and run
-    `build_revenue_views_for_handles` later, off the fetch path.
+    `build_revenue_views_for_handles` later, off the fetch path. Callers that already hold the
+    sources from `list_revenue_sources` pass them as `sources` to skip that query.
     """
     if timings is None:
         timings = HogQLTimings()
-    return list(_iter_source_handles(team, timings))
+    return list(_iter_source_handles(team, timings, sources))
 
 
 def build_all_revenue_analytics_views(
-    team: Team, timings: Optional[HogQLTimings] = None
+    team: Team, timings: Optional[HogQLTimings] = None, sources: Sequence[RevenueSource] | None = None
 ) -> list[RevenueAnalyticsBaseView]:
     """Build all revenue-analytics views for a team.
 
@@ -95,7 +103,7 @@ def build_all_revenue_analytics_views(
     if timings is None:
         timings = HogQLTimings()
 
-    return build_revenue_views_for_handles(list(_iter_source_handles(team, timings)), timings)
+    return build_revenue_views_for_handles(list(_iter_source_handles(team, timings, sources)), timings)
 
 
 def build_revenue_views_for_handles(

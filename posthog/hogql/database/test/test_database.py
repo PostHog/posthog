@@ -3,6 +3,7 @@ import re
 import copy
 import json
 import time
+import uuid
 import pickle
 import threading
 import dataclasses
@@ -132,6 +133,7 @@ from products.revenue_analytics.backend.views import RevenueAnalyticsChargeView
 from products.revenue_analytics.backend.views.core import SourceHandle
 from products.revenue_analytics.backend.views.orchestrator import build_revenue_views_for_handles
 from products.revenue_analytics.backend.views.test.data.structure import REVENUE_ANALYTICS_CONFIG_SAMPLE_EVENT
+from products.warehouse_sources.backend.facade.contracts import RevenueSource
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseCredential,
     DataWarehouseTable,
@@ -5676,6 +5678,36 @@ def _insert_expression(test: "TestWarehouseRowsCache") -> None:
         )
 
 
+def _add_stripe_revenue_source(test: "TestWarehouseRowsCache") -> None:
+    source = ExternalDataSource.objects.create(
+        team=test.team,
+        source_id="acme",
+        connection_id="acme",
+        status=ExternalDataSource.Status.COMPLETED,
+        source_type=ExternalDataSourceType.STRIPE,
+        prefix="acme",
+    )
+    charges = DataWarehouseTable.objects.create(
+        name="acme_stripe_charge",
+        team=test.team,
+        columns={"id": "String"},
+        url_pattern="",
+        external_data_source=source,
+    )
+    ExternalDataSchema.objects.create(team=test.team, name="Charge", source=source, table=charges)
+
+
+def _turn_off_stripe_revenue(test: "TestWarehouseRowsCache") -> None:
+    revenue_config = ExternalDataSource._meta.get_field("revenue_analytics_config").related_model
+    assert isinstance(revenue_config, type)
+    source = ExternalDataSource.objects.get(team_id=test.team.pk, prefix="acme")
+    revenue_config._default_manager.update_or_create(external_data_source=source, defaults={"enabled": False})
+
+
+def _has_revenue_view(database: Database) -> bool:
+    return any("revenue" in name for name in database.get_view_names())
+
+
 def _warehouse_rows(**collections: Any) -> WarehouseRows:
     empty = WarehouseRows(
         saved_queries=(),
@@ -5705,6 +5737,22 @@ class TestWarehouseRowsComparison(TestCase):
         fresh = _warehouse_rows(**{collection: (second, first)})
 
         assert first_difference(cached, fresh) is None
+
+    def test_rows_that_skipped_revenue_sources_compare_equal_to_rows_that_read_them(self) -> None:
+        source = RevenueSource(
+            id=uuid.UUID(int=1),
+            source_type="Stripe",
+            prefix="acme",
+            enabled=True,
+            include_invoiceless_charges=True,
+            schemas=(),
+        )
+
+        assert first_difference(_warehouse_rows(), _warehouse_rows(revenue_sources=(source,))) is None
+        assert (
+            first_difference(_warehouse_rows(revenue_sources=()), _warehouse_rows(revenue_sources=(source,)))
+            == "RevenueSource"
+        )
 
     def test_schemas_attached_in_another_order_compare_equal(self) -> None:
         table = DataWarehouseTable(name="contacts")
@@ -5791,6 +5839,12 @@ class TestWarehouseRowsCache(NonAtomicBaseTest):
                 "insert_of_expression",
                 write=_insert_expression,
                 shows_write=lambda db: "doubled_event" in db.get_table("events").fields,
+            ),
+            param(
+                "revenue_turned_off_for_a_source",
+                prepare=_add_stripe_revenue_source,
+                write=_turn_off_stripe_revenue,
+                shows_write=lambda db: not _has_revenue_view(db),
             ),
         ]
     )

@@ -225,6 +225,7 @@ if TYPE_CHECKING:
     from products.mcp_analytics.backend.facade.contracts import CustomHarnessRule
     from products.revenue_analytics.backend.views import RevenueAnalyticsBaseView
     from products.revenue_analytics.backend.views.core import SourceHandle
+    from products.warehouse_sources.backend.facade.contracts import RevenueSource
     from products.warehouse_sources.backend.facade.models import (
         DataWarehouseCredential,
         DataWarehouseTable,
@@ -2664,28 +2665,31 @@ class Database(BaseModel):
         with timings.measure("mcp_custom_harnesses", emit_span=True):
             mcp_custom_harness_rules = () if is_direct_query else custom_harness_rules(team)
 
-        with timings.measure("revenue_analytics_views", emit_span=True):
-            revenue_views: list[RevenueAnalyticsBaseView] = []
-            revenue_source_handles: list[SourceHandle] = []
-            if not is_direct_query:
+        revenue_views: list[RevenueAnalyticsBaseView] = []
+        revenue_source_handles: list[SourceHandle] = []
+
+        def fetch_revenue_views(sources: Sequence[RevenueSource] | None) -> None:
+            nonlocal revenue_views, revenue_source_handles
+            with timings.measure("revenue_analytics_views", emit_span=True):
+                if is_direct_query or is_managed_viewset_enabled:
+                    return
                 try:
-                    if not is_managed_viewset_enabled:
-                        # Building a view runs the full HogQL printer per view kind per source, on
-                        # every build, whether or not the query touches a revenue table. Fetch only
-                        # the handles here and let the first revenue-table access build the views
-                        # (see _ensure_revenue_views_built).
-                        # Function-local: keeps the Django model import off the django.setup() path.
-                        from posthog.models.instance_setting import get_instance_setting  # noqa: PLC0415
+                    # Building a view runs the full HogQL printer per view kind per source, on
+                    # every build, whether or not the query touches a revenue table. Fetch only
+                    # the handles here and let the first revenue-table access build the views
+                    # (see _ensure_revenue_views_built).
+                    # Function-local: keeps the Django model import off the django.setup() path.
+                    from posthog.models.instance_setting import get_instance_setting  # noqa: PLC0415
 
-                        from products.revenue_analytics.backend.views.orchestrator import (  # noqa: PLC0415
-                            build_all_revenue_analytics_views,
-                            list_revenue_source_handles,
-                        )
+                    from products.revenue_analytics.backend.views.orchestrator import (  # noqa: PLC0415
+                        build_all_revenue_analytics_views,
+                        list_revenue_source_handles,
+                    )
 
-                        if defer_revenue_views and get_instance_setting("HOGQL_DEFERRED_REVENUE_VIEWS_ENABLED"):
-                            revenue_source_handles = list_revenue_source_handles(team, timings)
-                        else:
-                            revenue_views = list(build_all_revenue_analytics_views(team, timings))
+                    if defer_revenue_views and get_instance_setting("HOGQL_DEFERRED_REVENUE_VIEWS_ENABLED"):
+                        revenue_source_handles = list_revenue_source_handles(team, timings, sources)
+                    else:
+                        revenue_views = list(build_all_revenue_analytics_views(team, timings, sources))
                 except Exception as e:
                     capture_exception(e)
 
@@ -2724,11 +2728,19 @@ class Database(BaseModel):
         if connection_id is None and not schema_table_names and (user is None or isinstance(user, User)):
             warehouse_rows = get_warehouse_rows(
                 team,
-                partial(Database._fetch_warehouse_rows, team, timings=timings),
+                partial(
+                    Database._fetch_warehouse_rows,
+                    team,
+                    timings=timings,
+                    include_revenue_sources=not is_managed_viewset_enabled,
+                ),
                 mode=warehouse_rows_mode,
             )
+            fetch_revenue_views(warehouse_rows.revenue_sources)
         else:
             record_warehouse_rows_bypass(warehouse_rows_mode)
+            # First: narrowing to the schema scope keeps the tables the revenue views read.
+            fetch_revenue_views(None)
             warehouse_rows = Database._fetch_warehouse_rows(
                 team,
                 timings=timings,
@@ -2829,6 +2841,7 @@ class Database(BaseModel):
         include_tables: bool = True,
         # Called with the table queryset, the saved query names, the joins and the expressions.
         narrow_tables: Callable[..., QuerySet[DataWarehouseTable]] | None = None,
+        include_revenue_sources: bool = False,
     ) -> WarehouseRows:
         """Fetch the team's saved queries, joins, expressions and warehouse tables.
 
@@ -2838,6 +2851,7 @@ class Database(BaseModel):
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
         from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
         from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
+        from products.warehouse_sources.backend.facade.api import list_revenue_sources  # noqa: PLC0415
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
 
         is_direct_query = connection_id is not None
@@ -2948,6 +2962,18 @@ class Database(BaseModel):
             )
             _attach_decrypted_credentials(credentialed_tables, team_id=team.pk)
 
+        revenue_sources: tuple[RevenueSource, ...] | None = None
+        if include_revenue_sources:
+            with timings.measure("revenue_sources", emit_span=True):
+                # Function-local: keeps the products off the django.setup() path.
+                from products.revenue_analytics.backend.views.orchestrator import SUPPORTED_SOURCES  # noqa: PLC0415
+
+                try:
+                    revenue_sources = tuple(list_revenue_sources(team.pk, source_types=SUPPORTED_SOURCES))
+                except Exception as e:
+                    # Revenue views are optional: a failure here must not fail the catalog.
+                    capture_exception(e)
+
         return WarehouseRows(
             saved_queries=tuple(all_saved_queries),
             endpoint_saved_queries=tuple(endpoint_saved_queries),
@@ -2955,6 +2981,7 @@ class Database(BaseModel):
             expressions=tuple(data_warehouse_expressions),
             tables=tuple(warehouse_tables),
             backing_table_ids=frozenset(backing_table_ids),
+            revenue_sources=revenue_sources,
         )
 
     @staticmethod
