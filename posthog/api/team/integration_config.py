@@ -28,7 +28,7 @@ from products.experiments.backend.facade.enums import (
 )
 from products.feature_flags.backend.models.evaluation_context import EvaluationContext, normalize_context_name
 from products.logs.backend.facade import api as logs_api
-from products.logs.backend.models import DEFAULT_LOGS_PATTERN_MESSAGE_KEYS, TeamLogsConfig
+from products.logs.backend.models import TeamLogsConfig
 from products.tracing.backend.facade.team_extension import TeamTracingConfig
 
 from . import settings_validation
@@ -94,7 +94,7 @@ class TeamLogsConfigSerializer(serializers.ModelSerializer):
             "non-empty string wins. A key first matches a literal top-level key, so a dot can be "
             "part of the key name. When no such key holds a message, a dotted key such as "
             "'fields.message' is read as a path into nested objects when patterns are mined at "
-            f"query time. Defaults to {DEFAULT_LOGS_PATTERN_MESSAGE_KEYS}. An empty list turns message extraction "
+            f"query time. Defaults to {logs_api.DEFAULT_LOGS_PATTERN_MESSAGE_KEYS}. An empty list turns message extraction "
             "off, so JSON log bodies group by their key set instead. The stored log body is never "
             "changed by this setting."
         ),

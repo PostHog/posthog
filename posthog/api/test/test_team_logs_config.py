@@ -9,10 +9,10 @@ from posthog.api.team.integration_config import TeamLogsConfigSerializer
 from posthog.models import OrganizationMembership, Team
 from posthog.models.team.extensions import get_or_create_team_extension
 
+from products.logs.backend.facade.api import DEFAULT_LOGS_PATTERN_MESSAGE_KEYS
 from products.logs.backend.models import (
     DEFAULT_LOGS_DISTINCT_ID_ATTRIBUTE_KEY,
     DEFAULT_LOGS_DISTINCT_ID_ATTRIBUTE_KEYS,
-    DEFAULT_LOGS_PATTERN_MESSAGE_KEYS,
     DEFAULT_LOGS_SESSION_ID_ATTRIBUTE_KEYS,
     TeamLogsConfig,
 )

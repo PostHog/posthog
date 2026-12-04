@@ -5,7 +5,7 @@ from products.logs.backend.alert_creation import AlertLimitReached, claim_alert_
 from products.logs.backend.alert_state_machine import FIRING_STATES, IncidentCloseReason, IncidentEdge, incident_edge
 from products.logs.backend.alert_utils import next_allowed_check_at
 from products.logs.backend.facade.contracts import LogsConfigValues
-from products.logs.backend.models import LogsAlertConfiguration, TeamLogsConfig
+from products.logs.backend.models import DEFAULT_LOGS_PATTERN_MESSAGE_KEYS, LogsAlertConfiguration, TeamLogsConfig
 from products.logs.backend.natural_language_query import (
     NaturalLanguageQueryFailed,
     NaturalLanguageQueryUnavailable,
@@ -28,6 +28,7 @@ from products.logs.backend.platform_alert_event_history import (
 from products.logs.backend.platform_source_config import ALLOWED_WINDOW_MINUTES, has_any_filter
 
 __all__ = [
+    "DEFAULT_LOGS_PATTERN_MESSAGE_KEYS",
     "ALLOWED_WINDOW_MINUTES",
     "AlertLimitReached",
     "MAX_MERGED_EVENT_ROWS",
