@@ -272,23 +272,25 @@ strip_env=(
 
 # One include the sandbox cannot read makes every sandboxed git command fail, because
 # git reads all config first. Only then does sandboxed git get an empty global config.
-# The probes run from /, so an includeIf for one repo does not trigger this. The host
-# probe uses the pinned git.
+# The probes run from /, so an includeIf for one repo does not trigger this.
+sandboxed_git_works() { # $@ = extra environment for the probe
+    env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" "$@" \
+        "${sandbox[@]}" /bin/bash -c 'cd / && exec git config --list' >/dev/null 2>&1
+}
+# When the pinned git cannot read the config outside the sandbox either, the config
+# is broken, not the sandbox, so it is left as it is.
+host_git_works() {
+    (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR /usr/bin/git config --list) >/dev/null 2>&1
+}
 sandbox_gitcfg=""
 if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
     _gitcfg_files=("$GIT_CONFIG_GLOBAL")
 else
     _gitcfg_files=("$HOME/.gitconfig" "${XDG_CONFIG_HOME:-$HOME/.config}/git/config")
 fi
-if /usr/bin/grep -qis 'include' "${_gitcfg_files[@]}"; then
-    _gitcfg_probe='cd / && exec git config --list'
-    if ! env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" \
-        "${sandbox[@]}" /bin/bash -c "$_gitcfg_probe" >/dev/null 2>&1 &&
-        env "${strip_env[@]}" -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR PATH="$sandboxed_path" GIT_CONFIG_GLOBAL=/dev/null \
-            "${sandbox[@]}" /bin/bash -c "$_gitcfg_probe" >/dev/null 2>&1 &&
-        (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR /usr/bin/git config --list) >/dev/null 2>&1; then
-        sandbox_gitcfg=/dev/null
-    fi
+if /usr/bin/grep -qis 'include' "${_gitcfg_files[@]}" && ! sandboxed_git_works &&
+    sandboxed_git_works GIT_CONFIG_GLOBAL=/dev/null && host_git_works; then
+    sandbox_gitcfg=/dev/null
 fi
 
 exec env "${strip_env[@]}" \
