@@ -427,12 +427,19 @@ def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *
     pr_number: int = pr["number"]
     if is_fork(pr, repo_config.repository):
         return None
-    runs = list(
+    pr_runs = (
         ReviewRun.objects.for_team(repo_config.team_id)
         .using(router.db_for_write(ReviewRun))
         .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
-        .order_by("-created_at")[:FOLLOW_UP_HISTORY_RUNS]
+        .order_by("-created_at")
     )
+    latest = pr_runs.first()
+    if latest is None:
+        return None
+    # Superseded runs count for the latest run only, so a burst of pushes cannot push the quiet misses
+    # that the cap counts out of the window.
+    history = pr_runs.exclude(status=ReviewRunStatus.SUPERSEDED).exclude(id=latest.id)[:FOLLOW_UP_HISTORY_RUNS]
+    runs = [latest, *history]
     follow_up = follow_up_after(runs, head_sha=(pr.get("head") or {}).get("sha") or "", base_moved=base_moved)
     if follow_up is None:
         return None
@@ -1510,6 +1517,8 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
             resumed = _resume_existing_delivery_run(delivery_id, team_id, repo)
         except Exception as e:
             logger.exception("stamphog_pr_event_restart_queued_run_failed", delivery_id=delivery_id, error=str(e))
+            if follow_up is not None:
+                _retract_before_follow_up_retry(repo_config, pr, action)
             raise cast(Any, process_pull_request_event).retry(exc=e)
         if resumed:
             _mark_pr_event_processed(delivery_id)
@@ -1619,6 +1628,8 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
                 _resume_existing_delivery_run(delivery_id, team_id, repo)
             except Exception as e:
                 logger.exception("stamphog_pr_event_restart_queued_run_failed", delivery_id=delivery_id, error=str(e))
+                if follow_up is not None:
+                    _retract_before_follow_up_retry(repo_config, pr, action)
                 raise cast(Any, process_pull_request_event).retry(exc=e)
             _mark_pr_event_processed(delivery_id)
         return

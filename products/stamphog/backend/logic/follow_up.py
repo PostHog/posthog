@@ -40,7 +40,7 @@ REQUEST_TRIGGERS = frozenset(
 
 # Bounds what one PR can spend on silent reviews that nobody sees.
 QUIET_FOLLOW_UPS_PER_PR = 5
-# Enough of the PR's newest runs to count the cap past superseded and failed runs in between.
+# Enough of the PR's newest runs to count the cap past failed runs in between.
 FOLLOW_UP_HISTORY_RUNS = 20
 
 _PATH_DENY_GATES = frozenset({"deny-list", "tier"})
@@ -126,7 +126,11 @@ def _request_continues(latest: ReviewRun, *, head_sha: str, base_moved: bool) ->
         # the request carries on as it was.
         return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
     if latest.status == ReviewRunStatus.GATED:
-        return None
+        # A pending attestation check, such as `Migration risk`, is stored as a GATED WAIT too. Only a
+        # gate denial ends the request.
+        if (latest.gate_result or {}).get("final_verdict") != "WAIT":
+            return None
+        return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
     if latest.verdict in (ReviewVerdict.APPROVED, ReviewVerdict.WAIT):
         return FollowUp(silent=latest.is_silent, after_run_id=after_run_id, origin=origin)
     if latest.verdict != ReviewVerdict.REFUSED:
@@ -139,8 +143,8 @@ def _request_continues(latest: ReviewRun, *, head_sha: str, base_moved: bool) ->
 def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: bool = False) -> FollowUp | None:
     """The follow-up that a new ``head_sha`` gets, or None when no request continues.
 
-    ``runs`` are the PR's runs newest first, superseded runs included, and hold at least
-    ``FOLLOW_UP_HISTORY_RUNS`` of them when the PR has that many. ``base_moved`` says a base retarget
+    ``runs`` are the PR's runs newest first. The first is the latest run, superseded or not, and
+    the rest leave out superseded runs, up to ``FOLLOW_UP_HISTORY_RUNS`` of them. ``base_moved`` says a base retarget
     changed the diff, so a run of the same head no longer covers it.
     """
     if not runs:

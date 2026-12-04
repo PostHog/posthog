@@ -651,9 +651,16 @@ def _run(
     status: str = ReviewRunStatus.COMPLETED,
     verdict: str | None = ReviewVerdict.APPROVED,
     head_sha: str = "head1",
+    gate_result: dict | None = None,
     **output: Any,
 ) -> ReviewRun:
-    return ReviewRun(head_sha=head_sha, status=status, verdict=verdict, output={"review_trigger": trigger, **output})
+    return ReviewRun(
+        head_sha=head_sha,
+        status=status,
+        verdict=verdict,
+        gate_result=gate_result,
+        output={"review_trigger": trigger, **output},
+    )
 
 
 def _quiet_miss(verdict: str | None = ReviewVerdict.REFUSED, status: str = ReviewRunStatus.COMPLETED) -> ReviewRun:
@@ -685,6 +692,12 @@ class FollowUpTests(SimpleTestCase):
             ),
             ("escalation_ends", [_run(verdict=ReviewVerdict.ESCALATE)], False, None),
             ("gate_denial_ends", [_run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT)], False, None),
+            (
+                "pending_attestation_continues",
+                [_run(status=ReviewRunStatus.GATED, verdict=ReviewVerdict.WAIT, gate_result={"final_verdict": "WAIT"})],
+                False,
+                False,
+            ),
             ("all_mode_run_is_no_request", [_run("all")], False, None),
             ("self_driving_run_is_no_request", [_run("self_driving")], False, None),
             ("head_already_reviewed", [_run(head_sha="head2")], False, None),
