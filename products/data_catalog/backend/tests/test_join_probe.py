@@ -5,6 +5,7 @@ import pytest
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase
 from django.utils import timezone
 
@@ -29,7 +30,7 @@ from products.data_catalog.backend.facade.enums import (
     JoinCandidateTargetKind,
     RelationshipStatus,
 )
-from products.data_catalog.backend.logic import join_probe, relationships
+from products.data_catalog.backend.logic import join_probe, metrics
 from products.data_catalog.backend.logic.join_candidates import JoinCandidateSpec, save_join_candidates
 from products.data_catalog.backend.logic.join_probe import (
     ProbeIncomplete,
@@ -339,17 +340,25 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
             field_name="app_user",
         )
         reject_proposal(proposal, self.user)
-        self._identify(range(1, 31))
-        candidate, other = self._send(), self._send_persons()
+        candidate = self._send()
 
-        with patch.object(join_probe, "MAX_OPEN_PROPOSALS_PER_SOURCE", 1):
-            self._probe()
-            other.refresh_from_db()
-            assert other.status == JoinCandidateStatus.PROPOSED
+        self._probe()
 
         candidate.refresh_from_db()
         assert (candidate.status, candidate.proposal_id) == (JoinCandidateStatus.PROPOSED, proposal.id)
-        assert RelationshipProposal.objects.for_team(self.team.id).count() == 2
+        assert RelationshipProposal.objects.for_team(self.team.id).count() == 1
+
+    def test_a_rejected_proposal_leaves_room_for_another(self) -> None:
+        self._identify(range(1, 31))
+        with patch.object(join_probe, "MAX_OPEN_PROPOSALS_PER_SOURCE", 1):
+            first = self._send()
+            self._probe()
+            first.refresh_from_db()
+            assert first.proposal is not None
+            reject_proposal(first.proposal, self.user)
+            self._send_persons()
+
+            assert self._probe() == ProbeSummary(proposed=1)
 
     def test_two_open_proposals_never_take_the_same_field(self) -> None:
         accounts = self._synced(
@@ -468,14 +477,13 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         candidate.refresh_from_db()
         assert candidate.status == status
 
-    def test_one_project_runs_at_most_two_checks_at_the_same_time(self) -> None:
+    def test_a_check_waits_for_a_free_slot_without_using_a_retry(self) -> None:
         another_team_id = Team.objects.create(organization=self.organization).id
         started: list[int] = []
 
         def run(team_id: int) -> None:
-            # The last try of the task, so a refused check does not start again here.
             args = [team_id, str(self.users.source_id), [], self.user.id]
-            probe_join_candidates_task.apply(args=args, retries=probe_join_candidates_task.max_retries, throw=False)
+            probe_join_candidates_task.apply(args=args, retries=4, throw=True)
 
         def check(team_id: int, *_args: Any, **_kwargs: Any) -> None:
             started.append(team_id)
@@ -484,10 +492,77 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
             if len(started) == 2:
                 run(another_team_id)
 
-        with patch.object(join_probe, "probe_candidates", side_effect=check):
+        with (
+            patch.object(join_probe, "probe_candidates", side_effect=check),
+            patch.object(probe_join_candidates_task, "apply_async") as send_again,
+        ):
             run(self.team.id)
 
+        # Two checks of one project run at the same time, and the third one starts again later.
         assert started == [self.team.id, self.team.id, another_team_id]
+        assert [call.kwargs["args"][0] for call in send_again.call_args_list] == [self.team.id]
+        assert send_again.call_args.kwargs["retries"] == 4
+
+    def test_a_run_that_takes_too_long_leaves_the_rest_for_the_next_run(self) -> None:
+        candidate = self._send()
+        with patch.object(join_probe, "MAX_SECONDS_PER_RUN", -1), pytest.raises(ProbeIncomplete):
+            self._probe()
+
+        candidate.refresh_from_db()
+        assert candidate.status == JoinCandidateStatus.PENDING
+
+    @parameterized.expand(
+        [
+            ("camel_case", "stripeCustomerId", "Customer", "Id", "stripe.customer.id"),
+            # PostHog shows the `customer` column of a Stripe subscription as `customer_id`.
+            ("renamed_by_posthog", "stripe_customer_id", "Subscription", "customer", "stripe.subscription.customer_id"),
+        ]
+    )
+    def test_a_column_is_found_under_its_synced_name(
+        self, _name: str, column: str, target: str, target_column: str, expected: str
+    ) -> None:
+        self._synced(
+            ExternalDataSourceType.STRIPE,
+            "Subscription",
+            "stripe_subscription",
+            {"id": TEXT, "customer": TEXT},
+            [(f"sub_{n}", f"cus_{n}") for n in range(1, 31)],
+            source=self.customers.source,
+        )
+        candidate = self._send(column_name=column, target_table_name=target, target_column_name=target_column)
+
+        assert self._probe() == ProbeSummary(proposed=1)
+
+        candidate.refresh_from_db()
+        assert candidate.proposal is not None
+        assert candidate.proposal.source_table_key == "stripe_customer_id"
+        assert f"{candidate.proposal.joining_table_name}.{candidate.proposal.joining_table_key}" == expected
+
+    def test_a_source_of_a_child_environment_is_checked_in_that_environment(self) -> None:
+        project_team = self.team
+        self.team = Team.objects.create(
+            organization=self.organization, project=self.project, parent_team=project_team, name="Child environment"
+        )
+        self.users = self._synced(
+            ExternalDataSourceType.POSTGRES,
+            "public.users",
+            "postgres_users",
+            {"id": NUMBER, "stripe_customer_id": TEXT},
+            [(n, f"cus_{n}") for n in range(1, 31)],
+        )
+        self.customers = self._synced(
+            ExternalDataSourceType.STRIPE,
+            "Customer",
+            "stripe_customer",
+            {"id": TEXT},
+            [(f"cus_{n}",) for n in range(1, 31)],
+        )
+
+        with self.captureOnCommitCallbacks(execute=True):
+            candidate = self._send()
+
+        candidate.refresh_from_db()
+        assert (candidate.team_id, candidate.status) == (project_team.id, JoinCandidateStatus.PROPOSED)
 
     def test_match_counts_are_hidden_from_a_reader_without_table_access(self) -> None:
         self._send()
@@ -497,9 +572,11 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         proposal = RelationshipProposal.objects.for_team(self.team.id).get()
         assert list(read_before_the_check) == []
         for denied, visible in ((set(), [proposal]), ({"stripe.customer"}, [])):
-            with patch.object(relationships, "denied_tables_for_user", return_value=denied):
+            cache.clear()
+            with patch.object(metrics, "denied_tables_for_user", return_value=denied) as build:
                 assert list(relationships_visible_to_user(self.team, self.user, access)) == visible
                 assert pending_review_counts(self.team, self.user, access).relationships == len(visible)
+                assert build.call_count == 1
 
     def test_a_source_adds_no_proposal_while_its_review_list_is_full(self) -> None:
         self._identify(range(1, 31))

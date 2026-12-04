@@ -273,10 +273,11 @@ def save_join_candidates(
         ]
         if pending and user is not None:
             user_id = user.id
+            # The task reads the source's own environment, which can be a child of the project.
             # Not robust: when the broker is down, the call fails and the agent sends the batch again.
             transaction.on_commit(
                 lambda: probe_join_candidates_task.apply_async(
-                    args=[project_team_id, str(source_id), pending, user_id], countdown=PROBE_DELAY.total_seconds()
+                    args=[team_id, str(source_id), pending, user_id], countdown=PROBE_DELAY.total_seconds()
                 )
             )
     return len(rows)

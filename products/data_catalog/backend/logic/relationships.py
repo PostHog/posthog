@@ -52,7 +52,7 @@ from .analytics import (
     capture_relationship_event,
 )
 from .exceptions import CatalogConflict
-from .metrics import denied_tables_for_user
+from .metrics import cached_denied_tables
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
@@ -336,14 +336,27 @@ def reject_proposal(
 def relationships_visible_to_user(
     team: Team, user: User, user_access_control: UserAccessControl
 ) -> QuerySet[RelationshipProposal]:
-    """The team's proposals, without the ones whose match counts come from a table that the user cannot read."""
+    """The team's proposals, without the ones whose match counts come from a table that the user cannot read.
+
+    It can be up to ten minutes behind an access change.
+    """
     measured = RelationshipProposal.objects.for_team(team.id).filter(
         id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id")
     )
-    names = list(measured.values_list("id", "source_table_name", "joining_table_name"))
-    # The denied tables need the HogQL database, which is slow to build.
-    denied = denied_tables_for_user(team, user, user_access_control) if names else set()
-    readable = [proposal_id for proposal_id, *tables in names if not references_denied_table(tables, denied)]
+    tables_by_id = {
+        str(proposal_id): tables
+        for proposal_id, *tables in measured.values_list("id", "source_table_name", "joining_table_name")
+    }
+    denied = (
+        cached_denied_tables(
+            team, user, user_access_control, kind="relationships", referenced_tables_by_id=tables_by_id
+        )
+        if tables_by_id
+        else set()
+    )
+    readable = [
+        proposal_id for proposal_id, tables in tables_by_id.items() if not references_denied_table(tables, denied)
+    ]
     # The returned query runs later. A proposal that the check stores until then has no access decision, so it stays out.
     return relationships_for_team(team).filter(~Q(id__in=measured.values("id")) | Q(id__in=readable))
 

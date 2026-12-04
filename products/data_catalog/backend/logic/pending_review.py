@@ -102,7 +102,8 @@ def _denied_tables_for_proposed_metrics(team: Team, user: User, user_access_cont
         team,
         user,
         user_access_control,
-        referenced_tables_by_metric={
+        kind="metrics",
+        referenced_tables_by_id={
             str(metric_id): sorted(table_names)
             for metric_id, table_names in proposed_table_readers.values_list("id", "referenced_table_names")
         },

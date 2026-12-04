@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
@@ -233,24 +233,26 @@ def cached_denied_tables(
     user: User,
     user_access_control: UserAccessControl,
     *,
-    referenced_tables_by_metric: dict[str, list[str]],
+    kind: Literal["metrics", "relationships"],
+    referenced_tables_by_id: dict[str, list[str]],
 ) -> set[str]:
     level = "admin" if user_access_control.is_organization_admin else "member"
-    key = f"data_catalog:denied_tables_for_metrics:{team.id}:{user.id}:{level}"
+    # Each kind has its own entry, because an entry answers only for the items it was built with.
+    key = f"data_catalog:denied_tables_for_{kind}:{team.id}:{user.id}:{level}"
     cached = get_safe_cache(key)
-    if cached is not None and _already_judged(cached["referenced_tables_by_metric"], referenced_tables_by_metric):
+    if cached is not None and _already_judged(cached.get("referenced_tables_by_id", {}), referenced_tables_by_id):
         return set(cached["denied"])
     denied = sorted(denied_tables_for_user(team, user, user_access_control))
     safe_cache_set(
         key,
-        {"denied": denied, "referenced_tables_by_metric": referenced_tables_by_metric},
+        {"denied": denied, "referenced_tables_by_id": referenced_tables_by_id},
         DENIED_TABLES_CACHE_TTL_SECONDS,
     )
     return set(denied)
 
 
-def _already_judged(judged_tables_by_metric: dict[str, list[str]], tables_by_metric: dict[str, list[str]]) -> bool:
-    return all(judged_tables_by_metric.get(metric_id) == tables for metric_id, tables in tables_by_metric.items())
+def _already_judged(judged_tables_by_id: dict[str, list[str]], tables_by_id: dict[str, list[str]]) -> bool:
+    return all(judged_tables_by_id.get(item_id) == tables for item_id, tables in tables_by_id.items())
 
 
 def _live_metric_reads_tables(team: Team, name: str) -> bool:

@@ -34,6 +34,7 @@ from posthog.errors import ExposedCHQueryError
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.ph_client import ph_scoped_capture
 
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
@@ -76,7 +77,7 @@ MAX_SECONDS_PER_RUN = 600
 PERSONS_TABLE = "persons"
 PERSONS_KEY = "pdi.distinct_id"
 
-# The order in which candidates are checked, the most useful first.
+# The order in which candidates are checked, the most useful first. An origin that is not listed goes last.
 _ORIGIN_RANK = {
     JoinCandidateOrigin.IDENTIFY: 0,
     JoinCandidateOrigin.VENDOR_ID: 1,
@@ -132,7 +133,7 @@ class ResolvedJoin:
 
     @property
     def target_key(self) -> str:
-        return ast.Field(chain=list(self.target_column.split("."))).to_hogql()
+        return ast.Field(chain=[*self.target_column.split(".")]).to_hogql()
 
     @property
     def sampled_table(self) -> str | None:
@@ -174,6 +175,10 @@ class ProbeSummary:
 
 class ProbeIncomplete(Exception):
     """Some candidates are still pending for a reason that can pass, so the task runs again."""
+
+
+class ReviewListFull(Exception):
+    """The source has no room for another open proposal, so its other candidates stay pending."""
 
 
 def judge(measures: ProbeMeasures, target_kind: JoinCandidateTargetKind) -> JoinCandidateDropReason | None:
@@ -227,7 +232,7 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
     ]
     ready = sorted(
         ((candidate, join) for candidate, join in resolved if join is not None),
-        key=lambda pair: (_ORIGIN_RANK[pair[1].origin], pair[0].created_at),
+        key=lambda pair: (_ORIGIN_RANK.get(pair[1].origin, len(_ORIGIN_RANK)), pair[0].created_at),
     )
     if not ready:
         return ProbeSummary(waiting=len(candidates))
@@ -291,10 +296,6 @@ def _resolve(candidate: JoinCandidate, tables: Mapping[UUID, Mapping[str, Synced
     )
 
 
-class ReviewListFull(Exception):
-    pass
-
-
 class _SourceProber:
     """Checks candidates of one source with one HogQL database, which takes seconds to build."""
 
@@ -354,7 +355,7 @@ class _SourceProber:
             with connection.cursor() as cursor:
                 cursor.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                    [f"data-catalog-join-probe:{self._team.id}"],
+                    [f"data-catalog-join-probe:{resolve_effective_team_id(self._team.id)}"],
                 )
             self._require_room()
             field_name = field_name_for(join, table.fields.keys() | self._open_field_names(join.table))
@@ -409,7 +410,7 @@ class _SourceProber:
             sample = self._query(
                 _TABLE_SAMPLE_QUERY,
                 key=ast.Field(chain=[join.column]),
-                table=ast.Field(chain=list(join.sampled_table.split("."))),
+                table=ast.Field(chain=[*join.sampled_table.split(".")]),
                 **_sample_limits(),
             )
         scanned_rows, empty_rows, sampled = sample
@@ -419,7 +420,7 @@ class _SourceProber:
             matched_keys, max_rows_per_key = self._query(
                 _LOOKUP_QUERY,
                 key=ast.Field(chain=[join.lookup_column]),
-                table=ast.Field(chain=list(join.lookup_table.split("."))),
+                table=ast.Field(chain=[*join.lookup_table.split(".")]),
                 sampled=ast.Tuple(exprs=[ast.Constant(value=key) for key in keys]),
             )
         return ProbeMeasures(
@@ -492,7 +493,7 @@ def _already_joined(table: Table, target: Table, join: ResolvedJoin) -> bool:
 
     The tables hold the joins that people saved, and the ones HogQL adds for the foreign keys of a Postgres source.
     """
-    key, target_key = [join.column], list(join.target_column.split("."))
+    key, target_key = [join.column], join.target_column.split(".")
     return _has_join(table, key, target, target_key) or _has_join(target, target_key, table, key)
 
 
