@@ -656,8 +656,8 @@ def _run(
     return ReviewRun(head_sha=head_sha, status=status, verdict=verdict, output={"review_trigger": trigger, **output})
 
 
-def _quiet_miss() -> ReviewRun:
-    return _run("follow_up", verdict=ReviewVerdict.REFUSED, follow_up={"silent": True, "after_run_id": "x"})
+def _quiet_miss(verdict: str = ReviewVerdict.REFUSED) -> ReviewRun:
+    return _run("follow_up", verdict=verdict, follow_up={"silent": True, "after_run_id": "x"})
 
 
 class FollowUpTests(SimpleTestCase):
@@ -685,6 +685,25 @@ class FollowUpTests(SimpleTestCase):
             ("retarget_reviews_the_same_head", [_run(head_sha="head2")], True, False),
             ("quiet_misses_below_the_cap", [_quiet_miss()] * (QUIET_FOLLOW_UPS_PER_PR - 1), False, True),
             ("quiet_misses_at_the_cap", [_quiet_miss()] * QUIET_FOLLOW_UPS_PER_PR, False, None),
+            (
+                "quiet_waits_count_toward_the_cap",
+                [_quiet_miss(ReviewVerdict.WAIT)] * QUIET_FOLLOW_UPS_PER_PR,
+                False,
+                None,
+            ),
+            (
+                "superseded_runs_do_not_reset_the_cap",
+                [_quiet_miss(), _run(status=ReviewRunStatus.SUPERSEDED, verdict=None)]
+                + [_quiet_miss()] * (QUIET_FOLLOW_UPS_PER_PR - 1),
+                False,
+                None,
+            ),
+            (
+                "retarget_keeps_a_superseded_request",
+                [_run(status=ReviewRunStatus.SUPERSEDED, verdict=None)],
+                True,
+                False,
+            ),
         ]
     )
     def test_follow_up_after(
@@ -697,6 +716,18 @@ class FollowUpTests(SimpleTestCase):
             assert follow_up is not None
             assert follow_up.silent is expected_silent
             assert follow_up.after_run_id == str(runs[0].id)
+
+    def test_a_follow_up_whose_workflow_never_started_keeps_its_request(self) -> None:
+        stranded = _run(
+            "follow_up",
+            status=ReviewRunStatus.QUEUED,
+            verdict=None,
+            head_sha="head2",
+            follow_up={"silent": False, "after_run_id": "anchor"},
+        )
+        follow_up = follow_up_after([stranded], head_sha="head2")
+        assert follow_up is not None
+        assert follow_up.after_run_id == "anchor"
 
     @parameterized.expand(
         [

@@ -39,6 +39,8 @@ REQUEST_TRIGGERS = frozenset(
 
 # Bounds what one PR can spend on silent reviews that nobody sees.
 QUIET_FOLLOW_UPS_PER_PR = 5
+# Enough of the PR's newest runs to count the cap past superseded and failed runs in between.
+FOLLOW_UP_HISTORY_RUNS = 20
 
 _PATH_DENY_GATES = frozenset({"deny-list", "tier"})
 
@@ -71,34 +73,41 @@ def only_a_human_can_approve(parsed: ReviewerVerdict) -> bool:
     return bool(failed) and failed <= _PATH_DENY_GATES and deny_categories(parsed) != ["migrations"]
 
 
-def _is_quiet_miss(run: ReviewRun) -> bool:
-    """A silent follow-up that reviewed the PR and did not approve it."""
-    return (
-        FOLLOW_UP_OUTPUT_KEY in (run.output or {})
-        and run.is_silent
-        and run.status in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED)
-        and run.verdict != ReviewVerdict.APPROVED
-    )
+def _quiet_misses(runs: Sequence[ReviewRun]) -> int:
+    """How many silent follow-ups in a row, newest first, reviewed the PR and did not approve it.
 
-
-def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: bool = False) -> FollowUp | None:
-    """The follow-up that a new ``head_sha`` gets, or None when no request continues.
-
-    ``runs`` are the PR's runs newest first, without superseded runs, and hold at least
-    ``QUIET_FOLLOW_UPS_PER_PR`` of them when the PR has that many. ``base_moved`` says a base retarget
-    changed the diff, so a run of the same head no longer covers it.
+    A superseded or failed run reviewed nothing, so it neither counts nor ends the row.
     """
-    if not runs:
-        return None
-    latest = runs[0]
+    misses = 0
+    for run in runs:
+        if run.status in (ReviewRunStatus.SUPERSEDED, ReviewRunStatus.FAILED):
+            continue
+        if FOLLOW_UP_OUTPUT_KEY not in (run.output or {}) or not run.is_silent:
+            break
+        if (
+            run.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED)
+            or run.verdict == ReviewVerdict.APPROVED
+        ):
+            break
+        misses += 1
+    return misses
+
+
+def _request_continues(latest: ReviewRun, *, head_sha: str, base_moved: bool) -> FollowUp | None:
     output = latest.output or {}
     if output.get("review_trigger") not in REQUEST_TRIGGERS:
         return None
     if latest.head_sha == head_sha and not base_moved:
-        return None
+        # A follow-up whose workflow never started is still QUEUED at this head. A retry of its
+        # delivery must reach the code that restarts it, so the request still holds.
+        stranded = latest.status == ReviewRunStatus.QUEUED and FOLLOW_UP_OUTPUT_KEY in output
+        if not stranded:
+            return None
+        return FollowUp(silent=latest.is_silent, after_run_id=str(output[FOLLOW_UP_OUTPUT_KEY].get("after_run_id", "")))
     after_run_id = str(latest.id)
     if latest.status not in (ReviewRunStatus.COMPLETED, ReviewRunStatus.GATED):
-        # A run in flight, or one that failed, gave no verdict, so the request carries on as it was.
+        # A run in flight, one a base retarget superseded, or one that failed gave no verdict, so
+        # the request carries on as it was.
         return FollowUp(silent=latest.is_silent, after_run_id=after_run_id)
     if latest.status == ReviewRunStatus.GATED:
         return None
@@ -108,14 +117,24 @@ def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: boo
         return None
     if only_a_human_can_approve(parse_reviewer_output(output.get("reviewer_raw", ""))):
         return None
-    misses = 0
-    for run in runs:
-        if not _is_quiet_miss(run):
-            break
-        misses += 1
-    if misses >= QUIET_FOLLOW_UPS_PER_PR:
-        return None
     return FollowUp(silent=True, after_run_id=after_run_id)
+
+
+def follow_up_after(runs: Sequence[ReviewRun], *, head_sha: str, base_moved: bool = False) -> FollowUp | None:
+    """The follow-up that a new ``head_sha`` gets, or None when no request continues.
+
+    ``runs`` are the PR's runs newest first, superseded runs included, and hold at least
+    ``FOLLOW_UP_HISTORY_RUNS`` of them when the PR has that many. ``base_moved`` says a base retarget
+    changed the diff, so a run of the same head no longer covers it.
+    """
+    if not runs:
+        return None
+    follow_up = _request_continues(runs[0], head_sha=head_sha, base_moved=base_moved)
+    if follow_up is None:
+        return None
+    if follow_up.silent and _quiet_misses(runs) >= QUIET_FOLLOW_UPS_PER_PR:
+        return None
+    return follow_up
 
 
 def person_decided(reviews: list[dict[str, Any]], author_login: str) -> bool:

@@ -50,7 +50,7 @@ from products.stamphog.backend.logic.approval_retention import (
     approved_diff_unchanged,
     base_merge_is_clean,
 )
-from products.stamphog.backend.logic.approvals import dismiss_stale_approvals_for_head
+from products.stamphog.backend.logic.approvals import DEFAULT_DISMISS_MESSAGE, dismiss_stale_approvals_for_head
 from products.stamphog.backend.logic.attestation_checks import AttestationCheck, all_reported, attestation_check
 from products.stamphog.backend.logic.audiences import ResolvedAudience, resolve_audiences
 from products.stamphog.backend.logic.bot_admission import admitted_bot_author
@@ -61,7 +61,7 @@ from products.stamphog.backend.logic.broadcast_requests import (
 )
 from products.stamphog.backend.logic.broadcast_settings import broadcast_channel
 from products.stamphog.backend.logic.decision_fingerprint import WITHHELD_RUN_OUTPUT_KEY
-from products.stamphog.backend.logic.follow_up import QUIET_FOLLOW_UPS_PER_PR, FollowUp, follow_up_after, person_decided
+from products.stamphog.backend.logic.follow_up import FOLLOW_UP_HISTORY_RUNS, FollowUp, follow_up_after, person_decided
 from products.stamphog.backend.logic.github_client import StamphogGitHubClient
 from products.stamphog.backend.logic.installations import (
     delete_installation,
@@ -416,28 +416,19 @@ def _review_mode_skip_reason(
 def _follow_up_of_request(repo_config: StamphogRepoConfig, pr: dict[str, Any], *, base_moved: bool) -> FollowUp | None:
     """The follow-up review that this head gets because the PR's latest run answered a request, or None.
 
-    Any error returns None, so the caller's skip path still retracts the standing approval. A retry
-    could instead run out of attempts while the approval stays over commits that nobody reviewed.
+    Raises on a DB or GitHub error, so the caller can retract the approval and retry.
     """
     pr_number: int = pr["number"]
-    head_sha = (pr.get("head") or {}).get("sha") or ""
-    try:
-        runs = list(
-            ReviewRun.objects.for_team(repo_config.team_id)
-            .using(router.db_for_write(ReviewRun))
-            .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
-            .exclude(status=ReviewRunStatus.SUPERSEDED)
-            .order_by("-created_at")[:QUIET_FOLLOW_UPS_PER_PR]
-        )
-        follow_up = follow_up_after(runs, head_sha=head_sha, base_moved=base_moved)
-        if follow_up is None:
-            return None
-        reviews = StamphogGitHubClient(repo_config.installation_id).get_pr_reviews(repo_config.repository, pr_number)
-    except Exception:
-        logger.warning(
-            "stamphog_follow_up_check_failed", repo=repo_config.repository, pr_number=pr_number, exc_info=True
-        )
+    runs = list(
+        ReviewRun.objects.for_team(repo_config.team_id)
+        .using(router.db_for_write(ReviewRun))
+        .filter(pull_request__repo_config=repo_config, pull_request__pr_number=pr_number)
+        .order_by("-created_at")[:FOLLOW_UP_HISTORY_RUNS]
+    )
+    follow_up = follow_up_after(runs, head_sha=(pr.get("head") or {}).get("sha") or "", base_moved=base_moved)
+    if follow_up is None:
         return None
+    reviews = StamphogGitHubClient(repo_config.installation_id).get_pr_reviews(repo_config.repository, pr_number)
     if person_decided(reviews, (pr.get("user") or {}).get("login") or ""):
         return None
     return follow_up
@@ -918,6 +909,21 @@ def _retract_stale_approvals_on_skip(repo_config: StamphogRepoConfig, pr: dict[s
         queue_routing_after_approval_retracted(repo_config, pr_number=pr_number)
 
 
+def _retract_before_follow_up_retry(repo_config: StamphogRepoConfig, pr: dict[str, Any], action: str) -> None:
+    """Retract a pushed PR's approval before a follow-up delivery retries.
+
+    The skip path retracts before anything can fail. A follow-up skips that path, so without this
+    a retry series that runs out would leave the approval standing over commits nobody reviewed.
+    A failed retraction is only logged, because the retry that follows tries it again.
+    """
+    if action not in _HEAD_CHANGING_ACTIONS:
+        return
+    try:
+        _retract_stale_approvals_on_skip(repo_config, pr, DEFAULT_DISMISS_MESSAGE)
+    except Exception:
+        logger.exception("stamphog_follow_up_retry_dismiss_failed", repo=repo_config.repository, pr_number=pr["number"])
+
+
 def _stamp_digest_audiences(team_id: int, pr_obj: PullRequest, audiences: list[ResolvedAudience]) -> None:
     """Create the audience rows the daily digest claims from.
 
@@ -1389,7 +1395,13 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
     mode_skip_reason = None if carved_out else _review_mode_skip_reason(repo_config, action, payload, pr)
     follow_up: FollowUp | None = None
     if mode_skip_reason == "label_absent" and (action in _FOLLOW_UP_ACTIONS or base_retargeted):
-        follow_up = _follow_up_of_request(repo_config, pr, base_moved=base_retargeted)
+        try:
+            follow_up = _follow_up_of_request(repo_config, pr, base_moved=base_retargeted)
+        except Exception as e:
+            logger.exception("stamphog_pr_event_follow_up_check_failed", delivery_id=delivery_id, error=str(e))
+            _retract_before_follow_up_retry(repo_config, pr, action)
+            countdown = max(e.retry_after or 0, 60) if isinstance(e, GitHubRateLimitError) else None
+            raise cast(Any, process_pull_request_event).retry(exc=e, countdown=countdown)
         if follow_up is not None:
             mode_skip_reason = None
     if mode_skip_reason is not None:
@@ -1428,9 +1440,13 @@ def _process_pull_request_event(payload: dict[str, Any], delivery_id: str) -> No
         # Honor GitHub's own backoff hint: the default 5s retry delay lands inside the same rate
         # window and burns the attempt budget without ever succeeding.
         logger.warning("stamphog_pr_event_author_permission_rate_limited", delivery_id=delivery_id)
+        if follow_up is not None:
+            _retract_before_follow_up_retry(repo_config, pr, action)
         raise cast(Any, process_pull_request_event).retry(exc=e, countdown=max(e.retry_after or 0, 60))
     except Exception as e:
         logger.exception("stamphog_pr_event_author_permission_failed", delivery_id=delivery_id, error=str(e))
+        if follow_up is not None:
+            _retract_before_follow_up_retry(repo_config, pr, action)
         raise cast(Any, process_pull_request_event).retry(exc=e)
     if author_below_write:
         # Same stale-approval hazard as the label skip: a head change that never reaches the workflow

@@ -305,14 +305,15 @@ A field added to the engine context belongs in the fingerprint, or a stale verdi
 
 ## Follow-ups (a request lasts across pushes)
 
-In label mode a push without the trigger label skips the review, unless the PR's latest non-superseded run answered a request (`label`, `manual`, `reviewhog_clean` or `follow_up`).
+In label mode a push without the trigger label skips the review, unless the PR's latest run answered a request (`label`, `manual`, `reviewhog_clean` or `follow_up`). A superseded run counts, because a base retarget supersedes the run in flight before the lookup.
 Then `_follow_up_of_request` lets the push through the main path as a `follow_up` run, and `logic/follow_up.py::follow_up_after` decides it from the stored runs alone.
 `person_decided` reads the PR's reviews from GitHub afterwards, because a person's approval or request for changes ends the request.
 
-- Any error in that lookup returns no follow-up, so the skip path retracts the approval. A retry could run out of attempts with the approval still standing.
+- A follow-up skips the skip path's retraction, so every retry on its way retracts first (`_retract_before_follow_up_retry`): an error in the lookup, and an error in the author write check. A retry series that runs out never leaves the approval standing.
+- A follow-up whose workflow start failed is still QUEUED at the pushed head, and the lookup keeps the request for it, so the retry reaches `_resume_existing_delivery_run`.
 - A follow-up bypasses `review_mode` and nothing else: every gate after the mode check, the author write check and approval retention included, still runs. Its run enters the workflow through `dismiss_stale_approvals` like every other run.
 - A follow-up after a refusal, or of a silent run, is silent through `follow_up.silent`, which `is_silent_output` reads. Every SQL filter for unpublished silent runs (`_UNPUBLISHED_SILENT_RUN`) matches that key as well as the `reviewhog_clean` stamp, or a visible request treats a quiet refusal as covering the head.
-- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that did not approve, because nobody sees what they cost.
+- `QUIET_FOLLOW_UPS_PER_PR` bounds the silent follow-ups in a row that did not approve, WAITs included, because nobody sees what they cost. Superseded and failed runs neither count nor reset it.
 - The engine has no invocation line for `follow_up`, like `manual`, so the reviewer is told nothing it could weigh as assurance.
 
 ## External review evidence
