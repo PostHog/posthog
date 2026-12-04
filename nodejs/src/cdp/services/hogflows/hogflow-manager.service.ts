@@ -74,6 +74,9 @@ const ACTIONS_WITHOUT_EMAIL_DESIGN = `CASE WHEN jsonb_typeof(f.actions) = 'array
     ORDER BY ord
 )) ELSE f.actions END`
 
+// Every consumer builds its own manager, so a process would otherwise log this once per consumer.
+let loggedLoadWithoutEmailDesign = false
+
 const hogFlowColumns = (withoutEmailDesign: boolean): string[] =>
     HOG_FLOW_FIELDS.map((field) => {
         if (field === 'id') {
@@ -106,7 +109,8 @@ export class HogFlowManagerService {
         loadWithoutEmailDesign = false
     ) {
         this.columns = hogFlowColumns(loadWithoutEmailDesign).join(', ')
-        if (loadWithoutEmailDesign) {
+        if (loadWithoutEmailDesign && !loggedLoadWithoutEmailDesign) {
+            loggedLoadWithoutEmailDesign = true
             logger.info('[HogFlowManager]', 'Loading workflows without the email editor design')
         }
 
