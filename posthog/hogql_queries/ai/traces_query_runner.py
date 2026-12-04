@@ -223,13 +223,6 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
             )
 
         columns: list[str] = query_result.columns or []
-        # `paginator.results` drops the extra row the paginator fetches to compute `hasMore`,
-        # so the response never carries more traces than the caller asked for.
-        rows = [dict(zip(columns, value)) for value in self.paginator.results]
-        events_by_trace = self._get_events_by_trace(
-            trace_ids=[row["id"] for row in rows], date_range=narrowed_date_range
-        )
-
         sentiment_lookup = EMPTY_SENTIMENT_EVALUATION_LOOKUP
         if self.query.includeSentiment and self.paginator.results and columns:
             id_index = columns.index("id") if "id" in columns else -1
@@ -247,6 +240,12 @@ class TracesQueryRunner(AnalyticsQueryRunner[TracesQueryResponse]):
                 by_generation_id={},
             )
 
+        # `paginator.results` drops the extra row the paginator fetches to compute `hasMore`,
+        # so the response never carries more traces than the caller asked for.
+        rows = [dict(zip(columns, value)) for value in self.paginator.results]
+        events_by_trace = self._get_events_by_trace(
+            trace_ids=[row["id"] for row in rows], date_range=narrowed_date_range
+        )
         results = self._map_results(rows, events_by_trace, sentiment_lookup)
 
         return TracesQueryResponse(
