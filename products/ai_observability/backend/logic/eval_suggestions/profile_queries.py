@@ -85,6 +85,8 @@ LIMIT 20
 # ai_events can store an event more than once, so each generation counts once by uuid.
 # ai_events is sorted by trace id, not by time, so a time window prunes nothing there. The sampled trace ids
 # come from events, where the window prunes, and the trace id filter narrows the ai_events read on its sort key.
+# HogQL prints an IN subquery that reads events as GLOBAL IN, so the subquery runs once and every ai_events shard
+# gets its set. A subquery that reads ai_events stays a plain IN, which is why call review converts its own.
 # A missing trace id is '' here, so notEmpty keeps those generations out even when an event sets an empty trace id.
 _SEGMENTS_SQL = """
 SELECT key, tupleElement(pair, 1) AS value, tupleElement(pair, 2) AS generations
