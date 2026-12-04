@@ -1,0 +1,69 @@
+rules:
+    - id: elevenlabs-api-calls-go-through-egress
+      message: |
+          Outbound ElevenLabs API calls must go through the gated egress domain.
+
+          Use `posthog.egress.elevenlabs.client.synthesize_with_timestamps`, or
+          `posthog.egress.elevenlabs.transport.elevenlabs_request` for an endpoint the typed client
+          does not cover. Both draw on the shared budget and record the call.
+          See `posthog/egress/elevenlabs/README.md`.
+
+          This rule only catches URLs that name the host inside a `requests` call, passed by position
+          or as `url=`. `elevenlabs-api-calls-go-through-egress-wide` flags the host anywhere else.
+          Suppress a legitimate exception with
+          `# nosemgrep: elevenlabs-api-calls-go-through-egress -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: requests.$METHOD($URL, ...)
+                - pattern: requests.$METHOD(..., url=$URL, ...)
+                - pattern: requests.request($METHOD, $URL, ...)
+          - metavariable-regex:
+                metavariable: $URL
+                regex: .*api\.elevenlabs\.io.*
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'
+
+    - id: elevenlabs-api-calls-go-through-egress-wide
+      message: |
+          Outbound ElevenLabs API calls must go through the gated egress domain. This rule flags every
+          string that names the `api.elevenlabs.io` host, so a URL kept in a constant and called later
+          through a variable, a session, `httpx`, `aiohttp` or `urllib.request` is caught where the
+          host is written. It skips strings inside a `requests` call, which
+          `elevenlabs-api-calls-go-through-egress` reports.
+
+          Use `posthog.egress.elevenlabs.client.synthesize_with_timestamps`.
+          See `posthog/egress/elevenlabs/README.md`.
+
+          Suppress a legitimate exception with
+          `# nosemgrep: elevenlabs-api-calls-go-through-egress-wide -- <reason>`.
+      languages: [python]
+      severity: ERROR
+      patterns:
+          - pattern-either:
+                - pattern: |
+                      "=~/api\.elevenlabs\.io/"
+                - pattern: |
+                      f"=~/api\.elevenlabs\.io/"
+          - pattern-not-inside: requests.$METHOD(...)
+      paths:
+          include:
+              - common/**/*.py
+              - ee/**/*.py
+              - posthog/**/*.py
+              - products/**/*.py
+          exclude:
+              - posthog/egress/**
+              - products/warehouse_sources/**
+              - '**/test/**'
+              - '**/tests/**'

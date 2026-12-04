@@ -3,6 +3,7 @@
 import dataclasses
 
 HIGHLIGHTS_WORKFLOW_NAME = "today-compute-highlights"
+WRAPPED_WORKFLOW_NAME = "today-compute-wrapped"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -70,3 +71,20 @@ class FinalizeHighlightsInputs:
 
 def highlights_workflow_id(team_id: int, user_id: int, highlights_id: str) -> str:
     return f"today-highlights-{team_id}-{user_id}-{highlights_id}"
+
+
+@dataclasses.dataclass(frozen=True)
+class ComputeWrappedInputs:
+    team_id: int
+    wrapped_id: str
+
+
+@dataclasses.dataclass(frozen=True)
+class WrappedStatsInputs:
+    team_id: int
+    wrapped_id: str
+    products: list[str]
+
+
+def wrapped_workflow_id(team_id: int, wrapped_id: str, attempt: int) -> str:
+    return f"today-wrapped-{team_id}-{wrapped_id}-{attempt}"

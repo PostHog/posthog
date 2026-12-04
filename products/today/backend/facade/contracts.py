@@ -26,6 +26,7 @@ from .enums import (
     RailDisplay,
     SeasonalActionKind,
     SeasonalItemIcon,
+    WrappedStatus,
 )
 
 
@@ -285,6 +286,14 @@ class SeasonalChecklist:
     items: list[SeasonalChecklistItem]
     completed_keys: list[str] = field(default_factory=list)
     dismissed: bool = False
+
+
+@dataclass(frozen=True)
+class Wrapped:
+    status: WrappedStatus
+    year: int
+    # The script the player runs, in the shape `logic/wrapped/script.py` builds. None until the status is ready.
+    script: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
