@@ -1,6 +1,6 @@
 # Panel access rules
 
-A panel access rule says which panels show data from a product with its own access level, such as session replay, and so must refuse that data to a member whose level for the product is "none".
+A panel access rule says which panels show data from a product with its own access level, such as logs, and so must refuse that data to a member whose level for the product is "none".
 The rules live in `PANEL_ACCESS_RULES` in `products/dashboards/backend/v2/panel_access.py`. Each rule names the access resource, the panel types that show the product, and the query kinds that read it.
 The v1 widget registry does the same through `required_product_access`.
 
@@ -19,14 +19,13 @@ A member can be an editor of a board and have no access to a product one of its 
 | Layer      | What it refuses                                                | Where                                                                                           |
 | ---------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | Board save | A create, update or restore that adds or changes a gated panel | `check_panel_access`, matching a rule's panel types and any of its query kinds inside the panel |
-| Tile query | A query of a gated kind in the board query batch               | `resource_for_query_kind`, called from `query_batch.py`                                         |
 | Frontend   | Showing or adding the tile                                     | The panel's `canView` option: a no-access message in the tile, and no entry in the add menu     |
 
 The frontend is for the person, not a control. The API takes any document and any query from anyone who can call it.
 
 ## Ways around a gate
 
-Check each route for a new rule. Every one of these was a real finding on the first rule, session replay.
+Check each route for a new rule. Each one is a way a member without access could still save a gated panel or read its data.
 
 - **The API directly.** Anything the UI hides can be sent by hand. Test the gate through the endpoint, not the UI.
 - **Another `type`.** The server doesn't validate a panel's shape, so a client can put a gated query under any panel `type`. Gate on the query kind as well as the type.
@@ -44,8 +43,8 @@ Logs, tracing and metrics are gated in HogQL through `PRODUCT_RESOURCE_TABLES` i
 Their tables leave the database for a member without access, which covers `/query`, HogQL targets and every other caller.
 A product gated there needs no board-specific query check.
 
-Session replay is not gated there. A member without replay access can read recordings through `/query` or a HogQL target that selects from `session_replay_events`.
-The board checks refuse the board's own routes only. Adding replay tables to `PRODUCT_RESOURCE_TABLES` would also drop them from events and error tracking queries that join to recordings, so it needs its own change.
+A product not gated there stays readable through `/query` and HogQL targets, whatever the board save gate refuses.
+Before adding a product's tables there, find the queries that other products run as the signed-in user against those tables, because they fail for a member without access.
 
 ## Rules for the checks
 
@@ -57,7 +56,6 @@ The board checks refuse the board's own routes only. Adding replay tables to `PR
 
 Extend the existing cases rather than adding files:
 
-- `test_recordings_tile_saves_need_replay_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
-- `test_a_gated_query_runs_only_with_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_query_batch.py`: denied and allowed.
+- `test_saving_a_gated_panel_needs_product_access` in `products/dashboards/backend/tests/api/test_dashboard_v2_boards.py`: add, change, untouched, shared `ref`, a masked or chained `ref`, another `type`, malformed `type` and `ref`.
 
 Run each new case against the code without the gate and watch it fail.

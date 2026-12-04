@@ -654,28 +654,6 @@ class TestQueryBatchRuns(_QueryBatchMixin, NonAtomicAPIBaseTest):
                 },
             )
 
-    @parameterized.expand([("none",), ("viewer",)])
-    def test_a_gated_query_runs_only_with_product_access(self, access_level: str) -> None:
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
-        ]
-        self.organization.save()
-        AccessControl.objects.create(resource="session_recording", team=self.team, access_level=access_level)
-        self.client.force_login(
-            self._create_user("replay-member@posthog.com", level=OrganizationMembership.Level.MEMBER)
-        )
-        target = {"refId": "rec", "language": "query", "query": json.dumps({"kind": "RecordingsQuery"})}
-
-        [line] = self._lines([{"target": target, "time": _LAST_7_DAYS}])
-
-        if access_level == "viewer":
-            self.assertNotIn("error", line)
-        else:
-            self.assertEqual(
-                line["error"],
-                "Access control failure. You don't have `viewer` access to the `session_recording` resource.",
-            )
-
     def test_a_signed_out_traces_tile_is_refused(self) -> None:
         self.client.logout()
         query = {"kind": "TraceSpansAggregationQuery", "dateRange": {"date_from": "-24h"}}

@@ -128,9 +128,7 @@ class BoardUpdateSerializer(BoardCreateSerializer):
 
 _NOT_FOUND = OpenApiResponse(description="No live board in this project has this uid, or dashboards v2 is off.")
 _INVALID = OpenApiResponse(description="The document's schema version is unknown, or it is over the size limit.")
-_NO_PRODUCT_ACCESS = OpenApiResponse(
-    description="The document adds or changes a tile of a product you can't view, such as session recordings."
-)
+_NO_PRODUCT_ACCESS = OpenApiResponse(description="The document adds or changes a tile of a product you can't view.")
 _READ_ONLY = OpenApiResponse(description="The board is built in or managed from code, so it cannot change here.")
 
 

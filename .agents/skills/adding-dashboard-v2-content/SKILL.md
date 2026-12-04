@@ -25,4 +25,4 @@ A panel type costs the most, because its `type` and config are saved in document
 
 Say which path you picked and why in one line before you build.
 
-If the content shows data from a product with its own access level, such as session replay, also follow [references/panel-access-rules.md](references/panel-access-rules.md).
+If the content shows data from a product with its own access level, such as logs, also follow [references/panel-access-rules.md](references/panel-access-rules.md).

@@ -1,8 +1,7 @@
 """Panel access rules: which dashboards v2 panels show data from a product with its own access level.
 
 A rule names the product's access resource, and the panel types and query kinds that read its data. Board saves
-refuse a gated panel the user can't view, and the board query batch refuses a gated query kind. A panel type or
-query kind with no rule needs no product access.
+refuse a gated panel the user can't view. A panel type or query kind with no rule needs no product access.
 """
 
 import json
@@ -28,20 +27,23 @@ class PanelAccessRule:
 
 
 # The v1 widget registry gates the same products through `required_product_access`.
-PANEL_ACCESS_RULES: tuple[PanelAccessRule, ...] = (
-    PanelAccessRule(
-        resource="session_recording",
-        panel_types=frozenset({"session_recordings"}),
-        query_kinds=frozenset({"RecordingsQuery"}),
-    ),
-)
+PANEL_ACCESS_RULES: tuple[PanelAccessRule, ...] = ()
 
-_RESOURCE_BY_PANEL_TYPE = {panel_type: rule.resource for rule in PANEL_ACCESS_RULES for panel_type in rule.panel_types}
-_RESOURCE_BY_QUERY_KIND = {kind: rule.resource for rule in PANEL_ACCESS_RULES for kind in rule.query_kinds}
+
+def resource_for_panel_type(panel_type: Any) -> APIScopeObject | None:
+    if isinstance(panel_type, str):
+        for rule in PANEL_ACCESS_RULES:
+            if panel_type in rule.panel_types:
+                return rule.resource
+    return None
 
 
 def resource_for_query_kind(kind: Any) -> APIScopeObject | None:
-    return _RESOURCE_BY_QUERY_KIND.get(kind) if isinstance(kind, str) else None
+    if isinstance(kind, str):
+        for rule in PANEL_ACCESS_RULES:
+            if kind in rule.query_kinds:
+                return rule.resource
+    return None
 
 
 @frozen
@@ -86,9 +88,9 @@ def _gated_panels(spec: Any) -> set[_GatedTile]:
 
 
 def _panel_product(panel: dict[str, Any]) -> str | None:
-    panel_type = panel.get("type")
-    if isinstance(panel_type, str) and panel_type in _RESOURCE_BY_PANEL_TYPE:
-        return _RESOURCE_BY_PANEL_TYPE[panel_type]
+    resource = resource_for_panel_type(panel.get("type"))
+    if resource:
+        return resource
     stack: list[Any] = [panel]
     while stack:
         node = stack.pop()
