@@ -173,8 +173,12 @@ const TEAM_PROPERTIES_MAPPING: Record<
     | 'heatmaps_screenshot_allowed_hostnames'
     | 'conversations_signing_secret'
     | 'conversations_signing_secret_previous'
-    | 'events_retention_months',
-    (change: ActivityChange) => ChangeMapping | null
+    | 'events_retention_months'
+    | 'feature_flag_replication_link'
+    // Retired fields (#66179) kept so historical activity log entries still render.
+    | 'secret_api_token'
+    | 'secret_api_token_backup',
+    (change: ActivityChange, logItem: ActivityLogItem) => ChangeMapping | null
 > = {
     // API-related tokens
     api_token: createApiTokenHandler('project token', 'set', 'reset'),
@@ -190,6 +194,29 @@ const TEAM_PROPERTIES_MAPPING: Record<
         }
         return {
             description: [<>Expired the previous Conversations identity verification secret</>],
+        }
+    },
+    feature_flag_replication_link: (change, logItem) => {
+        const link = (change.action === 'deleted' ? change.before : change.after) as
+            | { source_project: number; target_project: number }
+            | undefined
+        if (!link) {
+            return null
+        }
+        const sends = String(link.source_project) === logItem.item_id
+        const verb = change.action === 'deleted' ? 'stopped' : 'started'
+        return {
+            description: [
+                sends ? (
+                    <>
+                        {verb} sending feature flags to project {link.target_project}
+                    </>
+                ) : (
+                    <>
+                        {verb} receiving feature flags from project {link.source_project}
+                    </>
+                ),
+            ],
         }
     },
     heatmaps_screenshot_secret: createApiTokenHandler('heatmap screenshot value', 'generated', 'rotated'),
@@ -291,16 +318,18 @@ const TEAM_PROPERTIES_MAPPING: Record<
         }
     },
     session_recording_masking_config: (change) => {
-        const maskAllInputsBefore = isObject(change.before) ? change.before.maskAllInputs : !!change.before
-        const maskAllInputsAfter = isObject(change.after) ? change.after.maskAllInputs : !!change.after
+        // posthog-js masks inputs unless maskAllInputs is explicitly false.
+        const inputsMasked = (value: unknown): boolean => !isObject(value) || value.maskAllInputs !== false
+        const maskAllInputsBefore = inputsMasked(change.before)
+        const maskAllInputsAfter = inputsMasked(change.after)
         const maskAllInputsChanged = maskAllInputsBefore !== maskAllInputsAfter
 
         const blockSelectorBefore = isObject(change?.before) ? change?.before.blockSelector : undefined
         const blockSelectorAfter = isObject(change?.after) ? change?.after.blockSelector : undefined
         const blockSelectorChanged = blockSelectorBefore !== blockSelectorAfter
 
-        const maskTextSelectorBefore = isObject(change?.before) ? change?.before.maskTextSelector : !!change?.before
-        const maskTextSelectorAfter = isObject(change?.after) ? change?.after.maskTextSelector : !!change?.after
+        const maskTextSelectorBefore = isObject(change?.before) ? change?.before.maskTextSelector : undefined
+        const maskTextSelectorAfter = isObject(change?.after) ? change?.after.maskTextSelector : undefined
         const maskTextSelectorChanged = maskTextSelectorBefore !== maskTextSelectorAfter
 
         const descriptions = []
@@ -323,6 +352,24 @@ const TEAM_PROPERTIES_MAPPING: Record<
                     {change?.action === 'created' ? 'set' : 'changed'} blocking selector to "{blockSelectorAfter}"
                 </>
             )
+        }
+
+        const mobileFlag = (value: unknown, key: 'maskAllText' | 'maskAllImages'): boolean =>
+            isObject(value) && isObject(value.mobile) && !!value.mobile[key]
+
+        for (const [key, label] of [
+            ['maskAllText', 'text'],
+            ['maskAllImages', 'images'],
+        ] as const) {
+            const before = mobileFlag(change.before, key)
+            const after = mobileFlag(change.after, key)
+            if (before !== after) {
+                descriptions.push(
+                    <>
+                        {after ? 'enabled' : 'disabled'} masking all {label} in mobile session replay
+                    </>
+                )
+            }
         }
 
         return descriptions.length
@@ -515,6 +562,8 @@ const TEAM_PROPERTIES_MAPPING: Record<
         const lists = [
             ['blocked_hosts', 'blocked domains for feature flag requests'],
             ['blocked_ips', 'blocked IP addresses for feature flag requests'],
+            ['allowed_hosts', 'allowed domains for feature flag requests'],
+            ['allowed_ips', 'allowed IP addresses for feature flag requests'],
         ] as const
         for (const [field, label] of lists) {
             const beforeEntries = (before[field] ?? []) as string[]
@@ -861,6 +910,7 @@ const TEAM_PROPERTIES_MAPPING: Record<
     flag_evaluations_mode: () => null,
     flag_calls_only_in_flag_evaluations: () => null,
     realtime_cohorts: () => null,
+    available_error_tracking_ai_features: () => null,
     workflows_config: () => null,
 }
 

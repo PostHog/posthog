@@ -17,3 +17,24 @@ export const auditWrittenTotal = new Counter({
     help: 'Audit rows written by the async read queue',
     registers: [register],
 })
+
+export const mirrorRowsTotal = new Counter({
+    name: 'credentials_service_integration_mirror_rows_total',
+    help: 'Rows of PUT /v1/integrations/mirror, by origin and outcome',
+    labelNames: ['origin', 'outcome'],
+    registers: [register],
+})
+
+export const mirrorDigestRowsTotal = new Counter({
+    name: 'credentials_service_integration_mirror_digest_rows_total',
+    help: 'Rows of POST /v1/integrations/mirror/digests, by outcome',
+    labelNames: ['outcome'],
+    registers: [register],
+})
+
+export const mirrorPurgeRowsTotal = new Counter({
+    name: 'credentials_service_integration_mirror_purge_rows_total',
+    help: 'Rows of POST /v1/integrations/mirror/purge, by outcome (purged, or dry_run for a row a dry run matched)',
+    labelNames: ['outcome'],
+    registers: [register],
+})

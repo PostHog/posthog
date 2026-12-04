@@ -11,7 +11,7 @@ WEBHOOK_EVENTS = ("payment.paid", "payment.failed", "payment.refunded", "payment
 @frozen
 class PaymongoEndpoint:
     path: str
-    pagination: Literal["after", "payout", "single"] = "after"
+    pagination: Literal["after", "ledger", "payout", "single"] = "after"
     primary_keys: tuple[str, ...] = ("id",)
     partition_key: str = "created_at"
     base_url: str = BASE_URL
@@ -34,6 +34,10 @@ ENDPOINTS = {
     ),
     "subscriptions": PaymongoEndpoint(path="subscriptions"),
     "invoices": PaymongoEndpoint(path="invoices", base_url=INVOICES_BASE_URL, cursor_param="starting_after"),
+    # The Customer API documents no pagination parameters for its list.
+    "customers": PaymongoEndpoint(path="customers", pagination="single"),
+    "subscription_plans": PaymongoEndpoint(path="subscriptions/plans"),
+    "ledger_transactions": PaymongoEndpoint(path="ledger_transactions", pagination="ledger"),
 }
 
 # Creation-time filters cannot capture later refunds or status changes, and remain unverified.

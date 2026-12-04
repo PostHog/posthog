@@ -6,19 +6,17 @@ from django import forms
 from django.apps import apps
 from django.conf import settings
 from django.contrib import messages
-from django.core.exceptions import ValidationError
 from django.db.models import Model
 from django.http import HttpRequest, HttpResponse
-from django.urls import reverse
 
 import structlog
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from posthog.admin.authorization import DELETION_AUTHORIZED_GROUP
+from posthog.admin.authorization import DELETION_AUTHORIZED_GROUPS
+from posthog.admin.console.organization_sign_in_panels import PLATFORM_FEATURES
 from posthog.admin.console.panels import Fact, Gate, Operation, Panel, ReasonForm
 from posthog.admin.console.records import RECORD_TYPES
 from posthog.admin.console.registry import console
-from posthog.admin.console.team_panels import DEV_EXPERIENCE
 from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table
 from posthog.event_usage import report_organization_deleted, report_organization_deletion_initiated
 from posthog.models.organization import Organization
@@ -81,7 +79,7 @@ def data_counts(organization: Organization) -> list[Notice | Table]:
     """The rows organization deletion removes from the default database, and a note on the persons database."""
     team_ids = list(organization.teams.values_list("id", flat=True))
     if not team_ids:
-        return [Notice(text="The organization has no teams, so it holds no team data.")]
+        return [Notice(text="The organization has no projects, so it holds no project data.")]
     rows = [
         _count_row(label, partial(_model_count, model_label, team_field, team_ids))
         for model_label, team_field, label in BULK_DELETE_MODEL_REGISTRY
@@ -91,7 +89,7 @@ def data_counts(organization: Organization) -> list[Notice | Table]:
 
 
 def data_tool_url(organization: Organization) -> str:
-    return f"{reverse('admin_console_tool', kwargs={'tool_key': DATA_TOOL_KEY})}?organization={organization.pk}"
+    return OrganizationDataTool.url_for(organization)
 
 
 def preview_deletion(request: HttpRequest, obj: Model, form: forms.Form) -> Page:
@@ -107,22 +105,22 @@ def preview_deletion(request: HttpRequest, obj: Model, form: forms.Form) -> Page
             )
         ),
         Table(
-            columns=("Team", "ID"),
+            columns=("Project", "ID"),
             rows=tuple(
                 Row(cells=(Cell(text=team.name, href=team_record.url(team)), Cell(text=str(team.pk), mono=True)))
                 for team in shown
             ),
-            empty_text="The organization has no teams. Deletion removes only the organization.",
+            empty_text="The organization has no projects. Deletion removes only the organization.",
         ),
     ]
     if len(teams) > len(shown):
-        blocks.append(Notice(text=f"Deletion also removes {obj.teams.count() - len(shown)} more teams."))
+        blocks.append(Notice(text=f"Deletion also removes {obj.teams.count() - len(shown)} more projects."))
     if teams:
         # Exact counts can take long on a large organization, so the preview links to them instead of
         # blocking the confirm on them.
         blocks.append(
             Notice(
-                text="Deletion also removes the team data of these teams.",
+                text="Deletion also removes the project data of these projects.",
                 link_text="See row counts",
                 href=data_tool_url(obj),
             )
@@ -172,7 +170,7 @@ class OrganizationDeletionPanel(Panel):
     record = "organization"
     key = "deletion"
     title = "Deletion"
-    owner = DEV_EXPERIENCE
+    owner = PLATFORM_FEATURES
     order = 10
     danger = True
 
@@ -199,7 +197,7 @@ class OrganizationDeletionPanel(Panel):
                 form_class=ReasonForm,
                 undo_hint="This cannot be undone. Deleted data cannot be restored.",
                 # Staff access alone must not delete an organization, because the deletion cannot be undone.
-                gate=Gate.group(DELETION_AUTHORIZED_GROUP),
+                gate=Gate.group(*DELETION_AUTHORIZED_GROUPS),
             )
         ]
 
@@ -208,17 +206,14 @@ class OrganizationDeletionPanel(Panel):
 class OrganizationDataTool(ConsoleTool):
     key = DATA_TOOL_KEY
     title = "Organization data"
-    owner = DEV_EXPERIENCE
+    owner = PLATFORM_FEATURES
     group = "Organizations"
     description = "Counts the data that deleting one organization removes."
+    subject = "organization"
 
     def page(self, request: HttpRequest) -> Page:
-        organization_id = request.GET.get("organization", "")
-        try:
-            organization = Organization.objects.filter(pk=organization_id).first() if organization_id else None
-        except ValidationError:
-            organization = None
-        if organization is None:
+        organization = self.subject_of(request)
+        if not isinstance(organization, Organization):
             return Page(
                 blocks=(Notice(text="Open an organization's data counts from the Deletion panel on its page."),)
             )
@@ -240,5 +235,5 @@ console.register_moved_action(
 console.register_moved_page(
     old_path="admin/posthog/organization/<uuid:pk>/model-counts/",
     title="Child model counts",
-    url="/admin/console/tools/organization-data/?organization={pk}",
+    url="/admin/console/organizations/{pk}/tools/organization-data/",
 )

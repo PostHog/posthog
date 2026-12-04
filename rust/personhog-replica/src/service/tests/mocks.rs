@@ -165,15 +165,6 @@ impl storage::PersonLookup for FailingStorage {
         Err(self.error.clone())
     }
 
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Err(self.error.clone())
-    }
-
     async fn ensure_person_version_floors(
         &self,
         _team_id: i64,
@@ -220,6 +211,15 @@ impl storage::DistinctIdLookup for FailingStorage {
         _distinct_ids: &[String],
         _consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        Err(self.error.clone())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        _consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         Err(self.error.clone())
     }
 }
@@ -611,15 +611,6 @@ impl storage::PersonLookup for SuccessStorage {
         Ok(None)
     }
 
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Ok(false)
-    }
-
     async fn ensure_person_version_floors(
         &self,
         _team_id: i64,
@@ -666,6 +657,15 @@ impl storage::DistinctIdLookup for SuccessStorage {
         _distinct_ids: &[String],
         _consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        Ok(Vec::new())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        _consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         Ok(Vec::new())
     }
 }
@@ -948,8 +948,6 @@ impl PopulatedStorage {
             uuid: uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000042").unwrap(),
             team_id: 1,
             properties: Some(r#"{"key":"value"}"#.to_string()),
-            properties_last_updated_at: Some(r#"{"key":"2024-01-01"}"#.to_string()),
-            properties_last_operation: Some(r#"{"key":"set"}"#.to_string()),
             created_at: chrono::DateTime::parse_from_rfc3339("2024-06-15T12:00:00Z")
                 .unwrap()
                 .with_timezone(&chrono::Utc),
@@ -1116,15 +1114,6 @@ impl storage::PersonLookup for PopulatedStorage {
         Ok(None)
     }
 
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Ok(false)
-    }
-
     async fn ensure_person_version_floors(
         &self,
         _team_id: i64,
@@ -1171,6 +1160,15 @@ impl storage::DistinctIdLookup for PopulatedStorage {
         _distinct_ids: &[String],
         _consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        Ok(Vec::new())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        _consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         Ok(Vec::new())
     }
 }
@@ -1597,15 +1595,6 @@ impl storage::PersonLookup for ConsistencyTrackingStorage {
         Ok(None)
     }
 
-    async fn set_person_version_floor(
-        &self,
-        _team_id: i64,
-        _person_id: i64,
-        _min_version: i64,
-    ) -> storage::StorageResult<bool> {
-        Ok(false)
-    }
-
     async fn ensure_person_version_floors(
         &self,
         _team_id: i64,
@@ -1654,6 +1643,16 @@ impl storage::DistinctIdLookup for ConsistencyTrackingStorage {
         _distinct_ids: &[String],
         consistency: storage::postgres::ConsistencyLevel,
     ) -> storage::StorageResult<Vec<storage::types::DistinctIdRow>> {
+        self.record(consistency);
+        Ok(Vec::new())
+    }
+
+    async fn resolve_person_ids(
+        &self,
+        _team_id: i64,
+        _distinct_ids: &[String],
+        consistency: storage::postgres::ConsistencyLevel,
+    ) -> storage::StorageResult<Vec<storage::DistinctIdMapping>> {
         self.record(consistency);
         Ok(Vec::new())
     }

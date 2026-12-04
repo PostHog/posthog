@@ -3,7 +3,7 @@ from typing import NoReturn
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.schema.numbers import NumbersTable
-from posthog.hogql.database.trino_locator import resolve_trino_table_locator
+from posthog.hogql.database.trino_locator import missing_trino_locator_error_code, resolve_trino_table_locator
 from posthog.hogql.printer.trino_functions import (
     TRINO_AGGREGATE_COMBINATORS,
     TRINO_ARRAY_INSERT_AGGREGATES,
@@ -77,6 +77,9 @@ _SPECIAL_CALLS = frozenset(
         "median",
         "medianif",
         "topk",
+        "anyheavy",
+        "anyheavyif",
+        "multimatchanyindex",
         "arraymax",
         "arrayenumerate",
         "arrayall",
@@ -107,6 +110,7 @@ _SPECIAL_CALLS = frozenset(
         "extract",
         "extractall",
         "first_value",
+        "grouparray",
         "grouparrayif",
         "groupuniqarrayif",
         "groupuniqarray",
@@ -185,7 +189,7 @@ _SPECIAL_CALLS = frozenset(
     }
 )
 _SEMANTIC_CALLS = frozenset({"cohort", "matchesaction", "savedquery"})
-_SUPPORTED_CALLS = frozenset(
+TRINO_SUPPORTED_CALLS = frozenset(
     {
         *TRINO_FUNCTION_HANDLERS_LOWER,
         *TRINO_FUNCTION_RENAMES_LOWER,
@@ -308,7 +312,7 @@ class TrinoReadyValidator(TraversingVisitor):
             self._fail("TRINO_SEMANTIC_CALL_NOT_RESOLVED", node.name, node)
         if name == "arrayjoin":
             self._fail("TRINO_ARRAY_JOIN_FUNCTION_NOT_LOWERED", node.name, node)
-        if name not in _SUPPORTED_CALLS:
+        if name not in TRINO_SUPPORTED_CALLS:
             self._fail("TRINO_FUNCTION_UNSUPPORTED", node.name, node)
         super().visit_call(node)
 
@@ -340,7 +344,7 @@ class TrinoReadyValidator(TraversingVisitor):
             and resolve_trino_table_locator(node.table, self.context) is None
         ):
             self._fail(
-                "TRINO_TABLE_LOCATOR_MISSING",
+                missing_trino_locator_error_code(node.table),
                 f"table {node.table.name or node.table.__class__.__name__}",
             )
 

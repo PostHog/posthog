@@ -10,6 +10,7 @@ from django.db import transaction
 from django.utils import timezone
 
 import structlog
+from clickhouse_driver.errors import Error as ClickHouseDriverError
 from drf_spectacular.utils import extend_schema_field
 from opentelemetry import trace
 from rest_framework import exceptions, serializers
@@ -21,6 +22,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     MODELS_NAMESPACE_QUERY_ERROR,
     Database,
+    is_authored_model,
     is_reserved_models_name,
     models_namespace_chain,
 )
@@ -35,12 +37,13 @@ from posthog.hogql.resolver import resolve_types
 
 from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.shared import UserBasicSerializer
-from posthog.errors import ExposedCHQueryError, QueryErrorCategory, classify_query_error
+from posthog.errors import QueryErrorCategory, classify_query_error, clickhouse_error_message
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, changes_between, log_activity
+from posthog.rate_limit import ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle
 
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.data_modeling.backend.facade import api as modeling_api
@@ -135,11 +138,9 @@ def _as_uuid(value: object) -> uuid.UUID | None:
 
 
 def _view_types_validation_error(e: Exception) -> serializers.ValidationError:
-    # Column inference runs the HogQL-to-ClickHouse path, so a raw exception can carry stack
-    # traces, internal table or column names, and S3 URIs. Surface only the errors already marked
-    # user-safe; reduce everything else to its class name. Mirrors validate_query below, which
-    # keeps the full cause in error tracking and logs instead of the response.
-    if isinstance(e, ExposedHogQLError | ExposedCHQueryError):
+    if isinstance(e, ClickHouseDriverError):
+        return serializers.ValidationError(f"Failed to retrieve types for view: {clickhouse_error_message(e)}")
+    if isinstance(e, ExposedHogQLError):
         return serializers.ValidationError(f"Failed to retrieve types for view: {e}")
     return serializers.ValidationError(f"Failed to retrieve types for view: unexpected {type(e).__name__}")
 
@@ -223,6 +224,13 @@ INCREMENTAL_CONFIG_CHANGED_REFUSAL = (
 )
 
 
+RENAME_NEEDS_PLAN_DETAIL = (
+    "Other models read this model. Request its rename plan, then rename it with the rename action, "
+    "so their SQL is updated in the same change."
+)
+RENAMED_BY_SOMEONE_ELSE_DETAIL = "Someone else renamed this view. Reload it and try again."
+
+
 class DataWarehouseSavedQuerySerializer(
     view_state.DataWarehouseSavedQuerySerializerMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer
 ):
@@ -255,6 +263,7 @@ class DataWarehouseSavedQuerySerializer(
     sync_frequency_bounds = serializers.SerializerMethodField(
         read_only=True, help_text=sync_cadence.SYNC_FREQUENCY_BOUNDS_HELP_TEXT
     )
+    plan_clamp = serializers.SerializerMethodField(read_only=True, help_text=view_state.PLAN_CLAMP_HELP_TEXT)
     latest_history_id = serializers.UUIDField(
         source="query_revision",
         read_only=True,
@@ -339,6 +348,7 @@ class DataWarehouseSavedQuerySerializer(
             "description",
             "sync_frequency",
             "sync_frequency_bounds",
+            "plan_clamp",
             "columns",
             "status",
             "last_run_at",
@@ -372,6 +382,7 @@ class DataWarehouseSavedQuerySerializer(
             "last_run_at",
             "managed_viewset_kind",
             "sync_frequency_bounds",
+            "plan_clamp",
             "folder_name",
             "latest_error",
             "latest_history_id",
@@ -551,7 +562,9 @@ class DataWarehouseSavedQuerySerializer(
         if not downstream_views:
             return None
         # Dependency validation must not depend on which downstream views the editor can open.
-        database = Database.create_for(team=instance.team, bypass_warehouse_access_control=True)
+        database = Database.create_for(
+            team=instance.team, bypass_warehouse_access_control=True, trigger="saved_query_breaking_change_check"
+        )
         current_outputs = {
             view.id: output
             for view in downstream_views
@@ -610,7 +623,7 @@ class DataWarehouseSavedQuerySerializer(
             has_hidden_affected_views=len(visible_names) < len(affected),
         )
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> DataWarehouseSavedQuery:
         validated_data["team_id"] = self.context["team_id"]
         validated_data["created_by"] = self.context["request"].user
         validated_data["origin"] = DataWarehouseSavedQuery.Origin.DATA_WAREHOUSE
@@ -636,7 +649,11 @@ class DataWarehouseSavedQuerySerializer(
                 client_types = self.context["request"].data.get("types", [])
                 if len(client_types) == 0:
                     view.set_columns(
-                        view.get_columns(user=self.context["request"].user, database=self.context["database"])
+                        view.get_columns(
+                            user=self.context["request"].user,
+                            database=self.context["database"],
+                            jev_plan=getattr(self, "_jev_plan", None),
+                        )
                     )
                 else:
                     view.set_columns(_columns_from_client_types(client_types))
@@ -679,7 +696,7 @@ class DataWarehouseSavedQuerySerializer(
                     with transaction.atomic():
                         modeling_api.sync_saved_query_to_dag(view)
                 except Exception as e:
-                    capture_exception(e)
+                    _capture_unless_user_error(e)
                     logger.exception("Failed to sync saved query to DAG", saved_query_name=view.name)
                     modeling_api.adopt_saved_query_without_edges(view.team_id, view.id, _lineage_sync_error_detail(e))
             # The frequency writes through to the DAG node's freshness target, which only a view with lineage has.
@@ -701,6 +718,16 @@ class DataWarehouseSavedQuerySerializer(
             team,
         )
         return view
+
+    def _throttle_rename_planning(self) -> None:
+        request = self.context.get("request")
+        view = self.context.get("view")
+        if request is None:
+            return
+        for throttle_class in (ModelRenameBurstRateThrottle, ModelRenameSustainedRateThrottle):
+            throttle = throttle_class()
+            if not throttle.allow_request(request, view):
+                raise exceptions.Throttled(wait=throttle.wait())
 
     def update(self, instance: Any, validated_data: Any) -> Any:
         has_description = "description" in validated_data
@@ -769,7 +796,9 @@ class DataWarehouseSavedQuerySerializer(
                 client_types = self.context["request"].data.get("types", [])
                 if len(client_types) == 0:
                     inferred_columns = probe.get_columns(
-                        user=self.context["request"].user, database=self.context["database"]
+                        user=self.context["request"].user,
+                        database=self.context["database"],
+                        jev_plan=getattr(self, "_jev_plan", None),
                     )
                 else:
                     inferred_columns = _columns_from_client_types(client_types)
@@ -789,6 +818,18 @@ class DataWarehouseSavedQuerySerializer(
 
         with transaction.atomic():
             try:
+                # Before the row lock below, so a slow check holds no lock. The check locks nothing: a name change
+                # it allows rewrites no other row, and the name check after the lock refuses a stale name.
+                if (
+                    "name" in validated_data
+                    and validated_data["name"] != instance.name
+                    and is_authored_model(instance)
+                    and instance.engine.has_lineage.available
+                ):
+                    # The check runs the full team-wide planner, so it shares the rename actions' buckets.
+                    self._throttle_rename_planning()
+                    if modeling_api.rename_needs_plan(instance.team, instance.id, validated_data["name"]):
+                        raise serializers.ValidationError({"name": RENAME_NEEDS_PLAN_DETAIL})
                 # `FOR NO KEY UPDATE`, not `FOR UPDATE`: this lock is held across a DAG lock, and
                 # `FOR UPDATE` conflicts with the `KEY SHARE` lock a concurrent materialization
                 # takes on this row for its job's foreign key, which deadlocks the two. It still
@@ -800,6 +841,10 @@ class DataWarehouseSavedQuerySerializer(
                 )
             except DataWarehouseSavedQuery.DoesNotExist:
                 raise exceptions.NotFound("Not found.")
+            # The check above compared against the name read before any lock, so a rename that landed since
+            # would be undone here, leaving the models it rewrote reading a name that no longer exists.
+            if "name" in validated_data and locked_instance.name != instance.name:
+                raise serializers.ValidationError({"name": RENAMED_BY_SOMEONE_ELSE_DETAIL})
             before_update = copy.copy(locked_instance)
 
             query_changed = "query" in validated_data and validated_data["query"] != locked_instance.query
@@ -877,7 +922,7 @@ class DataWarehouseSavedQuerySerializer(
                     with transaction.atomic():
                         modeling_api.sync_saved_query_to_dag(view)
                 except Exception as e:
-                    capture_exception(e)
+                    _capture_unless_user_error(e)
                     logger.exception("Failed to sync saved query to DAG", saved_query_name=view.name)
                     modeling_api.adopt_saved_query_without_edges(view.team_id, view.id, _lineage_sync_error_detail(e))
 
@@ -942,7 +987,9 @@ class DataWarehouseSavedQuerySerializer(
                 raise exceptions.ValidationError(detail=f"Invalid query: {err}")
             return query
 
-        context = HogQLContext(team_id=team_id, user=user, enable_select_queries=True)
+        context = HogQLContext(
+            team_id=team_id, user=user, enable_select_queries=True, database=self.context.get("database")
+        )
         try:
             select_ast = parse_select(query["query"])
 
@@ -960,8 +1007,9 @@ class DataWarehouseSavedQuerySerializer(
             raise exceptions.ValidationError(detail="Filters and placeholder expressions are not allowed in views")
 
         try:
+            self._jev_plan = modeling_api.plan_prompt_jev_on_zero_rows(select_ast, context, self.context["get_team"]())
             prepare_and_print_ast(
-                node=select_ast,
+                node=self._jev_plan.query if self._jev_plan is not None else select_ast,
                 context=context,
                 dialect="clickhouse",
                 stack=None,
@@ -971,6 +1019,8 @@ class DataWarehouseSavedQuerySerializer(
             if isinstance(err, ExposedHogQLError):
                 refusal = _unreferenceable_view_refusal(team_id, query["query"])
                 raise exceptions.ValidationError(detail=refusal or f"Invalid query: {err}")
+            elif isinstance(err, ClickHouseDriverError):
+                raise exceptions.ValidationError(detail=clickhouse_error_message(err)) from err
             elif not settings.DEBUG:
                 # We don't want to accidentally expose too much data via errors
                 raise exceptions.ValidationError(detail=f"Unexpected {err.__class__.__name__}")

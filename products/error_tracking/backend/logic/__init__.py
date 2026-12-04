@@ -1,15 +1,17 @@
+from collections.abc import Iterable
 from datetime import datetime
 from urllib.parse import quote
 from uuid import UUID
 
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS
+from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.models import Count, Q, QuerySet
 
 from posthog.models.event_filter_config import EventFilterPipelineOverride
 from posthog.models.event_ingestion_restriction_config import IngestionPipeline
 from posthog.models.utils import UUIDT
 
+from products.error_tracking.backend.logic.ids import parse_uuid
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
     ErrorTrackingIssueAssignment,
@@ -43,6 +45,7 @@ SETTINGS_FIELDS = (
     "per_issue_rate_limit_value",
     "per_issue_rate_limit_bucket_size_minutes",
     "ai_issue_summaries_enabled",
+    "auto_resolve_after_days",
 )
 
 SPIKE_DETECTION_CONFIG_FIELDS = (
@@ -245,13 +248,17 @@ def get_or_create_settings(team_id: int) -> ErrorTrackingSettings:
 
 
 def update_settings(team_id: int, fields: dict[str, int | bool | None]) -> ErrorTrackingSettings:
-    settings = get_or_create_settings(team_id)
     updates = {key: value for key, value in fields.items() if key in SETTINGS_FIELDS}
-    for key, value in updates.items():
-        setattr(settings, key, value)
-    if updates:
-        settings.save(update_fields=list(updates))
-    return settings
+    with transaction.atomic():
+        settings, _ = ErrorTrackingSettings.objects.select_for_update().get_or_create(team_id=team_id)
+        ingestion_enabled = fields.get("ingestion_enabled")
+        if isinstance(ingestion_enabled, bool):
+            set_exception_ingestion_enabled(team_id, ingestion_enabled)
+        for key, value in updates.items():
+            setattr(settings, key, value)
+        if updates:
+            settings.save(update_fields=list(updates))
+        return settings
 
 
 def is_exception_ingestion_enabled(team_id: int) -> bool:
@@ -289,7 +296,7 @@ def update_spike_detection_config(team_id: int, fields: dict[str, int]) -> Error
 
 def list_spike_events(
     team_id: int,
-    issue_ids: list[str] | None = None,
+    issue_ids: list[UUID] | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     order_by: str | None = None,
@@ -321,7 +328,10 @@ def stack_frame_queryset(team_id: int) -> QuerySet[ErrorTrackingStackFrame]:
 
 
 def get_stack_frame(team_id: int, frame_id: str) -> ErrorTrackingStackFrame | None:
-    return stack_frame_queryset(team_id).filter(id=frame_id).first()
+    parsed_id = parse_uuid(frame_id)
+    if parsed_id is None:
+        return None
+    return stack_frame_queryset(team_id).filter(id=parsed_id).first()
 
 
 def batch_get_stack_frames(
@@ -329,11 +339,9 @@ def batch_get_stack_frames(
 ) -> QuerySet[ErrorTrackingStackFrame]:
     qs = stack_frame_queryset(team_id)
     if raw_ids:
-        id_query = Q()
-        for raw_id in raw_ids:
-            hash_id, part = split_stack_frame_raw_id(raw_id)
-            id_query |= Q(raw_id=hash_id, part=part)
-        qs = qs.filter(id_query)
+        # Built in one call: `|=` in a loop copies the accumulated Q each time, which is quadratic.
+        frame_keys = {split_stack_frame_raw_id(raw_id) for raw_id in raw_ids}
+        qs = qs.filter(Q(*(Q(raw_id=hash_id, part=part) for hash_id, part in frame_keys), _connector=Q.OR))
     if symbol_set:
         qs = qs.filter(symbol_set=symbol_set)
     return qs
@@ -343,8 +351,18 @@ def list_releases(team_id: int) -> QuerySet[ErrorTrackingRelease]:
     return ErrorTrackingRelease.objects.filter(team_id=team_id).order_by("-created_at")
 
 
+def get_releases_by_id(team_id: int, release_ids: Iterable[UUID]) -> dict[UUID, ErrorTrackingRelease]:
+    ids = set(release_ids)
+    if not ids:
+        return {}
+    return {release.id: release for release in ErrorTrackingRelease.objects.filter(team_id=team_id, id__in=ids)}
+
+
 def get_release(team_id: int, release_id: str) -> ErrorTrackingRelease | None:
-    return ErrorTrackingRelease.objects.filter(team_id=team_id, id=release_id).first()
+    parsed_id = parse_uuid(release_id)
+    if parsed_id is None:
+        return None
+    return ErrorTrackingRelease.objects.filter(team_id=team_id, id=parsed_id).first()
 
 
 def get_release_by_hash(team_id: int, hash_id: str) -> ErrorTrackingRelease | None:
@@ -447,5 +465,8 @@ def update_release(
 
 
 def delete_release(team_id: int, release_id: str) -> bool:
-    deleted, _ = ErrorTrackingRelease.objects.filter(team_id=team_id, id=release_id).delete()
+    parsed_id = parse_uuid(release_id)
+    if parsed_id is None:
+        return False
+    deleted, _ = ErrorTrackingRelease.objects.filter(team_id=team_id, id=parsed_id).delete()
     return deleted > 0

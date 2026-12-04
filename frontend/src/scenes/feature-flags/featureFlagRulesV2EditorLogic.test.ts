@@ -16,12 +16,14 @@ import { refreshTreeItem } from '~/layout/panel-layout/ProjectTree/projectTreeLo
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import {
+    AnyPropertyFilter,
     FeatureFlagRulesV2Config,
     FeatureFlagRulesV2DraftExperimentRule,
     FeatureFlagRulesV2DraftRule,
     FeatureFlagType,
     JsonType,
     PropertyFilterType,
+    PropertyFilterValue,
     PropertyOperator,
 } from '~/types'
 
@@ -159,6 +161,49 @@ describe('featureFlagRulesV2EditorLogic', () => {
         it('sends a stored experiment rule back unchanged, seeds and unrendered fields included', () => {
             const draft = rulesV2DraftFromFlag(STRING_FLAG)
             expect(rulesV2WriteBody(draft).filters).toEqual(STRING_FLAG.filters)
+        })
+
+        it('sends a picked number as the text the flags service compares, and keeps numbers on numeric operators', () => {
+            const condition = (operator: PropertyOperator | undefined, value: PropertyFilterValue): AnyPropertyFilter =>
+                ({ key: 'app_build', type: PropertyFilterType.Person, operator, value }) as AnyPropertyFilter
+            const properties = [
+                condition(PropertyOperator.Exact, 7),
+                condition(PropertyOperator.IsNot, [7.5, 'beta', true]),
+                condition(undefined, 9),
+                condition(PropertyOperator.IContainsMulti, [42, true, 'a']),
+                condition(PropertyOperator.StartsWith, 4),
+                condition(PropertyOperator.Exact, false),
+                condition(PropertyOperator.GreaterThan, 7),
+                condition(PropertyOperator.GreaterThanOrEqual, 7.5),
+                condition(PropertyOperator.LessThan, -1),
+                condition(PropertyOperator.LessThanOrEqual, 0),
+                condition(PropertyOperator.SemverEq, 3),
+                condition(PropertyOperator.SemverGt, 1.5),
+                condition(PropertyOperator.IsDateAfter, 20240101),
+                condition(PropertyOperator.IsSet, PropertyOperator.IsSet),
+            ]
+            const draft = rulesV2DraftFromFlag(V2_FLAG)
+            const body = rulesV2WriteBody({
+                ...draft,
+                config: { ...draft.config, rules: [{ ...NEW_TARGETED_RELEASE_RULE, targeting: { properties } }] },
+            })
+
+            expect(body.filters.rules[0].targeting.properties.map((property) => property.value)).toEqual([
+                '7',
+                ['7.5', 'beta', true],
+                '9',
+                ['42', 'true', 'a'],
+                '4',
+                false,
+                7,
+                7.5,
+                -1,
+                0,
+                '3',
+                '1.5',
+                '20240101',
+                'is_set',
+            ])
         })
 
         it('sends a new experiment rule and a new holdout with only the fields the server accepts', () => {
@@ -468,6 +513,28 @@ describe('featureFlagRulesV2EditorLogic', () => {
         expect(body.filters.rules).toEqual([NEW_TARGETED_RELEASE_RULE])
         expect(router.values.location.pathname).toContain(urls.featureFlag(8))
         expect(refreshTreeItem).toHaveBeenCalledWith('feature_flag', '8')
+    })
+
+    it('saves a number picked for a text condition as a string', async () => {
+        const create = jest.spyOn(api, 'create').mockResolvedValue({ ...V2_FLAG, id: 8 })
+        const logic = featureFlagRulesV2EditorLogic({ id: 'new' })
+        logic.mount()
+
+        logic.actions.setDraft({ key: 'new-checkout' })
+        logic.actions.addRule()
+        const property: AnyPropertyFilter = {
+            key: 'app_build',
+            type: PropertyFilterType.Person,
+            operator: PropertyOperator.Exact,
+            value: 7,
+        }
+        logic.actions.updateRule(0, { ...NEW_TARGETED_RELEASE_RULE, targeting: { properties: [property] } })
+        await expectLogic(logic, () => logic.actions.saveRulesV2Flag())
+            .toDispatchActions(['saveRulesV2FlagSuccess'])
+            .toFinishAllListeners()
+
+        const body = create.mock.calls[0][1] as Record<string, any>
+        expect(body.filters.rules[0].targeting.properties).toEqual([{ ...property, value: '7' }])
     })
 
     it('creates a string flag with an experiment rule and a holdout that carry no seed', async () => {

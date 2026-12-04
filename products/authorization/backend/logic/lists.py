@@ -4,11 +4,7 @@ from typing import Any, cast
 
 from posthog.models import Organization, User
 
-from products.access_control.backend.facade.user_access_control import (
-    RESOURCE_FALLBACK_MAP,
-    UserAccessControl,
-    visible_teams_for_user,
-)
+from products.access_control.backend.facade.user_access_control import RESOURCE_FALLBACK_MAP, UserAccessControl
 
 from ..facade.contracts import Context, ObjectIds, Resource, Subject
 from ..facade.enums import Action, ResourceType
@@ -21,6 +17,8 @@ from .legacy import (
     _principal_key,
     _scope,
     _user_permissions,
+    property_access_levels,
+    property_level_allows,
 )
 from .session import Session, current
 
@@ -51,7 +49,11 @@ def list_objects(
             f"The SDK cannot list {resource.type} yet, because its objects fall back to a parent."
         )
     session = current() or Session()
-    if resource.type == ResourceType.PROJECT:
+    if resource.type == ResourceType.PROPERTY_VALUES:
+        if action != Action.QUERY:
+            raise ValueError(f"{action} does not apply to a list of property values.")
+        result = _list_queryable_properties(session, resource, subject)
+    elif resource.type == ResourceType.PROJECT:
         result = _list_projects(session, resource, action, subject)
     else:
         result = _list_project_objects(session, resource, action, subject, creator_exempt)
@@ -63,6 +65,16 @@ def list_objects(
 def principal_user_id(subject: Subject | None) -> int | None:
     principal = _principal(current() or Session(), subject)
     return principal.pk if isinstance(principal, User) else None
+
+
+def _list_queryable_properties(session: Session, resource: Resource, subject: Subject | None) -> ObjectIds:
+    if resource.id is not None or resource.project_id is None:
+        raise ValueError("A property list takes a project and no object ID.")
+    levels = property_access_levels(session, resource.project_id, subject)
+    if levels is None:
+        return _NOTHING
+    denied = frozenset(id for id, level in levels.items() if not property_level_allows(level, Action.QUERY))
+    return ObjectIds(ids=denied, complete=True, excluded=True)
 
 
 def _list_project_objects(
@@ -112,8 +124,18 @@ def _list_projects(session: Session, resource: Resource, action: Action, subject
     organization = Organization.objects.filter(pk=resource.organization_id).first()
     if organization is None:
         return _NOTHING
-    teams = visible_teams_for_user(organization, access, _user_permissions(session, cast(User, principal)))
-    return ObjectIds(ids=frozenset(str(team_id) for team_id in teams.values_list("pk", flat=True)), complete=True)
+    # The rows of `visible_teams_for_user`, which resolves membership for the projects of every
+    # organization the user is in. This resolves it only for the projects of this organization.
+    permissions = _user_permissions(session, cast(User, principal))
+    teams = access.filter_queryset_by_access_level(organization.teams.all(), include_all_if_admin=True)
+    return ObjectIds(
+        ids=frozenset(
+            str(team.pk)
+            for team in teams.only("pk", "organization_id", "project_id")
+            if permissions.team(team).effective_membership_level is not None
+        ),
+        complete=True,
+    )
 
 
 def _list_access(session: Session, resource: Resource, principal: Any) -> UserAccessControl | None:

@@ -34,6 +34,7 @@ import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { objectsEqual } from 'lib/utils/objects'
 import { sanitizeInputs } from 'scenes/hog-functions/configuration/hogFunctionConfigurationLogic'
 import { selectedSenderIds } from 'scenes/hog-functions/email-templater/emailSenderFields'
+import { emailTemplaterLogic, latestEmailEditSaved } from 'scenes/hog-functions/email-templater/emailTemplaterLogic'
 import type { EmailFieldErrors, EmailTemplateFrom } from 'scenes/hog-functions/email-templater/types'
 import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -44,9 +45,12 @@ import { AccessControlLevel, AccessControlResourceType, HogFunctionTemplateType,
 
 import { integrationsList } from 'products/integrations/frontend/generated/api'
 import type { IntegrationConfigApi } from 'products/integrations/frontend/generated/api.schemas'
+import { messagingCategoriesRetrieve, messagingTemplatesRetrieve } from 'products/messaging/frontend/generated/api'
+import type { MessageTemplateApi } from 'products/messaging/frontend/generated/api.schemas'
 import { resourceEditedLogic } from 'products/notifications/frontend/resourceEditedLogic'
 import {
     hogFlowsCreate,
+    hogFlowsPublishCreate,
     hogFlowsRunCreate,
     hogFlowsSchedulesCreate,
     hogFlowsSchedulesDestroy,
@@ -63,7 +67,12 @@ import {
 import { canEditInWizard, isBroadcastShaped } from '../Broadcasts/broadcastsLogic'
 import { loadEntrySource, saveEntrySource } from '../Broadcasts/broadcastUsage'
 import { isVerifiedEmailSender, resolveDefaultEmailSender } from '../Channels/defaultEmailSender'
-import { readySandboxSender } from '../Channels/sandboxSender'
+import {
+    draftUsesSandboxSender,
+    fetchStoredWorkflow,
+    isLiveOnSandboxSender,
+    readySandboxSender,
+} from '../Channels/sandboxSender'
 import {
     AiEmailDraftResult,
     aiEmailDraftFailureMessage,
@@ -74,6 +83,8 @@ import {
 import type { AiEmailDraftStatusProps } from '../MessageAudience/AiEmailDraftStatus'
 import { loadEmailBrand } from '../MessageAudience/emailBrand'
 import { parseMessageDraftPrefill } from '../MessageAudience/messageDrafts'
+import { SENSITIVE_REASON } from '../TemplateLibrary/templateWorkflowDisabledReason'
+import { confirmEnableOnSandboxSender } from './confirmEnableOnSandboxSender'
 import {
     EmailSendingPause,
     emailSendingPause,
@@ -97,6 +108,12 @@ import {
     needsSandboxSender,
     sandboxSenderAllowed,
 } from './hogflows/steps/email/emailStepVariants'
+import {
+    SlackRecipientMode,
+    TEMPLATE_ID_BY_MODE,
+    savesOutput,
+    switchSlackStep,
+} from './hogflows/steps/slackRecipientMode'
 import { getTemplatingError } from './hogflows/steps/templatingError'
 import { HogFlowActionSchema, isFunctionAction, isTriggerFunction } from './hogflows/steps/types'
 import {
@@ -114,6 +131,7 @@ import { prepareWorkflowDuplicate } from './workflowDuplication'
 import {
     prefilledEmailContent,
     prefilledWorkflow,
+    templatePrefilledWorkflow,
     withEmailBrand,
     withEmailSender,
     withSandboxSender,
@@ -129,12 +147,21 @@ export interface WorkflowLogicProps {
     editTemplateId?: string
     triggerPrefill?: string
     emailPrefill?: string
+    messageTemplateId?: string
     draftSource?: string
     entrySource?: string
+    entryAttemptId?: string
+}
+
+/** Gives the workflow's name to the scene logic, which reports it as a recent and cannot import this logic back. */
+function reportWorkflowName(props: WorkflowLogicProps, workflow: HogFlow): void {
+    if (props.id && props.id !== 'new') {
+        workflowSceneLogic.findMounted({ id: props.id })?.actions.setWorkflowName(workflow.name)
+    }
 }
 
 export function workflowLogicKey(props: WorkflowLogicProps): string {
-    return `workflow-${props.id || 'new'}-${props.templateId || 'default'}-${props.editTemplateId || 'default'}-${props.triggerPrefill || 'default'}-${props.emailPrefill || 'default'}`
+    return `workflow-${props.id || 'new'}-${props.templateId || 'default'}-${props.editTemplateId || 'default'}-${props.triggerPrefill || 'default'}-${props.emailPrefill || 'default'}-${props.messageTemplateId || 'default'}`
 }
 
 export const TRIGGER_NODE_ID = 'trigger_node'
@@ -225,6 +252,50 @@ export const PERSON_DEPENDENT_ACTION_TYPES = new Set(['wait_until_condition', 'r
 // row, and an internal event are all things no PostHog person is attached to. Keep in sync with
 // the backend's ROW_SCOPED_TRIGGER_TYPES, which is the authoritative check.
 export const ROW_SCOPED_TRIGGER_TYPES = new Set(['data-warehouse-table', 'data-warehouse-view', 'internal-event'])
+
+type EmailTemplateCopy = {
+    template: MessageTemplateApi | null
+    outcome: 'copied' | 'sensitive' | 'not_transactional' | 'marketing_category' | 'load_failed'
+}
+
+async function loadEmailTemplate(templateId: string | undefined): Promise<MessageTemplateApi | null> {
+    if (!templateId) {
+        return null
+    }
+    const { template, outcome } = await readEmailTemplateCopy(templateId)
+    // pinned: analytics event name
+    posthog.capture('workflow email template link opened', { template_id: templateId, outcome })
+    return template
+}
+
+async function readEmailTemplateCopy(templateId: string): Promise<EmailTemplateCopy> {
+    try {
+        const projectId = String(ApiConfig.getCurrentTeamId())
+        const template = await messagingTemplatesRetrieve(projectId, templateId)
+        if (template.sensitive) {
+            lemonToast.warning(`The workflow opens without the email. ${SENSITIVE_REASON}`)
+            return { template: null, outcome: 'sensitive' }
+        }
+        // Only a transactional template may become a step that sends past marketing opt-outs. A template moved to a
+        // marketing category keeps its workflow, so its category is checked too, as the send API does.
+        if (!template.transactional_hog_flow_id || !template.content?.email) {
+            return { template: null, outcome: 'not_transactional' }
+        }
+        const category = template.message_category
+            ? await messagingCategoriesRetrieve(projectId, template.message_category)
+            : null
+        if (category?.category_type === 'marketing') {
+            lemonToast.warning(
+                'The workflow opens without the email. Move the template to a transactional category to copy it.'
+            )
+            return { template: null, outcome: 'marketing_category' }
+        }
+        return { template, outcome: 'copied' }
+    } catch {
+        lemonToast.warning("Couldn't load the email template. Add an email step to the workflow yourself.")
+        return { template: null, outcome: 'load_failed' }
+    }
+}
 
 async function loadEmailSenders(): Promise<IntegrationConfigApi[]> {
     const teamId = String(ApiConfig.getCurrentTeamId())
@@ -474,6 +545,7 @@ export interface workflowLogicValues {
     autoSaveBlockedByValidation: boolean
     autoSaveEnabled: boolean
     awaitsSenderFix: boolean
+    checkingSandboxSender: boolean
     currentSchedule: HogFlowSchedule | null
     discardDisabledReason: string | undefined
     draftActionPending: 'discard' | 'publish' | null
@@ -482,8 +554,12 @@ export interface workflowLogicValues {
     externallyEdited: boolean
     hasStagedDraft: boolean
     hasUnsavedChanges: boolean
+    hogFunctionTemplateIdsLoading: string[]
+    hogFunctionTemplateListLoading: boolean
+    hogFunctionTemplateLoading: (templateId: string) => boolean
     hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
     hogFunctionTemplatesByIdLoading: boolean
+    hogFunctionTemplatesByIdSource: Record<string, HogFunctionTemplateType>
     isAutoSave: boolean
     isAutoSavePending: boolean
     isRowScopedTrigger: boolean
@@ -559,8 +635,12 @@ export interface workflowLogicActions {
     confirmDiscardDraft: () => {
         value: true
     }
-    confirmPublishDraft: (confirmToken: string) => {
+    confirmPublishDraft: (
+        confirmToken: string,
+        sandboxSenderWarned: boolean
+    ) => {
         confirmToken: string
+        sandboxSenderWarned: boolean
     }
     confirmResumeEmailSending: () => {
         value: true
@@ -583,6 +663,9 @@ export interface workflowLogicActions {
     enableBlocked: () => {
         value: true
     }
+    hogFunctionTemplateLookupFailed: (templateIds: string[]) => {
+        templateIds: string[]
+    }
     keepMyWorkflowVersion: () => {
         value: true
     }
@@ -604,6 +687,9 @@ export interface workflowLogicActions {
         aiEmailDraft: AiEmailDraftResult
         payload?: EmailDraftRequestApi
     }
+    loadHogFunctionTemplateOnce: (templateId: string) => {
+        templateId: string
+    }
     loadHogFunctionTemplatesById: () => any
     loadHogFunctionTemplatesByIdFailure: (
         error: string,
@@ -618,6 +704,21 @@ export interface workflowLogicActions {
     ) => {
         hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
         payload?: any
+    }
+    loadMissingHogFunctionTemplates: (templateIds: string[]) => string[]
+    loadMissingHogFunctionTemplatesFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadMissingHogFunctionTemplatesSuccess: (
+        hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
+        payload?: string[]
+    ) => {
+        hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>
+        payload?: string[]
     }
     loadWorkflow: () => any
     loadWorkflowFailure: (
@@ -894,6 +995,7 @@ export interface workflowLogicActions {
                                                         | 'task_mcp_installations'
                                                         | 'task_model'
                                                         | 'task_repository'
+                                                        | 'task_sandbox_environment'
                                                         | 'task_skills'
                                                 }[]
                                               | undefined
@@ -936,6 +1038,7 @@ export interface workflowLogicActions {
                         }
                       | {
                             config: {
+                                click_tracking_enabled?: boolean | undefined
                                 inputs: Record<
                                     string,
                                     {
@@ -948,6 +1051,8 @@ export interface workflowLogicActions {
                                 >
                                 message_category_id?: string | null | undefined
                                 message_category_type?: 'marketing' | 'transactional' | undefined
+                                run_link_tag_enabled?: boolean | undefined
+                                sensitive?: boolean | undefined
                                 skip_frequency_cap?: boolean | undefined
                                 template_id: 'template-email'
                                 template_uuid?: string | undefined
@@ -1389,7 +1494,7 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   created_at: string
-                  created_by?: UserBasicType | null | undefined
+                  created_by?: UserBasicType | null
                   description?: string | undefined
                   edges: {
                       from: string
@@ -1573,6 +1678,7 @@ export interface workflowLogicActions {
                                 | 'task_mcp_installations'
                                 | 'task_model'
                                 | 'task_repository'
+                                | 'task_sandbox_environment'
                                 | 'task_skills'
                         }[]
                       | null
@@ -1847,6 +1953,7 @@ export interface workflowLogicActions {
                                                         | 'task_mcp_installations'
                                                         | 'task_model'
                                                         | 'task_repository'
+                                                        | 'task_sandbox_environment'
                                                         | 'task_skills'
                                                 }[]
                                               | undefined
@@ -1889,6 +1996,7 @@ export interface workflowLogicActions {
                         }
                       | {
                             config: {
+                                click_tracking_enabled?: boolean | undefined
                                 inputs: Record<
                                     string,
                                     {
@@ -1901,6 +2009,8 @@ export interface workflowLogicActions {
                                 >
                                 message_category_id?: string | null | undefined
                                 message_category_type?: 'marketing' | 'transactional' | undefined
+                                run_link_tag_enabled?: boolean | undefined
+                                sensitive?: boolean | undefined
                                 skip_frequency_cap?: boolean | undefined
                                 template_id: 'template-email'
                                 template_uuid?: string | undefined
@@ -2342,7 +2452,7 @@ export interface workflowLogicActions {
                         }
                       | undefined
                   created_at: string
-                  created_by?: UserBasicType | null | undefined
+                  created_by?: UserBasicType | null
                   description?: string | undefined
                   edges: {
                       from: string
@@ -2526,6 +2636,7 @@ export interface workflowLogicActions {
                                 | 'task_mcp_installations'
                                 | 'task_model'
                                 | 'task_repository'
+                                | 'task_sandbox_environment'
                                 | 'task_skills'
                         }[]
                       | null
@@ -2753,6 +2864,7 @@ export interface workflowLogicActions {
                                           | 'task_mcp_installations'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -2868,6 +2980,7 @@ export interface workflowLogicActions {
                   template_uuid?: string | undefined
               }
             | {
+                  click_tracking_enabled?: boolean | undefined
                   inputs: Record<
                       string,
                       {
@@ -2880,6 +2993,8 @@ export interface workflowLogicActions {
                   >
                   message_category_id?: string | null | undefined
                   message_category_type?: 'marketing' | 'transactional' | undefined
+                  run_link_tag_enabled?: boolean | undefined
+                  sensitive?: boolean | undefined
                   skip_frequency_cap?: boolean | undefined
                   template_id: 'template-email'
                   template_uuid?: string | undefined
@@ -2920,7 +3035,13 @@ export interface workflowLogicActions {
         error: string
         errorObject?: any
     }
-    saveWorkflowPartial: (workflow: Partial<HogFlow>) => {
+    saveWorkflowPartial: (
+        workflow: Partial<HogFlow>,
+        sandboxSenderConfirmed?: boolean,
+        sandboxSenderWarned?: boolean
+    ) => {
+        sandboxSenderConfirmed: boolean
+        sandboxSenderWarned: boolean
         workflow: Partial<HogFlow>
     }
     saveWorkflowSuccess: (
@@ -2938,6 +3059,9 @@ export interface workflowLogicActions {
     }
     setAutoSaveEnabled: (enabled: boolean) => {
         enabled: boolean
+    }
+    setCheckingSandboxSender: (checking: boolean) => {
+        checking: boolean
     }
     setDraftActionPending: (pending: 'discard' | 'publish' | null) => {
         pending: 'discard' | 'publish' | null
@@ -3197,6 +3321,7 @@ export interface workflowLogicActions {
                                           | 'task_mcp_installations'
                                           | 'task_model'
                                           | 'task_repository'
+                                          | 'task_sandbox_environment'
                                           | 'task_skills'
                                   }[]
                                 | undefined
@@ -3312,6 +3437,7 @@ export interface workflowLogicActions {
                   template_uuid?: string | undefined
               }
             | {
+                  click_tracking_enabled?: boolean | undefined
                   inputs: Record<
                       string,
                       {
@@ -3324,6 +3450,8 @@ export interface workflowLogicActions {
                   >
                   message_category_id?: string | null | undefined
                   message_category_type?: 'marketing' | 'transactional' | undefined
+                  run_link_tag_enabled?: boolean | undefined
+                  sensitive?: boolean | undefined
                   skip_frequency_cap?: boolean | undefined
                   template_id: 'template-email'
                   template_uuid?: string | undefined
@@ -3384,6 +3512,13 @@ export interface workflowLogicActions {
     submitWorkflowSuccess: (workflow: HogFlow) => {
         workflow: HogFlow
     }
+    switchSlackRecipientMode: (
+        actionId: string,
+        mode: SlackRecipientMode
+    ) => {
+        actionId: string
+        mode: SlackRecipientMode
+    }
     touchWorkflowField: (key: string) => {
         key: string
     }
@@ -3418,6 +3553,10 @@ export interface workflowLogicActions {
 export interface workflowLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
+        hogFunctionTemplateLoading: (
+            hogFunctionTemplateListLoading: boolean,
+            hogFunctionTemplateIdsLoading: string[]
+        ) => (templateId: string) => boolean
         aiEmailDraftStatus: (
             aiEmailDraftLoading: boolean,
             aiEmailDraftApplied: boolean,
@@ -3457,7 +3596,7 @@ export interface workflowLogicMeta {
         actionValidationErrorsById: (
             workflow: HogFlow,
             hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-            hogFunctionTemplatesByIdLoading: boolean,
+            hogFunctionTemplateLoading: (templateId: string) => boolean,
             scheduleStartsAt: string | null,
             saveAttemptedActionIds: string[] | null,
             integrations: IntegrationType[] | null
@@ -3698,6 +3837,37 @@ function unusableSenderError(action: HogFlowAction, integrations: IntegrationTyp
     return undefined
 }
 
+/** Templates the workflow's steps use that the loaded list lacks. Empty until the list has loaded. */
+function missingStepTemplateIds(
+    workflow: HogFlow | null | undefined,
+    templatesById: Record<string, HogFunctionTemplateType>
+): string[] {
+    if (!workflow || Object.keys(templatesById).length === 0) {
+        return []
+    }
+    const missing = new Set<string>()
+    for (const action of workflow.actions ?? []) {
+        const templateId = (action.config as { template_id?: unknown } | undefined)?.template_id
+        if (typeof templateId === 'string' && !templatesById[templateId]) {
+            missing.add(templateId)
+        }
+    }
+    return [...missing]
+}
+
+// Edits typed while a publish request runs must survive the reload, so they get the conflict banner instead.
+function reloadKeepingEdits(
+    hasUnsavedChanges: boolean,
+    actions: Pick<workflowLogicType['actions'], 'setExternallyEdited' | 'setSyncingExternalEdit' | 'loadWorkflow'>
+): void {
+    if (hasUnsavedChanges) {
+        actions.setExternallyEdited(true)
+    } else {
+        actions.setSyncingExternalEdit(true)
+        actions.loadWorkflow()
+    }
+}
+
 export const workflowLogic = kea<workflowLogicType>([
     path((key) => ['products', 'workflows', 'frontend', 'Workflows', 'workflowLogic', key]),
     props({ id: 'new' } as WorkflowLogicProps),
@@ -3716,6 +3886,9 @@ export const workflowLogic = kea<workflowLogicType>([
         actions: [workflowsLogic, ['archiveWorkflow'], resourceEditedLogic, ['resourceEdited']],
     })),
     actions({
+        loadHogFunctionTemplateOnce: (templateId: string) => ({ templateId }),
+        switchSlackRecipientMode: (actionId: string, mode: SlackRecipientMode) => ({ actionId, mode }),
+        hogFunctionTemplateLookupFailed: (templateIds: string[]) => ({ templateIds }),
         partialSetWorkflowActionConfig: (actionId: string, config: Partial<HogFlowAction['config']>) => ({
             actionId,
             config,
@@ -3735,7 +3908,15 @@ export const workflowLogic = kea<workflowLogicType>([
         setScheduleRepeating: (repeating: boolean) => ({ repeating }),
         setSchedules: (schedules: HogFlowSchedule[]) => ({ schedules }),
         restoreScheduleEdits: (edits: ScheduleEdits) => ({ edits }),
-        saveWorkflowPartial: (workflow: Partial<HogFlow>) => ({ workflow }),
+        saveWorkflowPartial: (
+            workflow: Partial<HogFlow>,
+            sandboxSenderConfirmed: boolean = false,
+            sandboxSenderWarned: boolean = false
+        ) => ({
+            workflow,
+            sandboxSenderConfirmed,
+            sandboxSenderWarned,
+        }),
         markSaveAttempted: (actionIds: string[]) => ({ actionIds }),
         triggerManualWorkflow: (variables: Record<string, any>) => ({
             variables,
@@ -3763,13 +3944,17 @@ export const workflowLogic = kea<workflowLogicType>([
         setSaveBaseUpdatedAt: (updatedAt: string | null) => ({ updatedAt }),
         keepMyWorkflowVersion: true,
         publishDraft: true,
-        confirmPublishDraft: (confirmToken: string) => ({ confirmToken }),
+        confirmPublishDraft: (confirmToken: string, sandboxSenderWarned: boolean) => ({
+            confirmToken,
+            sandboxSenderWarned,
+        }),
         discardDraft: true,
         enableBlocked: true,
         workflowCreated: (workflowId: string) => ({ workflowId }),
         leaveConfirmed: true,
         confirmDiscardDraft: true,
         setDraftActionPending: (pending: 'publish' | 'discard' | null) => ({ pending }),
+        setCheckingSandboxSender: (checking: boolean) => ({ checking }),
         replayDeferredResourceEdited: true,
         resumeEmailSending: true,
         confirmResumeEmailSending: true,
@@ -3802,11 +3987,11 @@ export const workflowLogic = kea<workflowLogicType>([
 
                             const newWorkflow = {
                                 ...templateWorkflow,
+                                id: 'new',
                                 name: templateWorkflow.name,
                                 status: 'draft' as const,
                                 version: 1,
                             }
-                            delete (newWorkflow as any).id
                             delete (newWorkflow as any).team_id
                             delete (newWorkflow as any).created_at
                             delete (newWorkflow as any).updated_at
@@ -3819,6 +4004,14 @@ export const workflowLogic = kea<workflowLogicType>([
                             return (await withDefaultEmailSender(templated)) as typeof newWorkflow
                         }
                         const triggerConfig = parseWorkflowTriggerPrefill(props.triggerPrefill)
+                        // The card links an event trigger only. The copied email reads the event's properties and sends to its person.
+                        const messageTemplate =
+                            triggerConfig?.type === 'event' ? await loadEmailTemplate(props.messageTemplateId) : null
+                        if (triggerConfig && messageTemplate) {
+                            return await withDefaultEmailSender(
+                                templatePrefilledWorkflow(NEW_WORKFLOW, triggerConfig, messageTemplate)
+                            )
+                        }
                         if (triggerConfig) {
                             const prefilled = prefilledWorkflow(
                                 NEW_WORKFLOW,
@@ -3874,6 +4067,8 @@ export const workflowLogic = kea<workflowLogicType>([
                     // carries the old value and reads as a transition back to it.
                     const isStatusSave = cache.nextSaveChangesStatus === true
                     cache.nextSaveChangesStatus = false
+                    const sandboxSenderWarned: boolean | undefined = cache.nextSaveSandboxSenderWarned
+                    cache.nextSaveSandboxSenderWarned = undefined
                     const createsBroadcast = cache.nextSaveCreatesBroadcast === true
                     cache.nextSaveCreatesBroadcast = false
 
@@ -3887,6 +4082,7 @@ export const workflowLogic = kea<workflowLogicType>([
                             const result = (await hogFlowsCreate(teamId, {
                                 ...updates,
                                 ...(createsBroadcast ? { origin_product: 'broadcasts' } : {}),
+                                ...(props.entryAttemptId ? { entry_attempt_id: props.entryAttemptId } : {}),
                             } as unknown as Parameters<typeof hogFlowsCreate>[1])) as unknown as HogFlow
                             actions.workflowCreated(result.id)
 
@@ -3966,7 +4162,7 @@ export const workflowLogic = kea<workflowLogicType>([
                         // re-send of the live row and at worst (with a staged draft merged into the form)
                         // a silent deploy of unpublished content. Metadata-only saves on active workflows
                         // strip content the same way, so unchanged content never routes to a draft.
-                        const payload: Partial<HogFlow> =
+                        const payload: Partial<HogFlow> & { sandbox_sender_warned?: boolean } =
                             isStatusTransition || (latest?.status === 'active' && !contentChanged)
                                 ? omitWorkflowContent(updates)
                                 : { ...updates }
@@ -3975,6 +4171,10 @@ export const workflowLogic = kea<workflowLogicType>([
                             // behind a disable carries the pre-change status and puts the workflow
                             // back, so a stopped workflow resumes running and sending.
                             delete payload.status
+                        }
+                        if (sandboxSenderWarned !== undefined) {
+                            // The server refuses an enable onto the test sender that showed no warning.
+                            payload.sandbox_sender_warned = sandboxSenderWarned
                         }
                         const liveBase = latest?.updated_at
                         // Draft writes race against other draft writes, not the live row, so the staleness
@@ -4008,11 +4208,16 @@ export const workflowLogic = kea<workflowLogicType>([
                             return result
                         } catch (error) {
                             if (error instanceof ApiError && error.status === 409) {
-                                if (initiatedByAutoSave && values.pendingSchedule === false) {
+                                if (
+                                    initiatedByAutoSave &&
+                                    values.pendingSchedule === false &&
+                                    values.keepsLocalEditsOnExternalEdit
+                                ) {
                                     // An auto-save losing the race is not a decision point: the user never
-                                    // asked to overwrite anything, so reconcile to the newer copy silently.
-                                    // A pending schedule change is the exception: only a manual save
-                                    // persists it, and the reload would wipe it, so that gets the banner.
+                                    // asked to overwrite anything, so reconcile to the newer copy silently,
+                                    // keeping the edits. A pending schedule change is the exception: only a
+                                    // manual save persists it, and the reload would wipe it, so that gets the
+                                    // banner, as does a reload that would drop the edits being saved.
                                     actions.setSyncingExternalEdit(true)
                                     actions.loadWorkflow()
                                 } else {
@@ -4034,7 +4239,7 @@ export const workflowLogic = kea<workflowLogicType>([
             },
         ],
     })),
-    lazyLoaders(() => ({
+    lazyLoaders(({ actions }) => ({
         hogFunctionTemplatesById: [
             {} as Record<string, HogFunctionTemplateType>,
             {
@@ -4052,6 +4257,30 @@ export const workflowLogic = kea<workflowLogicType>([
                     )
 
                     return allTemplatesById
+                },
+                // The list stops at one page, so a step whose template sorts past it would read as "Template not found".
+                loadMissingHogFunctionTemplates: async (templateIds: string[]) => {
+                    const fetched = await Promise.all(
+                        templateIds.map((templateId) =>
+                            api.hogFunctions.getTemplate(encodeURIComponent(templateId)).catch((error) => {
+                                // Only a template that really doesn't exist reads as missing. Other failures surface.
+                                if (error?.status === 404) {
+                                    return null
+                                }
+                                throw error
+                            })
+                        )
+                    ).catch((error) => {
+                        actions.hogFunctionTemplateLookupFailed(templateIds)
+                        throw error
+                    })
+                    const added: Record<string, HogFunctionTemplateType> = {}
+                    for (const template of fetched) {
+                        if (template) {
+                            added[template.id] = template
+                        }
+                    }
+                    return added
                 },
             },
         ],
@@ -4109,6 +4338,37 @@ export const workflowLogic = kea<workflowLogicType>([
         },
     })),
     reducers({
+        hogFunctionTemplateListLoading: [
+            false,
+            {
+                loadHogFunctionTemplatesById: () => true,
+                loadHogFunctionTemplatesByIdSuccess: () => false,
+                loadHogFunctionTemplatesByIdFailure: () => false,
+            },
+        ],
+        hogFunctionTemplateIdsLoading: [
+            [] as string[],
+            {
+                loadMissingHogFunctionTemplates: (ids, templateIds) => [...new Set([...ids, ...templateIds])],
+                loadMissingHogFunctionTemplatesSuccess: (ids, { payload }) =>
+                    ids.filter((id) => !payload?.includes(id)),
+                hogFunctionTemplateLookupFailed: (ids, { templateIds }) =>
+                    ids.filter((id) => !templateIds.includes(id)),
+            },
+        ],
+        hogFunctionTemplatesByIdSource: [
+            {} as Record<string, HogFunctionTemplateType>,
+            {
+                loadHogFunctionTemplatesByIdSuccess: (state, { hogFunctionTemplatesById }) => ({
+                    ...state,
+                    ...hogFunctionTemplatesById,
+                }),
+                loadMissingHogFunctionTemplatesSuccess: (state, { hogFunctionTemplatesById }) => ({
+                    ...state,
+                    ...hogFunctionTemplatesById,
+                }),
+            },
+        ],
         aiEmailDraftApplied: [
             false,
             {
@@ -4289,6 +4549,13 @@ export const workflowLogic = kea<workflowLogicType>([
                 setDraftActionPending: (_, { pending }) => pending,
             },
         ],
+        // Set while an enable reads the stored workflow: Enable shows as loading, and a second click waits.
+        checkingSandboxSender: [
+            false,
+            {
+                setCheckingSandboxSender: (_, { checking }) => checking,
+            },
+        ],
         resumeEmailSendingPending: [
             false,
             {
@@ -4297,6 +4564,12 @@ export const workflowLogic = kea<workflowLogicType>([
         ],
     }),
     selectors({
+        hogFunctionTemplateLoading: [
+            (s) => [s.hogFunctionTemplateListLoading, s.hogFunctionTemplateIdsLoading],
+            (listLoading: boolean, idsLoading: string[]) =>
+                (templateId: string): boolean =>
+                    listLoading || idsLoading.includes(templateId),
+        ],
         aiEmailDraftStatus: [
             (s) => [s.aiEmailDraftLoading, s.aiEmailDraftApplied, s.aiEmailDraft],
             (loading: boolean, applied: boolean, result: AiEmailDraftResult | null): AiEmailDraftStatusProps | null => {
@@ -4411,7 +4684,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (s) => [
                 s.workflow,
                 s.hogFunctionTemplatesById,
-                s.hogFunctionTemplatesByIdLoading,
+                s.hogFunctionTemplateLoading,
                 s.scheduleStartsAt,
                 s.saveAttemptedActionIds,
                 s.integrations,
@@ -4419,7 +4692,7 @@ export const workflowLogic = kea<workflowLogicType>([
             (
                 workflow: HogFlow,
                 hogFunctionTemplatesById: Record<string, HogFunctionTemplateType>,
-                hogFunctionTemplatesByIdLoading: boolean,
+                hogFunctionTemplateLoading: (templateId: string) => boolean,
                 scheduleStartsAt: string | null,
                 saveAttemptedActionIds: string[] | null,
                 integrations: IntegrationType[] | null
@@ -4521,11 +4794,14 @@ export const workflowLogic = kea<workflowLogicType>([
                             }
                         }
 
+                        const template =
+                            isFunctionAction(action) || isTriggerFunction(action)
+                                ? hogFunctionTemplatesById[action.config.template_id]
+                                : undefined
                         if (
                             (isFunctionAction(action) || isTriggerFunction(action)) &&
-                            !hogFunctionTemplatesByIdLoading
+                            (template || !hogFunctionTemplateLoading(action.config.template_id))
                         ) {
-                            const template = hogFunctionTemplatesById[action.config.template_id]
                             if (!template) {
                                 result.valid = false
                                 result.errors = {
@@ -4794,10 +5070,11 @@ export const workflowLogic = kea<workflowLogicType>([
             // While auto-save can flush the local buffer, reconcile silently instead of interrupting
             // with a conflict banner. When auto-save can't flush (toggled off, no name to save under,
             // or a pending schedule change, which only a manual save persists), the buffer can hold
-            // real work, so the banner lets the user choose.
+            // real work, so the banner lets the user choose. Without the keep-local-edits reload, a
+            // silent reload would drop the unsaved edits, so they get the banner too.
             const autoSaveCanFlush =
                 values.autoSaveEnabled && !values.autoSaveBlockedByValidation && values.pendingSchedule === false
-            if (values.hasUnsavedChanges && !autoSaveCanFlush) {
+            if (values.hasUnsavedChanges && !(autoSaveCanFlush && values.keepsLocalEditsOnExternalEdit)) {
                 actions.setExternallyEdited(true)
             } else {
                 // Flag the sync first so the editor shows a brief working/disabled overlay and
@@ -4809,6 +5086,19 @@ export const workflowLogic = kea<workflowLogicType>([
         publishDraft: async () => {
             if (!props.id || props.id === 'new' || values.draftActionPending) {
                 return
+            }
+            // The open email editor hands over its last edit first, so the unsaved-changes check below sees it.
+            if (emailTemplaterLogic.findMounted()) {
+                actions.setDraftActionPending('publish')
+                let emailEditSaved: boolean
+                try {
+                    emailEditSaved = await latestEmailEditSaved()
+                } finally {
+                    actions.setDraftActionPending(null)
+                }
+                if (!emailEditSaved) {
+                    return
+                }
             }
             // The "Draft saved" toast offers Publish too, while auto-save may still hold edits. The step
             // check below reads the form, so it describes the staged draft only once the form is saved.
@@ -4829,20 +5119,69 @@ export const workflowLogic = kea<workflowLogicType>([
             try {
                 // Two-step publish: the unconfirmed call only previews the impact and mints the token
                 // a confirmed publish must return, so a stale draft can never be promoted blind.
-                preview = await api.hogFlows.publishHogFlow(props.id, { confirm: false })
+                preview = await hogFlowsPublishCreate(String(ApiConfig.getCurrentTeamId()), props.id, {
+                    confirm: false,
+                })
             } catch {
                 lemonToast.error('Could not load the publish preview. Please try again.')
                 return
             } finally {
                 actions.setDraftActionPending(null)
+                // An edit from elsewhere waited for the preview, and a failed or canceled preview has no reload.
+                // With unsaved edits it waits for their save instead, so applying it can't drop them.
+                if (!values.hasUnsavedChanges) {
+                    actions.replayDeferredResourceEdited()
+                }
             }
+            // The token covers the server's draft. When that is not the draft this editor shows, the
+            // dialog would describe the wrong changes, so the user reviews the newer draft first.
+            // Compared as text: the server stamps drafts to the microsecond, and a date parse drops that.
+            if ((values.originalWorkflow?.draft_updated_at ?? null) !== (preview.draft_updated_at ?? null)) {
+                lemonToast.warning('The staged changes were edited somewhere else. Review them, then publish again.')
+                reloadKeepingEdits(values.hasUnsavedChanges, actions)
+                return
+            }
+            // Publish reloads the workflow, which would drop edits typed while the requests ran.
+            if (values.hasUnsavedChanges) {
+                lemonToast.warning('Save your changes first, then publish again.')
+                return
+            }
+            // The server judges the warning from the same copy the token covers, and refuses the confirm if
+            // a later live change moves steps onto the test sender that this dialog didn't warn about. A worker
+            // from before that field omits it and ignores the confirm's flag, so the editor warns then whenever
+            // the staged draft has a test sender step.
+            const movesToSandboxSender =
+                preview.moves_to_sandbox_sender ??
+                (!!values.originalWorkflow && draftUsesSandboxSender(values.originalWorkflow))
+            if (movesToSandboxSender) {
+                // pinned: analytics event names and property values
+                posthog.capture('workflows sandbox sender enable warning shown', {
+                    workflow_id: props.id,
+                    surface: 'publish',
+                })
+            }
+            // The dialog stays clickable while it animates closed, and a second click would publish twice.
+            let confirmed = false
             openPublishConfirmDialog({
                 impact: preview.impact,
                 inFlightRuns: preview.in_flight_runs,
-                onConfirm: () => actions.confirmPublishDraft(preview.confirm_token ?? ''),
+                movesToSandboxSender,
+                onConfirm: () => {
+                    if (confirmed) {
+                        return
+                    }
+                    confirmed = true
+                    if (movesToSandboxSender) {
+                        posthog.capture('workflows sandbox sender enabled anyway', {
+                            workflow_id: props.id,
+                            surface: 'publish',
+                        })
+                    }
+                    actions.confirmPublishDraft(preview.confirm_token ?? '', movesToSandboxSender)
+                },
             })
         },
-        confirmPublishDraft: async ({ confirmToken }) => {
+        confirmPublishDraft: async ({ confirmToken, sandboxSenderWarned }) => {
             // draftActionPending also guards the dialog's close-animation window, where a fast
             // double-click on the confirm button dispatches twice.
             if (!props.id || props.id === 'new' || values.draftActionPending) {
@@ -4850,17 +5189,30 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             actions.setDraftActionPending('publish')
             try {
-                await api.hogFlows.publishHogFlow(props.id, { confirm: true, confirm_token: confirmToken })
+                await hogFlowsPublishCreate(String(ApiConfig.getCurrentTeamId()), props.id, {
+                    confirm: true,
+                    confirm_token: confirmToken,
+                    sandbox_sender_warned: sandboxSenderWarned,
+                })
                 lemonToast.success('Changes published')
                 actions.loadWorkflow()
             } catch (error) {
                 const genericMessage = 'Publishing failed. Review the staged changes and try again.'
-                const validationDetail = error instanceof ApiError && error.status === 400 ? error.detail : null
+                const invalid = error instanceof ApiError && error.status === 400
                 // The detail can repeat step names and template text, so analytics gets the generic message.
-                lemonToast.error(validationDetail || genericMessage, { capturedMessage: genericMessage })
-                actions.loadWorkflow()
+                lemonToast.error((invalid && error.detail) || genericMessage, { capturedMessage: genericMessage })
+                // A validation error changed nothing on the server, so edits typed meanwhile stay without the
+                // banner that says someone else edited the workflow.
+                if (!invalid || !values.hasUnsavedChanges) {
+                    reloadKeepingEdits(values.hasUnsavedChanges, actions)
+                }
             } finally {
                 actions.setDraftActionPending(null)
+                // An edit from elsewhere that arrived during the request waited for it. With unsaved edits it
+                // waits for their save instead, so applying it can't drop them.
+                if (!values.hasUnsavedChanges) {
+                    actions.replayDeferredResourceEdited()
+                }
             }
         },
         resumeEmailSending: () => {
@@ -4924,6 +5276,8 @@ export const workflowLogic = kea<workflowLogicType>([
             if (props.id && props.id !== 'new') {
                 try {
                     const latest = await api.hogFlows.getHogFlow(props.id)
+                    // A staged save also fences its live metadata write, so the live stamp moves to the latest too.
+                    cache.lastSavedWorkflow = latest
                     // On an active workflow the next save races the draft slot, so its stamp is the baseline.
                     actions.setSaveBaseUpdatedAt(latest.draft_updated_at ?? latest.updated_at)
                 } catch {
@@ -4935,7 +5289,7 @@ export const workflowLogic = kea<workflowLogicType>([
         submitWorkflow: () => {
             actions.markSaveAttempted(values.workflow.actions.map((action) => action.id))
         },
-        saveWorkflowPartial: async ({ workflow }) => {
+        saveWorkflowPartial: async ({ workflow, sandboxSenderConfirmed, sandboxSenderWarned }) => {
             // Recorded before the error guard: an enable attempt on an invalid draft must still
             // reveal the per-field step messages even though the save itself is aborted.
             actions.markSaveAttempted(values.workflow.actions.map((action) => action.id))
@@ -4952,14 +5306,94 @@ export const workflowLogic = kea<workflowLogicType>([
                 actions.enableBlocked()
                 return
             }
+            const enabling = workflow.status === 'active' && values.originalWorkflow?.status !== 'active'
+            if (enabling && !sandboxSenderConfirmed) {
+                // A second click while the check below runs would open a second dialog.
+                if (values.checkingSandboxSender || cache.enablingWorkflow) {
+                    return
+                }
+                actions.setCheckingSandboxSender(true)
+                // Another tab can enable or archive the workflow while the check runs or the dialog is open,
+                // and the editor may reload that copy first. Enabling then would undo an archive.
+                const statusAtClick = values.originalWorkflow?.status
+                const statusMoved = (): boolean => {
+                    if (values.originalWorkflow?.status === statusAtClick) {
+                        return false
+                    }
+                    lemonToast.warning('This workflow was edited somewhere else. Review it, then enable it again.')
+                    return true
+                }
+                let live
+                try {
+                    // Enabling resumes the stored live config, not the staged draft the form shows, so the
+                    // sender check reads the steps that will actually run.
+                    live = await fetchStoredWorkflow(merged.id)
+                } finally {
+                    actions.setCheckingSandboxSender(false)
+                }
+                // A dialog opened after the user left would ask about a workflow they no longer see.
+                if (cache.disposables.isDisposed) {
+                    return
+                }
+                if (!live) {
+                    lemonToast.error("Couldn't check this workflow's email steps. Refresh the page and try again.")
+                    return
+                }
+                if (statusMoved()) {
+                    return
+                }
+                if (live.status !== statusAtClick) {
+                    lemonToast.warning('This workflow was edited somewhere else. Review it, then enable it again.')
+                    reloadKeepingEdits(values.hasUnsavedChanges, actions)
+                    return
+                }
+                if (isLiveOnSandboxSender({ ...live, status: 'active' })) {
+                    confirmEnableOnSandboxSender(merged.id, 'editor', () => {
+                        if (!statusMoved()) {
+                            actions.saveWorkflowPartial(workflow, true, true)
+                        }
+                    })
+                } else {
+                    // The form may have changed while the check ran, so the save starts again from it. The
+                    // server refuses it if the steps moved onto the test sender since this check.
+                    actions.saveWorkflowPartial(workflow, true, false)
+                }
+                return
+            }
             // This is the one path that means to change the lifecycle. The loader reads the flag
             // as it handles the action below, so it describes this save and no other.
             cache.nextSaveChangesStatus = 'status' in workflow
-            cache.enablingWorkflow = workflow.status === 'active' && values.originalWorkflow?.status !== 'active'
+            cache.enablingWorkflow = enabling
+            cache.nextSaveSandboxSenderWarned = enabling ? sandboxSenderWarned : undefined
             cache.nextSaveKeepsFormEdits = keepsFormEdits
             actions.saveWorkflow(merged)
         },
+        loadHogFunctionTemplatesByIdSuccess: () => {
+            const missing = [
+                ...new Set(
+                    [values.originalWorkflow, values.workflow].flatMap((flow) =>
+                        missingStepTemplateIds(flow, values.hogFunctionTemplatesById)
+                    )
+                ),
+            ]
+            for (const templateId of missing) {
+                actions.loadHogFunctionTemplateOnce(templateId)
+            }
+        },
         loadWorkflowSuccess: async ({ originalWorkflow }, _, __, previousState) => {
+            reportWorkflowName(props, originalWorkflow)
+            const missingTemplates = [
+                ...new Set(
+                    [originalWorkflow, withStagedDraft(originalWorkflow)].flatMap((flow) =>
+                        missingStepTemplateIds(flow, values.hogFunctionTemplatesById)
+                    )
+                ),
+            ]
+            for (const templateId of missingTemplates) {
+                actions.loadHogFunctionTemplateOnce(templateId)
+            }
+            const previousSaveBaseline =
+                (cache.lastSavedWorkflow as HogFlow | undefined) ?? selectors.originalWorkflow(previousState)
             // This response is now the save baseline. Discarding a draft moves its stamp backwards,
             // so a copy kept from an earlier save would fence later saves too loosely.
             cache.lastSavedWorkflow = undefined
@@ -4975,7 +5409,19 @@ export const workflowLogic = kea<workflowLogicType>([
                     ? selectors.originalWorkflow(previousState)
                     : null
             const unsavedEdits = editsKeptOverReload(baseBeforeExternalEdit, values.workflow, loaded)
-            actions.resetWorkflow(loaded)
+            // Without the keep-local-edits reload, edits typed while this silent reload ran would be reset away,
+            // such as an email canvas edit that reached the form after the reload started.
+            const editedDuringSilentReload =
+                !values.keepsLocalEditsOnExternalEdit &&
+                selectors.isSyncingExternalEdit(previousState) &&
+                selectors.workflowChanged(previousState)
+            if (editedDuringSilentReload) {
+                actions.setExternallyEdited(true)
+                // The form still holds the older copy, so saves stay fenced by it, as when no reload ran.
+                cache.lastSavedWorkflow = previousSaveBaseline
+            } else {
+                actions.resetWorkflow(loaded)
+            }
             if (Object.keys(unsavedEdits).length > 0) {
                 actions.setWorkflowValues(unsavedEdits)
                 actions.autoSaveWorkflow()
@@ -4993,11 +5439,7 @@ export const workflowLogic = kea<workflowLogicType>([
             }
         },
         loadWorkflowFailure: (_, __, ___, previousState) => {
-            if (
-                values.keepsLocalEditsOnExternalEdit &&
-                selectors.isSyncingExternalEdit(previousState) &&
-                values.workflowChanged
-            ) {
+            if (selectors.isSyncingExternalEdit(previousState) && values.workflowChanged) {
                 actions.setExternallyEdited(true)
             }
             actions.replayDeferredResourceEdited()
@@ -5015,6 +5457,7 @@ export const workflowLogic = kea<workflowLogicType>([
             }
         },
         saveWorkflowSuccess: async ({ originalWorkflow }) => {
+            reportWorkflowName(props, originalWorkflow)
             // What this save was dispatched with. A manual save queued behind an auto-save used to
             // relabel the auto-save here, so the auto-save also ran the manual-only work below: a
             // second toast, and a second schedule write that can leave a duplicate schedule.
@@ -5271,10 +5714,13 @@ export const workflowLogic = kea<workflowLogicType>([
                 description: 'Are you sure?',
                 primaryButton: {
                     children: 'Discard',
-                    onClick: () =>
+                    onClick: () => {
                         actions.resetWorkflow(
                             values.originalWorkflow ? withStagedDraft(values.originalWorkflow) : NEW_WORKFLOW
-                        ),
+                        )
+                        // An edit from elsewhere can wait for typed edits to save, and a discard saves nothing.
+                        actions.replayDeferredResourceEdited()
+                    },
                 },
                 secondaryButton: {
                     children: 'Cancel',
@@ -5346,6 +5792,30 @@ export const workflowLogic = kea<workflowLogicType>([
             }
             captureAiEmailDraft('workflow', request, aiEmailDraft, skipped)
         },
+        loadHogFunctionTemplateOnce: ({ templateId }) => {
+            if (
+                !values.hogFunctionTemplatesById[templateId] &&
+                !values.hogFunctionTemplateIdsLoading.includes(templateId)
+            ) {
+                actions.loadMissingHogFunctionTemplates([templateId])
+            }
+        },
+        switchSlackRecipientMode: ({ actionId, mode }) => {
+            const step = values.workflow.actions.find((action) => action.id === actionId)
+            if (!step || !isFunctionAction(step)) {
+                return
+            }
+            if (savesOutput(step.output_variable)) {
+                lemonToast.error(
+                    'This step saves its result to a variable. Remove it under Output variables before you switch.'
+                )
+                return
+            }
+            if (!values.hogFunctionTemplatesById[TEMPLATE_ID_BY_MODE[mode]]) {
+                return
+            }
+            actions.setWorkflowAction(actionId, switchSlackStep(step, mode))
+        },
         setWorkflowAction: async ({ actionId, action }) => {
             if (values.isViewOnly) {
                 return
@@ -5353,6 +5823,10 @@ export const workflowLogic = kea<workflowLogicType>([
             const newActions = values.workflow.actions.map((a) => (a.id === actionId ? action : a))
             actions.setWorkflowValues({ actions: newActions })
             actions.autoSaveWorkflow()
+            const templateId = 'template_id' in action.config ? action.config.template_id : undefined
+            if (templateId) {
+                actions.loadHogFunctionTemplateOnce(templateId)
+            }
         },
         setWorkflowActionEdges: async ({ actionId, edges }) => {
             if (values.isViewOnly) {
@@ -5386,7 +5860,9 @@ export const workflowLogic = kea<workflowLogicType>([
                 !!props.editTemplateId ||
                 !values.workflowChanged ||
                 values.autoSaveBlockedByValidation ||
-                (values.keepsLocalEditsOnExternalEdit && values.isSyncingExternalEdit)
+                values.isSyncingExternalEdit ||
+                // The banner asks first, and a save could overwrite the newer copy without it.
+                (!values.keepsLocalEditsOnExternalEdit && values.externallyEdited)
 
             if (shouldSkip) {
                 actions.clearAutoSavePending()

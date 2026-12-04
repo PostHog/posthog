@@ -8,13 +8,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{create_mock_kafka, test_warming_config, CHANGELOG_TOPIC, NUM_PARTITIONS};
-use personhog_coordination::changelog::WarmSource;
+use personhog_coordination::changelog::{LiveChangelog, WarmSource};
+use personhog_coordination::pod::HandoffHandler;
+use personhog_coordination::types::{ChangelogConfig, Generation};
 use personhog_leader::cache::{
     CacheLookup, DirtyIndex, PartitionedCache, PersonCache, PersonCacheKey,
 };
+use personhog_leader::follow::handler::FollowerHandler;
+use personhog_leader::follow::{FollowConfig, Follower, Unanswered};
 use personhog_leader::warming::{
-    fill_source, lookback_offset, warm_from_sources, FillConfig, FillEnd, WarmClientPools,
-    WarmingConfig,
+    fill_source, lookback_offset, warm_from_sources, FillConfig, FillEnd, FillPace,
+    WarmClientPools, WarmingConfig, MAX_FILL_OFFSETS_PER_SEC,
 };
 use personhog_proto::personhog::types::v1::Person;
 use prost::Message as ProtoMessage;
@@ -37,8 +41,6 @@ fn make_person(team_id: i64, person_id: i64) -> Person {
             "email": format!("p{person_id}@example.com"),
         }))
         .unwrap(),
-        properties_last_updated_at: Vec::new(),
-        properties_last_operation: Vec::new(),
         created_at: 1700000000,
         version: 1,
         is_identified: false,
@@ -105,9 +107,17 @@ async fn warm_live(
     partition: u32,
 ) -> personhog_coordination::error::Result<()> {
     let sources = [WarmSource::live(CHANGELOG_TOPIC, None, partition)];
-    warm_from_sources(cfg, pools, cache, dirty_index, partition, &sources, false)
-        .await
-        .map(|_| ())
+    warm_from_sources(
+        cfg,
+        pools,
+        cache,
+        Some(dirty_index),
+        partition,
+        &sources,
+        false,
+    )
+    .await
+    .map(|_| ())
 }
 
 fn version_of(cache: &PartitionedCache, partition: u32, person_id: i64) -> Option<i64> {
@@ -130,6 +140,11 @@ const FILL: FillConfig = FillConfig {
     chunk_offsets: 2,
     room_fraction: 0.9,
 };
+
+/// The fastest pace, which no test fill waits on.
+fn unpaced() -> FillPace {
+    FillPace::new(MAX_FILL_OFFSETS_PER_SEC)
+}
 
 /// Six applied records on partition 0, then a warm that finds nothing left to read.
 async fn warmed_over_applied_history(
@@ -175,11 +190,678 @@ async fn warmed_over_applied_history(
     let dirty_index = DirtyIndex::new(1_000_000);
     let (cfg, pools) = warming_config_for("filler", &cluster);
     let sources = [WarmSource::live(CHANGELOG_TOPIC, None, 0)];
-    let live_start = warm_from_sources(&cfg, &pools, cache, &dirty_index, 0, &sources, true)
+    let live = warm_from_sources(&cfg, &pools, cache, Some(&dirty_index), 0, &sources, true)
         .await
         .expect("warming should succeed");
     assert!(dirty_index.is_empty());
-    (cluster, cfg, pools, live_start)
+    (cluster, cfg, pools, live.start)
+}
+
+const FOLLOW: FollowConfig = FollowConfig {
+    staleness_threshold: Duration::from_millis(300),
+    end_check_interval: Duration::from_millis(20),
+    fetch_min_bytes: 1,
+};
+
+struct Following {
+    follower: Arc<Follower>,
+    cache: Arc<PartitionedCache>,
+    config: ChangelogConfig,
+}
+
+fn following(
+    pod: &str,
+    cluster: &MockCluster<'static, DefaultProducerContext>,
+    cfg: FollowConfig,
+) -> Following {
+    following_stalling_after(pod, cluster, cfg, Duration::from_secs(10))
+}
+
+fn following_stalling_after(
+    pod: &str,
+    cluster: &MockCluster<'static, DefaultProducerContext>,
+    cfg: FollowConfig,
+    recv_timeout: Duration,
+) -> Following {
+    let (mut warming, pools) = warming_config_for(pod, cluster);
+    warming.recv_timeout = recv_timeout;
+    let cache = Arc::new(PartitionedCache::new(1 << 20));
+    let config = ChangelogConfig {
+        topic: CHANGELOG_TOPIC.to_string(),
+        partitions: NUM_PARTITIONS,
+        cluster: None,
+        epoch: 1,
+        writer_group: warming.writer_consumer_group.clone(),
+        retire_groups: Vec::new(),
+        draining: Vec::new(),
+    };
+    let follower = Arc::new(Follower::new(
+        cfg,
+        warming,
+        Arc::new(pools),
+        Arc::clone(&cache),
+    ));
+    Following {
+        follower,
+        cache,
+        config,
+    }
+}
+
+async fn eventually(what: &str, condition: impl Fn() -> bool) {
+    let waited = async {
+        while !condition() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), waited)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+fn person_key(person_id: i64) -> PersonCacheKey {
+    PersonCacheKey {
+        team_id: 1,
+        person_id,
+    }
+}
+
+#[tokio::test]
+async fn a_follower_holds_what_the_writer_has_not_applied_and_what_is_written_after() {
+    let (cluster, producer) = create_mock_kafka().await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 9)).await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    commit_writer_offset_at(&cluster, "personhog-writer", 0, 1);
+    let f = following("holds", &cluster, FOLLOW);
+
+    f.follower.follow(0, &f.config).await.expect("follow");
+
+    // Person 9 is below the writer's offset, so Postgres holds it and the follower does not.
+    assert_eq!(version_of(&f.cache, 0, 9), None);
+    assert_eq!(version_of(&f.cache, 0, 1), Some(1));
+
+    let updated = Person {
+        version: 2,
+        ..make_person(1, 1)
+    };
+    produce_person_to_partition(&producer, 0, &updated).await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 2)).await;
+    eventually("the later records", || {
+        version_of(&f.cache, 0, 1) == Some(2) && version_of(&f.cache, 0, 2) == Some(1)
+    })
+    .await;
+    eventually("a confirmation past the later records", || {
+        f.follower.is_current(0)
+    })
+    .await;
+
+    f.follower.release(0);
+    assert!(!f.follower.is_current(0));
+    assert!(!f.cache.has_partition(0));
+}
+
+#[tokio::test]
+async fn every_followed_partition_is_read_through_one_consumer() {
+    let (cluster, producer) = create_mock_kafka().await;
+    let f = following("shared", &cluster, FOLLOW);
+    for partition in 0..NUM_PARTITIONS {
+        f.follower
+            .follow(partition, &f.config)
+            .await
+            .expect("follow");
+    }
+
+    for partition in 0..NUM_PARTITIONS {
+        let person = make_person(1, i64::from(partition) + 1);
+        produce_person_to_partition(&producer, partition as i32, &person).await;
+    }
+
+    for partition in 0..NUM_PARTITIONS {
+        let person_id = i64::from(partition) + 1;
+        eventually("each partition's record", || {
+            version_of(&f.cache, partition, person_id) == Some(1)
+        })
+        .await;
+        eventually("each partition to be current", || {
+            f.follower.is_current(partition)
+        })
+        .await;
+    }
+    assert_eq!(f.follower.consumers(), 1);
+}
+
+#[tokio::test]
+async fn a_current_partition_answers_with_what_its_cache_holds_and_nothing_else() {
+    let (cluster, producer) = create_mock_kafka().await;
+    let death = Person {
+        version: 6,
+        is_deleted: true,
+        ..make_person(1, 7)
+    };
+    produce_person_to_partition(&producer, 0, &make_person(1, 9)).await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    produce_person_to_partition(&producer, 0, &death).await;
+    commit_writer_offset_at(&cluster, "personhog-writer", 0, 1);
+    let f = following("answers", &cluster, FOLLOW);
+
+    let before = f.follower.read(0, &person_key(1), 1);
+    f.follower.follow(0, &f.config).await.expect("follow");
+    let answer = |person_id| {
+        f.follower
+            .read(0, &person_key(person_id), 1)
+            .map(|person| (person.version, person.is_deleted))
+    };
+
+    assert_eq!(before.map(|_| ()), Err(Unanswered::NotFollowed));
+    assert_eq!(answer(1), Ok((1, false)));
+    assert_eq!(answer(7), Ok((6, true)));
+    // Person 9 is below the writer's offset: Postgres has them, and the caller reads it.
+    assert_eq!(answer(9), Err(Unanswered::NotCached));
+}
+
+#[tokio::test]
+async fn a_follower_that_cannot_read_a_record_stops_answering() {
+    let (cluster, producer) = create_mock_kafka().await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    let f = following("garbage", &cluster, FOLLOW);
+    f.follower.follow(0, &f.config).await.expect("follow");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+
+    produce_garbage_to_partition(&producer, 0).await;
+
+    eventually("the partition to fall behind", || !f.follower.is_current(0)).await;
+    // Person 1 is still in the cache, and must not be served from a partition that is behind.
+    let read = f.follower.read(0, &person_key(1), 1);
+    assert_eq!(read.map(|_| ()), Err(Unanswered::NotCurrent));
+    eventually("the reader to stop", || !f.follower.is_following(0)).await;
+
+    // The partitions share a consumer, and the other one is still read through it.
+    produce_person_to_partition(&producer, 1, &make_person(1, 2)).await;
+    eventually("the other partition's record", || {
+        version_of(&f.cache, 1, 2) == Some(1)
+    })
+    .await;
+    assert!(f.follower.is_following(1));
+}
+
+#[tokio::test]
+async fn a_partition_that_cannot_be_confirmed_current_fails_its_warm() {
+    let (cluster, _producer) = create_mock_kafka().await;
+    let never_current = FollowConfig {
+        staleness_threshold: Duration::ZERO,
+        ..FOLLOW
+    };
+    let f = following_stalling_after(
+        "unconfirmed",
+        &cluster,
+        never_current,
+        Duration::from_millis(200),
+    );
+
+    let followed = tokio::time::timeout(Duration::from_secs(5), f.follower.follow(0, &f.config))
+        .await
+        .expect("the warm must end");
+
+    assert!(followed.is_err());
+    assert!(!f.follower.is_following(0));
+}
+
+#[tokio::test]
+async fn an_abandoned_warm_is_released() {
+    let (cluster, producer) = create_mock_kafka().await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    // Never confirmed current, so the warm is still waiting when it is abandoned.
+    let never_current = FollowConfig {
+        staleness_threshold: Duration::ZERO,
+        ..FOLLOW
+    };
+    let f = following("abandon", &cluster, never_current);
+    let (follower, config) = (Arc::clone(&f.follower), f.config.clone());
+    let warming = tokio::spawn(async move { follower.follow(0, &config).await });
+    eventually("the partition to be followed", || {
+        f.follower.is_following(0)
+    })
+    .await;
+
+    warming.abort();
+    let _cancelled = warming.await;
+
+    assert!(!f.cache.has_partition(0));
+    assert!(!f.follower.is_following(0));
+}
+
+#[tokio::test]
+async fn a_handler_serves_through_a_drain_and_rebuilds_on_a_newer_config() {
+    const NEXT_TOPIC: &str = "personhog_updates_next";
+    let (cluster, producer) = create_mock_kafka().await;
+    cluster
+        .create_topic(NEXT_TOPIC, NUM_PARTITIONS as i32, 1)
+        .expect("create the next topic");
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    let f = following("handler", &cluster, FOLLOW);
+    let changelog = LiveChangelog::new(f.config.clone());
+    let handler = FollowerHandler::new(Arc::clone(&f.follower), changelog.clone(), 4);
+
+    handler.capture_changelog(0, &f.config).await;
+    handler.warm_partition(0).await.expect("warm");
+    handler.drain_partition_inflight(0).await.expect("drain");
+    assert!(f.follower.is_current(0));
+    assert!(!handler.verify_serving(0).await.expect("verify"));
+
+    let payload = make_person(1, 2).encode_to_vec();
+    producer
+        .send(
+            FutureRecord::to(NEXT_TOPIC)
+                .key("1:2")
+                .partition(0)
+                .payload(&payload),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("produce to the next topic");
+    let next = ChangelogConfig {
+        topic: NEXT_TOPIC.to_string(),
+        epoch: 2,
+        draining: vec![Generation {
+            topic: CHANGELOG_TOPIC.to_string(),
+            partitions: NUM_PARTITIONS,
+            epoch: 1,
+            cluster: None,
+        }],
+        ..f.config.clone()
+    };
+    changelog.adopt(&next);
+
+    // Built under the old config, the partition has read all of a sealed topic and looks
+    // current. It must answer nothing until it is rebuilt on the new layout.
+    assert!(f.follower.is_current(0));
+    let stale = f.follower.read(0, &person_key(1), next.epoch);
+    assert_eq!(stale.map(|_| ()), Err(Unanswered::NotFollowed));
+
+    assert!(handler.verify_serving(0).await.expect("rebuild"));
+    assert_eq!(version_of(&f.cache, 0, 2), Some(1));
+    assert!(!handler.verify_serving(0).await.expect("verify"));
+
+    // A shrink to one partition: partition 1 no longer exists, so its assignment is
+    // dropped without an error and not retried.
+    handler.warm_partition(1).await.expect("warm partition 1");
+    let shrunk = ChangelogConfig {
+        partitions: 1,
+        epoch: 3,
+        ..next
+    };
+    changelog.adopt(&shrunk);
+    assert!(handler.verify_serving(1).await.expect("drop"));
+    assert!(!f.cache.has_partition(1));
+    assert!(!handler.verify_serving(1).await.expect("settled"));
+
+    handler.release_partition(0).await.expect("release");
+    assert!(!f.cache.has_partition(0));
+}
+
+#[tokio::test]
+async fn a_handler_builds_no_more_partitions_at_once_than_its_limit() {
+    let (cluster, _producer) = create_mock_kafka().await;
+    // Never confirmed current, so a build holds its slot until its deadline.
+    let never_current = FollowConfig {
+        staleness_threshold: Duration::ZERO,
+        ..FOLLOW
+    };
+    let f = following_stalling_after("limit", &cluster, never_current, Duration::from_secs(2));
+    let changelog = LiveChangelog::new(f.config.clone());
+    let handler = Arc::new(FollowerHandler::new(Arc::clone(&f.follower), changelog, 1));
+    let build = |partition| {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move { handler.verify_serving(partition).await })
+    };
+
+    let mut first = build(0);
+    eventually("the first build to hold the slot", || {
+        f.follower.is_following(0)
+    })
+    .await;
+    let second = build(1);
+    let second_is_built = async {
+        while !f.cache.has_partition(1) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let first_ended_before_the_second_began = tokio::select! {
+        biased;
+        _ = &mut first => true,
+        () = second_is_built => false,
+    };
+    second.abort();
+
+    assert!(first_ended_before_the_second_began);
+}
+
+#[tokio::test]
+async fn a_partition_is_rebuilt_without_a_generation_retired_since_its_handoff() {
+    use personhog_common::partitioning::partition_for_person;
+
+    const OLD_TOPIC: &str = "personhog_updates_old";
+    let (cluster, producer) = create_mock_kafka().await;
+    cluster
+        .create_topic(OLD_TOPIC, NUM_PARTITIONS as i32, 1)
+        .expect("create the old topic");
+    // A record only the old generation holds, for a person of partition 0.
+    let moved = (1..)
+        .find(|id| partition_for_person(1, *id, NUM_PARTITIONS) == 0)
+        .expect("a person of partition 0");
+    let payload = make_person(1, moved).encode_to_vec();
+    producer
+        .send(
+            FutureRecord::to(OLD_TOPIC)
+                .key("moved")
+                .partition(0)
+                .payload(&payload),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("produce to the old topic");
+    let f = following("retired", &cluster, FOLLOW);
+    let changelog = LiveChangelog::new(f.config.clone());
+    let handler = FollowerHandler::new(Arc::clone(&f.follower), changelog.clone(), 4);
+    let draining = ChangelogConfig {
+        epoch: f.config.epoch + 1,
+        draining: vec![Generation {
+            topic: OLD_TOPIC.to_string(),
+            partitions: NUM_PARTITIONS,
+            epoch: f.config.epoch,
+            cluster: None,
+        }],
+        ..f.config.clone()
+    };
+    let retired = ChangelogConfig {
+        draining: Vec::new(),
+        ..draining.clone()
+    };
+
+    handler.capture_changelog(0, &draining).await;
+    assert!(changelog.adopt(&retired));
+    handler.verify_serving(0).await.expect("rebuild");
+
+    // Replaying the retired generation would have cached its record.
+    assert!(f.follower.is_following(0));
+    assert_eq!(version_of(&f.cache, 0, moved), None);
+}
+
+#[tokio::test]
+async fn a_build_that_waited_for_its_slot_is_built_under_the_config_live_by_then() {
+    let (cluster, _producer) = create_mock_kafka().await;
+    // Never confirmed current, so a build holds its slot until its deadline and then fails.
+    let never_current = FollowConfig {
+        staleness_threshold: Duration::ZERO,
+        ..FOLLOW
+    };
+    let f = following_stalling_after("queued", &cluster, never_current, Duration::from_secs(2));
+    let changelog = LiveChangelog::new(f.config.clone());
+    let handler = Arc::new(FollowerHandler::new(
+        Arc::clone(&f.follower),
+        changelog.clone(),
+        1,
+    ));
+    let build = |partition| {
+        let handler = Arc::clone(&handler);
+        tokio::spawn(async move { handler.verify_serving(partition).await })
+    };
+
+    let first = build(0);
+    eventually("the first build to hold the slot", || {
+        f.follower.is_following(0)
+    })
+    .await;
+    let queued = build(1);
+    // Runs the queued build up to its wait for the slot, on this single-threaded runtime.
+    tokio::task::yield_now().await;
+    // Partition 1 is gone by the time its build gets the slot.
+    changelog.adopt(&ChangelogConfig {
+        partitions: 1,
+        epoch: f.config.epoch + 1,
+        ..f.config.clone()
+    });
+    drop(first.await);
+
+    // Under the config it was queued with, this build would follow partition 1 and fail.
+    queued
+        .await
+        .expect("the queued build ran")
+        .expect("nothing to build");
+    assert!(!f.cache.has_partition(1));
+}
+
+/// A follower of a topic on the local broker, which has transactions.
+fn following_topic(pod: &str, topic: &common::TestTopic, partitions: u32) -> Following {
+    let warming = test_warming_config(pod, &topic.bootstrap_servers());
+    let pools = WarmClientPools::new(&warming.kafka, pod, &warming.writer_consumer_group);
+    let cache = Arc::new(PartitionedCache::new(1 << 20));
+    let config = ChangelogConfig {
+        topic: topic.topic.clone(),
+        partitions,
+        cluster: None,
+        epoch: 1,
+        writer_group: warming.writer_consumer_group.clone(),
+        retire_groups: Vec::new(),
+        draining: Vec::new(),
+    };
+    let follower = Arc::new(Follower::new(
+        FOLLOW,
+        warming,
+        Arc::new(pools),
+        Arc::clone(&cache),
+    ));
+    Following {
+        follower,
+        cache,
+        config,
+    }
+}
+
+async fn transactional_producer(topic: &common::TestTopic) -> FutureProducer {
+    use rdkafka::producer::Producer;
+
+    let producer: FutureProducer = ClientConfig::new()
+        .set("bootstrap.servers", topic.bootstrap_servers())
+        .set("transactional.id", format!("follow-{}", topic.topic))
+        .create()
+        .expect("transactional producer");
+    let blocking = producer.clone();
+    tokio::task::spawn_blocking(move || blocking.init_transactions(Duration::from_secs(10)))
+        .await
+        .expect("join")
+        .expect("init transactions");
+    producer
+}
+
+/// Produce the person to the partition in a transaction, and leave it open.
+async fn produce_in_an_open_transaction(
+    producer: &FutureProducer,
+    topic: &common::TestTopic,
+    partition: i32,
+    person: &Person,
+) {
+    use rdkafka::producer::Producer;
+
+    let blocking = producer.clone();
+    tokio::task::spawn_blocking(move || blocking.begin_transaction())
+        .await
+        .expect("join")
+        .expect("begin a transaction");
+    let payload = person.encode_to_vec();
+    let key = format!("{}:{}", person.team_id, person.id);
+    producer
+        .send(
+            FutureRecord::to(&topic.topic)
+                .key(&key)
+                .partition(partition)
+                .payload(&payload),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("produce inside the transaction");
+}
+
+async fn commit(producer: &FutureProducer) {
+    use rdkafka::producer::Producer;
+
+    let blocking = producer.clone();
+    tokio::task::spawn_blocking(move || blocking.commit_transaction(Duration::from_secs(10)))
+        .await
+        .expect("join")
+        .expect("commit");
+}
+
+#[tokio::test]
+async fn an_open_transaction_is_past_the_end_and_is_read_once_committed() {
+    let topic = common::owned_broker_topic(1).await;
+    let producer = transactional_producer(&topic).await;
+    produce_in_an_open_transaction(&producer, &topic, 0, &make_person(1, 1)).await;
+    let f = following_topic("open", &topic, 1);
+
+    // The end leaves the open transaction out, so the partition is current without it.
+    f.follower.follow(0, &f.config).await.expect("follow");
+    let while_open = version_of(&f.cache, 0, 1);
+    commit(&producer).await;
+
+    assert_eq!(while_open, None);
+    eventually("the committed record", || {
+        version_of(&f.cache, 0, 1) == Some(1)
+    })
+    .await;
+    common::delete_broker_topic(&topic.topic).await;
+}
+
+#[tokio::test]
+async fn a_quiet_partition_is_confirmed_past_its_commit_marker_while_another_is_busy() {
+    let topic = common::owned_broker_topic(2).await;
+    let producer = transactional_producer(&topic).await;
+    let f = following_topic("marker", &topic, 2);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+    // Partition 1 never goes quiet, so the consumer always has a record to deliver.
+    let busy_producer = common::create_kafka_producer_on(&topic.bootstrap_servers()).await;
+    let busy_topic = topic.topic.clone();
+    let busy = tokio::spawn(async move {
+        let payload = make_person(1, 2).encode_to_vec();
+        loop {
+            let record = FutureRecord::to(&busy_topic)
+                .key("1:2")
+                .partition(1)
+                .payload(&payload);
+            busy_producer
+                .send(record, Duration::from_secs(5))
+                .await
+                .expect("produce to the busy partition");
+        }
+    });
+    eventually("the busy partition's records", || {
+        version_of(&f.cache, 1, 2) == Some(1)
+    })
+    .await;
+
+    // The transaction's last offset in partition 0 is its commit marker, which is never delivered.
+    produce_in_an_open_transaction(&producer, &topic, 0, &make_person(1, 1)).await;
+    commit(&producer).await;
+    eventually("the committed record", || {
+        version_of(&f.cache, 0, 1) == Some(1)
+    })
+    .await;
+    let read_at = Instant::now();
+
+    eventually("an end asked for after the record was read", || {
+        f.follower
+            .confirmed_age(0)
+            .is_some_and(|age| age < read_at.elapsed())
+    })
+    .await;
+    busy.abort();
+    common::delete_broker_topic(&topic.topic).await;
+}
+
+#[tokio::test]
+async fn a_new_partition_is_confirmed_without_waiting_for_the_next_end_check() {
+    let (cluster, producer) = create_mock_kafka().await;
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    // The next end check on the interval is far later than the follow may take.
+    let rare_end_checks = FollowConfig {
+        staleness_threshold: Duration::from_secs(30),
+        end_check_interval: Duration::from_secs(30),
+        fetch_min_bytes: 1,
+    };
+    let f = following("prompt", &cluster, rare_end_checks);
+
+    let followed = tokio::time::timeout(Duration::from_secs(5), f.follower.follow(0, &f.config))
+        .await
+        .expect("the follow must not wait for the interval");
+
+    followed.expect("follow");
+    assert!(f.follower.is_current(0));
+    assert_eq!(version_of(&f.cache, 0, 1), Some(1));
+}
+
+#[tokio::test]
+async fn a_slow_broker_does_not_make_another_brokers_partition_stale() {
+    let cluster = MockCluster::new(2).expect("two mock brokers");
+    cluster
+        .create_topic(CHANGELOG_TOPIC, 2, 1)
+        .expect("create the topic");
+    cluster
+        .partition_leader(CHANGELOG_TOPIC, 0, Some(1))
+        .expect("lead partition 0 from broker 1");
+    cluster
+        .partition_leader(CHANGELOG_TOPIC, 1, Some(2))
+        .expect("lead partition 1 from broker 2");
+    let stale_after_a_second = FollowConfig {
+        staleness_threshold: Duration::from_secs(1),
+        ..FOLLOW
+    };
+    let f = following("slow-broker", &cluster, stale_after_a_second);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+
+    cluster
+        .broker_round_trip_time(2, Duration::from_secs(3))
+        .expect("slow broker 2 down");
+    eventually("the slow broker's partition to go stale", || {
+        !f.follower.is_current(1)
+    })
+    .await;
+
+    // Each partition is asked about on its own, so partition 0 goes on being confirmed.
+    let watched = Instant::now();
+    while watched.elapsed() < Duration::from_secs(2) {
+        assert!(f.follower.is_current(0));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn releasing_a_partition_leaves_the_others_followed_and_it_can_be_followed_again() {
+    let (cluster, producer) = create_mock_kafka().await;
+    let f = following("release", &cluster, FOLLOW);
+    f.follower.follow(0, &f.config).await.expect("follow 0");
+    f.follower.follow(1, &f.config).await.expect("follow 1");
+
+    f.follower.release(0);
+    produce_person_to_partition(&producer, 0, &make_person(1, 1)).await;
+    produce_person_to_partition(&producer, 1, &make_person(1, 2)).await;
+    eventually("the other partition's record", || {
+        version_of(&f.cache, 1, 2) == Some(1)
+    })
+    .await;
+    assert!(!f.cache.has_partition(0));
+
+    f.follower
+        .follow(0, &f.config)
+        .await
+        .expect("follow 0 again");
+    produce_person_to_partition(&producer, 0, &make_person(1, 3)).await;
+    eventually("a record written after it was followed again", || {
+        version_of(&f.cache, 0, 3) == Some(1)
+    })
+    .await;
+    assert_eq!(f.follower.consumers(), 1);
 }
 
 #[tokio::test]
@@ -287,9 +969,18 @@ async fn a_fill_reads_each_record_once_when_markers_end_its_chunks() {
         .fetch_watermarks(&topic.topic, 0, Duration::from_secs(5))
         .expect("watermarks");
 
-    let stats = fill_source(&cfg, &FILL, &pools, &serving(&cache), &source, 0, end)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &FILL,
+        &unpaced(),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        end,
+    )
+    .await
+    .expect("fill should succeed");
 
     let filled: Vec<i64> = (1..=3)
         .filter(|person_id| version_of(&cache, 0, *person_id).is_some())
@@ -302,15 +993,49 @@ async fn a_fill_reads_each_record_once_when_markers_end_its_chunks() {
 }
 
 #[tokio::test]
+async fn a_fill_waits_on_its_pace_between_chunks() {
+    let cache = PartitionedCache::new(1 << 20);
+    let (_cluster, cfg, pools, upper) = warmed_over_applied_history(&cache).await;
+    let source = WarmSource::live(CHANGELOG_TOPIC, None, 0);
+    let started = std::time::Instant::now();
+
+    // Six offsets in chunks of two at two a second: the third chunk is read two seconds in.
+    let stats = fill_source(
+        &cfg,
+        &FILL,
+        &FillPace::new(2),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        upper,
+    )
+    .await
+    .expect("fill should succeed");
+
+    assert_eq!(stats.records, 6);
+    assert!(started.elapsed() >= Duration::from_secs(2));
+}
+
+#[tokio::test]
 async fn a_fill_restores_the_newest_applied_record_of_each_live_person() {
     let cache = PartitionedCache::new(1 << 20);
     let (_cluster, cfg, pools, upper) = warmed_over_applied_history(&cache).await;
     assert_eq!(version_of(&cache, 0, 1), None);
 
     let source = WarmSource::live(CHANGELOG_TOPIC, None, 0);
-    let stats = fill_source(&cfg, &FILL, &pools, &serving(&cache), &source, 0, upper)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &FILL,
+        &unpaced(),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        upper,
+    )
+    .await
+    .expect("fill should succeed");
 
     assert_eq!((stats.end, stats.records), (FillEnd::Bound, 6));
     assert_eq!(version_of(&cache, 0, 1), Some(3));
@@ -353,9 +1078,18 @@ async fn a_chunk_larger_than_the_caches_room_keeps_its_newest_persons_and_ends_t
     };
 
     let upper = history.len() as i64;
-    let stats = fill_source(&cfg, &fill, &pools, &serving(&cache), &source, 0, upper)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &fill,
+        &unpaced(),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        upper,
+    )
+    .await
+    .expect("fill should succeed");
 
     assert_eq!((stats.end, stats.inserted), (FillEnd::Budget, 1));
     assert_eq!(version_of(&cache, 0, 4), Some(1));
@@ -381,9 +1115,18 @@ async fn a_fill_stops_inside_a_chunk_once_the_cache_has_no_room() {
         ..FILL
     };
 
-    let stats = fill_source(&cfg, &fill, &pools, &serving(&cache), &source, 0, PERSONS)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &fill,
+        &unpaced(),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        PERSONS,
+    )
+    .await
+    .expect("fill should succeed");
 
     assert_eq!(stats.end, FillEnd::Budget);
     assert!(stats.inserted > 0 && stats.inserted < PERSONS as u64);
@@ -428,6 +1171,7 @@ async fn a_fill_leaves_a_person_put_since_the_warm_alone() {
     let stats = fill_source(
         &cfg,
         &one_chunk,
+        &unpaced(),
         &pools,
         &serving(&cache),
         &source,
@@ -454,17 +1198,35 @@ async fn a_fill_stops_when_the_cache_has_no_room_or_tracks_no_puts() {
         room_fraction: 0.0,
         ..FILL
     };
-    let stats = fill_source(&cfg, &no_room, &pools, &serving(&full), &source, 0, upper)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &no_room,
+        &unpaced(),
+        &pools,
+        &serving(&full),
+        &source,
+        0,
+        upper,
+    )
+    .await
+    .expect("fill should succeed");
     assert_eq!((stats.end, stats.inserted), (FillEnd::Budget, 0));
 
     let untracked = PartitionedCache::new(1 << 20);
     let (_cluster, cfg, pools, upper) = warmed_over_applied_history(&untracked).await;
     serving(&untracked).stop_tracking_puts();
-    let stats = fill_source(&cfg, &FILL, &pools, &serving(&untracked), &source, 0, upper)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &FILL,
+        &unpaced(),
+        &pools,
+        &serving(&untracked),
+        &source,
+        0,
+        upper,
+    )
+    .await
+    .expect("fill should succeed");
     assert_eq!((stats.end, stats.inserted), (FillEnd::Stopped, 0));
 }
 
@@ -479,9 +1241,18 @@ async fn a_fill_never_inserts_into_a_later_build_of_its_partition() {
     cache.publish_warmed_partition(0);
 
     let source = WarmSource::live(CHANGELOG_TOPIC, None, 0);
-    let stats = fill_source(&cfg, &FILL, &pools, &first_build, &source, 0, upper)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &FILL,
+        &unpaced(),
+        &pools,
+        &first_build,
+        &source,
+        0,
+        upper,
+    )
+    .await
+    .expect("fill should succeed");
 
     assert!(stats.inserted > 0);
     assert_eq!(version_of(&cache, 0, 1), None);
@@ -518,9 +1289,18 @@ async fn a_fill_over_many_chunks_reads_every_record_once() {
         ..FILL
     };
 
-    let stats = fill_source(&cfg, &fill, &pools, &serving(&cache), &source, 0, PERSONS)
-        .await
-        .expect("fill should succeed");
+    let stats = fill_source(
+        &cfg,
+        &fill,
+        &unpaced(),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        PERSONS,
+    )
+    .await
+    .expect("fill should succeed");
 
     assert_eq!(
         (stats.records, stats.inserted),
@@ -541,7 +1321,17 @@ async fn a_fill_fails_on_a_record_it_cannot_decode() {
     cache.publish_warmed_partition(0);
     let source = WarmSource::live(CHANGELOG_TOPIC, None, 0);
 
-    let failed = fill_source(&cfg, &FILL, &pools, &serving(&cache), &source, 0, 3).await;
+    let failed = fill_source(
+        &cfg,
+        &FILL,
+        &unpaced(),
+        &pools,
+        &serving(&cache),
+        &source,
+        0,
+        3,
+    )
+    .await;
 
     assert!(failed.is_err());
     assert_eq!(version_of(&cache, 0, 2), None);
@@ -830,8 +1620,6 @@ async fn warming_fails_loudly_on_properties_json_error() {
         uuid: "00000000-0000-0000-0000-000000000002".to_string(),
         team_id: 1,
         properties: vec![0xFFu8; 16], // not valid JSON
-        properties_last_updated_at: Vec::new(),
-        properties_last_operation: Vec::new(),
         created_at: 1700000000,
         version: 1,
         is_identified: false,
@@ -1564,7 +2352,7 @@ async fn a_restart_warms_the_old_generations_congruent_tail_for_its_keys() {
         },
         WarmSource::live(&new_topic.topic, None, 1),
     ];
-    warm_from_sources(&cfg, &pools, &cache, &dirty_index, 1, &sources, false)
+    warm_from_sources(&cfg, &pools, &cache, Some(&dirty_index), 1, &sources, false)
         .await
         .expect("warm from the old tail");
 
@@ -1681,7 +2469,7 @@ async fn an_applied_old_record_never_shadows_a_newer_applied_live_one() {
         },
         WarmSource::live(&new_topic.topic, None, 0),
     ];
-    warm_from_sources(&cfg, &pools, &cache, &dirty_index, 0, &sources, false)
+    warm_from_sources(&cfg, &pools, &cache, Some(&dirty_index), 0, &sources, false)
         .await
         .expect("warm across generations");
 

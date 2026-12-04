@@ -30,13 +30,7 @@ jobs:
         outputs:
             is-new-version: ${{ steps.check-package-version.outputs.is-new-version }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-              with:
-                  sparse-checkout: |
-                      /common/hogql_parser/package.json
-                      /.github/scripts/post-reminder-section.mjs
-                      /frontend/bin/ci-report/update-ci-report.mjs
-                  sparse-checkout-cone-mode: false
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Check if common/hogql_parser/ has changed
               id: changed-files
@@ -50,7 +44,7 @@ jobs:
 
             - name: Check package version and detect an update
               id: check-package-version
-              uses: PostHog/check-package-version@f540540cb12d45ec3c58d42dbf1d60070ed2d268 # v2.1.1
+              uses: PostHog/check-package-version@abc438f5bf4810ab941c4919f570d7f7f4e89473 # v2.1.2
               with:
                   path: common/hogql_parser
 
@@ -92,12 +86,7 @@ jobs:
             (github.event_name == 'workflow_dispatch' ||
             github.event.pull_request.head.repo.full_name == 'PostHog/posthog')
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-              with:
-                  sparse-checkout: |
-                      /common/hogql_parser/
-                      /.github/actions/setup-emsdk/
-                  sparse-checkout-cone-mode: false
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Setup Emscripten for WASM build
               uses: ./.github/actions/setup-emsdk
@@ -128,7 +117,7 @@ jobs:
             contents: read
             id-token: write
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Download dist artifact
               uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -137,7 +126,7 @@ jobs:
                   path: common/hogql_parser/dist
 
             - name: Set up Node.js
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   registry-url: https://registry.npmjs.org

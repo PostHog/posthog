@@ -1,5 +1,6 @@
 """Answers checks with the current access rules (`UserAccessControl`), so each decision matches today's."""
 
+from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any, cast
 from uuid import UUID
@@ -7,10 +8,10 @@ from uuid import UUID
 from posthog.models import OrganizationMembership, Team, User
 from posthog.organization_caching import get_cached_organization_membership
 from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
-from posthog.user_permissions import UserPermissions
+from posthog.user_permissions import UserPermissions, UserTeamPermissions
 
 from products.access_control.backend.facade import api as access_control_api
-from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
+from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef, PropertyAccessLevel
 from products.access_control.backend.facade.user_access_control import (
     RESOURCE_FALLBACK_MAP,
     AccessControlLevelMember,
@@ -33,6 +34,7 @@ RESOURCE_LEVELS: dict[Action, AccessControlLevelResource] = {
     Action.CREATE: "editor",
     Action.MANAGE_ACCESS: "manager",
 }
+PROPERTY_VALUE_ACTIONS = (Action.QUERY, Action.EDIT)
 
 _Level = OrganizationMembership.Level
 _ADMIN_ACTIONS = dict.fromkeys((Action.EDIT, Action.DELETE, Action.SHARE, Action.MANAGE_ACCESS), _Level.ADMIN)
@@ -60,8 +62,28 @@ def check(requests: Sequence[CheckRequest], context: Context | None) -> list[boo
     if context is not None and context != Context():
         raise NotImplementedError("The current access rules read no request context.")
     session = current() or Session()
+    _load_subjects_by_project(session, requests)
     _load_projects(session, requests)
-    return [_check(session, request) for request in requests]
+    property_levels: dict[tuple[int, Subject | None], dict[str, PropertyAccessLevel] | None] = {}
+    results: list[bool] = []
+    for request in requests:
+        resource = request.resource
+        if resource.type == ResourceType.PROPERTY_VALUES:
+            if request.action not in PROPERTY_VALUE_ACTIONS:
+                raise ValueError(f"{request.action} does not apply to property values.")
+            if resource.id is None or resource.project_id is None:
+                raise ValueError("A property value check needs a project ID and a property definition ID.")
+            key = (resource.project_id, request.subject)
+            if key not in property_levels:
+                property_levels[key] = property_access_levels(session, resource.project_id, request.subject)
+            levels = property_levels[key]
+            results.append(
+                levels is not None
+                and property_level_allows(levels.get(resource.id, PropertyAccessLevel.READ_WRITE), request.action)
+            )
+        else:
+            results.append(_check(session, request))
+    return results
 
 
 def reuse(access: UserAccessControl, permissions: UserPermissions | None = None) -> None:
@@ -70,6 +92,7 @@ def reuse(access: UserAccessControl, permissions: UserPermissions | None = None)
     if session is None or not isinstance(access.user, User) or not session.can_cache():
         return
     key = _principal_key(access.user)
+    session.users.setdefault(access.user.pk, access.user)
     if access.team is not None:
         session.access.setdefault(key, access)
     elif (membership := access.organization_membership) is not None:
@@ -79,9 +102,34 @@ def reuse(access: UserAccessControl, permissions: UserPermissions | None = None)
 
 
 def permissions(resource: Resource, subject: Subject | None, context: Context | None) -> frozenset[Action]:
-    actions = list(MEMBERSHIP_LEVELS.get(resource.type, RESOURCE_LEVELS))
+    actions = (
+        PROPERTY_VALUE_ACTIONS
+        if resource.type == ResourceType.PROPERTY_VALUES
+        else tuple(MEMBERSHIP_LEVELS.get(resource.type, RESOURCE_LEVELS))
+    )
     results = check([CheckRequest(resource=resource, action=action, subject=subject) for action in actions], context)
     return frozenset(action for action, allowed in zip(actions, results, strict=True) if allowed)
+
+
+def property_access_levels(
+    session: Session, project_id: int, subject: Subject | None
+) -> dict[str, PropertyAccessLevel] | None:
+    principal = _principal(session, subject)
+    if principal is None:
+        return None
+    access = _access(session, principal, project_id)
+    if access is None or access.team is None:
+        return None
+    membership = access.organization_membership
+    if isinstance(principal, User) and (
+        membership is None or not _check_project(session, principal, project_id, Action.VIEW, _Level.MEMBER)
+    ):
+        return None
+    return access_control_api.get_property_access_levels(team=access.team, membership=membership)
+
+
+def property_level_allows(level: PropertyAccessLevel, action: Action) -> bool:
+    return level == PropertyAccessLevel.READ_WRITE if action == Action.EDIT else level.grants_access()
 
 
 def _check(session: Session, request: CheckRequest) -> bool:
@@ -160,7 +208,7 @@ def _check_membership(session: Session, request: CheckRequest) -> bool:
     else:
         organization_id = UUID(resource.id)
     membership = get_cached_organization_membership(organization_id, principal)
-    return membership is not None and membership.level >= level
+    return membership is not None and membership.effective_level >= level
 
 
 def _check_membership_type(session: Session, request: CheckRequest) -> bool:
@@ -189,14 +237,19 @@ def _check_project(
     team = cast(Team, access.team)
     if action == Action.MANAGE_ACCESS:
         return access.check_can_modify_access_levels_for_object(team)
-    user_level = _user_permissions(session, user).team(team).effective_membership_level
+    key = (user.pk, project_id)
+    user_level = (
+        session.project_levels[key]
+        if key in session.project_levels
+        else _user_permissions(session, user, access).team(team).effective_membership_level
+    )
     return user_level is not None and user_level >= level
 
 
-def _user_permissions(session: Session, user: User) -> UserPermissions:
+def _user_permissions(session: Session, user: User, access: UserAccessControl | None = None) -> UserPermissions:
     if user.pk in session.permissions:
         return session.permissions[user.pk]
-    permissions = UserPermissions(user)
+    permissions = UserPermissions(user, organization_membership=access.organization_membership if access else None)
     if session.can_cache():
         session.permissions[user.pk] = permissions
     return permissions
@@ -246,6 +299,34 @@ def _project_id(resource: Resource) -> int | None:
     if resource.type in MEMBERSHIP_LEVELS:
         return None
     return resource.project_id
+
+
+def _load_subjects_by_project(session: Session, requests: Sequence[CheckRequest]) -> None:
+    if len(requests) < 2 or not session.can_cache():
+        return
+    user_ids_by_project: dict[int, set[int]] = defaultdict(set)
+    for request in requests:
+        project_id = _project_id(request.resource)
+        user_id = request.subject.user_id if request.subject is not None else None
+        if project_id is not None and user_id is not None:
+            user_ids_by_project[project_id].add(user_id)
+
+    for team in Team.objects.filter(pk__in=[pk for pk, user_ids in user_ids_by_project.items() if len(user_ids) > 1]):
+        access_by_user = UserAccessControl.for_user_ids(user_ids=user_ids_by_project[team.pk], team=team)
+        for user_id, access in access_by_user.items():
+            member = access.organization_membership
+            if member is None:
+                continue
+            session.users.setdefault(user_id, access.user)
+            session.access.setdefault(_principal_key(access.user), access)
+            session.project_levels[(user_id, team.pk)] = UserTeamPermissions.resolve_membership_level(
+                organization=member.organization,
+                organization_membership=member,
+                team=team,
+                user=access.user,
+                preloaded_rows=[row for row in access._cached_access_controls if row.resource == "project"],
+                subject_role_ids=[str(role_id) for role_id in access._user_role_ids],
+            )
 
 
 def _load_projects(session: Session, requests: Sequence[CheckRequest]) -> None:

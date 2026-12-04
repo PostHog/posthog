@@ -10,6 +10,7 @@ import {
     findPostHogPermissionError,
     findTransportError,
     hasTimeoutCause,
+    isExpectedApiError,
     MissingOrganizationContextError,
     MissingProjectContextError,
     PostHogApiError,
@@ -31,7 +32,10 @@ import type {
     CachedOrg,
     CachedProject,
     CachedUser,
+    CredentialDefaultsState,
+    DefaultContextState,
     MetricCatalogContent,
+    OrgDataFreshness,
     PinnedActiveContext,
     SessionScopedState,
     State,
@@ -42,13 +46,21 @@ const CACHE_TTL_MS = 10 * 60 * 1000 // 10 minutes
 // its scopes are read again after this delay. Reconnecting the client does not help: same token.
 export const API_KEY_CACHE_TTL_MS = 2 * 60 * 1000 // 2 minutes
 const GATEWAY_TOOLS_CACHE_TTL_MS = 2 * 60 * 1000 // 2 minutes
-// An empty answer is re-read sooner so that newly added data shows up within a minute.
-const NO_DATA_CACHE_TTL_MS = 60 * 1000 // 1 minute
+const AVAILABILITY_CACHE_TTL_MS = 60 * 60 * 1000 // 60 minutes
+const AVAILABILITY_RETRY_AFTER_FAILURE_MS = 60 * 1000 // 1 minute
 // The integration list only adds a line to the environment prompt, so a slow response must not
 // hold `switch-project` for the full default request deadline. The caller serves the cached list.
 const INTEGRATION_KINDS_TIMEOUT_MS = 10 * 1000
 const BUSINESS_KNOWLEDGE_CONTENT_TIMEOUT_MS = 3 * 1000
 const METRIC_CATALOG_TIMEOUT_MS = 1000
+const ORG_DATA_FRESHNESS_TIMEOUT_MS = 3 * 1000
+// An organization's first data changes the answer, so an answer without data is read again sooner.
+const ORG_WITHOUT_DATA_TTL_MS = 60 * 1000 // 1 minute
+// The check only decides whether to keep a frozen default, and a timeout keeps it, so a slow
+// response must not hold the request for the full default request deadline.
+const DEFAULT_PROJECT_CHECK_TIMEOUT_MS = 5 * 1000
+const INBOX_FOR_YOU_COUNT_TIMEOUT_MS = 1000
+const INBOX_FOR_YOU_COUNT_CACHE_TTL_MS = 30 * 60 * 1000
 
 // Entitlement-related fields shared by both org shapes we read from — the
 // standalone org endpoint and the org embedded in `/api/users/@me/`.
@@ -65,7 +77,8 @@ export class StateManager {
         private readonly _api: ApiClient,
         private readonly _pinned?: PinnedActiveContext,
         private readonly _sessionCache?: ScopedCache<SessionScopedState>,
-        private readonly lookups = new StateLookupCache()
+        private readonly lookups = new StateLookupCache(),
+        private readonly _credentialCacheFor?: (ownerKey: string) => ScopedCache<CredentialDefaultsState>
     ) {}
 
     get pinnedContext(): PinnedActiveContext | undefined {
@@ -331,34 +344,164 @@ export class StateManager {
         return fresh
     }
 
-    private async _getDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
-        const sessionCache = this._pinned?.sessionScoped ? this._sessionCache : undefined
-        if (!sessionCache) {
-            return this._fetchDefaultOrganizationAndProject()
+    /**
+     * A client without a transport session has no store of its own that lives across calls. The
+     * token cache changes on every OAuth refresh, and the server mints a new `conversation_id` for
+     * each call that carries none. Without this store, each of those reads `current_team` again,
+     * and a project switch in the web app moves the agent to another project.
+     *
+     * This store is keyed by the user, the OAuth application and the teams and organizations the
+     * grant is scoped to, or by the token when the credential is not an OAuth token. Grants of one
+     * application with different scopes must not share a default, because a project that one grant
+     * cannot read would otherwise replace the default of a grant that can. A credential without
+     * `project:read` cannot check whether its frozen project still exists, so it does not freeze one.
+     */
+    private async _getCredentialDefaultsCache(): Promise<ScopedCache<CredentialDefaultsState> | undefined> {
+        if (!this._credentialCacheFor || this._usesProjectSecretKey) {
+            return undefined
         }
-        const saved = await sessionCache.get('defaultContext')
+        const apiKey = await this.getApiKey()
+        if (!hasScope(apiKey.scopes, 'project:read')) {
+            return undefined
+        }
+        const oauthClientId = await this._cache.get('oauthClientId')
+        const grantScope = JSON.stringify([
+            [...apiKey.scoped_teams].sort((a, b) => a - b),
+            [...apiKey.scoped_organizations].sort(),
+        ])
+        const ownerKey =
+            oauthClientId && apiKey.user_distinct_id
+                ? `oauth\0${oauthClientId}\0${apiKey.user_distinct_id}\0${grantScope}`
+                : `token\0${this._cache.scope}`
+        return this._credentialCacheFor(ownerKey)
+    }
+
+    /**
+     * A frozen project can be deleted, or the owner can lose access to it. Any other failure keeps
+     * the frozen project, because a transient error must not move the agent to another project.
+     * A missing scope says nothing about the project, so it also keeps it.
+     */
+    private async _hasLostDefaultProject(projectKey: string): Promise<boolean> {
+        const result = await this._api
+            .projects()
+            .get({ projectId: projectKey, timeoutMs: DEFAULT_PROJECT_CHECK_TIMEOUT_MS })
+            .catch(() => undefined)
+        if (!result) {
+            return false
+        }
+        if (result.success) {
+            const project: CachedProject = result.data
+            await Promise.all([
+                this._cache.set(`cachedProject:${projectKey}` as const, project),
+                this._cache.set(`cachedProjectFetchedAt:${projectKey}` as const, Date.now()),
+            ])
+            return false
+        }
+        const permissionError = findPostHogPermissionError(result.error)
+        if (permissionError) {
+            return !permissionError.missingScope
+        }
+        return result.error instanceof PostHogApiError && (result.error.status === 403 || result.error.status === 404)
+    }
+
+    private async _getFrozenProjectId(cache: ScopedCache<DefaultContextState>): Promise<number | undefined> {
+        const saved = await cache.get('defaultContext')
+        return saved?.projectId ?? (await cache.get('defaultProjectId'))
+    }
+
+    /**
+     * Every call without a handle seeds a new conversation from this store, so the check runs once
+     * per request in a batch, and not again while the last check of this store is fresh. The token
+     * cache's project timestamp cannot serve as that record, because a failed project read also
+     * sets it.
+     */
+    private async _dropInaccessibleDefault(cache: ScopedCache<CredentialDefaultsState>): Promise<void> {
+        const projectId = await this._getFrozenProjectId(cache)
+        if (projectId === undefined) {
+            // An organization without a project gives nothing to freeze and nothing to check. Read
+            // the default again on each pass, so that it follows the owner once a project exists.
+            await cache.delete('defaultContext')
+            return
+        }
+        if (!this.isCacheStale(await cache.get('defaultCheckedAt'))) {
+            return
+        }
+        const projectKey = String(projectId)
+        const lost = await this.lookups.get(this._cache.scope, `defaultProjectCheck:${projectKey}`, () =>
+            this._hasLostDefaultProject(projectKey)
+        )
+        if (!lost) {
+            await cache.set('defaultCheckedAt', Date.now())
+            return
+        }
+        // A concurrent request can drop the same project and seed a replacement during the check.
+        // Read the store again so that this request does not delete that replacement.
+        if ((await this._getFrozenProjectId(cache)) !== projectId) {
+            return
+        }
+        await Promise.all([
+            cache.delete('defaultContext'),
+            cache.delete('defaultProjectId'),
+            cache.delete('defaultCheckedAt'),
+        ])
+    }
+
+    private async _getFrozenDefaults(
+        cache: ScopedCache<DefaultContextState>,
+        seed: () => Promise<NonNullable<SessionScopedState['defaultContext']>>
+    ): Promise<NonNullable<SessionScopedState['defaultContext']>> {
+        const saved = await cache.get('defaultContext')
         if (saved) {
             if (saved.projectId !== undefined || !saved.organizationId) {
                 return saved
             }
-            const cachedProjectId = await sessionCache.get('defaultProjectId')
+            const cachedProjectId = await cache.get('defaultProjectId')
             if (cachedProjectId !== undefined) {
                 return { ...saved, projectId: cachedProjectId }
             }
             const projectId = await this._fetchDefaultProjectInOrganization(saved.organizationId)
             if (projectId !== undefined) {
-                await sessionCache.setIfAbsent('defaultProjectId', projectId)
+                await cache.setIfAbsent('defaultProjectId', projectId)
             }
-            return { ...saved, projectId: await sessionCache.get('defaultProjectId') }
+            return { ...saved, projectId: await cache.get('defaultProjectId') }
         }
-        const defaults = await this._fetchDefaultOrganizationAndProject()
+        const defaults = await seed()
         if (!defaults.organizationId && defaults.projectId === undefined) {
             return defaults
         }
-        if (await sessionCache.setIfAbsent('defaultContext', defaults)) {
+        if (await cache.setIfAbsent('defaultContext', defaults)) {
             return defaults
         }
-        return (await sessionCache.get('defaultContext')) ?? defaults
+        return (await cache.get('defaultContext')) ?? defaults
+    }
+
+    private async _getCredentialFrozenDefaults(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
+        const credentialCache = await this._getCredentialDefaultsCache()
+        if (!credentialCache) {
+            return this._fetchDefaultOrganizationAndProject()
+        }
+        await credentialCache.refreshTtl(['defaultContext', 'defaultProjectId', 'defaultCheckedAt'])
+        await this._dropInaccessibleDefault(credentialCache)
+        return this._getFrozenDefaults(credentialCache, async () => {
+            const defaults = await this._fetchDefaultOrganizationAndProject()
+            // The default was just read from the owner's current project, so it needs no check yet.
+            await credentialCache.set('defaultCheckedAt', Date.now())
+            return defaults
+        })
+    }
+
+    private async _getDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
+        if (!this._pinned) {
+            return this._getCredentialFrozenDefaults()
+        }
+        const sessionCache = this._pinned.sessionScoped ? this._sessionCache : undefined
+        if (!sessionCache) {
+            return this._fetchDefaultOrganizationAndProject()
+        }
+        const isUnpinned = !this._pinned.pin.organizationId && !this._pinned.pin.projectId
+        return this._getFrozenDefaults(sessionCache, () =>
+            isUnpinned ? this._getCredentialFrozenDefaults() : this._fetchDefaultOrganizationAndProject()
+        )
     }
 
     private async _fetchDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
@@ -453,16 +596,21 @@ export class StateManager {
         context: string,
         extra: Record<string, unknown> = {}
     ): Promise<void> {
+        if (isExpectedApiError(error)) {
+            return
+        }
         try {
             // This also reports key-refresh failures, so resolving the key again can recurse.
             const apiKey = await this._cache.get('apiKey').catch(() => undefined)
-            getPostHogClient().captureException(error, undefined, {
-                tag: 'mcp',
-                team: 'posthog_ai',
-                context,
-                transport_failure: findTransportError(error)?.failure,
-                ...extra,
-                suppress_analytics: apiKey?.suppress_analytics === true,
+            getPostHogClient().captureException(error, {
+                properties: {
+                    tag: 'mcp',
+                    team: 'posthog_ai',
+                    context,
+                    transport_failure: findTransportError(error)?.failure,
+                    ...extra,
+                    suppress_analytics: apiKey?.suppress_analytics === true,
+                },
             })
         } catch {
             // Never let observability break the request.
@@ -618,6 +766,7 @@ export class StateManager {
         /** Skip the error report when the fetch hits its deadline. Use it for optional data with a short timeout. */
         expectTimeouts?: boolean
         discardOnError?: (cached: State[D]) => boolean
+        retryAfterFailureMs?: number
     }): Promise<State[D]> {
         const [cached, fetchedAt] = (await Promise.all([
             this._cache.get(opts.cacheKey),
@@ -641,10 +790,15 @@ export class StateManager {
             ])
             return data as State[D]
         } catch (error) {
-            if (!(opts.expectTimeouts && hasTimeoutCause(error)) && !findPostHogPermissionError(error)) {
+            if (!(opts.expectTimeouts && hasTimeoutCause(error))) {
                 this._reportException(error, `get_or_fetch_${opts.name}`)
             }
-            await this._cache.set(opts.fetchedAtKey, Date.now() as State[F]).catch(() => {})
+            // Backdated so the entry goes stale again after the retry window, not after a full lifetime.
+            const fetchedAtAfterFailure =
+                opts.retryAfterFailureMs === undefined
+                    ? Date.now()
+                    : Date.now() - (ttlMs ?? CACHE_TTL_MS) + opts.retryAfterFailureMs
+            await this._cache.set(opts.fetchedAtKey, fetchedAtAfterFailure as State[F]).catch(() => {})
             if (opts.discardOnError?.(cached)) {
                 await this._cache.delete(opts.cacheKey).catch(() => {})
                 return undefined as State[D]
@@ -691,12 +845,60 @@ export class StateManager {
         })
     }
 
+    /** Undefined when the credential cannot read the organization or the read fails. */
+    async getOrFetchOrgDataFreshness(): Promise<OrgDataFreshness | undefined> {
+        const apiKey = await this.getApiKey()
+        // Organization endpoints reject project-scoped tokens, as in `getCachedOrFetchOrg`.
+        if (apiKey.scoped_teams.length > 0 || !hasScope(apiKey.scopes, 'organization:read')) {
+            return undefined
+        }
+        const orgId = await this._resolveOrganizationId()
+        if (!orgId) {
+            return undefined
+        }
+        const hasData = (freshness: OrgDataFreshness | undefined): boolean =>
+            freshness?.some((project) => project.freshness !== 'never') ?? false
+        return this.getOrFetchCached({
+            name: 'org_data_freshness',
+            cacheKey: `orgDataFreshness:${orgId}` as const,
+            fetchedAtKey: `orgDataFreshnessFetchedAt:${orgId}` as const,
+            fetcher: async () => {
+                const freshness = await this._api.request<Schemas.OrganizationDataFreshness>({
+                    method: 'GET',
+                    path: `/api/organizations/${encodeURIComponent(orgId)}/teams/data_freshness/`,
+                    timeoutMs: ORG_DATA_FRESHNESS_TIMEOUT_MS,
+                    signal: AbortSignal.timeout(ORG_DATA_FRESHNESS_TIMEOUT_MS),
+                })
+                return freshness.results.map(({ team_id, freshness }) => ({ team_id, freshness }))
+            },
+            ttlMs: (cached) => (hasData(cached) ? CACHE_TTL_MS : ORG_WITHOUT_DATA_TTL_MS),
+            expectTimeouts: true,
+            // A failed read must not keep serving an answer without data that may have changed since.
+            discardOnError: (cached) => !hasData(cached),
+        })
+    }
+
     async getCachedOrFetchProject(): Promise<CachedProject | undefined> {
         const projectId = await this.getProjectId()
         if (!projectId) {
             return undefined
         }
         return this._getCachedOrFetchProjectById(projectId)
+    }
+
+    // Unlike `getCachedOrFetchProject`, this throws when the read fails, because the cached copy outlives a
+    // membership the user has lost.
+    async fetchProject(): Promise<CachedProject> {
+        const projectId = await this.getProjectId()
+        const result = await this._api.projects().get({ projectId })
+        if (!result.success) {
+            throw result.error
+        }
+        await Promise.all([
+            this._cache.set(`cachedProject:${projectId}` as const, result.data),
+            this._cache.set(`cachedProjectFetchedAt:${projectId}` as const, Date.now()),
+        ])
+        return result.data
     }
 
     private async _getCachedOrFetchProjectById(projectId: string): Promise<CachedProject | undefined> {
@@ -754,7 +956,6 @@ export class StateManager {
         })
     }
 
-    /** An empty project is re-read on the short TTL, so a source the user just added gets its search guidance within a minute. */
     async getOrFetchBusinessKnowledgeContent(projectId: string): Promise<BusinessKnowledgeContent | undefined> {
         return this.getOrFetchCached({
             name: 'business_knowledge_content',
@@ -773,10 +974,18 @@ export class StateManager {
                         typeof availability.has_repositories === 'boolean' ? availability.has_repositories : undefined,
                 }
             },
-            ttlMs: (cached) =>
-                cached?.hasSources === false && cached.hasRepositories === false ? NO_DATA_CACHE_TTL_MS : CACHE_TTL_MS,
+            ttlMs: AVAILABILITY_CACHE_TTL_MS,
             expectTimeouts: true,
+            discardOnError: (cached) => cached?.hasSources === false && cached.hasRepositories === false,
+            retryAfterFailureMs: AVAILABILITY_RETRY_AFTER_FAILURE_MS,
         })
+    }
+
+    async clearBusinessKnowledgeContent(projectId: string): Promise<void> {
+        await Promise.all([
+            this._cache.delete(`businessKnowledgeContent:${projectId}`),
+            this._cache.delete(`businessKnowledgeContentFetchedAt:${projectId}`),
+        ])
     }
 
     async getOrFetchMetricCatalog(projectId: string): Promise<MetricCatalogContent | undefined> {
@@ -793,10 +1002,37 @@ export class StateManager {
                 })
                 return { hasMetrics: availability.has_metrics }
             },
-            ttlMs: (cached) => (cached?.hasMetrics === false ? NO_DATA_CACHE_TTL_MS : CACHE_TTL_MS),
+            ttlMs: AVAILABILITY_CACHE_TTL_MS,
             expectTimeouts: true,
             // A stale "no metrics" would keep agents skipping a metric saved since, so fall back to lookup.
             discardOnError: (cached) => cached?.hasMetrics === false,
+            retryAfterFailureMs: AVAILABILITY_RETRY_AFTER_FAILURE_MS,
+        })
+    }
+
+    // This cache is scoped to the credential, so the project in the key keeps one person's count from another's.
+    async getOrFetchInboxForYouCount(projectId: string): Promise<number | undefined> {
+        return this.getOrFetchCached({
+            name: 'inbox_for_you_count',
+            cacheKey: `inboxForYouCount:${projectId}` as const,
+            fetchedAtKey: `inboxForYouCountFetchedAt:${projectId}` as const,
+            fetcher: async () => {
+                const { count } = await this._api.request<{ count?: unknown }>({
+                    method: 'GET',
+                    path: `/api/projects/${encodeURIComponent(projectId)}/signals/reports/for_you_count/`,
+                    timeoutMs: INBOX_FOR_YOU_COUNT_TIMEOUT_MS,
+                    signal: AbortSignal.timeout(INBOX_FOR_YOU_COUNT_TIMEOUT_MS),
+                })
+                if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
+                    throw new Error('The inbox count response holds no count')
+                }
+                return count
+            },
+            ttlMs: INBOX_FOR_YOU_COUNT_CACHE_TTL_MS,
+            expectTimeouts: true,
+            // The exec text states the count as a fact, so no count is better than one from before a failed refresh.
+            discardOnError: () => true,
+            retryAfterFailureMs: AVAILABILITY_RETRY_AFTER_FAILURE_MS,
         })
     }
 

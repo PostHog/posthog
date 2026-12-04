@@ -247,6 +247,101 @@ def test_messages_resume_from_the_saved_chats_without_reading_their_page_again()
     assert [row["id"] for row in result.rows] == ["chat-2-m2"]
 
 
+RECIPIENT_TABLES = [
+    ("campaign_users", "/open/mkt/campaigns", "campaigns", "campaignUsers", "campaign-users", "campaignId"),
+    (
+        "one_time_msg_users",
+        "/open/mkt/one-time-msgs",
+        "oneTimeMsgs",
+        "oneTimeMsgUsers",
+        "one-time-msg-users",
+        "oneTimeMsgId",
+    ),
+]
+
+
+def recipient_responder(parent_path: str, parent_key: str, rows_key: str) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == parent_path:
+            if request.param("cursor") is None:
+                return page(parent_key, [{"id": "p1", "state": "sent"}, {"id": "p0", "state": "draft"}], "pc2")
+            return page(parent_key, [{"id": "gone", "state": "sent"}, {"id": "p2", "state": "sent"}])
+        parent_id = request.path.split("/")[4]
+        if parent_id == "gone":
+            return ScriptedResponse(status=404, json={"type": "notFoundError", "status": 404, "errors": []})
+        if request.param("cursor") is None:
+            return page(rows_key, [{"userId": f"{parent_id}-u1", "sent": 1711682915000}], next_cursor="r2")
+        return page(rows_key, [{"userId": f"{parent_id}-u2", "sent": "2024-03-29 03:28:37+00:00", "view": None}])
+
+    return respond
+
+
+@pytest.mark.parametrize(
+    ("table", "parent_path", "parent_key", "rows_key", "child_segment", "_parent_field"), RECIPIENT_TABLES
+)
+def test_recipients_list_every_parent_first_then_read_the_sent_recipients_of_each(
+    table: str, parent_path: str, parent_key: str, rows_key: str, child_segment: str, _parent_field: str
+) -> None:
+    result = driver().run(table, recipient_responder(parent_path, parent_key, rows_key))
+
+    assert result.raised is None
+    assert result.paths[:2] == [parent_path, parent_path]
+    child_requests = result.requests[2:]
+    # A draft was never sent, and a parent deleted after it was listed answers 404 and is skipped.
+    assert [request.path for request in child_requests] == [
+        f"{parent_path}/p1/{child_segment}",
+        f"{parent_path}/p1/{child_segment}",
+        f"{parent_path}/gone/{child_segment}",
+        f"{parent_path}/p2/{child_segment}",
+        f"{parent_path}/p2/{child_segment}",
+    ]
+    assert {(r.param("state"), r.param("sortOrder")) for r in child_requests} == {("sent", "asc")}
+    assert [row["userId"] for row in result.rows] == ["p1-u1", "p1-u2", "p2-u1", "p2-u2"]
+    assert result.rows[0]["sent"] == datetime(2024, 3, 29, 3, 28, 35, tzinfo=UTC)
+    assert result.rows[1]["sent"] == datetime(2024, 3, 29, 3, 28, 37, tzinfo=UTC)
+    assert result.committed_states[:2] == [
+        ChannelIOResumeConfig(pending_parent_ids=["p1", "gone", "p2"]),
+        ChannelIOResumeConfig(pending_parent_ids=["p1", "gone", "p2"], recipient_cursor="r2"),
+    ]
+
+
+def test_recipients_resume_at_the_saved_parent_and_cursor_without_listing_the_parents_again() -> None:
+    _, parent_path, parent_key, rows_key, child_segment, _ = RECIPIENT_TABLES[0]
+
+    result = driver().run(
+        "campaign_users",
+        recipient_responder(parent_path, parent_key, rows_key),
+        resume_state=ChannelIOResumeConfig(pending_parent_ids=["p2"], recipient_cursor="r2"),
+    )
+
+    assert result.raised is None
+    assert result.paths == [f"{parent_path}/p2/{child_segment}"]
+    assert result.requests[0].param("cursor") == "r2"
+    assert [row["userId"] for row in result.rows] == ["p2-u2"]
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_call_logs_read_30_day_windows_from_the_channel_creation_to_the_run_start(resumed: bool) -> None:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == "/open/channel":
+            return channel_response()
+        if int(request.param("from") or 0) == CHANNEL_CREATED_MS:
+            return ScriptedResponse(json=[{"channelId": "1", "createdAt": 1711682915000}])
+        return ScriptedResponse(json=[{"channelId": "1", "createdAt": "2024-03-29 03:28:37+00:00"}])
+
+    result = driver().run("call_logs", respond, resume_state=pinned_state(segment=1) if resumed else None)
+
+    assert result.raised is None
+    log_requests = [request for request in result.requests if request.path == "/open/meet/call/log"]
+    windows = [(int(r.param("from") or 0), int(r.param("to") or 0)) for r in log_requests]
+    assert windows == (WINDOWS[1:] if resumed else WINDOWS)
+    assert ("/open/channel" in result.paths) is not resumed
+    assert [row["createdAt"] for row in result.rows] == [
+        *([] if resumed else [datetime(2024, 3, 29, 3, 28, 35, tzinfo=UTC)]),
+        datetime(2024, 3, 29, 3, 28, 37, tzinfo=UTC),
+    ]
+
+
 def test_a_body_without_the_row_key_fails_instead_of_syncing_nothing() -> None:
     result = driver().run("groups", [ScriptedResponse(json={"nextCursor": None, "hasNext": False})])
 

@@ -1,5 +1,7 @@
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
 
+JSONAPI_MEDIA_TYPE = "application/vnd.api+json"
+
 
 @frozen
 class ScalrEndpoint:
@@ -9,7 +11,13 @@ class ScalrEndpoint:
     partition_key: str | None = "created_at"
     account_filter: bool = True
     include: str | None = None
-    per_workspace: bool = False
+    included_type: str | None = None
+    # A table whose IDs fill the `{parent_id}` placeholder in the path, one request series per parent row.
+    parent: str | None = None
+    # A fan-out run sends one Accept header to the parent list and to this route.
+    accept: str = JSONAPI_MEDIA_TYPE
+    # Sample capture keeps raw responses, so turn it off for routes whose responses hold secrets.
+    capture: bool = True
 
 
 ENDPOINTS = {
@@ -19,9 +27,39 @@ ENDPOINTS = {
     "runs": ScalrEndpoint(path="runs"),
     "users": ScalrEndpoint(path="users", sort="created-at", account_filter=False),
     # Plans have only a by-ID route, so read them as included resources of the run list.
-    "plans": ScalrEndpoint(path="runs", include="plan", partition_key=None),
+    "plans": ScalrEndpoint(path="runs", include="plan", included_type="plans", partition_key=None),
+    # Cost estimates and policy checks also have no list route, so they come from the run list too.
+    "cost_estimates": ScalrEndpoint(
+        path="runs", include="cost-estimate", included_type="cost-estimates", partition_key=None
+    ),
+    "policy_checks": ScalrEndpoint(
+        path="runs", include="policy-checks", included_type="policy-checks", partition_key=None
+    ),
+    # Tags have no creation time and can only be sorted by name.
+    "tags": ScalrEndpoint(path="tags", sort="name", account_filter=False, partition_key=None),
     # The route requires a workspace filter, so it fans out over workspaces.
-    "state_versions": ScalrEndpoint(path="state-versions", sort="created-at", account_filter=False, per_workspace=True),
+    "state_versions": ScalrEndpoint(
+        path="state-versions?filter[workspace]={parent_id}",
+        sort="created-at",
+        account_filter=False,
+        parent="workspaces",
+        # A sampled response would keep the state file that flatten_state_version removes.
+        capture=False,
+    ),
+    "account_users": ScalrEndpoint(path="account-users", sort="created-at", partition_key=None),
+    # The report is scoped to the token's account and documents no account filter or creation time.
+    "resource_usages": ScalrEndpoint(path="reports/resources", sort="name", account_filter=False, partition_key=None),
+    # Drift reports exist only per environment, and their rows are plain objects keyed by workspace.
+    "drifted_workspaces": ScalrEndpoint(
+        path="reports/environments/{parent_id}/drifted-workspaces?format=json",
+        sort="workspace-name",
+        primary_keys=("workspace_id",),
+        partition_key=None,
+        account_filter=False,
+        parent="environments",
+        # The drift report documents only application/json, and its environments parent is JSON:API.
+        accept=f"{JSONAPI_MEDIA_TYPE}, application/json",
+    ),
 }
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {

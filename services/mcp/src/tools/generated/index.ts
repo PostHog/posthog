@@ -35,6 +35,7 @@ import { GENERATED_TOOLS as error_tracking_alerts } from './error_tracking_alert
 import { GENERATED_TOOLS as experiments } from './experiments'
 import { GENERATED_TOOLS as feature_flags } from './feature_flags'
 import { GENERATED_TOOLS as field_notes } from './field_notes'
+import { GENERATED_TOOLS as groups } from './groups'
 import { GENERATED_TOOLS as health_issues } from './health_issues'
 import { GENERATED_TOOLS as integrations } from './integrations'
 import { GENERATED_TOOLS as logs } from './logs'
@@ -53,9 +54,9 @@ import { GENERATED_TOOLS as proxyRecords } from './proxy-records'
 import { GENERATED_TOOLS as queryWrappers } from './query-wrappers'
 import { GENERATED_TOOLS as release } from './release'
 import { GENERATED_TOOLS as reminders } from './reminders'
-import { GENERATED_TOOLS as replay } from './replay'
 import { GENERATED_TOOLS as replay_vision } from './replay_vision'
 import { GENERATED_TOOLS as review_hog } from './review_hog'
+import { GENERATED_TOOLS as session_replay } from './session_replay'
 import { GENERATED_TOOLS as signals } from './signals'
 import { GENERATED_TOOLS as skills } from './skills'
 import { GENERATED_TOOLS as stamphog } from './stamphog'
@@ -63,6 +64,7 @@ import { GENERATED_TOOLS as streamlit_apps } from './streamlit_apps'
 import { GENERATED_TOOLS as subscriptions } from './subscriptions'
 import { GENERATED_TOOLS as surveys } from './surveys'
 import { GENERATED_TOOLS as tasks } from './tasks'
+import { GENERATED_TOOLS as today } from './today'
 import { GENERATED_TOOLS as tracing } from './tracing'
 import { GENERATED_TOOLS as transactional_email_log } from './transactional_email_log'
 import { GENERATED_TOOLS as ui_customization } from './ui_customization'
@@ -73,6 +75,7 @@ import { GENERATED_TOOLS as warehouse_sources } from './warehouse_sources'
 import { GENERATED_TOOLS as warehouse_suggestions } from './warehouse_suggestions'
 import { GENERATED_TOOLS as web_analytics } from './web_analytics'
 import { GENERATED_TOOLS as wizard } from './wizard'
+import { GENERATED_TOOLS as workflow_email_log } from './workflow_email_log'
 import { GENERATED_TOOLS as workflows } from './workflows'
 
 export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = {
@@ -110,6 +113,7 @@ export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = 
     ...experiments,
     ...feature_flags,
     ...field_notes,
+    ...groups,
     ...health_issues,
     ...integrations,
     ...logs,
@@ -128,9 +132,9 @@ export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = 
     ...queryWrappers,
     ...release,
     ...reminders,
-    ...replay,
     ...replay_vision,
     ...review_hog,
+    ...session_replay,
     ...signals,
     ...skills,
     ...stamphog,
@@ -138,6 +142,7 @@ export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = 
     ...subscriptions,
     ...surveys,
     ...tasks,
+    ...today,
     ...tracing,
     ...transactional_email_log,
     ...ui_customization,
@@ -148,5 +153,6 @@ export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = 
     ...warehouse_suggestions,
     ...web_analytics,
     ...wizard,
+    ...workflow_email_log,
     ...workflows,
 }

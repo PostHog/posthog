@@ -188,10 +188,15 @@ class OwnershipSource:
 class Attestation:
     """A CI check that may lift deny categories for the files it vouches for.
 
-    `check` and `app_id` pin the check run to its publisher App, because any workflow can post a
-    check run under any name as github-actions. `lifts` names the deny categories the check may
-    lift, `paths` the files it may lift them for, and `sibling_files` the companion filenames that are
-    lifted with a file beside them. `title`, when set, is a pattern for the PR titles the publisher
+    `check` names the check run, and exactly one of two keys says who may publish its result.
+    `app_id` pins the check run to its publisher App, because any workflow can post a check run under
+    any name as github-actions. `workflow` instead names a default-branch workflow file, with the
+    `job` that publishes and the `events` it may run on. That job signs its check run with a GitHub
+    Actions OIDC token, and the server passes a result whose token, job and code it verified to the
+    engine (`WORKFLOW_PROOF_KEY`, see the backend's `workflow_proofs.py`). `lifts` names the deny
+    categories the check may lift. It may be empty only on an entry that pins its publisher, whose
+    proof then only covers an admitted bot's files. `paths` names the files it may lift them for, and `sibling_files` the
+    companion filenames that are lifted with a file beside them. `title`, when set, is a pattern for the PR titles the publisher
     posts a result for. A PR whose title does not match never waits for the check, because none is
     coming.
 
@@ -205,7 +210,6 @@ class Attestation:
 
     name: str
     check: str
-    app_id: int
     lifts: tuple[str, ...]
     paths: tuple[str, ...]
     sibling_files: tuple[str, ...] = ()
@@ -213,6 +217,10 @@ class Attestation:
     issuer: str = ""
     issuer_paths: tuple[str, ...] = ()
     title: str = ""
+    app_id: int | None = None
+    workflow: str = ""
+    job: str = ""
+    events: tuple[str, ...] = ()
 
     @property
     def pins_publisher(self) -> bool:
@@ -239,12 +247,16 @@ class BotAuthor:
     """A bot whose PRs the hosted server may admit to review.
 
     `login` and `id` together name one GitHub account, because a login can be renamed and claimed
-    by someone else while the numeric id cannot.
+    by someone else while the numeric id cannot. `attestations` names the entries whose proofs count
+    for this bot. Empty means every entry that pins its publisher. A bot whose credential other
+    workflows can reach must name only the lanes that check its own output, because an any-author
+    lane such as a revert proof would otherwise vouch for whatever that credential opens.
     """
 
     name: str
     login: str
     id: int
+    attestations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -353,8 +365,23 @@ _OPTIONAL_TOP_LEVEL_KEYS = {"deny_exceptions", "attestations", "bot_authors"}
 # GitHub Actions. Any workflow's GITHUB_TOKEN posts check runs as this App, so a result from it
 # proves nothing about who produced it.
 _GITHUB_ACTIONS_APP_ID = 15368
-_ATTESTATION_REQUIRED_KEYS = {"name", "check", "app_id", "lifts", "paths"}
-_ATTESTATION_KEYS = _ATTESTATION_REQUIRED_KEYS | {"sibling_files", "publisher_files", "issuer", "title"}
+_ATTESTATION_REQUIRED_KEYS = {"name", "check", "lifts", "paths"}
+_ATTESTATION_KEYS = _ATTESTATION_REQUIRED_KEYS | {
+    "app_id",
+    "workflow",
+    "job",
+    "events",
+    "sibling_files",
+    "publisher_files",
+    "issuer",
+    "title",
+}
+# A workflow publisher counts only on events whose workflow file GitHub always reads from the default
+# branch, which includes a `pull_request_target` run for a PR into any other branch. A `pull_request`
+# run uses the workflow the PR's merge holds, and `push` and `workflow_dispatch` run whatever any
+# writer pushed or chose, so none of them proves which code ran.
+WORKFLOW_PUBLISHER_EVENTS = ("workflow_run", "pull_request_target")
+_WORKFLOW_PATH_RE = re.compile(r"\.github/workflows/[A-Za-z0-9._-]+\.ya?ml")
 # Limits for an issuer manifest, the same ones the publisher's own parser holds it to.
 ISSUER_MANIFEST_MAX_BYTES = 16 * 1024
 ISSUER_MANIFEST_MAX_PATHS = 32
@@ -362,6 +389,7 @@ ISSUER_MANIFEST_MAX_PATHS = 32
 _ISSUER_PATH_RE = re.compile(r"[A-Za-z0-9._/-]+")
 _GLOB_CHARACTERS_RE = re.compile(r"[*?\[\]{}\\]")
 _BOT_AUTHOR_KEYS = {"name", "login", "id"}
+_OPTIONAL_BOT_AUTHOR_KEYS = {"attestations"}
 _DENY_SCOPES = {"any", "titles", "paths", "edit_paths"}
 _BREADTH_RULES = {"single-area", "not-cross-cutting"}
 
@@ -458,6 +486,21 @@ def _parse_deny(raw: Any, lockfile_names: Iterable[str]) -> dict[str, DenyCatego
     return deny
 
 
+def _require_workflow_publisher(entry: Mapping[str, Any], context: str) -> None:
+    workflow = entry["workflow"]
+    _require(
+        isinstance(workflow, str) and _WORKFLOW_PATH_RE.fullmatch(workflow) is not None,
+        f"{context}.workflow: must be a file directly under .github/workflows/",
+    )
+    job = entry.get("job")
+    _require(isinstance(job, str) and bool(job), f"{context}.job: must name the publishing job")
+    for event in _parse_string_list(entry.get("events"), f"{context}.events", non_empty=True):
+        _require(
+            event in WORKFLOW_PUBLISHER_EVENTS,
+            f"{context}.events: {event!r} does not run the default branch's workflow; use {list(WORKFLOW_PUBLISHER_EVENTS)}",
+        )
+
+
 def compile_deny_pattern(p: str, *, for_paths: bool) -> re.Pattern[str]:
     r"""Compile a single deny pattern into a case-insensitive regex.
 
@@ -505,11 +548,23 @@ def _parse_attestations(raw: Any, deny: Mapping[str, DenyCategory]) -> tuple[Att
         _require(
             isinstance(entry["check"], str) and bool(entry["check"]), f"{context}.check: must be a non-empty string"
         )
-        app_id = _require_positive_int(entry["app_id"], f"{context}.app_id")
         _require(
-            app_id != _GITHUB_ACTIONS_APP_ID, f"{context}.app_id: github-actions cannot attest, pin the publisher App"
+            ("app_id" in entry) != ("workflow" in entry), f"{context}: declares exactly one of app_id and workflow"
         )
-        lifts = _parse_string_list(entry["lifts"], f"{context}.lifts", non_empty=True)
+        app_id = None
+        workflow, job, events = "", "", ()
+        if "app_id" in entry:
+            _require(not ("job" in entry or "events" in entry), f"{context}: job and events go with workflow")
+            app_id = _require_positive_int(entry["app_id"], f"{context}.app_id")
+            _require(
+                app_id != _GITHUB_ACTIONS_APP_ID,
+                f"{context}.app_id: github-actions cannot attest, pin the publisher App",
+            )
+        else:
+            _require_workflow_publisher(entry, context)
+            workflow, job, events = entry["workflow"], entry["job"], tuple(entry["events"])
+        pins_publisher = "issuer" in entry or bool(entry.get("publisher_files"))
+        lifts = _parse_string_list(entry["lifts"], f"{context}.lifts", non_empty=not pins_publisher)
         for category in lifts:
             _require(category in deny, f"{context}.lifts: unknown deny category {category!r}")
             _require(category != "stamphog_policy", f"{context}.lifts: stamphog_policy cannot be lifted")
@@ -548,6 +603,9 @@ def _parse_attestations(raw: Any, deny: Mapping[str, DenyCategory]) -> tuple[Att
                 name=name,
                 check=entry["check"],
                 app_id=app_id,
+                workflow=workflow,
+                job=job,
+                events=events,
                 lifts=lifts,
                 paths=paths,
                 sibling_files=siblings,
@@ -630,20 +688,35 @@ def with_issuer_paths(policy: Policy, root: Path) -> Policy:
     return replace(policy, attestations=attestations)
 
 
-def _parse_bot_authors(raw: Any) -> tuple[BotAuthor, ...]:
+def _parse_bot_authors(raw: Any, attestations: tuple[Attestation, ...]) -> tuple[BotAuthor, ...]:
     _require(isinstance(raw, list), "bot_authors: must be a list")
     bot_authors: list[BotAuthor] = []
     for index, entry in enumerate(raw):
         context = f"bot_authors[{index}]"
         _require(isinstance(entry, dict), f"{context}: must be a mapping")
-        _require(set(entry) == _BOT_AUTHOR_KEYS, f"{context}: keys must be {sorted(_BOT_AUTHOR_KEYS)}")
+        _require(
+            _BOT_AUTHOR_KEYS <= set(entry) <= _BOT_AUTHOR_KEYS | _OPTIONAL_BOT_AUTHOR_KEYS,
+            f"{context}: keys must be {sorted(_BOT_AUTHOR_KEYS)} and optionally {sorted(_OPTIONAL_BOT_AUTHOR_KEYS)}",
+        )
         name, login = entry["name"], entry["login"]
         _require(isinstance(name, str) and bool(name), f"{context}.name: must be a non-empty string")
         _require(name not in {b.name for b in bot_authors}, f"{context}.name: duplicate {name!r}")
         # GitHub appends [bot] to every App's login, so a bare login names a person or a machine user.
         _require(isinstance(login, str) and login.endswith("[bot]"), f"{context}.login: must end with [bot]")
         _require(login not in {b.login for b in bot_authors}, f"{context}.login: duplicate {login!r}")
-        bot_authors.append(BotAuthor(name=name, login=login, id=_require_positive_int(entry["id"], f"{context}.id")))
+        pinned = {attestation.name for attestation in attestations if attestation.pins_publisher}
+        allowed = (
+            _parse_string_list(entry["attestations"], f"{context}.attestations", non_empty=True)
+            if "attestations" in entry
+            else ()
+        )
+        for attestation_name in allowed:
+            _require(
+                attestation_name in pinned,
+                f"{context}.attestations: {attestation_name!r} is not an attestation that pins its publisher",
+            )
+        user_id = _require_positive_int(entry["id"], f"{context}.id")
+        bot_authors.append(BotAuthor(name=name, login=login, id=user_id, attestations=allowed))
     return tuple(bot_authors)
 
 
@@ -970,6 +1043,7 @@ def _parse_policy(raw: Any, *, lockfile_names: Iterable[str], ownership_formats:
     overrides = _parse_overrides(raw["overrides"])
     _require_ceilings_cover_globals(size_gate, overrides)
     deny = _parse_deny(raw["deny"], lockfile_names)
+    attestations = _parse_attestations(raw.get("attestations", []), deny)
     return Policy(
         version=1,
         deny=deny,
@@ -981,8 +1055,8 @@ def _parse_policy(raw: Any, *, lockfile_names: Iterable[str], ownership_formats:
         familiarity=_parse_familiarity(raw["familiarity"]),
         ownership=_parse_ownership(raw["ownership"], ownership_formats),
         deny_exceptions=_parse_deny_exceptions(raw.get("deny_exceptions", {}), deny),
-        attestations=_parse_attestations(raw.get("attestations", []), deny),
-        bot_authors=_parse_bot_authors(raw.get("bot_authors", [])),
+        attestations=attestations,
+        bot_authors=_parse_bot_authors(raw.get("bot_authors", []), attestations),
     )
 
 

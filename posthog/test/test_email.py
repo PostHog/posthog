@@ -1,6 +1,7 @@
 import hashlib
 import smtplib
 import datetime
+import traceback
 import contextlib
 import dataclasses
 from decimal import Decimal
@@ -22,16 +23,17 @@ from django.utils import timezone
 
 import urllib3
 import requests
+import posthoganalytics
 from celery.exceptions import Retry
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 
 from posthog.email import (
     HTTP_SEND_RETRY_COUNTDOWNS_SECONDS,
-    WORKFLOWS_TEMPLATE_ID_MAP,
     EmailMessage,
     WorkflowsEmailError,
     _send_email,
+    _send_email_now,
     _send_via_http,
     _send_via_smtp,
     get_email_team_and_org_context,
@@ -39,8 +41,9 @@ from posthog.email import (
     sanitize_email_properties,
 )
 from posthog.models import Organization, Person, Team, User
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.messaging import MessagingRecord, get_email_hash, get_email_hashes
+from posthog.models.user import UserType
+from posthog.service_accounts.emails import generated_service_account_email
 from posthog.test.persons import (
     add_distinct_id as add_test_distinct_id,
     create_person as create_test_person,
@@ -114,18 +117,18 @@ class TestEmail(BaseTest):
         )  # This user should not get the emails
 
     def test_cant_send_emails_if_not_properly_configured(self) -> None:
-        with override_instance_config("EMAIL_HOST", None):
+        with override_settings(EMAIL_HOST=None):
             with self.assertRaises(ImproperlyConfigured) as e:
                 EmailMessage(campaign_key="test_campaign", subject="Subject", template_name="template")
             self.assertEqual(str(e.exception), "Email is not enabled in this instance.")
 
-        with override_instance_config("EMAIL_ENABLED", False):
+        with override_settings(EMAIL_ENABLED=False):
             with self.assertRaises(ImproperlyConfigured) as e:
                 EmailMessage(campaign_key="test_campaign", subject="Subject", template_name="template")
             self.assertEqual(str(e.exception), "Email is not enabled in this instance.")
 
         with (
-            override_instance_config("EMAIL_HOST", None),
+            override_settings(EMAIL_HOST=None),
             self.settings(
                 POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="http://us.posthog.com", DEBUG=False
             ),
@@ -134,7 +137,7 @@ class TestEmail(BaseTest):
                 EmailMessage(campaign_key="test_campaign", subject="Subject", template_name="template")
 
     def test_cant_send_same_campaign_twice(self) -> None:
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             sent_at = timezone.now()
 
             record, _ = MessagingRecord.objects.get_or_create(raw_email="test0@posthog.com", campaign_key="campaign_1")
@@ -160,8 +163,8 @@ class TestEmail(BaseTest):
             self.assertEqual(record.sent_at, sent_at)
 
     def test_applies_default_utm_tags(self) -> None:
-        with override_instance_config("EMAIL_HOST", "localhost"):
-            template = "async_migration_error"
+        with override_settings(EMAIL_HOST="localhost"):
+            template = "passkey_removed"
             message = EmailMessage(campaign_key="test_campaign", subject="Subject", template_name=template)
 
             assert (
@@ -175,9 +178,9 @@ class TestEmail(BaseTest):
         labels = {"outcome": "sent", "transport": "smtp"}
         before = REGISTRY.get_sample_value("posthog_email_send_total", labels) or 0.0
 
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             message = EmailMessage(
-                campaign_key="metric_test_campaign", subject="Subject", template_name="async_migration_error"
+                campaign_key="metric_test_campaign", subject="Subject", template_name="passkey_removed"
             )
             message.add_recipient("metric-test@posthog.com")
             message.send(send_async=False)
@@ -185,6 +188,73 @@ class TestEmail(BaseTest):
         self.assertEqual(len(mail.outbox), 1)
         after = REGISTRY.get_sample_value("posthog_email_send_total", labels) or 0.0
         self.assertEqual(after - before, 1.0)
+
+    @patch("posthog.email.ph_background_capture", side_effect=RuntimeError("capture down"))
+    def test_smtp_send_goes_out_when_the_capture_client_cannot_start(self, _capture: MagicMock) -> None:
+        with override_settings(EMAIL_HOST="localhost"):
+            message = EmailMessage(campaign_key="capture_down", subject="Subject", template_name="passkey_removed")
+            message.add_recipient("capture-down@posthog.com")
+            message.send(send_async=False)
+
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIsNotNone(MessagingRecord.objects.get(campaign_key="capture_down").sent_at)
+
+    @parameterized.expand(
+        [
+            ("with_a_person", ["person@example.com"], ["person@example.com"]),
+            ("alone", [], []),
+        ]
+    )
+    def test_generated_service_account_address_gets_no_email(
+        self, _name: str, other_recipients: list[str], expected_recipients: list[str]
+    ) -> None:
+        service_account = User.objects.create(type=UserType.SERVICE_ACCOUNT, first_name="Deploy bot")
+        service_account.email = generated_service_account_email(service_account.uuid)
+        service_account.save()
+
+        with override_settings(EMAIL_HOST="localhost"):
+            message = EmailMessage(
+                campaign_key="service_account_skip", subject="Subject", template_name="passkey_removed"
+            )
+            message.add_user_recipient(service_account)
+            for email in other_recipients:
+                message.add_recipient(email)
+            undeliverable = message.send(send_async=False)
+
+        self.assertEqual(undeliverable, [])
+        self.assertEqual([recipient for sent in mail.outbox for recipient in sent.to], expected_recipients)
+
+    def test_smtp_send_captures_the_send_with_the_instance_region(self) -> None:
+        events: list[dict[str, Any]] = []
+
+        def record_event(event: dict[str, Any]) -> dict[str, Any]:
+            events.append(event)
+            return event
+
+        client = posthoganalytics.Client("example-key", send=False, before_send=record_event)
+        client.super_properties = {"region": "US"}
+        with (
+            override_settings(EMAIL_HOST="localhost"),
+            self.settings(CLOUD_DEPLOYMENT="EU"),
+            patch("posthog.ph_client.get_client", return_value=client),
+            patch.dict("posthog.ph_client._background_clients", clear=True),
+        ):
+            message = EmailMessage(
+                campaign_key="capture_test_campaign", subject="Subject", template_name="passkey_removed"
+            )
+            message.add_recipient("capture-test@posthog.com")
+            message.send(send_async=False)
+
+        self.assertEqual([e["event"] for e in events], ["transactional email triggered"])
+        self.assertLessEqual(
+            {
+                "template_name": "passkey_removed",
+                "campaign_key": "capture_test_campaign",
+                "provider": "smtp",
+                "region": "EU",
+            }.items(),
+            events[0]["properties"].items(),
+        )
 
     @parameterized.expand(
         [
@@ -217,12 +287,13 @@ class TestEmail(BaseTest):
         before = REGISTRY.get_sample_value("posthog_email_send_total", failed_labels) or 0.0
 
         with (
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             patch("django.core.mail.backends.locmem.EmailBackend.send_messages", side_effect=exc),
         ):
             kwargs: dict[str, Any] = {
                 "to": [{"raw_email": f"{name}@posthog.com", "recipient": f"{name}@posthog.com"}],
                 "campaign_key": f"retry_{name}",
+                "template_name": "passkey_removed",
                 "subject": "Subject",
                 "txt_body": "",
                 "html_body": "<p>hi</p>",
@@ -242,7 +313,7 @@ class TestEmail(BaseTest):
         # accepted by the relay — otherwise the task's autoretry re-sends the whole batch and
         # duplicates the already-delivered emails. Each delivery commits its own `sent_at`.
         with (
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             patch(
                 "django.core.mail.backends.locmem.EmailBackend.send_messages",
                 side_effect=[1, smtplib.SMTPServerDisconnected("dropped mid-batch")],
@@ -254,6 +325,7 @@ class TestEmail(BaseTest):
                     {"raw_email": "second@posthog.com", "recipient": "second@posthog.com"},
                 ],
                 "campaign_key": "batch_transient",
+                "template_name": "passkey_removed",
                 "subject": "Subject",
                 "txt_body": "",
                 "html_body": "<p>hi</p>",
@@ -277,14 +349,15 @@ class TestEmail(BaseTest):
         # TimeoutError retry branch can never fire — so the backend must get a bounded timeout.
         mock_backend_cls = MagicMock()
         with (
-            override_instance_config("EMAIL_HOST", "localhost"),
-            override_instance_config("EMAIL_TIMEOUT", 17),
+            override_settings(EMAIL_HOST="localhost"),
+            override_settings(EMAIL_TIMEOUT=17),
             patch("posthog.email.import_string", return_value=mock_backend_cls),
             self.settings(EMAIL_BACKEND="some.smtp.Backend"),
         ):
             _send_via_smtp(
                 to=[{"raw_email": "t@posthog.com", "recipient": "t@posthog.com"}],
                 campaign_key="timeout_kwarg",
+                template_name="passkey_removed",
                 subject="Subject",
                 txt_body="",
                 html_body="<p>hi</p>",
@@ -473,7 +546,7 @@ class TestEmail(BaseTest):
             mock_post.return_value = MagicMock(status_code=status_code, text="error", json=MagicMock(return_value=body))
 
         with (
-            override_instance_config("EMAIL_HOST", ""),
+            override_settings(EMAIL_HOST=""),
             self.settings(
                 POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test",
                 POSTHOG_HOST="https://us.posthog.com",
@@ -532,6 +605,134 @@ class TestEmail(BaseTest):
         else:
             self.assertTrue(record is None or record.sent_at is None)
 
+    @parameterized.expand(
+        [
+            ("no_key_sends_over_smtp", False, "localhost", None, None, 1, "sent"),
+            ("workflows_accepts_without_smtp", True, None, 202, None, 0, "sent"),
+            ("workflows_accepts_while_the_relay_is_down", True, "localhost", 202, "relay_down", 0, "sent"),
+            ("workflows_refusal_retries_and_never_uses_smtp", True, "localhost", 400, None, 0, "retries"),
+            ("workflows_may_have_queued_retries", True, "localhost", 503, None, 0, "retries"),
+            ("undeliverable_address_is_dropped", True, "localhost", 422, "recipient_unreachable", 0, "dropped"),
+            ("smtp_only_template_skips_workflows", True, "localhost", None, "smtp_only", 1, "sent"),
+        ]
+    )
+    @patch("posthog.email.requests.post")
+    def test_rendered_email_goes_through_workflows_when_the_instance_has_its_key(
+        self,
+        _name: str,
+        has_key: bool,
+        email_host: str | None,
+        workflows_status: int | None,
+        condition: str | None,
+        expected_smtp_sends: int,
+        outcome: str,
+        mock_post: MagicMock,
+    ) -> None:
+        mock_post.return_value = MagicMock(
+            status_code=workflows_status,
+            text="error",
+            json=MagicMock(return_value={"message_id": "m1", "code": condition}),
+        )
+
+        with (
+            patch(
+                "django.core.mail.backends.locmem.EmailBackend.open",
+                side_effect=TimeoutError("relay down") if condition == "relay_down" else None,
+            ),
+            override_settings(EMAIL_HOST=email_host),
+            self.settings(
+                POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test" if has_key else "", POSTHOG_HOST="https://us.posthog.com"
+            ),
+        ):
+            message = EmailMessage(
+                campaign_key="smtp_routing",
+                subject="Subject",
+                template_name="customer_email_forwarding_verification"
+                if condition == "smtp_only"
+                else "passkey_removed",
+                reply_to="Support <a@b.com>, c@bücher.de, d@example.com.",
+            )
+            message.add_recipient("test@posthog.com")
+            if outcome == "retries":
+                with self.assertRaises(WorkflowsEmailError):
+                    message.send(send_async=False, retry=False)
+            else:
+                # The default synchronous send runs the Celery task eagerly, so this also checks its result.
+                undeliverable = message.send(send_async=False)
+                self.assertEqual(undeliverable, ["test@posthog.com"] if outcome == "dropped" else [])
+
+        self.assertEqual(len(mail.outbox), expected_smtp_sends)
+        uses_workflows = has_key and condition != "smtp_only"
+        self.assertEqual(mock_post.call_count, 1 if uses_workflows else 0)
+        if uses_workflows:
+            payload = mock_post.call_args.kwargs["json"]
+            self.assertEqual(payload["template_key"], "passkey_removed")
+            self.assertEqual(payload["subject"], "Subject")
+            self.assertIn("<html", payload["html"])
+            # Addresses the send API would refuse are left out instead of failing the email.
+            self.assertEqual(payload["reply_to"], ["a@b.com"])
+        record = MessagingRecord.objects.get(campaign_key="smtp_routing")
+        self.assertEqual(record.sent_at is not None, outcome == "sent")
+
+    @patch("posthog.email.requests.post")
+    def test_a_workflows_failure_does_not_hold_back_the_rest_of_the_batch(self, mock_post: MagicMock) -> None:
+        mock_post.side_effect = [
+            MagicMock(status_code=503, text="unavailable", json=MagicMock(return_value={})),
+            MagicMock(status_code=202, json=MagicMock(return_value={"message_id": "m2"})),
+        ]
+        with self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"):
+            message = EmailMessage(campaign_key="batch_routing", subject="Subject", template_name="passkey_removed")
+            message.add_recipient("failed@posthog.com")
+            message.add_recipient("accepted@posthog.com")
+            with self.assertRaises(WorkflowsEmailError):
+                message.send(send_async=False, retry=False)
+
+        for email, sent in [("failed@posthog.com", False), ("accepted@posthog.com", True)]:
+            record = MessagingRecord.objects.filter(raw_email=email, campaign_key="batch_routing").get()
+            self.assertEqual(record.sent_at is not None, sent)
+
+    @patch.object(_send_email, "apply_async")
+    @patch("posthog.email.requests.post")
+    def test_a_failed_commit_after_workflows_accepts_retries_through_workflows(
+        self, mock_post: MagicMock, mock_apply_async: MagicMock
+    ) -> None:
+        mock_post.return_value = MagicMock(status_code=202, json=MagicMock(return_value={"message_id": "m1"}))
+        original_save = MessagingRecord.save
+
+        def save_failing_once_sent(record: MessagingRecord, *args: Any, **kwargs: Any) -> None:
+            if record.sent_at is not None:
+                raise OperationalError("connection lost during commit")
+            original_save(record, *args, **kwargs)
+
+        with (
+            override_settings(EMAIL_HOST="localhost"),
+            self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"),
+        ):
+            message = EmailMessage(campaign_key="lost_commit", subject="Subject", template_name="passkey_removed")
+            message.add_recipient("commit@posthog.com")
+            with patch.object(MessagingRecord, "save", autospec=True, side_effect=save_failing_once_sent):
+                message.send(send_async=False)
+            _send_email_now(**mock_apply_async.call_args.kwargs["kwargs"])
+
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(mock_post.call_count, 2)
+        self.assertIsNotNone(MessagingRecord.objects.get(campaign_key="lost_commit").sent_at)
+
+    @patch("posthog.email.requests.post", side_effect=requests.exceptions.InvalidHeader("Bearer phs_secret_value"))
+    def test_a_network_error_from_workflows_never_carries_the_api_key(self, _post: MagicMock) -> None:
+        with (
+            override_settings(EMAIL_HOST="localhost"),
+            self.settings(
+                POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_secret_value", POSTHOG_HOST="https://us.posthog.com"
+            ),
+        ):
+            message = EmailMessage(campaign_key="header_leak", subject="Subject", template_name="passkey_removed")
+            message.add_recipient("leak@posthog.com")
+            with self.assertRaises(WorkflowsEmailError) as raised:
+                message.send(send_async=False, retry=False)
+
+        self.assertNotIn("phs_secret_value", "".join(traceback.format_exception(raised.exception)))
+
     @patch("posthog.email.ph_scoped_capture")
     @patch("posthog.email.requests.post")
     def test_retry_after_failing_to_mark_a_workflows_send_replays_it_under_the_same_key(
@@ -549,7 +750,7 @@ class TestEmail(BaseTest):
             original_save(record, *args, **kwargs)
 
         with (
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             self.settings(
                 POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test",
                 POSTHOG_HOST="https://us.posthog.com",
@@ -595,7 +796,7 @@ class TestEmail(BaseTest):
             patch("posthog.email.MessagingRecord.objects.get_or_create", side_effect=record_error)
             if record_error
             else contextlib.nullcontext(),
-            override_instance_config("EMAIL_HOST", "localhost"),
+            override_settings(EMAIL_HOST="localhost"),
             self.settings(
                 POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test",
                 POSTHOG_HOST="https://us.posthog.com",
@@ -615,6 +816,21 @@ class TestEmail(BaseTest):
         self.assertEqual(retry_kwargs["campaign_key"], "inline_campaign")
         # A worker still on the previous release rejects an argument it does not know.
         self.assertNotIn("retry_in_worker", retry_kwargs)
+
+    @patch.object(_send_email, "apply_async")
+    @patch("posthog.email.requests.post", side_effect=requests.ReadTimeout("no response"))
+    def test_a_rendered_email_retry_stays_on_workflows_for_previous_release_workers(
+        self, _post: MagicMock, mock_apply_async: MagicMock
+    ) -> None:
+        with (
+            override_settings(EMAIL_HOST="localhost"),
+            self.settings(POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test", POSTHOG_HOST="https://us.posthog.com"),
+        ):
+            message = EmailMessage(campaign_key="sticky_retry", subject="Subject", template_name="passkey_removed")
+            message.add_recipient("sticky@posthog.com")
+            message.send(send_async=False)
+
+        self.assertIs(mock_apply_async.call_args.kwargs["kwargs"]["workflows_only"], True)
 
     @parameterized.expand(
         [
@@ -654,7 +870,7 @@ class TestEmail(BaseTest):
         try:
             with (
                 patch("posthog.email.current_task", _send_email),
-                override_instance_config("EMAIL_HOST", "localhost"),
+                override_settings(EMAIL_HOST="localhost"),
                 self.settings(
                     POSTHOG_TRANSACTIONAL_EMAIL_API_KEY="phs_test",
                     POSTHOG_HOST="https://us.posthog.com",
@@ -852,7 +1068,7 @@ class TestEmail(BaseTest):
 
     def test_email_message_sanitizes_properties(self) -> None:
         # Test that EmailMessage constructor properly sanitizes template_context
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             template_context = {
                 "name": 'User"><img src=x onerror=alert(1)>',
                 "project_name": '<script>alert("XSS")</script>',
@@ -880,7 +1096,7 @@ class TestEmail(BaseTest):
 
     def test_add_recipient_sanitizes_name(self) -> None:
         # Test that add_recipient properly sanitizes the name parameter
-        with override_instance_config("EMAIL_HOST", "localhost"):
+        with override_settings(EMAIL_HOST="localhost"):
             message = EmailMessage(campaign_key="test_campaign", subject="Test subject", template_name="2fa_enabled")
 
             # Add recipient with a malicious name containing HTML/JavaScript
@@ -894,55 +1110,6 @@ class TestEmail(BaseTest):
 
             # Raw email should remain unchanged
             self.assertEqual(message.to[0]["raw_email"], "test@example.com")
-
-    def test_all_http_templates_are_registered_in_workflows_map(self) -> None:
-        # Every EmailMessage(use_http=True, template_name="X", ...) call in
-        # production code under posthog/ needs "X" in WORKFLOWS_TEMPLATE_ID_MAP.
-        # The HTTP sender raises "Unknown template name" if it
-        # isn't, and the Celery task wrapper swallows the exception via
-        # capture_exception. Without this test, a new transactional email
-        # added with a forgotten map entry sends zero emails and surfaces
-        # nothing user-visible.
-        import ast
-        from pathlib import Path
-
-        import posthog as posthog_pkg
-
-        posthog_root = Path(posthog_pkg.__file__).parent
-        sources = sorted(
-            p
-            for p in posthog_root.rglob("*.py")
-            if "/test/" not in str(p) and "/tests/" not in str(p) and not p.name.startswith("test_")
-        )
-
-        missing: dict[str, str] = {}  # template_name -> first source path that uses it
-        for source_path in sources:
-            try:
-                tree = ast.parse(source_path.read_text())
-            except SyntaxError:
-                continue
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                if not (isinstance(node.func, ast.Name) and node.func.id == "EmailMessage"):
-                    continue
-                kwargs = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
-                use_http = kwargs.get("use_http")
-                if not (isinstance(use_http, ast.Constant) and use_http.value is True):
-                    continue
-                template_name = kwargs.get("template_name")
-                if isinstance(template_name, ast.Constant) and isinstance(template_name.value, str):
-                    if template_name.value not in WORKFLOWS_TEMPLATE_ID_MAP:
-                        missing.setdefault(template_name.value, str(source_path.relative_to(posthog_root.parent)))
-
-        self.assertEqual(
-            missing,
-            {},
-            "These template_name values use use_http=True in production code but are missing "
-            "from WORKFLOWS_TEMPLATE_ID_MAP in posthog/email.py. Add a map entry pointing to "
-            "the Workflows message template ID, otherwise the sender will raise "
-            "'Unknown template name' at runtime and capture_exception will swallow it.",
-        )
 
 
 class TestMessagingHashSalt(BaseTest):

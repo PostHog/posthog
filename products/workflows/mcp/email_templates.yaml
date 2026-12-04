@@ -79,6 +79,8 @@ tools:
         description: >
             List email templates in the workflows library — metadata only; fetch a template's content with
             workflows-get-email-template. Templates are referenced from a workflow's function_email action.
+        exclude_params:
+            - tags
         param_overrides:
             basic:
                 default: true
@@ -109,7 +111,10 @@ tools:
             Transactional email set to Write, and send from their backend with posthog.emails.send in the Node.js or
             Python SDK, or POST /api/messaging/send/email/ with template.id in the body. Each send returns a message ID,
             and posthog.emails.get or GET /api/messaging/emails/{message_id}/ reads its status.
-        feature_flag: workflows-transactional-email-api
+        exclude_params:
+            - expected_type
+        inject_body:
+            expected_type: email
         response:
             exclude:
                 - content
@@ -209,7 +214,6 @@ tools:
                     start a new person when nobody has it, so pass the ID your app uses for this recipient to see the
                     email on their person. No events are captured when the project's engagement events setting is off or
                     when tracking turns engagement off for this send. The email goes out either way.
-        feature_flag: workflows-email-from-code
         confirmed_action:
             message: >
                 About to send the email '{subject}' to {to}. If this project has no verified sending domain, PostHog may
@@ -258,7 +262,6 @@ tools:
                     start a new person when nobody has it, so pass the ID your app uses for this recipient to see the
                     email on their person. No events are captured when the project's engagement events setting is off.
                     The email goes out either way.
-        feature_flag: workflows-transactional-email-api
         confirmed_action:
             message: |
                 About to send email template '{template_id}' to {to}. Reply 'confirm' to send it.

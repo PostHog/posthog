@@ -1,14 +1,17 @@
 import json
 import time
+from datetime import timedelta
 from typing import Any, cast
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.test.client import RequestFactory
+from django.utils import timezone
 
+import posthoganalytics
 from parameterized import parameterized
 from rest_framework.test import APIClient
 from structlog.testing import capture_logs
@@ -18,7 +21,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.slack_app.backend.api import _app_mention_ignore_reason
+from products.slack_app.backend.api import SLACK_MENTION_DROPPED_EVENT, _app_mention_ignore_reason
 from products.slack_app.backend.models import SlackSettings, SlackUserProfileCache
 from products.slack_app.backend.tests.helpers import sign_slack_request
 
@@ -74,11 +77,14 @@ class TestAppMentionIgnoreReason(SimpleTestCase):
 
 class TestPostHogCodeEventHandler(SimpleTestCase):
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
         self.signing_secret = "posthog-code-test-secret"
 
     def _post_event(self, payload: dict, **extra_headers) -> Any:
-        body = json.dumps(payload).encode()
+        return self._post_body(json.dumps(payload).encode(), **extra_headers)
+
+    def _post_body(self, body: bytes, **extra_headers) -> Any:
         signed = sign_slack_request(body, self.signing_secret)
         return self.client.post(
             "/slack/event-callback/",
@@ -88,6 +94,18 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             HTTP_X_SLACK_REQUEST_TIMESTAMP=signed.timestamp,
             **extra_headers,
         )
+
+    def _post_retry(self, payload: dict, retry_num: str, reason: str = "http_error") -> Any:
+        return self._post_event(payload, HTTP_X_SLACK_RETRY_NUM=retry_num, HTTP_X_SLACK_RETRY_REASON=reason)
+
+    @staticmethod
+    def _mention_payload(event_id: str) -> dict:
+        return {
+            "type": "event_callback",
+            "team_id": "T12345",
+            "event_id": event_id,
+            "event": {"type": "app_mention", "text": "hi", "channel": "C001", "user": "U123", "ts": "1234.5678"},
+        }
 
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
     def test_url_verification(self, mock_config):
@@ -102,22 +120,209 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
         response = self._post_event({"type": "url_verification", "challenge": "test"})
         assert response.status_code == 403
 
+    @parameterized.expand(
+        [
+            ("retry_without_a_failed_route_is_dropped", [("1", "handled_locally", 200)]),
+            (
+                "retry_after_proxy_failed_is_replayed",
+                [(None, "proxy_failed", 502), ("1", "handled_locally", 202)],
+            ),
+            (
+                "retry_after_a_replayed_retry_is_dropped",
+                [
+                    (None, "proxy_failed", 502),
+                    ("1", "handled_locally", 202),
+                    ("2", "handled_locally", 200),
+                ],
+            ),
+            (
+                "replayed_retry_that_fails_again_is_replayed_again",
+                [
+                    (None, "proxy_failed", 502),
+                    ("1", "proxy_failed", 502),
+                    ("2", "handled_locally", 202),
+                ],
+            ),
+            (
+                "replayed_retry_that_raises_is_replayed_again",
+                [
+                    (None, "proxy_failed", 502),
+                    ("1", RuntimeError("integration lookup failed"), 500),
+                    ("2", "handled_locally", 202),
+                ],
+            ),
+        ]
+    )
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch("posthoganalytics.capture_exception")
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
-    def test_retry_returns_200(self, mock_config):
+    def test_retry_is_dropped_unless_this_region_failed_to_route_the_event(
+        self,
+        _name,
+        deliveries: list[tuple[str | None, str | Exception, int]],
+        mock_config,
+        mock_route,
+        _mock_capture_exception,
+    ):
         mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
-        body = json.dumps({"type": "event_callback", "event": {"type": "app_mention"}}).encode()
-        signed = sign_slack_request(body, self.signing_secret)
-        response = self.client.post(
-            "/slack/event-callback/",
-            data=body,
-            content_type="application/json",
-            headers={
-                "x-slack-signature": signed.signature,
-                "x-slack-request-timestamp": signed.timestamp,
-                "x-slack-retry-num": "1",
-            },
+        self.client.raise_request_exception = False
+        payload = self._mention_payload("Ev_RETRY")
+        for retry_num, route_result, expected_status in deliveries:
+            mock_route.side_effect = route_result if isinstance(route_result, Exception) else None
+            mock_route.return_value = route_result
+            response = self._post_retry(payload, retry_num) if retry_num else self._post_event(payload)
+            assert response.status_code == expected_status, f"retry {retry_num}"
+
+    @parameterized.expand(
+        [
+            ("during_lookups_then_forward_fails", "lookups", 500, 502, 202),
+            ("during_forward_then_forward_fails", "forward", 500, 502, 202),
+            ("during_forward_then_forward_succeeds", "forward", 200, 202, 200),
+        ]
+    )
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
+    @patch("products.slack_app.backend.api.requests.request")
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_retry_during_the_first_attempt_is_deferred_until_it_has_an_outcome(
+        self,
+        _name,
+        retry_during: str,
+        forward_status: int,
+        expected_first_status: int,
+        expected_later_retry_status: int,
+        mock_config,
+        mock_route,
+        mock_request,
+    ):
+        from products.slack_app.backend.api import _proxy_event_and_return_route
+
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        payload = self._mention_payload("Ev_SLOW")
+        retry_statuses_during_first_attempt: list[int] = []
+
+        def send_retry(phase: str) -> None:
+            if phase == retry_during and not retry_statuses_during_first_attempt:
+                retry = self._post_retry(payload, "1", reason="http_timeout")
+                retry_statuses_during_first_attempt.append(retry.status_code)
+
+        def route_with_slow_lookups(request, *_args, **_kwargs):
+            send_retry("lookups")
+            return _proxy_event_and_return_route(request, "us.posthog.com")
+
+        def slow_forward(**_kwargs):
+            send_retry("forward")
+            return MagicMock(status_code=forward_status)
+
+        mock_route.side_effect = route_with_slow_lookups
+        mock_request.side_effect = slow_forward
+        first = self._post_event(payload)
+        mock_request.side_effect = None
+        mock_request.return_value = MagicMock(status_code=200)
+        later_retry = self._post_retry(payload, "2")
+
+        assert (retry_statuses_during_first_attempt, first.status_code, later_retry.status_code) == (
+            [503],
+            expected_first_status,
+            expected_later_retry_status,
         )
-        assert response.status_code == 200
+
+    @parameterized.expand(
+        [
+            ("unreadable_retry_state_drops_a_retry_that_has_a_failed_marker", True, "1", True, 200),
+            ("invalid_json_retry_is_dropped", False, "1", False, 200),
+            ("invalid_json_first_delivery_is_rejected", False, None, False, 400),
+        ]
+    )
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region", return_value="handled_locally")
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_retry_falls_back_to_dropping_when_its_state_cannot_be_read(
+        self,
+        _name,
+        valid_body: bool,
+        retry_num: str | None,
+        cache_fails: bool,
+        expected_status: int,
+        mock_config,
+        _mock_route,
+    ):
+        from products.slack_app.backend import api
+
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        api.cache.set(api._event_marker_key("event_route_failed", "Ev_STATE"), True)
+        body = json.dumps(self._mention_payload("Ev_STATE")).encode() if valid_body else b"not json"
+        retry_headers = (
+            {"HTTP_X_SLACK_RETRY_NUM": retry_num, "HTTP_X_SLACK_RETRY_REASON": "http_error"} if retry_num else {}
+        )
+        unreadable_cache = MagicMock(**{"get.side_effect": ConnectionError, "delete.side_effect": ConnectionError})
+
+        with patch("products.slack_app.backend.api.cache", unreadable_cache if cache_fails else api.cache):
+            response = self._post_body(body, **retry_headers)
+
+        assert response.status_code == expected_status
+
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_retry_is_not_dropped_when_the_first_attempt_fails_between_the_marker_reads(self, mock_config, mock_route):
+        from products.slack_app.backend import api
+
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        mock_route.return_value = "handled_locally"
+        payload = self._mention_payload("Ev_RACE")
+        real_cache = api.cache
+        real_cache.set(api._event_marker_key("event_in_flight", "Ev_RACE"), True)
+        marker_reads: list[str] = []
+
+        def finish_first_attempt_with_a_failed_route() -> None:
+            real_cache.set(api._event_marker_key("event_route_failed", "Ev_RACE"), True)
+            real_cache.delete(api._event_marker_key("event_in_flight", "Ev_RACE"))
+
+        class FirstAttemptFailsAfterTheFirstMarkerRead:
+            def __getattr__(self, name: str) -> Any:
+                operation = getattr(real_cache, name)
+                if name not in ("get", "delete"):
+                    return operation
+
+                def read_then_maybe_finish(key: str, *args: Any, **kwargs: Any) -> Any:
+                    result = operation(key, *args, **kwargs)
+                    if "Ev_RACE" in key and not marker_reads:
+                        marker_reads.append(key)
+                        finish_first_attempt_with_a_failed_route()
+                    return result
+
+                return read_then_maybe_finish
+
+        with patch("products.slack_app.backend.api.cache", FirstAttemptFailsAfterTheFirstMarkerRead()):
+            racing_retry = self._post_retry(payload, "1", reason="http_timeout")
+        later_retry = self._post_retry(payload, "2")
+
+        assert (racing_retry.status_code, later_retry.status_code) == (503, 202)
+
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
+    @patch("products.slack_app.backend.api.requests.request")
+    @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_replayed_retry_reaches_the_other_region_without_slack_retry_headers(
+        self, mock_config, mock_route, mock_request
+    ):
+        from products.slack_app.backend.api import REGION_PROXY_HEADER, _proxy_event_and_return_route
+
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        mock_route.side_effect = lambda request, *_args, **_kwargs: _proxy_event_and_return_route(
+            request, "us.posthog.com"
+        )
+        mock_request.side_effect = [MagicMock(status_code=500), MagicMock(status_code=200)]
+        payload = self._mention_payload("Ev_FORWARD")
+
+        first = self._post_event(payload)
+        retry = self._post_retry(payload, "1")
+
+        assert (first.status_code, retry.status_code) == (502, 202)
+        forwarded_headers = {key.lower(): value for key, value in mock_request.call_args.kwargs["headers"].items()}
+        assert "x-slack-retry-num" not in forwarded_headers
+        assert "x-slack-retry-reason" not in forwarded_headers
+        assert forwarded_headers[REGION_PROXY_HEADER.lower()] == "1"
 
     def test_method_not_allowed(self):
         response = self.client.get("/slack/event-callback/")
@@ -160,6 +365,26 @@ class TestPostHogCodeEventHandler(SimpleTestCase):
             mock_route.assert_called_once()
         else:
             mock_route.assert_not_called()
+
+    @patch(
+        "products.slack_app.backend.api.route_posthog_code_event_to_relevant_region", side_effect=RuntimeError("boom")
+    )
+    @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
+    def test_an_exception_while_routing_reaches_error_tracking_with_the_workspace(self, mock_config, _mock_route):
+        mock_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
+        tags_at_capture: list[dict] = []
+        self.client.raise_request_exception = False
+
+        with patch(
+            "posthoganalytics.capture_exception",
+            side_effect=lambda *_args, **_kwargs: tags_at_capture.append(posthoganalytics.get_tags()),
+        ):
+            response = self._post_event(
+                {"type": "event_callback", "team_id": "T12345", "event": {"type": "app_mention", "text": "hi"}}
+            )
+
+        assert response.status_code == 500
+        assert [tags.get("slack_team_id") for tags in tags_at_capture] == ["T12345"]
 
     @patch("products.slack_app.backend.api.route_posthog_code_event_to_relevant_region")
     @patch("products.slack_app.backend.api.SlackIntegration.slack_config")
@@ -313,6 +538,9 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             integration_id="T12345",
             sensitive_config={"access_token": "xoxb-second"},
         )
+        Integration.objects.filter(id=self.posthog_code_integration.id).update(
+            created_at=timezone.now() - timedelta(days=40, hours=1)
+        )
 
         from products.slack_app.backend.api import route_posthog_code_event_to_relevant_region
 
@@ -322,6 +550,7 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         mock_capture.assert_called_once()
         assert mock_capture.call_args.args[1] == "slack app uninstalled"
         assert mock_capture.call_args.kwargs["linked_project_count"] == 2
+        assert mock_capture.call_args.kwargs["days_since_first_connected"] == 40
 
     @patch("products.slack_app.backend.api._proxy_event_to_region")
     @patch("products.slack_app.backend.services.slack_user_info.SlackUserProfileCache.objects.filter")
@@ -1393,7 +1622,8 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             ("followup_with_partial_scopes", "channels:read,chat:write", True),
         ]
     )
-    @patch("products.slack_app.backend.api._post_slack_user_feedback")
+    @patch("products.slack_app.backend.api.posthoganalytics.capture")
+    @patch.object(SlackIntegration, "client", new_callable=PropertyMock)
     @patch("products.slack_app.backend.api.asyncio.run")
     @patch("products.slack_app.backend.api.sync_connect")
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
@@ -1404,7 +1634,8 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         seed_pending_picker: bool,
         mock_sync_connect,
         mock_asyncio_run,
-        mock_post_feedback,
+        mock_slack_client,
+        mock_capture,
     ):
         if scope_value is None:
             self.posthog_code_integration.config = {}
@@ -1446,10 +1677,21 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         mock_sync_connect.assert_not_called()
         mock_sync_connect.return_value.get_workflow_handle.assert_not_called()
         mock_asyncio_run.assert_not_called()
-        mock_post_feedback.assert_called_once()
+        mock_slack_client.return_value.chat_postMessage.assert_called_once()
 
-        feedback_text = mock_post_feedback.call_args.args[4]
+        feedback_text = mock_slack_client.return_value.chat_postMessage.call_args.kwargs["text"]
         assert "missing" in feedback_text.lower() and "reconnect" in feedback_text.lower()
+        dropped = next(
+            c.kwargs["properties"]
+            for c in mock_capture.call_args_list
+            if c.kwargs["event"] == SLACK_MENTION_DROPPED_EVENT
+        )
+        assert (dropped["drop_reason"], dropped["replied"], dropped["reply_surface"]) == (
+            "missing_scopes",
+            True,
+            "thread",
+        )
+        assert dropped["admin_notice_queued"] is True
         # The message enumerates scopes that are actually missing (e.g. app_mentions:read is
         # never in a pre-2026-05-04 install). Scopes the install already has must not appear.
         assert "app_mentions:read" in feedback_text
@@ -1513,6 +1755,12 @@ class TestChannelApprovalGate(TestCase):
         from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOPES
 
         cache.clear()
+        # The shared channels switch applies only behind the flag, which a test case turns on itself.
+        flag = patch(
+            "products.slack_app.backend.logic.shared_channels.is_slack_app_web_settings_enforced", return_value=False
+        )
+        flag.start()
+        self.addCleanup(flag.stop)
         self.factory = RequestFactory()
         self.organization = Organization.objects.create(name="Test Org")
         self.team = Team.objects.create(organization=self.organization, name="Test Team")
@@ -1589,6 +1837,62 @@ class TestChannelApprovalGate(TestCase):
         mock_sync_connect.assert_called_once()
         mock_sync_connect.return_value.start_workflow.assert_called_once()
         mock_asyncio_run.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("switch_ignored_without_the_flag", False, False, True, "workflow"),
+            ("switch_off_beats_an_approval", True, False, True, "turned_off"),
+            ("switch_on_still_needs_an_approval", True, True, False, "prompt"),
+            ("unset_switch_keeps_existing_approvals", True, None, True, "workflow"),
+            ("unset_switch_without_approvals_is_off", True, None, False, "turned_off"),
+        ]
+    )
+    @patch("products.slack_app.backend.api._post_slack_user_ephemeral", return_value=True)
+    @patch("products.slack_app.backend.api._post_channel_approval_prompt")
+    @patch("products.slack_app.backend.api.asyncio.run")
+    @patch("products.slack_app.backend.api.sync_connect")
+    @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
+    def test_workspace_switch_for_shared_channels(
+        self,
+        _name: str,
+        flag_on: bool,
+        switch: bool | None,
+        approved: bool,
+        expected: str,
+        mock_sync_connect,
+        mock_asyncio_run,
+        mock_prompt,
+        mock_ephemeral,
+    ):
+        from django.utils import timezone
+
+        from products.slack_app.backend.logic.shared_channels import SHARED_CHANNELS_TURNED_OFF_MESSAGE
+        from products.slack_app.backend.models import SlackChannel
+
+        if switch is not None:
+            SlackSettings.objects.create(slack_workspace_id="T12345", external_channels_enabled=switch)
+        if approved:
+            SlackChannel.objects.create(
+                slack_workspace_id="T12345", slack_channel_id="C_EXT", approved_at=timezone.now(), approved_by=self.user
+            )
+        request = self.factory.post("/slack/event-callback/", HTTP_HOST="us.posthog.com")
+
+        from products.slack_app.backend.api import ROUTE_HANDLED_LOCALLY, route_posthog_code_event_to_relevant_region
+
+        with patch(
+            "products.slack_app.backend.logic.shared_channels.is_slack_app_web_settings_enforced",
+            return_value=flag_on,
+        ):
+            result = route_posthog_code_event_to_relevant_region(
+                request, {**self.event, "thread_ts": "1234.5678"}, "T12345", is_ext_shared_channel=True
+            )
+
+        assert result == ROUTE_HANDLED_LOCALLY
+        assert mock_sync_connect.return_value.start_workflow.called is (expected == "workflow")
+        assert mock_prompt.called is (expected == "prompt")
+        # The notice lands in the thread the person mentioned PostHog in.
+        notices = [(c.args[3], c.args[4]) for c in mock_ephemeral.call_args_list]
+        assert (("1234.5678", SHARED_CHANNELS_TURNED_OFF_MESSAGE) in notices) is (expected == "turned_off")
 
     @patch("products.slack_app.backend.api._post_channel_approval_prompt")
     @patch("products.slack_app.backend.api.asyncio.run")
@@ -1712,9 +2016,16 @@ class TestAssistantEvents(TestCase):
         slack = patch("products.slack_app.backend.api.SlackIntegration")
         return load, resolve, usp, slack
 
-    def test_assistant_thread_started_sets_prompts_for_member(self):
-        load, resolve, usp, slack = self._patch_resolution(user=self.user)
-        with load, resolve, usp, slack as slack_cls:
+    @parameterized.expand([("member", True), ("non_member", False)])
+    def test_assistant_thread_started_is_counted_for_everyone_and_greets_only_members(self, _name, is_member):
+        load, resolve, usp, slack = self._patch_resolution(user=self.user if is_member else None)
+        with (
+            load,
+            resolve,
+            usp,
+            slack as slack_cls,
+            patch("products.slack_app.backend.analytics.ph_background_capture") as capture,
+        ):
             slack_cls.return_value.missing_scopes.return_value = set()
             self._route(
                 {
@@ -1722,18 +2033,11 @@ class TestAssistantEvents(TestCase):
                     "assistant_thread": {"user_id": "U123", "channel_id": "D001", "thread_ts": "111.222"},
                 }
             )
-            slack_cls.return_value.client.assistant_threads_setSuggestedPrompts.assert_called_once()
 
-    def test_assistant_thread_started_noop_for_non_member(self):
-        load, resolve, usp, slack = self._patch_resolution(user=None)
-        with load, resolve, usp, slack as slack_cls:
-            self._route(
-                {
-                    "type": "assistant_thread_started",
-                    "assistant_thread": {"user_id": "U123", "channel_id": "D001", "thread_ts": "111.222"},
-                }
-            )
-            slack_cls.return_value.client.assistant_threads_setSuggestedPrompts.assert_not_called()
+        assert slack_cls.return_value.client.assistant_threads_setSuggestedPrompts.called is is_member
+        captured = capture.return_value.call_args.kwargs
+        assert captured["event"] == "slack app assistant thread started"
+        assert captured["properties"]["posthog_user_identified"] is is_member
 
     def test_context_changed_caches_viewed_channel(self):
         from products.slack_app.backend.api import _get_assistant_channel_context

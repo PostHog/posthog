@@ -31,6 +31,7 @@ from products.warehouse_sources.sources.app_store_connect.settings import (
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    flatten_jsonapi,
     frozen,
     make_tracked_session,
     str_to_optional_list,
@@ -378,11 +379,9 @@ def _flatten_resource(resource: dict[str, Any]) -> dict[str, Any]:
     ``relationships`` is dropped: it holds link envelopes rather than data, and the related rows are
     already available as their own tables.
     """
-    attributes = resource.get("attributes")
-    row: dict[str, Any] = dict(attributes) if isinstance(attributes, dict) else {}
-    row["id"] = resource.get("id")
-    row["type"] = resource.get("type")
-    return row
+    return flatten_jsonapi(
+        {"id": resource.get("id"), "type": resource.get("type"), "attributes": resource.get("attributes")}
+    )
 
 
 class _ParseFailureCounter:
@@ -1126,6 +1125,12 @@ def _fetch_report(
     return _parse_report(response.content, report_date, failures)
 
 
+def _server_error_status(error: requests.HTTPError) -> int | None:
+    if error.response is not None and 500 <= error.response.status_code < 600:
+        return error.response.status_code
+    return None
+
+
 def _get_sales_report(
     session: requests.Session,
     config: AppStoreConnectEndpointConfig,
@@ -1162,9 +1167,29 @@ def _get_sales_report(
     vendor_check = _VendorNumberCheck(session, token_provider, logger, vendor_number)
     try:
         while report_date <= end and tolerated.days_fetched < SALES_REPORT_MAX_DAYS_PER_RUN:
-            rows = _fetch_report(
-                session, config, token_provider, logger, vendor_number, report_date, failures, tolerated, vendor_check
-            )
+            try:
+                rows = _fetch_report(
+                    session,
+                    config,
+                    token_provider,
+                    logger,
+                    vendor_number,
+                    report_date,
+                    failures,
+                    tolerated,
+                    vendor_check,
+                )
+            except requests.HTTPError as e:
+                status = _server_error_status(e)
+                if report_date != end or status is None:
+                    raise
+                # Apple can answer 5xx instead of 404 for the newest day while it still builds that
+                # report. No row of this day was read, so the next run starts at or before it.
+                logger.warning(
+                    f"App Store Connect: the newest report day is not available yet, stopping the walk. "
+                    f"endpoint={config.name}, report_date={report_date.isoformat()}, status={status}"
+                )
+                return
             tolerated.days_fetched += 1
             if rows:
                 tolerated.days_with_rows += 1

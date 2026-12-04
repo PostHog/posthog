@@ -23,12 +23,12 @@ jobs:
         outputs:
             oauth-proxy: ${{ steps.filter.outputs.oauth-proxy || 'true' }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
 
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -62,7 +62,7 @@ jobs:
         if: needs.changes.outputs.oauth-proxy != 'false'
         steps:
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       /*
@@ -81,7 +81,7 @@ jobs:
               with:
                   install-command: pnpm --filter=@posthog/auth-proxy... install --frozen-lockfile
 
-            - name: Type check (tsgo)
+            - name: Type check (tsc)
               run: cd services/oauth-proxy && pnpm typecheck
 
             - name: Run tests
@@ -90,7 +90,7 @@ jobs:
     oauth_proxy_tests:
         needs: [changes, build-and-test]
         name: OAuth Proxy Tests Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

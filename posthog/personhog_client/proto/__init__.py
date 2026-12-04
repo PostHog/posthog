@@ -115,8 +115,6 @@ from personhog.types.v1.person_pb2 import (
     PersonsResponse,
     SetPersonDistinctIdVersionFloorRequest,
     SetPersonDistinctIdVersionFloorResponse,
-    SetPersonVersionFloorRequest,
-    SetPersonVersionFloorResponse,
     SplitPersonRequest,
     SplitPersonResponse,
     SplitResult,

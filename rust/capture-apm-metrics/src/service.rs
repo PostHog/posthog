@@ -182,14 +182,25 @@ pub async fn export_metrics_http(
 
     let source = Source::otlp();
     let detector = &service.label_cardinality;
-    detector.observe(token, &rows, &source);
     let records_bytes = sum_kafka_metric_row_bytes(&rows);
     let gate = &service.series_label_gate;
     let labelled = gate.classify(token, &rows);
-    detector.note_new_series(token, &rows, labelled.new_series_rows(), &source);
+    // A full cache reports uncached series as new on every row, so they count as repeats.
+    let new_rows = if gate.cache_full(token) {
+        &[]
+    } else {
+        labelled.new_series_rows()
+    };
+    detector.observe(token, &rows, new_rows, &source);
+    detector.note_new_series(token, &rows, new_rows, &source);
     gate.strip_repeats(&mut rows, &labelled);
 
     let row_count = rows.len();
+    let flags = if rows.is_empty() {
+        None
+    } else {
+        detector.take_flags(token)
+    };
     if let Err(e) = service
         .sink
         .write_metrics(
@@ -198,9 +209,13 @@ pub async fn export_metrics_http(
             body.len() as u64,
             Some(records_bytes),
             timestamps_overridden,
+            flags.as_ref().map(|flags| flags.header()),
         )
         .await
     {
+        if let Some(flags) = flags {
+            detector.restore_flags(flags);
+        }
         error!("Failed to send metrics to Kafka: {}", e);
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,

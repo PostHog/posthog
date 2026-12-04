@@ -10,11 +10,14 @@ import {
     IconList,
     IconMinus,
     IconQuote,
+    IconShare,
+    IconSquare,
 } from '@posthog/icons'
 
 import { IconTextSize } from 'lib/lemon-ui/icons'
 
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
+import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
 
 export interface EmailBlockOption {
     key: string
@@ -83,8 +86,20 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         title: 'Columns',
         detail: 'Side by side content that stacks on phones',
         icon: <IconColumns />,
-        keywords: 'columns layout grid section side',
+        keywords: 'columns layout grid side',
         content: twoColumns,
+    },
+    {
+        key: 'section',
+        title: 'Section',
+        detail: 'A box with a background around blocks',
+        icon: <IconSquare />,
+        keywords: 'section box background card container group wrap panel',
+        content: {
+            type: 'emailSection',
+            attrs: { emailStyle: { backgroundColor: '#f5f5f5' } },
+            content: [{ type: 'paragraph' }],
+        },
     },
     {
         key: 'divider',
@@ -125,6 +140,14 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         icon: <IconQuote />,
         keywords: 'quote blockquote',
         content: { type: 'blockquote', content: [{ type: 'paragraph' }] },
+    },
+    {
+        key: 'social',
+        title: 'Social icons',
+        detail: 'Links to your social profiles',
+        icon: <IconShare />,
+        keywords: 'social icons facebook instagram linkedin x twitter youtube tiktok follow footer',
+        content: STARTER_SOCIAL_ICONS,
     },
     {
         key: 'html',

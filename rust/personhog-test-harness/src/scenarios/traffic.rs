@@ -123,6 +123,10 @@ fn validate_args(args: &TrafficArgs) -> Result<()> {
 /// traffic is about to measure.
 const SEED_CONCURRENCY: usize = 8;
 
+/// How long after an ack a probe write is read back through the follower router. Longer
+/// than a follower's end-check interval, so a healthy follower has been confirmed since.
+const FOLLOWED_READ_DELAY: Duration = Duration::from_secs(2);
+
 pub async fn run(args: TrafficArgs) -> Result<()> {
     validate_args(&args)?;
 
@@ -145,6 +149,13 @@ pub async fn run(args: TrafficArgs) -> Result<()> {
     }
     let client =
         HarnessClient::connect_with_channels(&args.router_url, args.router_channels).await?;
+    let followed = match &args.follower_router_url {
+        Some(url) => Some(consistency::FollowedReads::Observed {
+            client: HarnessClient::connect_with_channels(url, args.router_channels).await?,
+            after: FOLLOWED_READ_DELAY,
+        }),
+        None => None,
+    };
     let identity = IdentityClient::connect(&args.identity_url).await?;
     let lifecycle = LifecycleClient::connect(&args.identity_url).await?;
     let pool = PgPool::connect(&args.persons_db_url)
@@ -303,6 +314,7 @@ pub async fn run(args: TrafficArgs) -> Result<()> {
                 let duration = args.epoch;
                 let prober_count = prober_share(args.probers, team_ids.len(), lane_index, epoch);
                 let stop = shutdown.clone();
+                let followed = followed.clone();
                 tokio::spawn(async move {
                     consistency::run_probers(
                         &client,
@@ -313,6 +325,7 @@ pub async fn run(args: TrafficArgs) -> Result<()> {
                         &collector,
                         &state,
                         stop,
+                        followed,
                     )
                     .await
                 })
@@ -817,10 +830,9 @@ async fn sentinel_round_trip(
     let person_id: i64 = sqlx::query_scalar(&format!(
         r#"
         INSERT INTO {table} (
-            team_id, uuid, properties, properties_last_updated_at,
-            properties_last_operation, created_at, version, is_identified
+            team_id, uuid, properties, created_at, version, is_identified
         )
-        VALUES ($1, gen_random_uuid(), $2::jsonb, '{{}}'::jsonb, '{{}}'::jsonb, now(), 0, false)
+        VALUES ($1, gen_random_uuid(), $2::jsonb, now(), 0, false)
         RETURNING id
         "#
     ))
@@ -918,6 +930,7 @@ mod tests {
         TrafficArgs {
             chaos_etcd_namespace: None,
             router_url: "http://localhost:1".to_string(),
+            follower_router_url: None,
             identity_url: "http://localhost:2".to_string(),
             router_channels: DEFAULT_ROUTER_CHANNELS,
             enabled: true,

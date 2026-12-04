@@ -338,6 +338,15 @@ class PolicyContext:
                 raw_legacy[row["tool_name"]] = row["approval_state"]
         owner_id = installation.user_id if installation is not None else installation_owner_id
         caller_owns_installation = caller.user_id is not None and owner_id == caller.user_id
+        installation_disabled = {tool_name for tool_name, state in raw_legacy.items() if state == "do_not_use"}
+        if caller.kind == "member" and not caller_owns_installation and owner_id is not None:
+            # The owner's scope rows are server-wide, so they add the owner's restrictions without lifting this
+            # installation's own "Do not use".
+            raw_legacy.update(
+                MCPToolPolicy.objects.for_team(canonical_team_id, canonical=True)
+                .filter(scope_type="member", scope_user_id=owner_id, gateway_server_id=gateway_server_id)
+                .values_list("tool_name", "state")
+            )
         caller_legacy = {
             tool_name: legacy_state_for_caller(state, caller_owns_installation=caller_owns_installation)
             for tool_name, state in raw_legacy.items()
@@ -345,6 +354,11 @@ class PolicyContext:
         self._legacy_rows = {
             tool_name: state for tool_name, state in caller_legacy.items() if state != SYNC_DEFAULT_APPROVAL_STATE
         }
+        self._owner_disabled = (
+            set()
+            if caller_owns_installation
+            else installation_disabled | {tool_name for tool_name, state in raw_legacy.items() if state == "do_not_use"}
+        )
 
     @classmethod
     def for_agent_servers(
@@ -456,6 +470,9 @@ class PolicyContext:
                 rule_name=rule.name,
                 rule_description=rule.description,
             )
+
+        if tool_name in self._owner_disabled:
+            return ResolvedPolicy(state="do_not_use", decided_by="legacy", team_state=team_state)
 
         preference: tuple[str, str] | None = None
         if tool_name in self._scope_rows:

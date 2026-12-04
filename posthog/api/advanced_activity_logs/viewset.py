@@ -87,6 +87,40 @@ def restrict_canvas_activity(queryset: QuerySet[ActivityLog], team_id: int, user
     return queryset.exclude(Q(scope="Canvas") & ~Q(item_id__in=visible_ids))
 
 
+def restrict_dashboard_v2_activity(queryset: QuerySet[ActivityLog], team_id: int, user) -> QuerySet[ActivityLog]:
+    """Hide activity of v2 boards that the viewer's `dashboard` object rules keep them from opening.
+
+    Lazy imports keep the dashboards and authorization products off this module's path.
+    """
+    from products.authorization.backend.facade import api as authorization_api  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+    from products.dashboards.backend.facade import api as dashboards_api  # noqa: PLC0415
+    from products.dashboards.backend.facade.contracts import BoardListAccess  # noqa: PLC0415
+
+    # QUERY keeps every board for an org admin, as the board list does.
+    visible = authorization_api.list_objects(
+        resource=Resource(type=ResourceType.DASHBOARD, project_id=team_id),
+        action=Action.QUERY,
+        subject=Subject(user_id=user.id),
+    )
+    if visible.excluded and not visible.ids:
+        return queryset
+    # A capped list is neither excluded nor holds ids, so it hides every board but the viewer's own.
+    hidden_ids = dashboards_api.hidden_board_ids(
+        team_id,
+        BoardListAccess(
+            viewer_id=user.id,
+            only_allowed=not visible.excluded,
+            allowed_ids=frozenset() if visible.excluded else visible.ids,
+            blocked_ids=visible.ids if visible.excluded else frozenset(),
+        ),
+    )
+    if not hidden_ids:
+        return queryset
+    return queryset.exclude(Q(scope="Dashboard") & Q(detail__type="dashboard_v2") & Q(item_id__in=hidden_ids))
+
+
 def restrict_canvas_activity_for_org(queryset: QuerySet[ActivityLog], organization_id, user) -> QuerySet[ActivityLog]:
     """Org-wide equivalent of `restrict_canvas_activity`. The org route has no single
     `team_id`, so deny canvases hidden by channel visibility or source policy across the
@@ -446,6 +480,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
 
         return queryset
 
@@ -748,6 +783,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user)
 
         return queryset.order_by(*activity_log_ordering(self.request))
 
@@ -922,7 +958,7 @@ class OrganizationActivityLogPermission(BasePermission):
         except OrganizationMembership.DoesNotExist:
             return False
 
-        return membership.level >= OrganizationMembership.Level.ADMIN
+        return membership.effective_level >= OrganizationMembership.Level.ADMIN
 
 
 @extend_schema(tags=["activity_logs"], extensions={"x-product": "platform_features"})
