@@ -145,6 +145,15 @@ async function runSqlEvidence(
     return results
 }
 
+type EvidenceInput = NonNullable<Params['chapters'][number]['evidence']>[number]
+
+function evidenceUrl(baseUrl: string, item: EvidenceInput): string | null {
+    if (item.query) {
+        return `${baseUrl}${newInsightPath(item.query)}`
+    }
+    return item.insightShortId ? `${baseUrl}/insights/${item.insightShortId}` : (item.url ?? null)
+}
+
 function sqlProblems(chapters: Params['chapters'], sqlEvidence: Map<string, SqlEvidence>): string[] {
     return chapters.flatMap((chapter) =>
         (chapter.evidence ?? []).flatMap((item) => {
@@ -389,11 +398,7 @@ export async function buildExplanation(context: Context, params: Params): Promis
                 const sql = isSqlQuery(item.query) ? sqlEvidence.get(JSON.stringify(item.query)) : undefined
                 return {
                     text: item.text,
-                    url: item.query
-                        ? `${baseUrl}${newInsightPath(item.query)}`
-                        : item.insightShortId
-                          ? `${baseUrl}/insights/${item.insightShortId}`
-                          : (item.url ?? null),
+                    url: evidenceUrl(baseUrl, item),
                     query: item.query ?? null,
                     insightShortId: item.insightShortId ?? null,
                     redrawable: canRedraw,
