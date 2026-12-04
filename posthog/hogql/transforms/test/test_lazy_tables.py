@@ -43,7 +43,7 @@ from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.property_metadata import PropertyMetadata
 from posthog.hogql.query import execute_hogql_query
-from posthog.hogql.test.utils import pretty_print_in_tests
+from posthog.hogql.test.utils import as_app_query, pretty_print_in_tests
 
 from posthog.models import Organization, Team
 from posthog.schema_enums import PersonsArgMaxVersion
@@ -274,8 +274,7 @@ class TestWrappedEventJoins(SimpleTestCase):
         [
             ("key", "joined.properties.amount", "", {"properties___amount"}),
             ("document", "joined.properties", "", {"properties"}),
-            # The native table rejects a calculation on the whole document.
-            ("document_to_string", "toString(joined.properties)", "", {"properties"}, (False,)),
+            ("document_to_string", "toString(joined.properties)", "", {"properties"}),
             (
                 "document_and_key",
                 "joined.properties, joined.properties.amount",
@@ -286,10 +285,11 @@ class TestWrappedEventJoins(SimpleTestCase):
             ("order_by_only", "joined.uuid", "ORDER BY joined.properties.amount", {"uuid", "properties___amount"}),
         ]
     )
+    @as_app_query()
     def test_exports_the_document_only_for_whole_document_reads(
-        self, _name: str, select: str, clause: str, expected: set[str], natives: tuple[bool, ...] = (False, True)
+        self, _name: str, select: str, clause: str, expected: set[str]
     ) -> None:
-        for native in natives:
+        for native in (False, True):
             printed, _ = self._compile(f"SELECT {select} {WRAPPED_JOIN} {clause}", native=native)
             assert self._exports(printed, "joined", native) == expected, printed
 
@@ -653,6 +653,7 @@ class TestLazyJoins(BaseTest):
         )
         assert [(json.loads(document)["amount"], value) for document, value in result.results] == [("7", 8.0)]
 
+    @as_app_query()
     def test_wrapped_events_join_reads_each_alias_from_its_own_source(self) -> None:
         PropertyDefinition.objects.create(team=self.team, name="amount", property_type="Numeric")
         person_id = UUID("00000000-0000-4000-8000-000000000001")
@@ -663,7 +664,7 @@ class TestLazyJoins(BaseTest):
             team=self.team, event="second", distinct_id="user", person_id=person_id, properties={"amount": "11"}
         )
         result = execute_hogql_query(
-            "SELECT b.properties.amount, c.properties.amount, c.properties FROM events AS a "
+            "SELECT b.properties.amount, c.properties.amount, JSONExtractKeys(c.properties) FROM events AS a "
             "JOIN events AS b ON a.person_id = b.person_id JOIN events AS c ON a.person_id = c.person_id "
             "WHERE a.uuid = {first} AND b.uuid = {first} AND c.uuid = {second}",
             team=self.team,
@@ -672,9 +673,7 @@ class TestLazyJoins(BaseTest):
                 personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_ON_EVENTS
             ),
         )
-        assert [(first, second, list(json.loads(document))) for first, second, document in result.results] == [
-            (7.0, 11.0, ["amount"])
-        ]
+        assert [tuple(row) for row in result.results] == [(7.0, 11.0, ["amount"])]
 
     def test_wrapped_events_join_corrects_the_person_id_inside_the_wrapper(self) -> None:
         merged_from = _create_event(

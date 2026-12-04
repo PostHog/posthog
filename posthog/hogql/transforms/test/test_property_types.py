@@ -55,13 +55,14 @@ from posthog.hogql.property_planner import (
 )
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import resolve_types
-from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document, pretty_print_in_tests
+from posthog.hogql.test.utils import as_app_query, json_dynamic_read_sql, native_stored_document, pretty_print_in_tests
 from posthog.hogql.transforms.property_types import PropertySwapper, build_property_swapper
 from posthog.hogql.type_system import ComparisonCompatibility
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.events_json import EVENTS_JSON_DATA_TABLE, TEMPORARY_PROPERTIES_JSON_TYPE
 from posthog.clickhouse.query_tagging import AccessMethod, Feature, Product, tags_context
+from posthog.errors import ExposedCHQueryError
 from posthog.models import Team
 from posthog.models.event.sql import EVENTS_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
 from posthog.models.group.util import create_group
@@ -421,6 +422,15 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 ("events.properties.`$active_feature_flags`", "events._active_feature_flags"),
             ),
             (
+                "json_path_function_reads_document",
+                "SELECT JSON_VALUE(properties, '$feature_flags') FROM events",
+                True,
+                None,
+                None,
+                ("JSON_VALUE(", "JSONExtractKeysAndValuesRaw("),
+                ("mapApply(",),
+            ),
+            (
                 "native_restricted",
                 "SELECT properties.$feature_flags, properties.$active_feature_flags, "
                 "JSONHas(properties, '$feature_flags', 'secret') FROM events",
@@ -483,8 +493,21 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 ("'{\"$feature_flags\":'", f"'', {JSON_DROP_KEYS_CLICKHOUSE_NAME}("),
             ),
             (
+                "restricted_document_under_to_json_string",
+                "SELECT toJSONString(if(1, properties, properties)) FROM events",
+                True,
+                {RestrictedProperty(name="$feature/secret", property_type=PropertyDefinition.Type.EVENT)},
+                None,
+                (
+                    "mapFilter((key, value) -> not(has(",
+                    "'\"$active_feature_flags\":'",
+                    f"{JSON_DROP_KEYS_CLICKHOUSE_NAME}(",
+                ),
+                ("JSONMergePatch(", f"'', {JSON_DROP_KEYS_CLICKHOUSE_NAME}("),
+            ),
+            (
                 "whole_document_adds_temporary_keys",
-                "SELECT properties FROM events",
+                "SELECT properties, toString(properties) FROM events",
                 True,
                 None,
                 None,
@@ -493,6 +516,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
         ]
     )
+    @as_app_query()
     def test_feature_flag_property_compatibility_uses_the_schema_backed_map(
         self,
         _name: str,
@@ -589,6 +613,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 False,
             ),
             ("event_blob", "properties", PropertyDefinition.Type.EVENT, True),
+            ("event_serialized", "toJSONString(properties)", PropertyDefinition.Type.EVENT, True),
             ("person_direct", "poe.properties.$unparseable_properties", PropertyDefinition.Type.PERSON, False),
             (
                 "person_extract",
@@ -599,6 +624,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ("person_blob", "poe.properties", PropertyDefinition.Type.PERSON, True),
         ]
     )
+    @as_app_query()
     def test_quarantine_cannot_bypass_property_restrictions(
         self, _name: str, expression: str, property_type: int, blob: bool
     ) -> None:
@@ -727,6 +753,10 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
             ("aggregated_key_read", "SELECT countIf(properties.plan = 'free') FROM events"),
             ("key_function_on_aliased_document", "SELECT JSONHas(properties AS p, 'plan'), p FROM events"),
+            (
+                "computed_key_below_a_named_key",
+                "SELECT JSONExtractString(properties, 'address', concat('ci', 'ty')) FROM events",
+            ),
         ]
     )
     def test_native_events_table_keeps_key_reads_and_selected_documents(self, _name: str, select: str) -> None:
@@ -1255,6 +1285,7 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
             ("person", "poe.properties", PropertyDefinition.Type.PERSON),
         ]
     )
+    @as_app_query()
     def test_nested_restrictions_mask_parent_and_computed_key_reads(
         self, _name: str, field: str, property_type: int
     ) -> None:
@@ -1267,7 +1298,7 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
                 JSONHas({field}, '$groups', 'organization'),
                 JSONHas({field}, '$groups', if(event = 'synthetic', 'organization', 'project')),
                 JSONHas({field}, '$groups', 'project'),
-                tuple({field})
+                toJSONString(tuple({field}))
             FROM events"""
         )
         with patch("posthog.hogql.printer.utils.build_property_swapper"):
@@ -1298,7 +1329,7 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
             0,
             0,
             1,
-            ('{"$groups":{"project":"visible"}}',),
+            '["{\\"$groups\\":{\\"project\\":\\"visible\\"}}"]',
         )
 
     def test_person_restriction_masks_set_containers_on_events(self) -> None:
@@ -2455,8 +2486,6 @@ class TestEventsSchemaStorageSemantics(ClickhouseTestMixin, HypothesisDjangoTest
             assert native[2] == legacy[2]
 
 
-# Most keys here are computed per row, which the native table rejects on a whole document, so the cases that run this
-# select read the legacy table only.
 _RUNTIME_JSON_KEY_SELECT = (
     "SELECT JSONExtractString(properties, properties.k), JSONHas(properties, properties.k), "
     "JSONType(properties, properties.k), JSONExtractRaw(properties, concat('sec', 'ret')), "
@@ -2474,6 +2503,7 @@ _RUNTIME_JSON_KEY_SELECT = (
     reason="requires both event tables created by the new-schema CI variant (#63448)",
 )
 class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
+    @as_app_query()
     def test_feature_flag_interfaces_work_across_event_schemas(self) -> None:
         native_uuid = _create_event(
             team=self.team,
@@ -2602,13 +2632,15 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         }
         restricted = execute_hogql_query(
             "SELECT properties, JSONHas(properties, '$feature_flags', concat('sec', 'ret')), "
-            "properties.$active_feature_flags "
+            "properties.$active_feature_flags, toJSONString(if(1, properties, properties)) "
             f"FROM events WHERE uuid = '{native_uuid}'",
             team=self.team,
             context=restricted_context,
         )
         assert restricted.results is not None
         restricted_document = json.loads(restricted.results[0][0])
+        # The masked document is a String, so toJSONString quotes it, as it quotes the legacy String column.
+        assert json.loads(json.loads(restricted.results[0][3])) == restricted_document
         assert "$feature_flags" not in restricted_document
         # The fixture sends "true" as a string, which the cleaner stores as `$true`, so it comes back as a string.
         assert {key: value for key, value in restricted_document.items() if key.startswith("$feature/")} == {
@@ -2649,6 +2681,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         )
         assert inactive.results == [("[]", 1, 1)]
 
+    @as_app_query()
     def test_sdk_flag_properties_read_the_same_on_both_schemas(self) -> None:
         sdk_uuid = _create_event(
             team=self.team,
@@ -2684,7 +2717,8 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         flush_persons_and_events()
 
         query = (
-            "SELECT properties, JSONLength(properties, '$active_feature_flags'), "
+            "SELECT properties, toString(properties), arraySort(JSONExtractKeys(properties)), "
+            "JSONLength(properties, '$active_feature_flags'), "
             "arraySort(JSONExtractArrayRaw(properties, '$active_feature_flags')), "
             "JSONExtractBool(properties, '$feature/checkout'), JSONExtractBool(properties, '$feature/named-true'), "
             "JSONExtractRaw(properties, '$feature/named-true'), JSONType(properties, '$feature/named-false'), "
@@ -2698,7 +2732,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             f"FROM events WHERE uuid = '{sdk_uuid}' ORDER BY flag"
         )
 
-        def read(use_new_events_schema: bool) -> tuple[dict[str, Any], tuple[Any, ...], list[Any]]:
+        def read(use_new_events_schema: bool) -> tuple[dict[str, Any], dict[str, Any], tuple[Any, ...], list[Any]]:
             context = HogQLContext(
                 team_id=self.team.pk, enable_select_queries=True, use_new_events_schema=use_new_events_schema
             )
@@ -2707,7 +2741,9 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             assert reads.results is not None and exploded.results is not None
             document = json.loads(reads.results[0][0])
             document["$active_feature_flags"] = sorted(document["$active_feature_flags"])
-            return document, tuple(reads.results[0][1:]), exploded.results
+            stringified = json.loads(reads.results[0][1])
+            stringified["$active_feature_flags"] = sorted(stringified["$active_feature_flags"])
+            return document, stringified, tuple(reads.results[0][2:]), exploded.results
 
         native = read(use_new_events_schema=True)
         assert native == read(use_new_events_schema=False)
@@ -2721,7 +2757,16 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             "$feature/named-true": "true",
             "$active_feature_flags": ["checkout", "named-false", "named-true", "variant"],
         }
-        assert native[1] == (
+        assert native[2] == (
+            [
+                "$active_feature_flags",
+                "$browser",
+                "$feature/checkout",
+                "$feature/disabled",
+                "$feature/named-false",
+                "$feature/named-true",
+                "$feature/variant",
+            ],
             4,
             active_flags,
             1,
@@ -2734,7 +2779,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             "true",
             active_flags,
         )
-        assert native[2] == [(flag,) for flag in active_flags]
+        assert native[3] == [(flag,) for flag in active_flags]
 
         def read_flags(
             query: str, use_new_events_schema: bool, restricted: set[str] | None = None
@@ -2813,6 +2858,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         # A comparison of `$feature/a.b` sees the flag exactly when its read does.
         assert native_restricted[4] == (native_restricted[3] == "dotted")
 
+    @as_app_query()
     def test_moved_mutation_properties_read_the_same_on_both_schemas(self) -> None:
         event_uuid = _create_event(
             team=self.team,
@@ -2868,7 +2914,8 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             ], use_new_events_schema
 
         document_query = (
-            "SELECT properties, (SELECT properties.$set.email FROM (SELECT * FROM events WHERE uuid = {uuid})) "
+            "SELECT properties, toString(properties), arraySort(JSONExtractKeys(properties)), "
+            "(SELECT properties.$set.email FROM (SELECT * FROM events WHERE uuid = {uuid})) "
             f"FROM events WHERE uuid = '{event_uuid}'"
         ).replace("{uuid}", f"'{event_uuid}'")
         restricted_plan = {RestrictedProperty(name="$set.plan", property_type=PropertyDefinition.Type.EVENT)}
@@ -2883,8 +2930,13 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                 )
                 response = execute_hogql_query(document_query, team=self.team, context=context)
                 assert response.results is not None
-                document, from_subquery = response.results[0]
-                documents[(use_new_events_schema, with_restriction)] = (json.loads(document), from_subquery)
+                document, stringified, keys, from_subquery = response.results[0]
+                documents[(use_new_events_schema, with_restriction)] = (
+                    json.loads(document),
+                    json.loads(stringified),
+                    keys,
+                    from_subquery,
+                )
         assert documents[(True, False)] == documents[(False, False)]
         assert documents[(True, True)] == documents[(False, True)]
         assert documents[(True, False)] == (
@@ -2895,13 +2947,20 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                 "$sdk_debug_replay_flushed_size": 42,
                 "$browser": "Firefox",
             },
+            {
+                "$set": {"email": "user@example.com", "plan": {"tier": "pro"}},
+                "$set_once": {"initial_referrer": "https://example.com", "is_beta": True},
+                "$unset": ["old_key"],
+                "$sdk_debug_replay_flushed_size": 42,
+                "$browser": "Firefox",
+            },
+            ["$browser", "$sdk_debug_replay_flushed_size", "$set", "$set_once", "$unset"],
             "user@example.com",
         )
         assert documents[(True, True)][0]["$set"] == {"email": "user@example.com"}
 
         # One call per registered JSON function, so a newly registered function fails here until native reads the
-        # moved key. isValidJSON and JSONArrayLength take no key path. JSON_VALUE takes a JSON path, not a key, and
-        # the native table rejects it on a whole document.
+        # moved key. isValidJSON and JSONArrayLength take no key path.
         moved_key_calls = {
             "JSONHas": "JSONHas(properties, '$set', 'email')",
             "JSONLength": "JSONLength(properties, '$set')",
@@ -2917,8 +2976,9 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             "JSONExtractArrayRaw": "JSONExtractArrayRaw(properties, '$unset')",
             "JSONExtractKeysAndValues": "JSONExtractKeysAndValues(properties, '$set_once', 'String')",
             "JSONExtractKeysAndValuesRaw": "JSONExtractKeysAndValuesRaw(properties, '$set_once')",
+            "JSON_VALUE": "JSON_VALUE(properties, '$.\"$set\".email')",
         }
-        assert set(moved_key_calls) | {"isValidJSON", "JSONArrayLength", "JSON_VALUE"} == set(JSON_FUNCTIONS)
+        assert set(moved_key_calls) | {"isValidJSON", "JSONArrayLength"} == set(JSON_FUNCTIONS)
         legacy_row, native_row = (
             execute_hogql_query(
                 f"SELECT {', '.join(moved_key_calls.values())} FROM events WHERE uuid = '{event_uuid}'",
@@ -2937,8 +2997,8 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                 "$set",
                 "SELECT properties.$set.email, JSONExtractRaw(properties, '$set'), JSONHas(properties, '$set'), "
                 "JSONLength(properties, '$set'), JSONExtractKeys(properties, '$set'), "
-                "properties.$set_once.initial_referrer",
-                (None, "", 0, 0, [], "https://example.com"),
+                "properties.$set_once.initial_referrer, JSON_VALUE(properties, '$.\"$set\".email')",
+                (None, "", 0, 0, [], "https://example.com", ""),
             ),
             (
                 "$set.plan",
@@ -2961,6 +3021,34 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             )
             assert restricted.results == [expected], restricted_name
 
+    @as_app_query()
+    def test_computed_feature_flag_key_fails_on_the_native_table(self) -> None:
+        _create_event(
+            team=self.team,
+            distinct_id="computed-flag-key",
+            event="computed-flag-key",
+            properties={"$feature/checkout": "control", "$active_feature_flags": ["checkout"]},
+        )
+        flush_persons_and_events()
+        query = (
+            "SELECT JSONExtractString(properties, concat('$feature/', 'checkout')) "
+            "FROM events WHERE event = 'computed-flag-key'"
+        )
+
+        legacy = execute_hogql_query(
+            query,
+            team=self.team,
+            context=HogQLContext(team_id=self.team.pk, enable_select_queries=True, use_new_events_schema=False),
+        )
+        assert legacy.results == [("control",)]
+
+        with pytest.raises(ExposedCHQueryError, match="can't be read through a key computed per row"):
+            execute_hogql_query(
+                query,
+                team=self.team,
+                context=HogQLContext(team_id=self.team.pk, enable_select_queries=True, use_new_events_schema=True),
+            )
+
     @parameterized.expand(
         [
             (
@@ -2973,7 +3061,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                     ("s2", 1, "String", '"s2"', ["3", "s2"], "", "", 0, 0),
                     ("", 0, "Null", "", ["", ""], "", "", 0, 0),
                 ],
-                (False,),
             ),
             (
                 "runtime_json_keys_restricted",
@@ -2985,7 +3072,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                     ("", 0, "Null", "", ["3", ""], "", "", 0, 0),
                     ("", 0, "Null", "", ["", ""], "", "", 0, 0),
                 ],
-                (False,),
             ),
             (
                 "runtime_json_keys_restricted_moved",
@@ -2997,7 +3083,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
                     ("s2", 1, "String", '"s2"', ["3", "s2"], "", "", 0, 0),
                     ("", 0, "Null", "", ["", ""], "", "", 0, 0),
                 ],
-                (False,),
             ),
             (
                 "computed_key_below_a_named_key",
@@ -3052,6 +3137,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             ),
         ]
     )
+    @as_app_query()
     def test_query_shapes_read_the_same_on_both_schemas(
         self,
         _name: str,
@@ -3059,7 +3145,6 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
         restricted_property: str | None,
         materialized_group_property: str | None,
         expected: list[tuple[Any, ...]],
-        use_new_events_schema_values: tuple[bool, ...] = (False, True),
     ) -> None:
         for minute, properties, group0_properties in (
             (
@@ -3098,7 +3183,7 @@ class TestEventsSchemaPropertyParity(ClickhouseTestMixin, BaseTest):
             )
             self.addCleanup(cleanup_materialized_columns)
 
-        for use_new_events_schema in use_new_events_schema_values:
+        for use_new_events_schema in (False, True):
             context = HogQLContext(
                 team_id=self.team.pk, enable_select_queries=True, use_new_events_schema=use_new_events_schema
             )

@@ -65,13 +65,13 @@ from posthog.hogql.printer.clickhouse import (
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
-from posthog.hogql.test.utils import json_dynamic_read_sql, native_stored_document
+from posthog.hogql.test.utils import as_app_query, json_dynamic_read_sql, native_stored_document
 
 from posthog.clickhouse.client.escape import substitute_params, substituted_size
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.events_json import TEMPORARY_PROPERTIES_JSON_TYPE
 from posthog.clickhouse.kafka_engine import json_extract_trim_quotes
-from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE
+from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE, EVENTS_PROPERTIES_JSON_TYPE, PERSON_PROPERTIES_JSON_TYPE
 from posthog.models.exchange_rate.sql import EXCHANGE_RATE_DICTIONARY_NAME
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.team.team import WeekStartDay
@@ -329,8 +329,9 @@ class TestPrinter(BaseTest):
         self.assertNotIn("e.a", printed)
         self.assertNotIn("e.b", printed)
 
+    @as_app_query()
     def test_column_aliases_in_where_clause(self):
-        printed = self._select("select e.a from events as e (a, b, c) where e.c.plan is not null")
+        printed = self._select("select e.a from events as e (a, b, c) where e.c is not null")
         self.assertIn("e.uuid", printed)
         self.assertIn("e.properties", printed)
         self.assertNotIn("e.a", printed)
@@ -1477,20 +1478,29 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            ({}, {}),
-            (
-                {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
-                {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
-            ),
-            ({"$exception_types": [], "custom_empty": []}, {"$exception_types": [], "custom_empty": []}),
-            ({"$browser": "", "note": ""}, {"note": ""}),
+            (expression, quoted, properties, expected)
+            for expression, quoted in [
+                ("properties", False),
+                ("toJSONString(properties)", True),
+                ("JSONExtractString(toJSONString(tuple(properties)), 1)", False),
+            ]
+            for properties, expected in [
+                ({}, {}),
+                (
+                    {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
+                    {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
+                ),
+                ({"$exception_types": [], "custom_empty": []}, {"$exception_types": [], "custom_empty": []}),
+                ({"$browser": "", "note": ""}, {"note": ""}),
+            ]
         ]
     )
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @as_app_query()
     def test_new_events_schema_to_json_string_strips_empty_values(
-        self, properties: dict[str, object], expected: dict[str, object]
+        self, expression: str, quoted: bool, properties: dict[str, object], expected: dict[str, object]
     ) -> None:
-        printed = self._expr("properties")
+        printed = self._expr(expression)
         [(serialized,)] = sync_execute(
             f"SELECT {printed} FROM (SELECT CAST(%(raw)s, %(json_type)s) AS properties, "
             "CAST('{}', %(temporary_type)s) AS temporary_properties, CAST([], 'Array(String)') AS properties_null_keys, "
@@ -1501,7 +1511,101 @@ class TestPrinter(BaseTest):
                 "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
             },
         )
-        self.assertEqual(json.loads(serialized), expected)
+        document = json.loads(serialized) if quoted else serialized
+        self.assertEqual(json.loads(document), expected)
+
+    @parameterized.expand(
+        [
+            ("value", "%FREE tier%", {0}, True),
+            ("value_after_escaped_newline", "%second%", {1}, True),
+            ("value_inside_array", "%A-17%", {3}, True),
+            ("temporary_property", "%stack trace%", {3}, True),
+            ("dotted_name", "%customer.tier%", {1}, True),
+            ("declared_name_only_where_set", "%$browser%", {1}, True),
+            ("declared_map_name", "%$feature_flags%", set(), True),
+            ("flag_name", "%$feature/new-checkout%", {2}, True),
+            ("flag_variant", "%blue%", {2}, True),
+            ("flag_sentinel", "%$false%", set(), True),
+            ("active_flags_name", "%$active_feature_flags%", {2}, True),
+            ("wildcard_inside_name", "%new_checkout%", {2}, True),
+            ("wildcard_not_for_escaped_quote", "%free_trial%", set(), True),
+            ("wildcard_for_escaping_backslash", "%first_nsecond%", {1}, True),
+            ("wildcard_for_quote_inside_array_text", "% _red%", {3}, True),
+            ("name_and_value", '%"plan":"free%', {0}, False),
+            ("colon_before_number", "%:57%", {0}, False),
+            ("brace_after_number", "%57}%", {0}, False),
+            ("wildcard_for_quote", "%seats_:57%", {0}, False),
+            ("bracket_of_active_flags", "%[%", {2, 3}, False),
+            ("escaped_line_separator", "%up\u2028down%", set(), False),
+            ("two_texts", "%free%seats%", {0}, False),
+            ("anchored", "free tier%", set(), False),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @as_app_query()
+    def test_new_events_schema_document_search_matches_rebuilt_document(
+        self, _name: str, pattern: str, expected: set[int], searches_members: bool
+    ) -> None:
+        documents: list[tuple[dict[str, object], dict[str, object]]] = [
+            ({"label": 'free"trial', "plan": "free tier", "seats": 57}, {}),
+            ({"customer.tier": "pro", "$browser": "Chrome", "note": "first\nsecond"}, {}),
+            ({"$feature_flags": {"new-checkout": "$false", "button": "blue"}}, {}),
+            (
+                {"items": [{"sku": "A-17"}], "tags": '["green", "red"]', "memo": "up\u2028down"},
+                {"$exception_list": "stack trace"},
+            ),
+        ]
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        search = self._expr(f"toString(properties) ILIKE '{pattern}'", context)
+        negated = self._expr(f"properties NOT ILIKE '{pattern}'", context)
+        rebuilt = self._expr(f"concat(toString(properties), '') ILIKE '{pattern}'", context)
+        rows = sync_execute(
+            f"SELECT index, {search}, {negated}, {rebuilt} FROM (SELECT document.1 AS index, "
+            "CAST(document.2, %(json_type)s) AS properties, CAST(document.3, %(temporary_type)s) AS temporary_properties "
+            "FROM (SELECT arrayJoin(%(documents)s) AS document)) AS events",
+            {
+                **context.values,
+                "documents": [
+                    (index, native_stored_document(json.dumps(sent)), json.dumps(temporary))
+                    for index, (sent, temporary) in enumerate(documents)
+                ],
+                "json_type": EVENTS_PROPERTIES_JSON_TYPE(),
+                "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
+            },
+            settings={"json_type_escape_dots_in_keys": 1, "output_format_json_escape_forward_slashes": 0},
+        )
+
+        self.assertEqual({index for index, found, _, _ in rows if found}, expected)
+        self.assertEqual({index for index, _, not_found, _ in rows if not not_found}, expected)
+        self.assertEqual({index for index, _, _, found in rows if found}, expected)
+        self.assertEqual("JSONExtractKeysAndValuesRaw" not in search, searches_members)
+
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    @as_app_query()
+    def test_new_events_schema_person_document_search_skips_unset_declared_names(self) -> None:
+        context = HogQLContext(
+            team_id=self.team.pk,
+            enable_select_queries=True,
+            modifiers=HogQLQueryModifiers(
+                personsOnEventsMode=PersonsOnEventsMode.PERSON_ID_NO_OVERRIDE_PROPERTIES_ON_EVENTS
+            ),
+        )
+        searches = [
+            self._expr(f"toString(person.properties) LIKE '{pattern}'", context)
+            for pattern in ("%$browser%", "%a@example.com%")
+        ]
+        for search in searches:
+            self.assertNotIn("JSONExtractKeysAndValuesRaw", search)
+        rows = sync_execute(
+            f"SELECT {', '.join(searches)} FROM (SELECT CAST(arrayJoin(%(documents)s), %(json_type)s) AS person_properties) "
+            "AS events",
+            {
+                **context.values,
+                "documents": ['{"email": "a@example.com"}', '{"$browser": "Chrome"}'],
+                "json_type": PERSON_PROPERTIES_JSON_TYPE(),
+            },
+        )
+        self.assertEqual(rows, [(0, 1), (1, 0)])
 
     @parameterized.expand(
         [

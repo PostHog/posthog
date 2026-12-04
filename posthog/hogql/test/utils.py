@@ -2,6 +2,7 @@ import re
 import json
 import dataclasses
 from collections.abc import Sequence
+from contextlib import ContextDecorator
 from typing import Any
 
 from posthog.test.base import clean_varying_query_parts
@@ -14,6 +15,17 @@ from posthog.hogql.escape_sql import escape_clickhouse_json_path
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.events_json import EVENTS_PROPERTIES_JSON_SUBCOLUMNS, PERSON_PROPERTIES_JSON_SUBCOLUMNS
+from posthog.clickhouse.query_tagging import tags_context
+
+
+def as_app_query() -> ContextDecorator:
+    """Decorates a test so that what it compiles counts as a query a person runs in the app.
+
+    The native events table rejects a calculation on a whole JSON document unless the query has an exempt origin,
+    see `may_calculate_on_whole_document`. A query that a test compiles has no origin, so a test of how such a
+    calculation prints or reads needs this.
+    """
+    return tags_context(route_id="api/environments/<team_id>/query/")
 
 
 def execute_hogql_query_with_timings(*args, **kwargs):
