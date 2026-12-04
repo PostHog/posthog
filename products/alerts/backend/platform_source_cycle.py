@@ -43,7 +43,12 @@ from posthog.tasks.alerts.utils import (
     render_alert_insight_chart_or_raise,
     skip_because_of_weekend,
 )
-from posthog.temporal.alerts.admission import admit_evaluation_slots, release_evaluation_slot
+from posthog.temporal.alerts.admission import (
+    admit_evaluation_slots,
+    admit_into_pool,
+    first_turned_away,
+    release_evaluation_slot,
+)
 from posthog.temporal.alerts.retry_policy import alert_timeouts
 
 from products.alerts.backend.evaluation import check_alert_for_insight
@@ -138,6 +143,8 @@ from products.alerts_platform.backend.facade.platform_metrics import (
     increment_checks_deferred,
     increment_checks_skipped,
     increment_state_transition,
+    record_missed_ticks,
+    record_pool_free_slots,
     record_scheduler_lag,
     safe_record,
 )
@@ -153,6 +160,10 @@ SHADOW_INFLIGHT_KEY = "alerts:platform:insight:shadows:inflight"
 # A shadow comparison holds its query slot through a build and a read, longer than a check waits for a slot.
 # Shadows may hold this share of the query pool, rounded down, so the rest stays free for checks.
 SHADOW_QUERY_POOL_SHARE = 0.2
+EVALUATION_POOL = "evaluation"
+CHART_RENDER_POOL = "chart_render"
+# A burst at each tick costs some checks one tick, so only the checks that keep losing are logged.
+REPEAT_LOSER_MISSED_TICKS = 2
 # Under the one-minute tick, so a check that gave up is not still waiting when the next tick admits it.
 QUERY_SLOT_WAIT_SECONDS = 45.0
 QUERY_SLOT_POLL_SECONDS = 0.5
@@ -265,6 +276,7 @@ def platform_upsert_of(alert: AlertConfiguration) -> PlatformAlertUpsert | None:
         schedule_restriction=alert.schedule_restriction,
         next_check_at=alert.next_check_at,
         snooze_until=alert.snoozed_until,
+        send_resolved=insight_alert_policy(alert.detector_config).notify_resolve,
         created_by_id=alert.created_by_id,
         created_at=alert.created_at,
     )
@@ -294,23 +306,58 @@ def plan_insight_batch(
     )
     if not candidates:
         return ()
-    admitted = admit_evaluation_slots(
+    admission = admit_into_pool(
         list(candidates),
         limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHECKS,
         expires_at=expires_at,
         key=INFLIGHT_KEY,
     )
-    # Only on a batch's first round, because later rounds of a full pool would repeat it every few seconds.
-    if len(admitted) < len(candidates) and not exclude:
-        logger.info(
-            "Deferred platform insight checks over the pool limit",
-            team_id=team_id,
-            slot=slot,
-            admitted=len(admitted),
-            deferred=len(candidates) - len(admitted),
-        )
-        safe_record(increment_checks_deferred, SourceKind.INSIGHT.value, len(candidates) - len(admitted))
-    return tuple(admitted)
+    safe_record(record_pool_free_slots, SourceKind.INSIGHT.value, EVALUATION_POOL, admission.free_slots_before)
+    admitted = set(admission.admitted)
+    turned_away = [configuration_id for configuration_id in candidates if configuration_id not in admitted]
+    if turned_away:
+        _count_turned_away(team_id, slot, cutoff, turned_away)
+    return tuple(admission.admitted)
+
+
+def _count_turned_away(team_id: int, slot: str, cutoff: datetime, turned_away: list[str]) -> None:
+    try:
+        newly = first_turned_away(turned_away, tick=cutoff.isoformat(), key=INFLIGHT_KEY)
+    except Exception:
+        # The checks stay due whatever this count says, so a Redis failure must not fail the plan.
+        logger.exception("Could not count deferred platform insight checks", team_id=team_id, slot=slot)
+        return
+    if newly:
+        logger.info("Deferred platform insight checks over the pool limit", team_id=team_id, slot=slot, deferred=newly)
+        safe_record(increment_checks_deferred, SourceKind.INSIGHT.value, newly)
+
+
+def missed_ticks(next_check_at: datetime | None, cutoff: datetime) -> int:
+    """How many minute ticks found a check due before the tick at `cutoff`.
+
+    A tick finds a check due when its scheduled minute is at or after `next_check_at`, so the
+    first one is `next_check_at` rounded up to the minute. A configuration that has never been
+    checked belongs to the tick that found it.
+    """
+    if next_check_at is None:
+        return 0
+    first_due_tick = next_check_at.replace(second=0, microsecond=0)
+    if first_due_tick < next_check_at:
+        first_due_tick += timedelta(minutes=1)
+    return max((cutoff.replace(second=0, microsecond=0) - first_due_tick) // timedelta(minutes=1), 0)
+
+
+def record_admitted_missed_ticks(team_id: int, cutoff: datetime, checks: Collection[PlatformAlertCheckInput]) -> None:
+    for check in checks:
+        missed = missed_ticks(check.next_check_at, cutoff)
+        safe_record(record_missed_ticks, SourceKind.INSIGHT.value, missed)
+        if missed >= REPEAT_LOSER_MISSED_TICKS:
+            logger.info(
+                "Admitted a platform insight check after missed ticks",
+                team_id=team_id,
+                configuration_id=str(check.id),
+                missed_ticks=missed,
+            )
 
 
 def attempt_slot_token(held_until: float, attempt: int) -> float:
@@ -1073,12 +1120,14 @@ def render_firing_chart(team_id: int, alert_id: str, *, held_until: float) -> Re
     export used its whole time limit and returned nothing, and `InsightChartRenderFailed` when the
     render fails otherwise.
     """
-    if not admit_evaluation_slots(
+    admission = admit_into_pool(
         [alert_id],
         limit=settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_CHART_RENDERS,
         expires_at=held_until,
         key=CHART_RENDER_INFLIGHT_KEY,
-    ):
+    )
+    safe_record(record_pool_free_slots, SourceKind.INSIGHT.value, CHART_RENDER_POOL, admission.free_slots_before)
+    if not admission.admitted:
         raise ChartRenderPoolFull()
     try:
         # The id a firing names its chart by, which is the platform alert's own for an alert with no insight row.

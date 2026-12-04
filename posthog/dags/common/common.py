@@ -3,7 +3,7 @@ import math
 import logging
 import multiprocessing
 from collections.abc import Callable, Iterable, Sequence
-from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from contextlib import suppress
 from datetime import datetime, timedelta
 from functools import wraps
@@ -237,7 +237,14 @@ def run_in_processes[T, R](fn: Callable[[T], R], items: Sequence[T]) -> list[R]:
     pools = [ProcessPoolExecutor(max_workers=1, mp_context=spawn, initializer=django.setup) for _ in items]
     try:
         futures = [pool.submit(fn, item) for pool, item in zip(pools, items, strict=True)]
-        wait(futures)
+        pool_by_future = dict(zip(futures, pools, strict=True))
+        pending = set(futures)
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            # A finished worker keeps all the memory its item used until its pool shuts down. Shut it
+            # down now, so the items that are done do not hold memory while the slowest item runs.
+            for future in done:
+                pool_by_future[future].shutdown(wait=True)
     except BaseException:
         # Dagster cancels an op by interrupting this process only. Without this, shutdown would wait
         # for every child to finish its item.

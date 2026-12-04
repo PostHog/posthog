@@ -1,8 +1,6 @@
 import { fileSystemBaseType, isAnalyticsType } from 'scenes/analytics/analyticsUtils'
 
-import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { pinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
-import { StoredAutomateRecent } from '~/layout/today/todayAutomateRecents'
 import { TodayRecordType, todayRecordType } from '~/layout/today/todayRecordTypes'
 import { FileSystemEntry } from '~/queries/schema/schema-general'
 
@@ -37,8 +35,7 @@ export function homeObjectRows(entries: FileSystemEntry[]): HomeObjectRow[] {
                 ref: entry.ref ?? undefined,
                 name: item.name,
                 href: item.href,
-                // The icon a pane gives the type, so a record looks the same in Home as in its pane.
-                icon: typeCopy.iconType ? iconForType(typeCopy.iconType) : item.icon,
+                icon: item.icon,
                 typeCopy,
             })
         }
@@ -63,7 +60,7 @@ function viewedAt(entry: Pick<FileSystemEntry, 'last_viewed_at'>): number {
 export function homeRecentEntries(
     serverEntries: FileSystemEntry[],
     serverHasMore: boolean,
-    automateRecents: StoredAutomateRecent[]
+    automateRecents: { type: string; name: string; href: string; viewedAt?: number }[]
 ): FileSystemEntry[] {
     // The server sends its newest views only. A recent older than all of them can be behind views it did not send.
     const oldestServerView = serverHasMore ? Math.min(...serverEntries.map(viewedAt)) : 0

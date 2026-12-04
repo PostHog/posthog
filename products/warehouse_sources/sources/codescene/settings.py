@@ -1,6 +1,6 @@
 from dataclasses import field
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, frozen
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, ResponseAction, frozen
 
 # CodeScene's list endpoints take a generic `filter` expression but no server-side timestamp
 # filter, so every endpoint here is full refresh only.
@@ -23,11 +23,21 @@ class CodesceneEndpointConfig:
     paginated: bool = True
     page_size_param: str | None = "page_size"
     fanout: DependentEndpointConfig | None = None
+    # For rows that carry no documented id: the column that gets a hash of the row's content,
+    # which then serves as the row's key.
+    row_key_column: str | None = None
     # No endpoint here has a documented server-side timestamp filter, so every stream is full
     # refresh; these stay empty but satisfy the fan-out helper's endpoint protocol.
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
 
+
+# Without `from`, the outcome endpoints return only the previous month, so each full refresh
+# would drop older rows. Request from a fixed early date to get the full history.
+OUTCOMES_START_DATE = "2015-01-01"
+
+# Only CodeScene on-prem serves the language experience endpoint; CodeScene Cloud answers 404.
+_IGNORE_CHILD_404: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
 
 CODESCENE_ENDPOINTS: dict[str, CodesceneEndpointConfig] = {
     "Projects": CodesceneEndpointConfig(
@@ -179,6 +189,61 @@ CODESCENE_ENDPOINTS: dict[str, CodesceneEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "project_id"},
+        ),
+    ),
+    "ActiveAuthors": CodesceneEndpointConfig(
+        name="ActiveAuthors",
+        path="/active-authors",
+        data_selector="active_authors",
+        # Authors are listed across all projects by name, with no separate id.
+        primary_key="author",
+    ),
+    "LanguageExperience": CodesceneEndpointConfig(
+        name="LanguageExperience",
+        path="/projects/{project_id}/analyses/latest/experience/languages",
+        data_selector=None,
+        primary_key=["project_id", "author"],
+        paginated=False,
+        page_size_param=None,
+        fanout=DependentEndpointConfig(
+            parent_name="Projects",
+            resolve_param="project_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "project_id"},
+            child_response_actions=_IGNORE_CHILD_404,
+        ),
+    ),
+    "CoverageGateOutcomes": CodesceneEndpointConfig(
+        name="CoverageGateOutcomes",
+        path="/code-coverage/projects/{project_id}/gate-results/outcomes",
+        data_selector="outcomes",
+        primary_key=["project_id", "outcome_key"],
+        page_size_param="page-size",
+        row_key_column="outcome_key",
+        fanout=DependentEndpointConfig(
+            parent_name="Projects",
+            resolve_param="project_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "project_id"},
+            child_params={"from": OUTCOMES_START_DATE},
+        ),
+    ),
+    "PrSafeguardOutcomes": CodesceneEndpointConfig(
+        name="PrSafeguardOutcomes",
+        path="/code-health/projects/{project_id}/safeguards/pr/outcomes",
+        data_selector="outcomes",
+        primary_key=["project_id", "outcome_key"],
+        page_size_param="page-size",
+        row_key_column="outcome_key",
+        fanout=DependentEndpointConfig(
+            parent_name="Projects",
+            resolve_param="project_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "project_id"},
+            child_params={"from": OUTCOMES_START_DATE},
         ),
     ),
 }

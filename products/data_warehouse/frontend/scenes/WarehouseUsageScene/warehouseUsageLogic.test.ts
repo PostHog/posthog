@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { expectLogic } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
@@ -70,6 +72,42 @@ describe('warehouse usage', () => {
             initKeaTests()
             logic = warehouseUsageLogic()
             logic.mount()
+        })
+
+        it('labels the project breakdown with names the user can see and keeps other labels', () => {
+            logic.actions.setGroupBy('team')
+            logic.actions.loadUsageSuccess(
+                usage({
+                    breakdown: [
+                        {
+                            key: String(MOCK_DEFAULT_TEAM.id),
+                            label: `Project ${MOCK_DEFAULT_TEAM.id}`,
+                            queries: 1,
+                            billable_bytes: TIB,
+                            estimated_cost_share_usd: '1',
+                        },
+                        {
+                            key: '999999',
+                            label: 'Project 999999',
+                            queries: 1,
+                            billable_bytes: TIB,
+                            estimated_cost_share_usd: '1',
+                        },
+                        {
+                            key: '',
+                            label: 'Unattributed',
+                            queries: 1,
+                            billable_bytes: TIB,
+                            estimated_cost_share_usd: '1',
+                        },
+                    ],
+                })
+            )
+            expect(logic.values.breakdownRows.map((row) => row.label)).toEqual([
+                MOCK_DEFAULT_TEAM.name,
+                'Project 999999',
+                'Unattributed',
+            ])
         })
 
         it('computes the free tier meters and the day the allowance runs out', async () => {

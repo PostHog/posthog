@@ -158,7 +158,7 @@ function UnlistedFailingNote({ count }: { count: number }): JSX.Element {
     return (
         <Text size="xs" variant="muted" render={<p className="m-0" />} data-attr="models-overview-unlisted-checks">
             {`${pluralize(count, 'more view or table', 'more views and tables')} ${count === 1 ? 'has' : 'have'} failing checks. `}
-            <LinkPrimitive to={urls.models('data-quality')}>View all checks</LinkPrimitive>
+            <LinkPrimitive to={urls.dataCatalog('data-quality')}>View all checks</LinkPrimitive>
         </Text>
     )
 }
@@ -173,7 +173,6 @@ export function ModelsOverviewIssues(): JSX.Element {
         overviewError,
         modelsFirstLoading,
         checksFirstLoading,
-        catalogRestructureEnabled,
     } = useValues(modelsOverviewLogic)
     const { loadNodes, loadDataWarehouseSavedQueries, loadOverview } = useActions(modelsOverviewLogic)
 
@@ -196,24 +195,6 @@ export function ModelsOverviewIssues(): JSX.Element {
                             </span>
                         )}
                     </Heading>
-                    {!catalogRestructureEnabled && (
-                        <div className="flex gap-2">
-                            <Button
-                                variant="link"
-                                render={<LinkPrimitive to={urls.models('models')} />}
-                                data-attr="models-overview-all-models"
-                            >
-                                All models
-                            </Button>
-                            <Button
-                                variant="link"
-                                render={<LinkPrimitive to={urls.models('data-quality')} />}
-                                data-attr="models-overview-all-checks"
-                            >
-                                All checks
-                            </Button>
-                        </div>
-                    )}
                 </div>
                 <Text size="xs" variant="muted" render={<p id={DESCRIPTION_ID} className="m-0" />}>
                     {ATTENTION_DESCRIPTION}

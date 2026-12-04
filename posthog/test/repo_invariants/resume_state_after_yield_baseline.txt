@@ -122,7 +122,6 @@ deepsource/deepsource.py::_per_repository_object_rows
 deepsource/deepsource.py::_root_connection_rows
 descope/descope.py::_user_history_rows
 dixa/dixa.py::_fan_out_rows
-dixa/dixa.py::get_rows
 docusign/docusign.py::get_rows
 doppler/doppler.py::_get_fan_out_rows
 doppler/doppler.py::get_rows

@@ -11,6 +11,7 @@ import { initKeaTests } from '~/test/init'
 import { PropertyFilterType, PropertyOperator } from '~/types'
 
 import type { ErrorGroupDetailApi, TracePageRequestApi } from '../../generated/api.schemas'
+import { diagnosticsDrawerLogic } from '../diagnostics/diagnosticsDrawerLogic'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { traceDrawerLogic } from '../trace/traceDrawerLogic'
 import { TRACE_CELL_URLS, makeTraceListPage, makeTracePreview } from '../traces/testFixtures'
@@ -47,6 +48,8 @@ const LIST_URL = combineUrl(LIST_PATH, {
 }).url
 
 const NARROWER_RANGE = '-14d'
+const TOO_LONG_RANGE = '-365d'
+const RANGE_TOO_LONG = { type: 'validation_error', code: 'range_too_long', detail: 'Pick a range of 90 days or less.' }
 
 type DrawerRead = 'detail' | 'recent_traces' | 'first_seen' | 'previews'
 const FIRST_SEEN_PARAMS = { date_from: '-30d', filter_test_accounts: 'true' }
@@ -55,6 +58,7 @@ function makeDetail(message: string, occurrences: number): ErrorGroupDetailApi {
     return {
         item: makeErrorListItem({ key: MESSAGE_KEY, message, occurrences }),
         bucketStarts: ['2026-09-01T00:00:00Z', '2026-09-02T00:00:00Z'],
+        lastBucketPartial: false,
         previousSeries: [3, 4],
     }
 }
@@ -68,11 +72,15 @@ describe('errorDrawerLogic', () => {
     let pageKeys: string[]
     let firstSeenReads: { params: Record<string, string>; keys: string[] }[]
     let pageHeld: Promise<void> | null
-    let failing: { read: DrawerRead; status: number } | null
+    let failing: { read: DrawerRead | DrawerRead[]; status: number; body?: Record<string, string> } | null
     let held: Promise<void> | null
+    let tracesHeld: Promise<void> | null
     let capture: jest.SpyInstance
     let logic: ReturnType<typeof errorDrawerLogic.build>
 
+    const failureOf = (read: DrawerRead): typeof failing =>
+        failing && [failing.read].flat().includes(read) ? failing : null
+    const drawer = (): ReturnType<typeof diagnosticsDrawerLogic.build> => diagnosticsDrawerLogic({ kind: 'error' })
     const param = (name: string): string | null => new URLSearchParams(router.values.location.search).get(name)
     const captured = (event: string): unknown[] =>
         capture.mock.calls.filter(([name]) => name === event).map(([, properties]) => properties)
@@ -96,6 +104,7 @@ describe('errorDrawerLogic', () => {
         pageHeld = null
         failing = null
         held = null
+        tracesHeld = null
         useMocks({
             get: {
                 [DETAIL_URL]: async ({ request, params }) => {
@@ -103,8 +112,9 @@ describe('errorDrawerLogic', () => {
                     detailRequests.push({ key: String(params.key), params: Object.fromEntries(searchParams) })
                     readSignals.detail.push(request.signal)
                     await held
-                    if (failing?.read === 'detail') {
-                        return [failing.status, { detail: 'failed' }]
+                    const failure = failureOf('detail')
+                    if (failure) {
+                        return [failure.status, failure.body ?? { detail: 'failed' }]
                     }
                     const narrower = searchParams.get('date_from') === NARROWER_RANGE
                     return [200, makeDetail(MESSAGE, narrower ? 320 : 640)]
@@ -118,8 +128,10 @@ describe('errorDrawerLogic', () => {
                     traceRequests.push(Object.fromEntries(searchParams))
                     readSignals.recent_traces.push(request.signal)
                     await held
-                    if (failing?.read === 'recent_traces') {
-                        return [failing.status, { detail: 'failed' }]
+                    await tracesHeld
+                    const failure = failureOf('recent_traces')
+                    if (failure) {
+                        return [failure.status, { detail: 'failed' }]
                     }
                     const narrower = searchParams.get('date_from') === NARROWER_RANGE
                     return [200, makeTraceListPage(narrower ? ['trace-3'] : ['trace-1', 'trace-2'])]
@@ -129,8 +141,9 @@ describe('errorDrawerLogic', () => {
                 [ERROR_FIRST_SEEN_URL]: async ({ request }: { request: Request }) => {
                     const { keys }: { keys: string[] } = await request.json()
                     firstSeenReads.push({ params: Object.fromEntries(new URL(request.url).searchParams), keys })
-                    if (failing?.read === 'first_seen') {
-                        return [failing.status, { detail: 'failed' }]
+                    const failure = failureOf('first_seen')
+                    if (failure) {
+                        return [failure.status, { detail: 'failed' }]
                     }
                     const items = keys.map((key) => makeErrorFirstSeen(key, { isNew: key === MESSAGE_KEY }))
                     return [200, makeErrorFirstSeenList(items)]
@@ -138,7 +151,8 @@ describe('errorDrawerLogic', () => {
                 [TRACE_CELL_URLS.previews]: async ({ request }: { request: Request }) => {
                     const body: TracePageRequestApi = await request.json()
                     previewReads.push(body.trace_ids)
-                    if (failing?.read === 'previews') {
+                    const failure = failureOf('previews')
+                    if (failure) {
                         return [500, { detail: 'failed' }]
                     }
                     const missing = previewInputsTimeOut
@@ -166,11 +180,11 @@ describe('errorDrawerLogic', () => {
         logic.actions.openError(row)
 
         expect(param('error')).toEqual(MESSAGE_KEY)
-        expect(logic.values.item).toEqual(row)
+        expect(drawer().values.item).toEqual(row)
         await expectLogic(logic).toFinishAllListeners()
         expect(detailRequests).toEqual([{ key: MESSAGE_KEY, params: SELECTION }])
         expect(traceRequests).toEqual([{ ...SELECTION, error: MESSAGE, limit: '5' }])
-        expect(logic.values.item?.occurrences).toEqual(640)
+        expect(drawer().values.item).toMatchObject({ occurrences: 640 })
         expect(logic.values.recentTraceRows.map((row) => row.traceId)).toEqual(['trace-1', 'trace-2'])
         expect(logic.values.previews.get('trace-1')).toEqual({ status: 'ready', value: makeTracePreview('trace-1') })
         expect(captured('llma diagnostics entity opened')).toEqual([{ kind: 'error', trigger: 'row' }])
@@ -182,11 +196,10 @@ describe('errorDrawerLogic', () => {
         await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
 
         expect(detailRequests.map(({ key }) => key)).toEqual([MESSAGE_KEY])
-        expect(logic.values).toMatchObject({
-            openMessage: MESSAGE,
+        expect(logic.values).toMatchObject({ openMessage: MESSAGE, isNew: true })
+        expect(drawer().values).toMatchObject({
             item: { message: MESSAGE, occurrences: 640 },
             detailLoad: { status: 'ready' },
-            isNew: true,
         })
         expect(firstSeenReads).toHaveLength(2)
         expect(firstSeenReads).toEqual(
@@ -221,7 +234,8 @@ describe('errorDrawerLogic', () => {
 
         await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
 
-        expect(logic.values).toMatchObject({ isNew: false, detailLoad: { status: 'ready' } })
+        expect(logic.values.isNew).toBe(false)
+        expect(drawer().values.detailLoad).toMatchObject({ status: 'ready' })
         expect(logic.values.firstSeen.get(MESSAGE_KEY)).toEqual({ status: 'error' })
         expect(captured('llma diagnostics read failed')).toEqual(
             expect.arrayContaining([{ kind: 'error', read: 'first_seen' }])
@@ -257,16 +271,6 @@ describe('errorDrawerLogic', () => {
         expect([param('error'), param('trace'), param('ts'), param('step')]).toEqual([OTHER_KEY, null, null, null])
     })
 
-    it('drops only its own param when it closes', async () => {
-        await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
-
-        logic.actions.close()
-
-        expect(param('error')).toBeNull()
-        expect(param('error_search')).toEqual('timeout')
-        expect(logic.values.openKey).toBeNull()
-    })
-
     it('links to every trace with the error in the same selection, without the list view or any search', async () => {
         await mountAt(
             combineUrl(LIST_URL, { error: MESSAGE_KEY, view: 'increasing', order: 'users', trace_search: 'refund' }).url
@@ -291,17 +295,13 @@ describe('errorDrawerLogic', () => {
         })
 
         shellScopeLogic.actions.setDateRange(NARROWER_RANGE, null)
-        await expectLogic(logic).toDispatchActions(['loadErrorDetail', 'loadErrorRecentTraces'])
+        await expectLogic(logic).toDispatchActions(['loadEntityDetail', 'loadErrorRecentTraces'])
 
-        expect(logic.values).toMatchObject({
-            item: null,
-            detailLoad: { status: 'loading' },
-            recentTracesLoad: { status: 'loading' },
-            recentTraceRows: [],
-        })
+        expect(drawer().values).toMatchObject({ item: null, detailLoad: { status: 'loading' } })
+        expect(logic.values).toMatchObject({ recentTracesLoad: { status: 'loading' }, recentTraceRows: [] })
         release()
         await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.item?.occurrences).toEqual(320)
+        expect(drawer().values.item).toMatchObject({ occurrences: 320 })
         expect(logic.values.recentTraceRows.map((row) => row.traceId)).toEqual(['trace-3'])
     })
 
@@ -310,54 +310,71 @@ describe('errorDrawerLogic', () => {
         failing = { read: 'detail', status: 404 }
         await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
 
-        expect(logic.values).toMatchObject({
-            item: null,
-            detailLoad: { status: 'not_found' },
-            recentTracesLoad: { status: 'ready', value: [] },
-        })
+        expect(drawer().values).toMatchObject({ item: null, detailLoad: { status: 'not_found' } })
+        expect(logic.values.recentTracesLoad).toEqual({ status: 'ready', value: [] })
         expect(traceRequests).toEqual([])
         expect(captured('llma diagnostics read failed')).toEqual([])
         await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
         expect(detailRequests).toHaveLength(1)
     })
 
-    it.each([
-        ['detail', 'detailLoad'],
-        ['recent_traces', 'recentTracesLoad'],
-    ] as const)(
-        'shows a failed %s read as failed, reports it, and reads only it again on retry',
-        async (read, loadKey) => {
-            silenceKeaLoadersErrors()
-            failing = { read, status: 500 }
-            await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
+    it('drops the recent traces read of a range the server refuses', async () => {
+        await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
+        silenceKeaLoadersErrors()
+        failing = { read: 'detail', status: 422, body: RANGE_TOO_LONG }
+        let release = (): void => {}
+        tracesHeld = new Promise((resolve) => {
+            release = resolve
+        })
 
-            expect(logic.values[loadKey]).toEqual({ status: 'error' })
-            expect(captured('llma diagnostics read failed')).toEqual([{ kind: 'error', read }])
+        shellScopeLogic.actions.setDateRange(TOO_LONG_RANGE, null)
+        await waitFor(() => expect(drawer().values.rangeTooLong).not.toBeNull())
+        release()
+        await expectLogic(logic).toFinishAllListeners()
 
-            failing = null
-            await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+        expect(traceRequests.map(({ date_from }) => date_from)).toEqual(['-30d', TOO_LONG_RANGE])
+        expect(readSignals.recent_traces[1].aborted).toBe(true)
+    })
 
-            expect(logic.values[loadKey]).toMatchObject({ status: 'ready' })
-            expect({ detail: detailRequests.length, recent_traces: traceRequests.length }).toEqual({
-                detail: read === 'detail' ? 2 : 1,
-                recent_traces: read === 'recent_traces' ? 2 : 1,
-            })
-        }
-    )
+    it('shows a failed recent traces read as failed, reports it, and reads only it again on retry', async () => {
+        silenceKeaLoadersErrors()
+        failing = { read: 'recent_traces', status: 500 }
+        await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
 
-    it.each(['../../../../users/@me', 'a/b', 'a%2Fb', 'key==', 'VGltZW91dA', '5F0C1E2D3B4A6978'])(
-        'reads nothing for an error param the server never hands out: %s',
-        async (value) => {
-            await mountAt(combineUrl(LIST_URL, { error: value }).url)
+        expect(logic.values.recentTracesLoad).toEqual({ status: 'error' })
+        expect(captured('llma diagnostics read failed')).toEqual([{ kind: 'error', read: 'recent_traces' }])
 
-            expect(logic.values.openKey).toBeNull()
-            expect(detailRequests).toEqual([])
-        }
-    )
+        failing = null
+        await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+
+        expect(logic.values.recentTracesLoad).toMatchObject({ status: 'ready' })
+        expect({ detail: detailRequests.length, recent_traces: traceRequests.length }).toEqual({
+            detail: 1,
+            recent_traces: 2,
+        })
+    })
+
+    it('reads both again on retry when the detail and the recent traces of a row both fail', async () => {
+        silenceKeaLoadersErrors()
+        failing = { read: ['detail', 'recent_traces'], status: 500 }
+        await mountAt(LIST_URL)
+        logic.actions.openError(makeErrorListItem({ key: MESSAGE_KEY, message: MESSAGE }))
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.recentTracesLoad).toEqual({ status: 'error' })
+
+        failing = null
+        await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+
+        expect(logic.values.recentTracesLoad).toMatchObject({ status: 'ready' })
+        expect({ detail: detailRequests.length, recent_traces: traceRequests.length }).toEqual({
+            detail: 2,
+            recent_traces: 2,
+        })
+    })
 
     it.each([
         ['another error opens', () => logic.actions.openError(makeErrorListItem({ key: OTHER_KEY, message: 'Other' }))],
-        ['the drawer closes', () => logic.actions.close()],
+        ['the drawer closes', () => drawer().actions.close()],
     ])('aborts the reads in flight when %s', async (_name, discard) => {
         let release = (): void => {}
         held = new Promise((resolve) => {
@@ -386,7 +403,7 @@ describe('errorDrawerLogic', () => {
         held = new Promise(() => {})
 
         router.actions.push(combineUrl(LIST_URL, { error: OTHER_KEY }).url)
-        await expectLogic(logic).toDispatchActions(['loadErrorDetail'])
+        await expectLogic(logic).toDispatchActions(['loadEntityDetail'])
 
         expect(logic.values.recentTracesLoad).toEqual({ status: 'loading' })
     })
@@ -416,23 +433,5 @@ describe('errorDrawerLogic', () => {
 
         expect(previewReads).toHaveLength(2)
         expect(logic.values.previews.get('trace-1')).toEqual({ status: 'ready', value: makeTracePreview('trace-1') })
-    })
-
-    it('shows the numbers of a row opened again until its detail is read again', async () => {
-        await mountAt(LIST_URL)
-        logic.actions.openError(makeErrorListItem({ key: MESSAGE_KEY, message: MESSAGE, occurrences: 10 }))
-        await expectLogic(logic).toFinishAllListeners()
-        logic.actions.close()
-        let release = (): void => {}
-        held = new Promise((resolve) => {
-            release = resolve
-        })
-
-        logic.actions.openError(makeErrorListItem({ key: MESSAGE_KEY, message: MESSAGE, occurrences: 24 }))
-
-        expect(logic.values.item?.occurrences).toEqual(24)
-        release()
-        await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.item?.occurrences).toEqual(640)
     })
 })
