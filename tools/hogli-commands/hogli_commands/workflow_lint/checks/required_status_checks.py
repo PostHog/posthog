@@ -32,7 +32,7 @@ import re
 from pathlib import Path
 
 from ..check import CheckResult, Issue, WorkflowCheck
-from ..model import Job, Workflow, read_workflows
+from ..model import Job, Workflow, local_callee, read_workflows
 
 SNAPSHOT = Path(".github") / "required-status-checks.txt"
 DEPOT_WORKFLOWS = Path(".depot") / "workflows"
@@ -100,6 +100,11 @@ def _producers(root: Path, github_workflows: list[Workflow]) -> dict[str, tuple[
     for wf in github_workflows:
         for job in wf.jobs:
             found.setdefault(_display_name(job), (wf.path.name, job))
+            callee = local_callee(job.uses, github_workflows) if job.uses else None
+            if callee is None:
+                continue
+            for callee_job in callee.jobs:
+                found.setdefault(f"{_display_name(job)} / {_display_name(callee_job)}", (callee.path.name, callee_job))
     depot_dir = root / DEPOT_WORKFLOWS
     if depot_dir.is_dir():
         for wf in read_workflows(depot_dir):
