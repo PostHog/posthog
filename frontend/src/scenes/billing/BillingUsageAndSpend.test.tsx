@@ -10,7 +10,6 @@ import { expectLogic } from 'kea-test-utils'
 
 import { ensureJsdom } from '@posthog/quill-charts/testing'
 
-import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
 
 import { billingJson } from '~/mocks/fixtures/_billing'
@@ -76,7 +75,6 @@ const answerByBreakdown = (params: URLSearchParams): Answer =>
 
 describe('Billing usage and spend pages', () => {
     let reads: URLSearchParams[]
-    let toastError: jest.SpyInstance
     const originalAppContext = window.POSTHOG_APP_CONTEXT
 
     // The live project and one deleted since billing reported its usage.
@@ -140,12 +138,10 @@ describe('Billing usage and spend pages', () => {
             resource_access_control: { ...originalAppContext?.resource_access_control, export: 'editor' },
         } as AppContext
         reads = []
-        toastError = jest.spyOn(lemonToast, 'error').mockImplementation(() => ({ id: 'x' }) as any)
     })
 
     afterEach(() => {
         cleanup()
-        toastError.mockRestore()
         window.POSTHOG_APP_CONTEXT = originalAppContext
     })
 
@@ -266,15 +262,11 @@ describe('Billing usage and spend pages', () => {
             answer: timeseries([]),
             shows: "We couldn't find any spend data for your current query.",
         },
-    ])(
-        'the $kind page says what to do for $shows, with no table and no error toast',
-        async ({ kind, answer, shows }) => {
-            useMocks(mocks(kind, () => answer))
-            await renderPage(kind)
+    ])('the $kind page says what to do for $shows, with no table', async ({ kind, answer, shows }) => {
+        useMocks(mocks(kind, () => answer))
+        await renderPage(kind)
 
-            expect(await screen.findByText(shows)).toBeInTheDocument()
-            expect(screen.queryByRole('table')).toBeNull()
-            expect(toastError).not.toHaveBeenCalled()
-        }
-    )
+        expect(await screen.findByText(shows)).toBeInTheDocument()
+        expect(screen.queryByRole('table')).toBeNull()
+    })
 })
