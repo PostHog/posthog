@@ -43,6 +43,7 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.approvals.backend.coverage import write_needs_approval
+from products.authorization.backend.facade.contracts import Subject
 from products.feature_flags.backend.api.feature_flag import (
     FeatureFlagSerializer,
     validate_stored_cohort_references as _validate_stored_cohort_references,
@@ -499,10 +500,10 @@ def flags_rolling_out_created_by(*, team: Team, user_id: int, limit: int) -> lis
     return found
 
 
-def suspicious_flag_windows(team_id: int, *, access_control: UserAccessControl | None) -> list[FlagWindow]:
+def suspicious_flag_windows(team_id: int, *, viewer: Subject | None) -> list[FlagWindow]:
     """The oldest suspicious observation windows of the team, as many as one run of the flag rollback scout judges. Only
-    the windows of the flags that `access_control` lets the caller read."""
-    return suspicious_windows(team_id, access_control)
+    the windows of the flags that `viewer` may read, or of every flag when `viewer` is None."""
+    return suspicious_windows(team_id, viewer)
 
 
 def record_flag_window_verdict(
@@ -511,7 +512,7 @@ def record_flag_window_verdict(
     verdict: FlagWindowVerdictInput,
     now: datetime,
     *,
-    access_control: UserAccessControl | None,
+    viewer: Subject | None,
 ) -> FlagWindow:
     """Closes a suspicious window with the scout's verdict. Raises `FlagWindowNotFound` or `FlagWindowNotSuspicious`."""
-    return record_verdict(team_id, access_control, window_id, verdict, now)
+    return record_verdict(team_id, viewer, window_id, verdict, now)

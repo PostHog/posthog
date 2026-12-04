@@ -102,7 +102,17 @@ class TestFlagWindowJudgment(APIBaseTest):
         (listed,) = response.json()["results"]
         assert (listed["config_before"]["deleted"], listed["config_after"]["deleted"]) == (True, False)
 
-    def test_lists_no_window_of_a_flag_the_member_is_denied(self) -> None:
+    @parameterized.expand(
+        [
+            # An object rule denies one flag, so the list leaves it out.
+            ("denied_one_flag", [("hidden", "none")]),
+            # The member reads no flag except the one an object rule grants, so the list keeps only that one.
+            ("granted_one_flag", [(None, "none"), ("shown", "viewer")]),
+        ]
+    )
+    def test_lists_only_the_windows_of_flags_the_member_may_read(
+        self, _name: str, rules: list[tuple[str | None, str]]
+    ) -> None:
         self.organization.available_product_features = [
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
@@ -110,22 +120,25 @@ class TestFlagWindowJudgment(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         owner = User.objects.create_and_join(self.organization, "flag-owner@example.com", "password123")
-        denied = FeatureFlag.objects.create(team=self.team, key="denied", created_by=owner)
-        create_access_control(
-            team_id=self.team.pk,
-            resource="feature_flag",
-            resource_id=str(denied.id),
-            access_level="none",
-            organization_member_id=self.organization_membership.id,
-        )
-        self._window(denied, FlagWindowState.SUSPICIOUS)
-        visible = self._window(self.flags[0], FlagWindowState.SUSPICIOUS, hours=3)
+        flags = {
+            key: FeatureFlag.objects.create(team=self.team, key=key, created_by=owner) for key in ("hidden", "shown")
+        }
+        for key, access_level in rules:
+            create_access_control(
+                team_id=self.team.pk,
+                resource="feature_flag",
+                resource_id=str(flags[key].id) if key else None,
+                access_level=access_level,
+                organization_member_id=self.organization_membership.id,
+            )
+        self._window(flags["hidden"], FlagWindowState.SUSPICIOUS)
+        shown = self._window(flags["shown"], FlagWindowState.SUSPICIOUS, hours=3)
 
         with patch("products.feature_flags.backend.flag_windows.judgment.MAX_WINDOWS_PER_RUN", 1):
             response = self.client.get(self._url())
 
         assert response.status_code == status.HTTP_200_OK, response.content
-        assert [window["id"] for window in response.json()["results"]] == [str(visible.id)]
+        assert [window["id"] for window in response.json()["results"]] == [str(shown.id)]
 
     @parameterized.expand(
         [
