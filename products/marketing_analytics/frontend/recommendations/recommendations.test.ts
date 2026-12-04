@@ -134,23 +134,20 @@ describe('recommendations', () => {
             {
                 name: 'a conversion action gap manages the ad account it names',
                 gap: { kind: 'conversion_action_tables_not_synced' as const, campaignTable: 'eu.google_ads.campaign' },
-                utmAuditEnabled: true,
                 expected: { action: 'manage_source', sourceId: 'source-b', sourceName: 'eu' },
             },
             {
                 name: 'a conversion action gap of an unselected account has nothing to manage',
                 gap: { kind: 'conversion_action_tables_not_synced' as const, campaignTable: 'other.campaign' },
-                utmAuditEnabled: true,
                 expected: { action: null, sourceName: null },
             },
             {
-                name: 'unmatched campaigns have no action while the UTM audit is off',
+                name: 'unmatched campaigns open the UTM audit',
                 gap: { kind: 'posthog_campaigns_unmatched' as const },
-                utmAuditEnabled: false,
-                expected: { action: null, sourceName: null },
+                expected: { action: 'open_utm_audit', sourceName: null },
             },
-        ])('$name', ({ gap, utmAuditEnabled, expected }) => {
-            expect(serverDataGaps([{ ...gap, message: 'm' }], sources, utmAuditEnabled)).toEqual([
+        ])('$name', ({ gap, expected }) => {
+            expect(serverDataGaps([{ ...gap, message: 'm' }], sources)).toEqual([
                 { kind: gap.kind, message: 'm', ...expected },
             ])
         })
