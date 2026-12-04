@@ -6,6 +6,7 @@ export interface SendFromCodeSnippetInput {
     appHost: string | null
     sendUrl: string
     from: string | null
+    templateKey?: string
 }
 
 export interface SendFromCodeSnippet {
@@ -19,7 +20,7 @@ const INSTALL_FROM_FIRST_VERSION_WITH_CODE_SENDS: Record<SendFromCodeSdk, string
     curl: null,
 }
 
-const EXAMPLE = {
+const WELCOME_EXAMPLE = {
     templateKey: 'welcome',
     to: 'jane@example.com',
     distinctId: 'jane-distinct-id',
@@ -28,9 +29,25 @@ const EXAMPLE = {
     idempotencyKey: 'welcome-jane-distinct-id',
 }
 
+const API_IDEMPOTENCY_KEY_MAX_LENGTH = 255
+const EXAMPLE_RECIPIENT_SUFFIX = '-jane-distinct-id'
+
+function sendExample(templateKey: string | undefined): typeof WELCOME_EXAMPLE {
+    return templateKey
+        ? {
+              ...WELCOME_EXAMPLE,
+              templateKey,
+              subject: 'Your subject',
+              html: '<p>Your content</p>',
+              idempotencyKey: `${templateKey.slice(0, API_IDEMPOTENCY_KEY_MAX_LENGTH - EXAMPLE_RECIPIENT_SUFFIX.length)}${EXAMPLE_RECIPIENT_SUFFIX}`,
+          }
+        : WELCOME_EXAMPLE
+}
+
 const shellSingleQuoted = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`
 
-function nodeSnippet({ projectToken, host, appHost, from }: SendFromCodeSnippetInput): string {
+function nodeSnippet({ projectToken, host, appHost, from, templateKey }: SendFromCodeSnippetInput): string {
+    const example = sendExample(templateKey)
     return `import { PostHog } from 'posthog-node'
 
 const posthog = new PostHog(${JSON.stringify(projectToken)}, {
@@ -41,12 +58,12 @@ const posthog = new PostHog(${JSON.stringify(projectToken)}, {
 })
 
 const { data, error } = await posthog.emails.send({
-    templateKey: ${JSON.stringify(EXAMPLE.templateKey)},
-    to: ${JSON.stringify(EXAMPLE.to)},
-    distinctId: ${JSON.stringify(EXAMPLE.distinctId)},${from ? `\n    from: ${JSON.stringify(from)},` : ''}
-    subject: ${JSON.stringify(EXAMPLE.subject)},
-    html: ${JSON.stringify(EXAMPLE.html)},
-    idempotencyKey: ${JSON.stringify(EXAMPLE.idempotencyKey)},
+    templateKey: ${JSON.stringify(example.templateKey)},
+    to: ${JSON.stringify(example.to)},
+    distinctId: ${JSON.stringify(example.distinctId)},${from ? `\n    from: ${JSON.stringify(from)},` : ''}
+    subject: ${JSON.stringify(example.subject)},
+    html: ${JSON.stringify(example.html)},
+    idempotencyKey: ${JSON.stringify(example.idempotencyKey)},
 })
 if (error) {
     throw error
@@ -54,7 +71,8 @@ if (error) {
 console.log(data.id)`
 }
 
-function pythonSnippet({ projectToken, host, appHost, from }: SendFromCodeSnippetInput): string {
+function pythonSnippet({ projectToken, host, appHost, from, templateKey }: SendFromCodeSnippetInput): string {
+    const example = sendExample(templateKey)
     return `import os
 
 from posthog import Posthog
@@ -66,29 +84,30 @@ posthog = Posthog(
 )
 
 result = posthog.emails.send(
-    template_key=${JSON.stringify(EXAMPLE.templateKey)},
-    to=${JSON.stringify(EXAMPLE.to)},
-    distinct_id=${JSON.stringify(EXAMPLE.distinctId)},${from ? `\n    from_=${JSON.stringify(from)},` : ''}
-    subject=${JSON.stringify(EXAMPLE.subject)},
-    html=${JSON.stringify(EXAMPLE.html)},
-    idempotency_key=${JSON.stringify(EXAMPLE.idempotencyKey)},
+    template_key=${JSON.stringify(example.templateKey)},
+    to=${JSON.stringify(example.to)},
+    distinct_id=${JSON.stringify(example.distinctId)},${from ? `\n    from_=${JSON.stringify(from)},` : ''}
+    subject=${JSON.stringify(example.subject)},
+    html=${JSON.stringify(example.html)},
+    idempotency_key=${JSON.stringify(example.idempotencyKey)},
 )
 print(result.id)`
 }
 
-function curlSnippet({ sendUrl, from }: SendFromCodeSnippetInput): string {
+function curlSnippet({ sendUrl, from, templateKey }: SendFromCodeSnippetInput): string {
+    const example = sendExample(templateKey)
     const body = {
-        template_key: EXAMPLE.templateKey,
-        to: EXAMPLE.to,
-        distinct_id: EXAMPLE.distinctId,
+        template_key: example.templateKey,
+        to: example.to,
+        distinct_id: example.distinctId,
         ...(from ? { from } : {}),
-        subject: EXAMPLE.subject,
-        html: EXAMPLE.html,
+        subject: example.subject,
+        html: example.html,
     }
     return `curl -X POST ${sendUrl} \\
   -H "Authorization: Bearer $POSTHOG_PROJECT_SECRET_API_KEY" \\
   -H "Content-Type: application/json" \\
-  -H "Idempotency-Key: ${EXAMPLE.idempotencyKey}" \\
+  -H "Idempotency-Key: ${example.idempotencyKey}" \\
   -d ${shellSingleQuoted(JSON.stringify(body, null, 2))}`
 }
 

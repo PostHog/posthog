@@ -24,14 +24,14 @@ export function OnboardingProductConfigurationOption({
     const controlId = `onboarding-config-${teamProperty}`
 
     return (
-        <div className="grid grid-cols-3 gap-4">
-            <div className="col-span-2">
+        <div className={type === 'select' ? 'flex flex-wrap justify-end gap-4' : 'grid grid-cols-3 gap-4'}>
+            <div className={type === 'select' ? 'min-w-0 flex-1 basis-64' : 'col-span-2'}>
                 <label htmlFor={controlId} className="text-base font-semibold cursor-pointer">
                     {title}
                 </label>
                 <p className="mt-2 mb-0 prompt-text">{description}</p>
             </div>
-            <div className="flex justify-end">
+            <div className="flex max-w-full justify-end">
                 {type === 'toggle' ? (
                     <LemonSwitch
                         id={controlId}
@@ -43,17 +43,16 @@ export function OnboardingProductConfigurationOption({
                         disabledReason={disabledReason}
                     />
                 ) : (
-                    <div className="flex gap-x-4 justify-end items-center mb-1">
-                        <LemonSelect
-                            id={controlId}
-                            data-attr={controlId}
-                            dropdownMatchSelectWidth={false}
-                            onChange={onChange}
-                            options={selectOptions || []}
-                            value={value as string | number}
-                            disabledReason={disabledReason}
-                        />
-                    </div>
+                    <LemonSelect
+                        id={controlId}
+                        className="max-w-full self-center mb-1"
+                        data-attr={controlId}
+                        dropdownMatchSelectWidth={false}
+                        onChange={onChange}
+                        options={selectOptions || []}
+                        value={value as string | number}
+                        disabledReason={disabledReason}
+                    />
                 )}
             </div>
         </div>

@@ -33,6 +33,7 @@ interface TodaySessionRowProps {
     /** Takes a modifier click over for the sidebar's multi-select. */
     onSelectClick?: (event: React.MouseEvent<HTMLElement>) => void
     optionValue: string
+    onOpen?: (newTab: boolean) => void
 }
 
 export function TodaySessionRow({
@@ -45,6 +46,7 @@ export function TodaySessionRow({
     selected = false,
     onSelectClick,
     optionValue,
+    onOpen,
 }: TodaySessionRowProps): JSX.Element {
     const { renaming } = useValues(todaySessionMenuLogic)
     const { location, searchParams } = useValues(router)
@@ -93,6 +95,7 @@ export function TodaySessionRow({
             onClickCapture={onSelectClick}
             details={details}
             optionValue={optionValue}
+            onOpen={onOpen}
             onHoverIntent={
                 prefetchRunId ? () => prefetchRunStream(item.id, prefetchRunId, item.runtime ?? null) : undefined
             }
