@@ -775,6 +775,9 @@ class TestPostgresSourceNonRetryableErrors:
             # retryable like the other connect-time refusals above. IP is invented, not a real
             # customer value.
             'OperationalError: connection failed: connection to server at "203.0.113.7", port 5432 failed: FATAL:  service temporarily unavailable',
+            # A TCP reset while the setup connection opens. The connect retry gives up only when the
+            # reset recurs on every attempt, so the whole-activity retry takes it from there.
+            'OperationalError: connection failed: connection to server at "203.0.113.7", port 5432 failed: Connection reset by peer',
         ],
     )
     def test_exhausted_connection_drops_are_classified_retryable(self, source, error_msg):
@@ -3314,10 +3317,17 @@ class TestConnectWithDroppedRetry:
 
         assert connect.call_count == 1
 
-    def test_gives_up_after_max_attempts(self, logger):
-        connect = mock.MagicMock(
-            side_effect=psycopg.OperationalError("consuming input failed: SSL SYSCALL error: EOF detected")
-        )
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "consuming input failed: SSL SYSCALL error: EOF detected",
+            # A reset on every connect (for example a firewall that resets each new connection) is
+            # retried, but only up to the limit.
+            'connection failed: connection to server at "203.0.113.7", port 5432 failed: Connection reset by peer',
+        ],
+    )
+    def test_gives_up_after_max_attempts(self, logger, message):
+        connect = mock.MagicMock(side_effect=psycopg.OperationalError(message))
 
         with patch("products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.time.sleep"):
             with pytest.raises(psycopg.OperationalError):
