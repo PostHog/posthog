@@ -235,15 +235,20 @@ class TestMessagingFailureDigest(BaseTest):
             ("the parent's project", "parent", True, True),
         ]
     )
-    def test_muting_a_child_environments_own_project_stops_its_email(
+    def test_muting_a_child_environments_own_project_in_the_settings_stops_its_email(
         self, _name: str, muted: str, before_report: bool, emailed: bool
     ) -> None:
         environment = Team.objects.create(organization=self.organization, parent_team=self.team)
         project_id = environment.project_id if muted == "own" else self.team.project_id
+        self.client.force_login(self.admin)
 
         def mute() -> None:
-            self.admin.partial_notification_settings = {"messaging_failures_disabled": {str(project_id): True}}
-            self.admin.save()
+            response = self.client.patch(
+                "/api/users/@me/",
+                {"notification_settings": {"messaging_failures_disabled": {str(project_id): True}}},
+                content_type="application/json",
+            )
+            assert response.status_code == 200, response.content
 
         if before_report:
             mute()
