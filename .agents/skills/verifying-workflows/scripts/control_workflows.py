@@ -64,9 +64,8 @@ SANDBOX_ENV = {
     "UV_THREADPOOL_SIZE": "64",
 }
 LOCAL_DATABASE_HOSTS = {"localhost", "127.0.0.1", "::1", "db", "clickhouse"}
-DATABASE_ENV = re.compile(
-    r"PGHOST|POSTHOG_POSTGRES_\w*HOST|CLICKHOUSE_\w*HOST|\w*DATABASE_URL|\w*_DB_(READER|WRITER)_URL"
-)
+DATABASE_SCHEMES = {"postgres", "postgresql", "clickhouse"}
+DATABASE_HOST_ENV = re.compile(r"PGHOST|\w*(POSTGRES|CLICKHOUSE)\w*HOST")
 INVOCATION_TIMEOUT_S = 120
 HTTP = requests.Session()
 HTTP.trust_env = False
@@ -212,19 +211,20 @@ def extra_procs() -> dict[str, Any]:
     }
 
 
-def database_host(value: str) -> str | None:
-    if "://" in value:
-        return urlsplit(value).hostname
-    return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+def database_host(name: str, value: str) -> str | None:
+    url = urlsplit(value) if "://" in value else None
+    if url and url.scheme.split("+")[0] in DATABASE_SCHEMES:
+        return url.hostname or "localhost"
+    if not url and DATABASE_HOST_ENV.fullmatch(name):
+        return value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+    return None
 
 
 def shared_databases() -> list[str]:
     shared = []
     for name, value in sorted(os.environ.items()):
-        if not value or not DATABASE_ENV.fullmatch(name):
-            continue
-        host = database_host(value)
-        if host not in LOCAL_DATABASE_HOSTS:
+        host = database_host(name, value) if value else None
+        if host is not None and host not in LOCAL_DATABASE_HOSTS:
             shared.append(f"{name} points at {host}")
     return shared
 
