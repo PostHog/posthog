@@ -13,8 +13,18 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # - "schedule_rotations": walks each team's v4 schedules and lists the rotations of every schedule.
 # - "audit_logs": required `startDate`/`endDate` date window, chunked client-side, with
 #   `pageNumber`/`pageSize` pages and a `metadata.totalCount` counter inside each window.
+# - "incident_children": walks the incident export windows and reads one child list per incident.
+# - "schedule_overrides": walks each team's v4 schedules and pages the overrides of every schedule.
 PaginationStyle = Literal[
-    "none", "offset", "cursor", "incident_export", "postmortems", "schedule_rotations", "audit_logs"
+    "none",
+    "offset",
+    "cursor",
+    "incident_export",
+    "postmortems",
+    "schedule_rotations",
+    "audit_logs",
+    "incident_children",
+    "schedule_overrides",
 ]
 
 
@@ -33,6 +43,10 @@ class SquadcastEndpointConfig:
     # Credential-bearing row fields dropped before rows are yielded, so live keys never
     # land in warehouse tables readable by any PostHog user.
     sensitive_fields: tuple[str, ...] = ()
+    # Extra incident export filters for "incident_children" endpoints, as (param, value) pairs.
+    export_filters: tuple[tuple[str, str], ...] = ()
+    # False for tables a new source does not sync until the user turns them on.
+    sync_by_default: bool = True
 
 
 _CREATED_AT_INCREMENTAL: list[IncrementalField] = [
@@ -49,6 +63,16 @@ _TIMESTAMP_INCREMENTAL: list[IncrementalField] = [
         "label": "timestamp",
         "type": IncrementalFieldType.DateTime,
         "field": "timestamp",
+        "field_type": IncrementalFieldType.DateTime,
+    },
+]
+
+# Stamped onto incident child rows from the parent incident.
+_INCIDENT_CREATED_AT_INCREMENTAL: list[IncrementalField] = [
+    {
+        "label": "incident_created_at",
+        "type": IncrementalFieldType.DateTime,
+        "field": "incident_created_at",
         "field_type": IncrementalFieldType.DateTime,
     },
 ]
@@ -127,6 +151,42 @@ SQUADCAST_ENDPOINTS: dict[str, SquadcastEndpointConfig] = {
         pagination="audit_logs",
         partition_key="timestamp",
         incremental_fields=_TIMESTAMP_INCREMENTAL,
+    ),
+    # The incident child tables are off by default: each sync reads one child list per exported
+    # incident. Notes and responders are added while an incident is open, after its creation, so an
+    # incremental run reads again the incidents of a lookback before its stored source cursor
+    # (INCIDENT_CHILD_LOOKBACK_DAYS), and merge dedupes them. A child added to an older incident
+    # appears after a full refresh.
+    "incident_notes": SquadcastEndpointConfig(
+        # The export's `notes=present` filter keeps the fan-out to incidents with notes.
+        path="/v3/incidents/{incident_id}/warroom",
+        pagination="incident_children",
+        team_param="owner_id",
+        export_filters=(("notes", "present"),),
+        primary_keys=("incident_id", "id"),
+        partition_key="created_at",
+        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
+        sync_by_default=False,
+    ),
+    "incident_additional_responders": SquadcastEndpointConfig(
+        # A responder id is a user or squad id, so it repeats across incidents.
+        path="/v3/incidents/{incident_id}/additional-responders",
+        pagination="incident_children",
+        team_param="owner_id",
+        envelope=("data", "additional_responders"),
+        primary_keys=("incident_id", "type", "id"),
+        partition_key="incident_created_at",
+        incremental_fields=_INCIDENT_CREATED_AT_INCREMENTAL,
+        sync_by_default=False,
+    ),
+    "schedule_overrides": SquadcastEndpointConfig(
+        # Full refresh: the required `startTime`/`endTime` filter keys on when the override
+        # applies, not on when it was changed.
+        path="/v4/schedules/{schedule_id}/overrides",
+        pagination="schedule_overrides",
+        team_param="teamID",
+        # Override ids are only documented within their schedule.
+        primary_keys=("scheduleID", "id"),
     ),
 }
 

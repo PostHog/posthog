@@ -18,6 +18,7 @@ const config: SignalScoutConfigApi = {
     description: 'General scout',
     scout_origin: 'canonical',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: true,
     status: 'active',
@@ -33,6 +34,15 @@ const config: SignalScoutConfigApi = {
     write_scopes: [],
     report_actions: [],
     max_report_actions_per_day: 3,
+    max_messages_per_day: null,
+    message_cap: 5,
+    message_cap_default: 5,
+    message_cap_ceiling: 24,
+    spend_limit_usd: null,
+    spend_limit_window: null,
+    spend_in_window_usd: null,
+    spend_limit_reached: false,
+    spend_limit_resumes_at: null,
     allowed_mcp_tools: null,
     tool_preset: null,
     last_run_at: null,
@@ -247,6 +257,66 @@ describe('ScoutConfigForm', () => {
         fireEvent.click(getByLabelText(modelSelectLabel))
         fireEvent.click(getByText('Default'))
         expect(onUpdate).toHaveBeenLastCalledWith('config-1', { model: null })
+        unmount()
+    })
+
+    it.each([
+        [true, 1],
+        [false, 0],
+    ])('shows the Messages section only while the send message flag is on (%s)', (enabled, count) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUT_SEND_MESSAGE], {
+            [FEATURE_FLAGS.SCOUT_SEND_MESSAGE]: enabled,
+        })
+
+        const { queryAllByText } = render(<ScoutConfigForm config={config} onUpdate={jest.fn()} />)
+
+        expect(queryAllByText('Messages')).toHaveLength(count)
+    })
+
+    // A half-typed amount must not save, and the API refuses a limit without its window.
+    it.each([
+        ['sets a limit with the default window', null, '7.5', { spend_limit_usd: 7.5, spend_limit_window: 'week' }],
+        ['clears a limit with its window', 5, '', { spend_limit_usd: null, spend_limit_window: null }],
+        ['never saves a zero limit', null, '0', null],
+    ])('%s on blur', (_name, storedLimit, typed, expected) => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUTS_SPEND_LIMIT], {
+            [FEATURE_FLAGS.SCOUTS_SPEND_LIMIT]: true,
+        })
+        const onUpdate = jest.fn()
+        const stored = storedLimit === null ? {} : { spend_limit_usd: storedLimit, spend_limit_window: 'week' as const }
+        const { getByLabelText, queryByText, unmount } = render(
+            <ScoutConfigForm config={{ ...config, ...stored }} onUpdate={onUpdate} />
+        )
+        const input = getByLabelText('General spend limit amount')
+
+        fireEvent.change(input, { target: { value: typed } })
+        expect(onUpdate).not.toHaveBeenCalled()
+
+        fireEvent.blur(input)
+        expect(onUpdate.mock.calls).toEqual(expected ? [['config-1', expected]] : [])
+        expect(!!queryByText('Enter an amount above $0, or leave it empty for no limit.')).toBe(expected === null)
+        unmount()
+    })
+
+    it('saves a new window together with the stored amount', () => {
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SCOUTS_SPEND_LIMIT], {
+            [FEATURE_FLAGS.SCOUTS_SPEND_LIMIT]: true,
+        })
+        const onUpdate = jest.fn()
+        const { getByLabelText, getByText, unmount } = render(
+            <ScoutConfigForm
+                config={{ ...config, spend_limit_usd: 5, spend_limit_window: 'week', spend_in_window_usd: 2 }}
+                onUpdate={onUpdate}
+            />
+        )
+
+        fireEvent.click(getByLabelText('General spend limit window'))
+        fireEvent.click(getByText('per month'))
+
+        expect(onUpdate).toHaveBeenCalledWith('config-1', { spend_limit_usd: 5, spend_limit_window: 'month' })
         unmount()
     })
 

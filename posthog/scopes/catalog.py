@@ -72,6 +72,7 @@ APIScopeObject = Literal[
     "external_data_schema",
     "external_data_source",
     "feature_flag",
+    "feature_request",
     "file_system",
     "file_system_shortcut",
     "group",
@@ -106,6 +107,7 @@ APIScopeObject = Literal[
     "mcp_builtin_agent",
     "mcp_analytics",
     "mcp_registry",  # Endpoints are gone; kept advertised until OAuth clients stop requesting it.
+    "messaging",
     "messaging_preference",
     "metrics",
     "notebook",
@@ -138,7 +140,6 @@ APIScopeObject = Literal[
     "subscription",
     "support_ticket",
     "survey",
-    "tagger",
     "ticket",
     "task",
     "today",

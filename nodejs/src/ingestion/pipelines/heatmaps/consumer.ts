@@ -5,7 +5,6 @@ import { EventIngestionRestrictionManagerComponent } from '~/common/utils/event-
 import { TeamManager } from '~/common/utils/team-manager'
 import { CookielessManager } from '~/ingestion/common/cookieless/cookieless-manager'
 import { EventFilterManagerComponent } from '~/ingestion/common/event-filters'
-import { CommonIngestionConsumerConfig, CommonIngestionConsumerScope } from '~/ingestion/common/ingestion-consumer'
 import { ProducerName } from '~/ingestion/common/outputs/producers'
 import { Scope, extend } from '~/ingestion/common/scopes'
 import { PromiseSchedulerComponent } from '~/ingestion/common/utils/promise-scheduler'
@@ -13,11 +12,9 @@ import { IngestionConsumerConfig, IngestionOutputsConfig } from '~/ingestion/con
 import { RedisPool } from '~/types'
 
 import { createOutputsRegistry } from './outputs/registry'
-import { createHeatmapsPipeline } from './pipeline'
 
-export type HeatmapsConsumerConfig = CommonIngestionConsumerConfig &
-    IngestionOutputsConfig &
-    Pick<IngestionConsumerConfig, 'DROP_EVENTS_BY_TOKEN_DISTINCT_ID' | 'TEAMS_PREFETCH_ENABLED'>
+export type HeatmapsScopeConfig = IngestionOutputsConfig &
+    Pick<IngestionConsumerConfig, 'DROP_EVENTS_BY_TOKEN_DISTINCT_ID'>
 
 export type HeatmapsSharedScope = Scope<{
     postgres: PostgresRouter
@@ -27,9 +24,9 @@ export type HeatmapsSharedScope = Scope<{
     producerRegistry: KafkaProducerRegistry<ProducerName>
 }>
 
-export function createHeatmapsConsumer(config: HeatmapsConsumerConfig, sharedScope: HeatmapsSharedScope) {
+export function createHeatmapsScope(config: HeatmapsScopeConfig, sharedScope: HeatmapsSharedScope) {
     const staticDropEventTokens = config.DROP_EVENTS_BY_TOKEN_DISTINCT_ID.split(',').filter((x) => !!x)
-    const scope = extend(sharedScope, 'heatmaps', (container, builder) =>
+    return extend(sharedScope, 'heatmaps', (container, builder) =>
         builder
             .add('promiseScheduler', new PromiseSchedulerComponent())
             .add(
@@ -44,9 +41,5 @@ export function createHeatmapsConsumer(config: HeatmapsConsumerConfig, sharedSco
                 'outputs',
                 new IngestionOutputsComponent(() => createOutputsRegistry().build(container.producerRegistry, config))
             )
-    )
-
-    return new CommonIngestionConsumerScope('heatmaps', config, scope, ({ container }) =>
-        createHeatmapsPipeline({ ...container, teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED })
     )
 }

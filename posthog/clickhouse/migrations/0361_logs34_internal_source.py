@@ -29,7 +29,7 @@ DB = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
 # the ingestion-events node in the multinode stack, in both cases writing through `writable_logs34`.
 # While the MV is absent the Kafka table does not consume, so the consumer group resumes from its
 # committed offset.
-_logs_ingest_role = NodeRole.APM if run_mode().is_deployed_cloud else NodeRole.INGESTION_EVENTS
+_logs_ingest_role = NodeRole.INGESTION_APM if run_mode().is_deployed_cloud else NodeRole.INGESTION_EVENTS
 
 operations = [
     run_sql_with_exceptions(
@@ -95,6 +95,7 @@ operations = [
     ),
     run_sql_with_exceptions(f"DROP TABLE IF EXISTS {DB}.kafka_logs34_avro_mv", node_roles=[_logs_ingest_role]),
     run_sql_with_exceptions(
-        KAFKA_LOGS34_AVRO_MV(to_table="writable_logs34", source_partition=False), node_roles=[_logs_ingest_role]
+        KAFKA_LOGS34_AVRO_MV(to_table="writable_logs34", auth_type=False, source_partition=False),
+        node_roles=[_logs_ingest_role],
     ),
 ]

@@ -26,9 +26,11 @@ import type {
     WorkflowJobApi,
     WorkflowRunDetailApi,
 } from '../generated/api.schemas'
+import { commitRows } from '../lib/ciExplorerActivity'
 import { failedShardsLabel, groupJobs } from '../lib/jobGroups'
 import { jobCacheKey } from '../lib/jobs'
 import { WorkflowRun, isDecisiveFailure, isPassingConclusion } from '../lib/lifecycle'
+import { PushRound, pushRoundOf } from '../lib/pushRounds'
 import { repoBreadcrumbs } from '../lib/repoBreadcrumbs'
 
 const projectId = (): string => String(ApiConfig.getCurrentProjectId())
@@ -59,7 +61,7 @@ export interface LatestPushStats {
     failingWorkflows: string[]
 }
 
-export function computeLatestPushStats(group: PrCommitRuns | undefined): LatestPushStats | null {
+export function computeLatestPushStats(group: PrCommitRuns | null): LatestPushStats | null {
     if (!group) {
         return null
     }
@@ -177,6 +179,8 @@ export interface pullRequestDetailLogicValues {
     friction: PullRequestFrictionDetailApi | null
     frictionFailed: boolean
     frictionLoading: boolean
+    latestPush: PrCommitRuns | null
+    latestPushRound: PushRound | null
     latestPushStats: LatestPushStats | null
     lifecycle: PRLifecycleApi | null
     lifecycleLoading: boolean
@@ -375,7 +379,9 @@ export interface pullRequestDetailLogicMeta {
             }
         >
         filteredPrWorkflowRows: (prWorkflowRows: PrWorkflowRow[], workflowFilter: string) => PrWorkflowRow[]
-        latestPushStats: (commitGroups: PrCommitRuns[]) => LatestPushStats | null
+        latestPush: (prRuns: WorkflowRunDetailApi[], commitGroups: PrCommitRuns[]) => PrCommitRuns | null
+        latestPushStats: (latestPush: PrCommitRuns | null) => LatestPushStats | null
+        latestPushRound: (latestPush: PrCommitRuns | null) => PushRound | null
         failingJobLabelByWorkflow: (
             filteredRuns: PrRunRow[],
             runJobs: Record<string, WorkflowJobApi[]>
@@ -683,9 +689,21 @@ export const pullRequestDetailLogic = kea<pullRequestDetailLogicType>([
                 return query ? rows.filter((row) => row.workflowName.toLowerCase().includes(query)) : rows
             },
         ],
+        latestPush: [
+            (s) => [s.prRuns, s.commitGroups],
+            (prRuns: WorkflowRunDetailApi[], commitGroups: PrCommitRuns[]): PrCommitRuns | null => {
+                const headSha = commitRows(prRuns).find((commit) => commit.latest)?.headSha
+                return commitGroups.find((group) => group.headSha === headSha) ?? null
+            },
+        ],
         latestPushStats: [
-            (s) => [s.commitGroups],
-            (commitGroups: PrCommitRuns[]): LatestPushStats | null => computeLatestPushStats(commitGroups[0]),
+            (s) => [s.latestPush],
+            (latestPush: PrCommitRuns | null): LatestPushStats | null => computeLatestPushStats(latestPush),
+        ],
+        latestPushRound: [
+            (s) => [s.latestPush],
+            (latestPush: PrCommitRuns | null): PushRound | null =>
+                latestPush ? pushRoundOf(latestPush.headSha, latestPush.runs) : null,
         ],
         // A workflow with no entry has jobs that are not loaded yet.
         failingJobLabelByWorkflow: [

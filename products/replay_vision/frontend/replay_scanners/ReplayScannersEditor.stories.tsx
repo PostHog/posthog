@@ -18,12 +18,14 @@ import {
     freeCreditsUsedQuota,
     freeOnlyScanner,
     quota,
+    scopedSummarizerScanner,
     summarizerScanner,
     variantsDecorator,
     variantsReadout,
 } from '../__mocks__/replayScannersStoryFixtures'
 import type { DraftScannerResponseApi, VisionQuotaApi } from '../generated/api.schemas'
 import { replayScannerLogic } from './replayScannerLogic'
+import { scannerWizardLogic } from './scannerWizardLogic'
 import type { ScannerConfig, ScannerType } from './types'
 
 const meta: Meta = {
@@ -53,6 +55,26 @@ export const ScannerEditorTriggersExperiment: StoryObj = {
         featureFlags: { [FEATURE_FLAGS.VISION_EXPERIMENT_SCANNER]: true },
     },
     decorators: [variantsDecorator(variantsReadout())],
+}
+
+// The scope field on an answer format that is not the experiment type: which sessions the scanner
+// watches is its own choice now, so every format offers it. This is the shape a migrated scanner
+// has — a summarizer whose experiment lives in `scope`, not in the type's config.
+export const ScannerEditorScopeOnAnyType: StoryObj = {
+    parameters: {
+        pageUrl: urls.replayVisionScannerConfigure(scopedSummarizerScanner.id),
+        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
+    },
+    decorators: [variantsDecorator(variantsReadout(), scopedSummarizerScanner)],
+}
+
+// Creating one: the type picker no longer offers the retired experiment type, and the scope field
+// starts empty, so a scanner watches every session its filters match until an experiment is picked.
+export const ScannerEditorScopeOnCreate: StoryObj = {
+    parameters: {
+        pageUrl: urls.replayVisionScannerConfigure('new'),
+        featureFlags: { [FEATURE_FLAGS.VISION_SCANNER_SCOPE]: true },
+    },
 }
 
 export const ScannerEditorBudget: StoryObj = {
@@ -108,9 +130,11 @@ const goalDraft: DraftScannerResponseApi = {
 const seedGoalOverviewDraft: Decorator = (StoryFn) => {
     const logic = replayScannerLogic({ id: 'new' })
     logic.mount()
+    const wizardLogic = scannerWizardLogic({ id: 'new' })
+    wizardLogic.mount()
     // The success listener's stale-navigation guard sees the overview URL and skips its own
     // reset + redirect, so only the goalDraft reducer applies; the form is seeded by hand.
-    logic.actions.draftScannerFromGoalSuccess(goalDraft)
+    wizardLogic.actions.draftScannerFromGoalSuccess(goalDraft)
     logic.actions.setScannerValues({
         name: goalDraft.name,
         description: goalDraft.description,
@@ -158,7 +182,9 @@ export const ScannerEditorGoalOverviewFromReplayFilters: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
-            logic.actions.draftScannerFromGoalSuccess(goalDraftFromReplayFilters)
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
+            wizardLogic.actions.draftScannerFromGoalSuccess(goalDraftFromReplayFilters)
             logic.actions.setScannerValues({
                 name: goalDraftFromReplayFilters.name,
                 description: goalDraftFromReplayFilters.description,
@@ -209,6 +235,8 @@ export const ScannerEditorGoalOverviewExperiment: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             const draft: DraftScannerResponseApi = {
                 ...goalDraft,
                 name: 'New creation flow friction',
@@ -243,7 +271,7 @@ export const ScannerEditorGoalOverviewExperiment: StoryObj = {
                     ],
                 } as RecordingsQuery,
             }
-            logic.actions.draftScannerFromGoalSuccess(draft)
+            wizardLogic.actions.draftScannerFromGoalSuccess(draft)
             logic.actions.setScannerValues({
                 name: draft.name,
                 description: draft.description,
@@ -267,6 +295,8 @@ export const ScannerEditorGoalOverviewLongFilters: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             const draft: DraftScannerResponseApi = {
                 ...goalDraft,
                 name: 'Sign-in friction monitor',
@@ -293,7 +323,7 @@ export const ScannerEditorGoalOverviewLongFilters: StoryObj = {
                     events: [{ id: 'user_signed_in', name: 'user_signed_in', type: 'events', order: 0 }],
                 } as RecordingsQuery,
             }
-            logic.actions.draftScannerFromGoalSuccess(draft)
+            wizardLogic.actions.draftScannerFromGoalSuccess(draft)
             logic.actions.setScannerValues({
                 name: draft.name,
                 description: draft.description,
@@ -322,10 +352,10 @@ export const ScannerEditorGoalOverviewLoading: StoryObj = {
             },
         }),
         (StoryFn) => {
-            const logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             // Hold the draft loader open so the overview renders its skeleton instead of a result.
-            logic.actions.draftScannerFromGoal({
+            wizardLogic.actions.draftScannerFromGoal({
                 goal: 'find out where people give up in billing',
                 spend: { monthlyCreditBudget: 5000 },
             })
@@ -377,9 +407,9 @@ export const ScannerEditorGoalFlowBudget: StoryObj = {
     },
     decorators: [
         (StoryFn) => {
-            const logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            logic.actions.setGoalSpendMode('budget')
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
+            wizardLogic.actions.setGoalSpendMode('budget')
             return <StoryFn />
         },
     ],
@@ -420,7 +450,9 @@ export const ScannerEditorGoalOverviewFreeOnly: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
-            logic.actions.draftScannerFromGoalSuccess(goalDraft)
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
+            wizardLogic.actions.draftScannerFromGoalSuccess(goalDraft)
             logic.actions.setScannerValues({
                 name: goalDraft.name,
                 description: goalDraft.description,

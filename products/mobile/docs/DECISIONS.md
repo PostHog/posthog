@@ -18,7 +18,7 @@ Choices the build contract left open, with the reason for each.
   up to the repo root, which excludes `products/mobile`.
 - **Typed routes off.** They need `expo start` to generate types before `tsc` passes. Expo removed
   the generated-type entries from `tsconfig.json#include` on first start for the same reason.
-- **EAS** uses Node 24.13.0, the repo's version.
+- **EAS** builds with the same Node version as `.node-version`.
 - **Charts.** `victory-native` 42.0.1 on `@shopify/react-native-skia` 2.14.0, the Skia version Expo SDK 58 pins.
   It is the only candidate with line and bar charts and scrubbing on the UI thread (`useChartPressState`).
   The runner-up, `react-native-gifted-charts`, was rejected because it scrubs on the JS thread.
@@ -138,7 +138,7 @@ Choices the build contract left open, with the reason for each.
 
 - `hogli product:lint --all` (the CI gate) only lints product directories with `__init__.py`, so it
   skips `products/mobile`, the same as `products/desktop`. Running `hogli product:lint mobile`
-  by name reports a missing `__init__.py`, a missing tach entry and Python test files inside
+  by name reports a missing `__init__.py` and Python test files inside
   `node_modules`, exactly as `hogli product:lint desktop` does. The fix belongs in the linter.
 
 ## Chat
@@ -187,7 +187,7 @@ Choices the build contract left open, with the reason for each.
   no OAuth scopes, so an app token gets 403 there. The tasks endpoints accept `task:read` and `task:write`,
   which the app already has for the hand-off, and the web's `TaskRunChat` reads the same runs.
 - **Logs for an ended run, the stream for a live one.** An ended run has nothing left to stream, so one
-  `logs/` request reads the whole log without holding a connection open. A live run's stream replays the stored log
+  `log_entries/` request reads the whole log without holding a connection open. A live run's stream replays the stored log
   before the new frames, so one connection gives both the history and the live turn without a gap between them.
 - **A successor run rebuilds the thread.** The first replayed frame of a resume run starts the thread
   again, because the server replays the whole resume chain. Appending would draw every earlier turn twice.
@@ -211,7 +211,7 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 - **The full report is a route** (`report/[id]/details`), not an overlay, so Back and the Android back gesture leave it like any pushed screen. `report/[id].tsx` moved to `report/[id]/index.tsx` for it; the `$screen` name stays `report/[id]`.
 - **One markdown parser setup.** `lib/markdownIt.ts` holds the `html: false`, `linkify: false` and linear autolink configuration. The chat and the full report each add their own plugins and render rules to their own instance.
 - **The hand-off prompt is not built by the adapter.** `reportView()` returns the view without `prompt`, because the prompt text lives in `features/handoff/prompt.ts` and adapters import nothing from features. `useReport` adds it from the report's `webUrl`.
-- **The inbox lists every report for the user.** It pages through `signals/reports/?view=for_you&sort=priority`, which orders reports the way the Today briefing does, while the list holds every report for the user beyond the briefing's top five.
+- **The inbox lists every report for the user.** It pages through `signals/reports/?view=for_you&sort=recommended`, so Recommended orders reports the same way as the web and desktop inbox, while the list holds every report for the user beyond the briefing's top five.
   It needs no Today: the list is a signals endpoint, so a Today outage or a token without `today:read` does not change it.
 - **Only the user's reports.** The `for_you` view excludes unowned P0 reports. That report belongs to the project.
 - **Pages of 20.** The next page loads when the user scrolls within half a screen of the end.
@@ -299,7 +299,7 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 
 - **EAS uploads only `products/mobile`.** `scripts/eas-build.sh` sets `EAS_NO_VCS=1` and an absolute `EAS_PROJECT_ROOT`. With git, EAS archives the whole repository and installs the root pnpm workspace, which excludes this app. eas-cli 24 still asks git for the root when only `EAS_NO_VCS` is set, so both variables are needed. `.easignore` replaces `.gitignore` for the archive and keeps local `ios/` and `android/` folders out, so EAS always runs prebuild.
 - **Each build profile names its EAS environment** (`development`, `preview`, `production`), and the update scripts pass the same `--environment`. Expo SDK 55 and later require `--environment` for `eas update`, and it keeps `EXPO_PUBLIC_*` values equal between a build and its updates.
-- **`pnpm` is pinned in `eas.json`** (`10.29.3`, the `packageManager` version), next to `node`.
+- **`pnpm` is pinned in `eas.json`** at the `packageManager` version, next to `node`.
 - **Shared OTA publishing needs a repository workflow.** The channel and environment requirements are in [OTA.md](OTA.md).
 - **Submissions only from production builds on `master`.** Preview builds use ad hoc signing, which App Store Connect does not take, so TestFlight gets production builds. The Mobile Build workflow uses `--auto-submit` with `--no-wait`, so EAS submits the build it just made, not the previous one.
 - **eas-cli 24.8.0 is pinned in CI** instead of `latest`, so a new release does not change a release build without a review.
@@ -458,3 +458,55 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 - **Events use `mobile_replay_*`.** `mobile_session_*` already names chat sessions (`mobile_session_sent`), so the
   session screen's events are `mobile_replay_session_opened`, `mobile_replay_full_replay_opened` and so on. The
   reauth state reuses `mobile_views_reauth_shown` with `feature: 'replay'`.
+
+## Experiments
+
+### Experiments list
+
+- **A Browse row with a pushed list.** Experiments is a row in Views › Browse, like Errors and Sessions.
+  Its tab stays registered, but navigation pins and their menu items stay hidden while the pin slot is retired.
+  The `mobile-experiments` flag controls it. It works in the demo.
+- **Three segments and search, no filters.** Running, Done and Drafts. No tags, created-by or sort controls.
+  Search filters the loaded rows by name and flag key, and asks the server only when the segment has more pages.
+- **Running includes paused and frozen experiments.** A paused row says Paused.
+- **Rows read their results lazily**, two at a time. The list never starts a recalculation.
+- **Running puts a decision first:** a significant result or a reached target, then a changed result, then the newest launch.
+  Rows sort again only when the visible results settle, so a row moves at most once.
+- **"Changed" is local to the phone.** The first result the phone sees is the baseline, and opening the experiment marks it seen.
+  The phone keeps up to 500 seen results and clears them at sign-out.
+- **"Days to target" uses the saved estimate** (`recommended_sample_size`), because a third read for each row costs too much.
+- **A draft row has a Launch button** that opens the same sheet as the draft screen.
+
+### Experiment screen
+
+- **Pull is the only refresh**, as on the issue screen. On a live experiment it starts a recalculation ([cadence](API.md#experiment-screen)).
+  After 2 minutes the status card says "Still working" and keeps the old results.
+- **The status card names the run, not the action.** The dot is green, amber after 6 hours and red after 12 hours.
+  "Your refresh" shows only for a run this phone started, because the API does not return the trigger.
+- **Every number opens "About this number".** The copy follows the method and its configured level.
+- **Significance uses the server's rule.** A Bayesian variant can be significant while its interval crosses 0 (`is_decisive`).
+  So the Bayesian copy talks about the chance to win, not the interval.
+- **The change is a best estimate**, the midpoint of the interval, and the copy says so.
+- **One axis per card**, at the widest end rounded up to 5%. A bar is green or red only when the whole interval is on one side of 0.
+- **Secondary metrics start collapsed.** The same read loads them, so opening them costs nothing.
+- **A launch less than 2 hours old shows the Watching card**, which reads results and exposures every 60 seconds.
+- **The conclusion card shows no author**, because the API stores none.
+  What shipped comes from the flag: the variant at 100% of the split, to all users when the first release condition is 100% without filters.
+- **Drafts are read-only.**
+
+### Experiment actions
+
+- **One finish sheet with two presets**, because the web has one End experiment modal.
+  Ship picks the leader, the experiment population and Won. End picks no variant and the suggested conclusion.
+  With a variant the app calls `ship_variant/`, and without one it calls `end/`.
+- **The sheet copies the web's modal**: the same words and the same disabled reasons in the same order.
+  "Roll out to all users" has no second confirmation, as on the web.
+- **"Leading" marks only a variant that is ahead in the good direction**, so the tag never recommends a worse variant.
+- **Launch, ship and end wait for the server**, and a 409 means nothing changed.
+  Pause, resume, archive and the conclusion edit change the screen at once and roll back on an error.
+  A ship or an end has no Undo, because the flag changed.
+- **A 409 on ship or launch shows "Needs approval".** The detail shows "Waiting for approval" for the rest of the session, because no read in the app's scopes lists change requests.
+  A 409 on pause or resume shows a toast.
+- **The cleanup target loads when the sheet opens**, as on the web. The cleanup row hides without `task:write`.
+- **Rare actions are in More and confirm in a sheet:** Pause and Resume while live, and Edit conclusion and Archive after the end.
+- **Toasts can wrap.** "· cleanup PR started" shows only when the response has `flag_cleanup_task_id`.

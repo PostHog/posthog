@@ -55,7 +55,7 @@ class DataForSEOSource(ResumableSource[DataForSEOSourceConfig, DataForSEOResumeC
 
 Find your API login and password on the [DataForSEO API access page](https://app.dataforseo.com/api-access).
 
-Add keywords to sync the search volume history and SERP snapshot tables, which are keyword-scoped rather than domain-scoped.
+Add keywords to sync the keyword tables: search volume, search volume history, keyword ideas, keyword suggestions, related keywords, and SERP snapshots. These tables use your keywords, not your domains.
 
 Note: DataForSEO bills per API request, so syncing these tables consumes account credits. The location and category lookup tables are free. The backlinks tables also need an active Backlinks API subscription.""",
             iconPath="/static/services/dataforseo.png",

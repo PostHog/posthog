@@ -19,9 +19,11 @@ import { useSheetDrag } from './useSheetDrag'
 interface BottomSheetProps {
     visible: boolean
     onClose: () => void
+    dismissible?: boolean
     children: ReactNode
     paddingHorizontal?: number
     scrollGesture?: NativeGesture
+    dragResetKey?: string | null
     keyboardHeight?: SharedValue<number>
     /** Defaults to `surface`. Sheets that hold surface cards use the screen background. */
     backgroundColor?: string
@@ -32,9 +34,11 @@ interface BottomSheetProps {
 export function BottomSheet({
     visible,
     onClose,
+    dismissible = true,
     children,
     paddingHorizontal = 16,
     scrollGesture,
+    dragResetKey,
     keyboardHeight,
     backgroundColor,
     accessibilityLabel,
@@ -52,8 +56,10 @@ export function BottomSheet({
     const bottomPadding = bottomOffset(insets, 40)
     const { mounted, progress } = usePresence(visible, motion.sheet)
     const [height, setHeight] = useState(480)
-    const { drag, pan } = useSheetDrag(visible, onClose, scrollGesture)
-    useOverlayBack(visible, onClose)
+    const { drag, pan } = useSheetDrag(visible, dismissible ? onClose : undefined, scrollGesture, dragResetKey)
+    useOverlayBack(visible, () => {
+        if (dismissible) onClose()
+    })
 
     const sheetStyle = useAnimatedStyle(() => {
         const keyboard = Math.max(pane.y + pane.height - frame.height - (keyboardHeight?.value ?? 0), 0)
@@ -76,7 +82,7 @@ export function BottomSheet({
     return (
         <OverlayPortal>
             <View style={styles.overlay} testID={testID}>
-                <Scrim color={colors.scrimDark} progress={progress} onPress={onClose} />
+                <Scrim color={colors.scrimDark} progress={progress} onPress={dismissible ? onClose : undefined} />
                 <View
                     style={{
                         position: 'absolute',

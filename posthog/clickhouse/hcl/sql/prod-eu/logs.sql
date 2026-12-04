@@ -103,6 +103,7 @@ CREATE TABLE posthog.logs34 (
   pattern String,
   pattern_version UInt8,
   internal_source LowCardinality(String) DEFAULT '',
+  auth_type LowCardinality(String) DEFAULT '',
   _source_topic String,
   _source_partition UInt32,
   INDEX idx_severity_text_set severity_text TYPE set(10) GRANULARITY 1,
@@ -175,6 +176,7 @@ CREATE TABLE posthog.logs_distributed (
   pattern String,
   pattern_version UInt8,
   internal_source LowCardinality(String) DEFAULT '',
+  auth_type LowCardinality(String) DEFAULT '',
   _source_topic String,
   _source_partition UInt32
 ) ENGINE = Distributed('logs', 'posthog', 'logs34');

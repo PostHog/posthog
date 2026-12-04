@@ -56,6 +56,8 @@ HOGLAND_SANDBOX_FEATURE_FLAG = "tasks-hogland-sandbox"
 HOGLAND_HOTPLUG_GOLDEN_FEATURE_FLAG = "tasks-hogland-hotplug-golden"
 PI_CLOUD_RUNTIME_FEATURE_FLAG = "pi-harness"
 GITLAB_TASKS_FEATURE_FLAG = "tasks-gitlab"
+# Per-user gate for reading a model or effort request out of a PostHog AI message.
+PROMPT_MODEL_SWITCH_FEATURE_FLAG = "phai-prompt-model-switch"
 REASONING_EFFORTS = model_catalog.REASONING_EFFORTS
 PI_ACP_FEATURE_FLAG = "pi-acp"
 TASK_ANALYSIS_FEATURE_FLAG = "posthog-code-task-analysis"
@@ -248,6 +250,8 @@ SUBSCRIPTION_PLAN_NAMES: dict[str, str] = {"claude": "Claude plan", "codex": "Ch
 CODEX_SUBSCRIPTION_EGRESS_DOMAINS: tuple[str, ...] = ("chatgpt.com",)
 
 RESUME_SNAPSHOT_KIND = "directory"
+DEFAULT_RESUME_SNAPSHOT_TTL_DAYS = 30
+SNAPSHOT_PENDING_DELETE_STATE_KEY = "snapshot_pending_delete_external_id"
 DEFAULT_SANDBOX_WORKING_DIR = "/tmp/workspace"
 # Directory a sandbox clones repositories under, as `<root>/<organization>/<repository>`. Anything
 # that tells an agent where its checkout is must read it from here (see `sandbox_repo_path`), or a
@@ -484,6 +488,7 @@ RESERVED_SANDBOX_ENVIRONMENT_VARIABLE_KEYS: frozenset[str] = frozenset(
         "AI_GATEWAY_TOKEN_CAP_USD",
         "AI_GATEWAY_PRODUCT",
         "AI_GATEWAY_AI_STAGE",
+        "POSTHOG_TASK_RUN_POLICY",
         "POSTHOG_RESUME_RUN_ID",
         "POSTHOG_AGENT_OTEL_LOGS_URL",
         "POSTHOG_AGENT_OTEL_LOGS_TOKEN",
@@ -548,3 +553,6 @@ def filter_user_sandbox_env_vars(env_vars: dict[str, str]) -> tuple[dict[str, st
             continue
         safe[key] = value
     return safe, skipped
+
+
+TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS = 60 * 60

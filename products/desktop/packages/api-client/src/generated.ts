@@ -228,6 +228,7 @@ export namespace Schemas {
         propertyGroupsMode: PropertyGroupsMode | null;
         pushDownPredicates: boolean | null;
         s3TableUseInvalidColumns: boolean | null;
+        sessionFilterGlobalJoin: boolean | null;
         sessionIdPushdown: boolean | null;
         sessionPropertyPreAggregation: boolean | null;
         sessionTableVersion: SessionTableVersion | null;
@@ -258,7 +259,10 @@ export namespace Schemas {
     export type QueryScanFindingKind =
         | "no_event_filter"
         | "no_start_date"
-        | "persons_join";
+        | "persons_join"
+        | "repeated_cte_expansion"
+        | "cross_join_equality"
+        | "date_arrays_before_breakdown_limit";
     export type QueryScanWarning = {
         /**
          * Whether the person can change the query so it reads less and still answers the same question. Surfaces show the full advice and "Fix with AI" only when a finding is actionable.
@@ -863,6 +867,11 @@ export namespace Schemas {
         url_matching?: (ActionStepMatchingEnum | NullEnum) | undefined;
     };
     /**
+     * * `human` - Human
+     * * `service_account` - Service account
+     */
+    export type UserTypeEnum = "human" | "service_account";
+    /**
      * * `engineering` - Engineering
      * * `data` - Data
      * * `product` - Product Management
@@ -888,6 +897,13 @@ export namespace Schemas {
         id: number;
         uuid: string;
         distinct_id?: (string | null) | undefined;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -2285,6 +2301,7 @@ export namespace Schemas {
         | "dashboard"
         | "project"
         | "organization";
+    export type AnnotationsStyle = "markers" | "lines" | "hover";
     export type Curve = "linear" | "smooth";
     export type SeriesColorMode = "palette" | "opacity";
     export type ChartStyle = Partial<{
@@ -2370,6 +2387,7 @@ export namespace Schemas {
         aggregationAxisPostfix: string | null;
         aggregationAxisPrefix: string | null;
         annotationsScope: AnnotationScope | null;
+        annotationsStyle: AnnotationsStyle | null;
         breakdown_histogram_bin_count: number | null;
         chartStyle: ChartStyle | null;
         confidenceLevel: number | null;
@@ -3703,6 +3721,7 @@ export namespace Schemas {
     }>;
     export type WebAnalyticsQueryModifiers = Partial<{
         useDimensionalTables: boolean | null;
+        useDimensionalTopKPaths: boolean | null;
     }>;
     export type WebStatsTableQuery = {
         aggregation_group_type_index?: (number | null) | undefined;
@@ -4289,6 +4308,12 @@ export namespace Schemas {
             | Array<ExperimentVariantResultFrequentist>
             | Array<ExperimentVariantResultBayesian>;
     };
+    export type ExperimentWarehouseNativeRowsLeftOut = Partial<{
+        empty_id: number | null;
+        exposed_without_rows: Record<string, number> | null;
+        unknown_variant_rows: number | null;
+        unknown_variants: Record<string, number> | null;
+    }>;
     export type ExperimentQueryResponse = Partial<{
         baseline: ExperimentStatsBaseValidated | null;
         breakdown_results: Array<ExperimentBreakdownResult> | null;
@@ -4296,6 +4321,7 @@ export namespace Schemas {
         hogql: string | null;
         is_precomputed: boolean | null;
         kind: string;
+        rows_left_out: ExperimentWarehouseNativeRowsLeftOut | null;
         variant_results:
             | Array<ExperimentVariantResultFrequentist>
             | Array<ExperimentVariantResultBayesian>
@@ -4553,6 +4579,7 @@ export namespace Schemas {
         explain?: (boolean | null) | undefined;
         filters?: (HogQLFilters | null) | undefined;
         kind?: string | undefined;
+        limit?: (number | null) | undefined;
         modifiers?: (HogQLQueryModifiers | null) | undefined;
         name?: (string | null) | undefined;
         offset?: (number | null) | undefined;
@@ -4606,6 +4633,10 @@ export namespace Schemas {
         tags: QueryLogTags | null;
         version: number | null;
     }>;
+    export type AiHandoffReasonEnum =
+        | "reply_ready"
+        | "question_ready"
+        | "needs_answer";
     export type Alias = { label: string; value?: (string | null) | undefined };
     /**
      * * `first_touch` - First Touch
@@ -5508,6 +5539,12 @@ export namespace Schemas {
      */
     export type BucketingIdentifierEnum = "distinct_id" | "device_id";
     /**
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set
+     */
+    export type BulkUpdateTagsActionEnum = "add" | "remove" | "set";
+    /**
      * * `zip` - zip
      */
     export type BundleFormatEnum = "zip";
@@ -5996,13 +6033,27 @@ export namespace Schemas {
     /**
      * * `history_over_limit` - History over limit
      * * `too_large_to_build` - Too large to build
+     * * `unsupported_criteria` - Unsupported criteria
+     * * `action_criteria` - Action criteria
+     * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
+     * * `members_over_limit` - Members over limit
+     * * `test_account_filter` - Test account filter
+     * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria
      */
     export type CohortRealtimeUnavailableReasonEnum =
         | "history_over_limit"
-        | "too_large_to_build";
+        | "too_large_to_build"
+        | "unsupported_criteria"
+        | "action_criteria"
+        | "includes_non_realtime_cohort"
+        | "members_over_limit"
+        | "test_account_filter"
+        | "unsupported_time_range"
+        | "negated_criteria";
     export type CohortRealtimeReadiness = {
         /**
-         * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and realtime is off for it, so feature flags cannot target it until it is turned on. `daily`: its criteria are not supported in realtime, so its membership only comes from the once-a-day calculation. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
+         * Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and real-time is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be real-time, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
          *
          * * `static` - Static
          * * `person_properties` - Person properties
@@ -6023,14 +6074,21 @@ export namespace Schemas {
          */
         build: CohortHistoryBuild | null;
         /**
-         * Why feature flags can't target the cohort. `history_over_limit`, on a `daily` cohort: its criteria look back further than realtime cohorts can. On an `off` cohort: its criteria look back further than the project's plan allows, so it can't be turned on. `too_large_to_build`, on a `needs_attention` cohort: the events in its criteria happen too often for PostHog to prepare it automatically. Null in every other case, including a `daily` cohort that other criteria keep off realtime.
+         * Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off real-time: `unsupported_criteria`, one of its criteria can't be matched in real time, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not real-time when it was last saved. `history_over_limit`, its criteria look back further than real-time cohorts can. `members_over_limit`, it matches more people than a real-time cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
          *
          * * `history_over_limit` - History over limit
          * * `too_large_to_build` - Too large to build
+         * * `unsupported_criteria` - Unsupported criteria
+         * * `action_criteria` - Action criteria
+         * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
+         * * `members_over_limit` - Members over limit
+         * * `test_account_filter` - Test account filter
+         * * `unsupported_time_range` - Unsupported time range
+         * * `negated_criteria` - Negated criteria
          */
         reason: CohortRealtimeUnavailableReasonEnum | NullEnum;
         /**
-         * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
+         * The most days real-time cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
          */
         history_limit_days: number | null;
     };
@@ -6068,7 +6126,7 @@ export namespace Schemas {
          */
         condition_type: CohortConditionTypeFlags | null;
         /**
-         * Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on.
+         * Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on.
          */
         realtime: CohortRealtimeReadiness | null;
         realtime_enabled?: boolean | undefined;
@@ -6093,6 +6151,10 @@ export namespace Schemas {
          * Deep link that opens the mirrored Slack thread.
          */
         url: string;
+        /**
+         * Whether the requesting user can unlink this thread: it was linked from an existing Slack thread, and they linked it or are an organization admin.
+         */
+        can_unlink: boolean;
     };
     export type Comment = {
         id: string;
@@ -6233,6 +6295,7 @@ export namespace Schemas {
             | undefined;
         response?: (Record<string, unknown> | null) | undefined;
         schema_map: Record<string, string | unknown>;
+        use_in_recommendations?: (boolean | null) | undefined;
         version?: (number | null) | undefined;
     };
     export type ConversionGoalFilter2 = {
@@ -6324,6 +6387,7 @@ export namespace Schemas {
             | undefined;
         response?: (Record<string, unknown> | null) | undefined;
         schema_map: Record<string, string | unknown>;
+        use_in_recommendations?: (boolean | null) | undefined;
         version?: (number | null) | undefined;
     };
     export type ConversionGoalFilter3 = {
@@ -6420,6 +6484,7 @@ export namespace Schemas {
         schema_map: Record<string, string | unknown>;
         table_name: string;
         timestamp_field: string;
+        use_in_recommendations?: (boolean | null) | undefined;
         version?: (number | null) | undefined;
     };
     export type ConversionRateInputType = "manual" | "automatic";
@@ -7291,6 +7356,7 @@ export namespace Schemas {
             | undefined;
     };
     export type WebVitalsPathBreakdownResultItem = {
+        count?: (number | null) | undefined;
         path: string;
         value: number;
     };
@@ -7486,6 +7552,7 @@ export namespace Schemas {
         | "google-pubsub"
         | "google-cloud-service-account"
         | "google-cloud-storage"
+        | "google-admob"
         | "google-ads"
         | "google-analytics"
         | "google-calendar"
@@ -7522,10 +7589,12 @@ export namespace Schemas {
         | "apple-ads"
         | "postgresql"
         | "aws-s3"
+        | "aws-warehouse-sources"
         | "aws-redshift"
         | "s3-compatible"
         | "snowflake"
         | "motherduck"
+        | "notion"
         | "youtube-analytics"
         | "twitter-ads";
     export type ErrorTrackingExternalReferenceIntegration = {
@@ -7563,7 +7632,17 @@ export namespace Schemas {
         | "resolved"
         | "pending_release"
         | "suppressed";
+    export type ErrorTrackingIssueTagColor =
+        | "blue"
+        | "teal"
+        | "green"
+        | "yellow"
+        | "orange"
+        | "red"
+        | "pink"
+        | "purple";
     export type ErrorTrackingIssueTag = {
+        color?: (ErrorTrackingIssueTagColor | null) | undefined;
         /**
          * What the tag means, for a tooltip.
          */
@@ -8500,6 +8579,7 @@ export namespace Schemas {
         interval?: (IntervalType | null) | undefined;
         kind?: string | undefined;
         metric: WebVitalsMetric;
+        minSamples?: (number | null) | undefined;
         modifiers?: (HogQLQueryModifiers | null) | undefined;
         orderBy?:
             | (Array<
@@ -8891,6 +8971,10 @@ export namespace Schemas {
          */
         key: string;
     };
+    export type ErrorTrackingIssueTagsFilter = Partial<{
+        has: Array<string> | null;
+        hasNot: Array<string> | null;
+    }>;
     export type OrderDirection2 = "ASC" | "DESC";
     export type ErrorTrackingPendingFingerprintIssueStateUpdate = {
         assigned_role_id?: (string | null) | undefined;
@@ -8952,6 +9036,7 @@ export namespace Schemas {
         groupTypeIndex?: (number | null) | undefined;
         issueId?: (string | null) | undefined;
         issueTag?: (ErrorTrackingIssueTagFilter | null) | undefined;
+        issueTags?: (ErrorTrackingIssueTagsFilter | null) | undefined;
         kind?: string | undefined;
         limit?: (number | null) | undefined;
         modifiers?: (HogQLQueryModifiers | null) | undefined;
@@ -9122,6 +9207,7 @@ export namespace Schemas {
     };
     export type TraceQuery = {
         dateRange?: (DateRange | null) | undefined;
+        eventsLimit?: (number | null) | undefined;
         includeSentiment?: (boolean | null) | undefined;
         kind?: string | undefined;
         modifiers?: (HogQLQueryModifiers | null) | undefined;
@@ -9454,9 +9540,28 @@ export namespace Schemas {
         | "medium"
         | "high"
         | "critical";
+    /**
+     * * `blue` - Blue
+     * * `teal` - Teal
+     * * `green` - Green
+     * * `yellow` - Yellow
+     * * `orange` - Orange
+     * * `red` - Red
+     * * `pink` - Pink
+     * * `purple` - Purple
+     */
+    export type IssueTagColorEnum =
+        | "blue"
+        | "teal"
+        | "green"
+        | "yellow"
+        | "orange"
+        | "red"
+        | "pink"
+        | "purple";
     export type ErrorTrackingIssueTagRead = {
         /**
-         * Key of the tag. Pass it as `issueTag.key` to filter the issue list.
+         * Key of the tag. To filter the issue list, put it in `issueTags.has` to keep the issues that have the tag, or in `issueTags.hasNot` to keep the issues that do not.
          */
         key: string;
         /**
@@ -9468,9 +9573,45 @@ export namespace Schemas {
          */
         description: string;
         /**
+         * Color of the tag, from a fixed set of named colors. Null shows the tag in a color picked from its label.
+         *
+         * * `blue` - Blue
+         * * `teal` - Teal
+         * * `green` - Green
+         * * `yellow` - Yellow
+         * * `orange` - Orange
+         * * `red` - Red
+         * * `pink` - Pink
+         * * `purple` - Purple
+         */
+        color: IssueTagColorEnum | NullEnum;
+        /**
          * The tagger that applied the tag: `jev` for AI, `manual` for a person.
          */
         source: string;
+    };
+    /**
+     * * `next_occurrence` - Next occurrence
+     * * `new_release` - New release
+     */
+    export type ResolvedUntilEnum = "next_occurrence" | "new_release";
+    export type ErrorTrackingIssueReleaseRead = {
+        /**
+         * ID of the release.
+         */
+        id: string;
+        /**
+         * Version of the release, as the build reported it.
+         */
+        version: string;
+        /**
+         * Project the release belongs to.
+         */
+        project: string;
+        /**
+         * When the release was created. Releases are ordered by it.
+         */
+        created_at: string;
     };
     /**
      * Read-only serializer for issue contract types returned by the facade.
@@ -9492,6 +9633,21 @@ export namespace Schemas {
          * Read-only serializer for issue contract types returned by the facade.
          */
         tags?: Array<ErrorTrackingIssueTagRead> | undefined;
+        /**
+         * When the issue was resolved. Null unless the status is resolved, and for issues resolved before this was recorded.
+         */
+        resolved_at: string | null;
+        /**
+         * What reopens the issue while it is resolved. next_occurrence: any new exception. new_release: only an exception from a release newer than latest_release, or an exception without a release. Null unless the status is resolved. A resolved issue with null reopens on the next exception.
+         *
+         * * `next_occurrence` - Next occurrence
+         * * `new_release` - New release
+         */
+        resolved_until: ResolvedUntilEnum | NullEnum;
+        /**
+         * The newest release, by creation time, that an exception of this issue came from. An issue resolved until a new release stays resolved for exceptions from this release or older ones. Null when no exception of the issue had a release.
+         */
+        latest_release: ErrorTrackingIssueReleaseRead | null;
     };
     export type ErrorTrackingIssueRedirectResponse = {
         /**
@@ -9513,6 +9669,7 @@ export namespace Schemas {
         severity: ErrorTrackingIssueSeverity | null;
         name: string | null;
         description: string | null;
+        resolved_until: ResolvedUntilEnum | NullEnum;
     }>;
     /**
      * * `agent_reported` - agent_reported
@@ -9863,6 +10020,30 @@ export namespace Schemas {
      * * `reject` - Reject
      */
     export type SchemaEnforcementModeEnum = "allow" | "reject";
+    export type QueryUsageDay = {
+        /**
+         * Day in the project's timezone.
+         */
+        date: string;
+        /**
+         * Query executions on this day.
+         */
+        count: number;
+    };
+    export type QueryUsage = {
+        /**
+         * Query executions that referenced this definition in the last 30 days, including cached insight views. The window starts at midnight 29 days ago in the project's timezone and includes today.
+         */
+        total: number;
+        /**
+         * Query executions in the 30 days before that window, up to the same time of day as now. Null on list responses, and when usage tracking did not cover that whole period.
+         */
+        previous_total: number | null;
+        /**
+         * Query executions per day for the last 30 days, oldest first. The last day is today and is still in progress.
+         */
+        daily: Array<QueryUsageDay>;
+    };
     /**
      * Serializer mixin that handles tags for objects.
      */
@@ -9899,6 +10080,10 @@ export namespace Schemas {
          * Serializer mixin that handles tags for objects.
          */
         post_to_slack?: boolean | undefined;
+        /**
+         * How often queries used this definition in the last 30 days. Only computed when the request passes `include=query_usage`, and null when it doesn't or when the counts could not be loaded in time.
+         */
+        query_usage: QueryUsage | null;
     };
     /**
      * * `exit_on_conversion` - Conversion
@@ -10195,6 +10380,7 @@ export namespace Schemas {
         rollout_percentage: number;
         variant: string | null;
         aggregation_group_type_index: number | null;
+        description: string | null;
     }>;
     /**
      * A holdout group — a stable slice of users excluded from experiment exposure.
@@ -10436,6 +10622,7 @@ export namespace Schemas {
      * * `multiple_variants_share` - Multiple Variants Share
      * * `no_metric` - No Metric
      * * `metric_event_not_ingested` - Metric Event Not Ingested
+     * * `metric_uses_feature_flag_called` - Metric Uses Feature Flag Called
      * * `metric_cannot_compile` - Metric Cannot Compile
      * * `metric_calculation_failed` - Metric Calculation Failed
      * * `metric_all_zero` - Metric All Zero
@@ -10445,6 +10632,8 @@ export namespace Schemas {
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
      * * `unserved_variant_exposures` - Unserved Variant Exposures
+     * * `events_billing_limit` - Events Billing Limit
+     * * `feature_flags_billing_limit` - Feature Flags Billing Limit
      * * `forced_variant_release_condition` - Forced Variant Release Condition
      * * `flag_variants_mismatch` - Flag Variants Mismatch
      * * `split_changed_mid_run` - Split Changed Mid Run
@@ -10453,8 +10642,10 @@ export namespace Schemas {
      * * `new_flag_no_traffic` - New Flag No Traffic
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
+     * * `result_ready` - Result Ready
      * * `flag_shared` - Flag Shared
      * * `stale_experiment` - Stale Experiment
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
      */
     export type ExperimentHealthFindingCodeEnum =
         | "flag_off_while_running"
@@ -10465,6 +10656,7 @@ export namespace Schemas {
         | "multiple_variants_share"
         | "no_metric"
         | "metric_event_not_ingested"
+        | "metric_uses_feature_flag_called"
         | "metric_cannot_compile"
         | "metric_calculation_failed"
         | "metric_all_zero"
@@ -10474,6 +10666,8 @@ export namespace Schemas {
         | "zero_exposures"
         | "test_account_filter_removes_exposures"
         | "unserved_variant_exposures"
+        | "events_billing_limit"
+        | "feature_flags_billing_limit"
         | "forced_variant_release_condition"
         | "flag_variants_mismatch"
         | "split_changed_mid_run"
@@ -10482,8 +10676,10 @@ export namespace Schemas {
         | "new_flag_no_traffic"
         | "early_significance"
         | "metrics_not_matured"
+        | "result_ready"
         | "flag_shared"
-        | "stale_experiment";
+        | "stale_experiment"
+        | "exposure_rows_left_out";
     /**
      * * `critical` - Critical severity
      * * `warning` - Warning severity
@@ -10505,6 +10701,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum =
         | "open_feature_flag"
@@ -10517,7 +10714,8 @@ export namespace Schemas {
         | "edit_release_conditions"
         | "end_experiment"
         | "freeze_exposure"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     /**
      * * `flag_state` - Flag State
      * * `flag_shared` - Flag Shared
@@ -10530,6 +10728,7 @@ export namespace Schemas {
      * * `new_flag_no_traffic` - New Flag No Traffic
      * * `no_metric` - No Metric
      * * `metric_event_not_ingested` - Metric Event Not Ingested
+     * * `metric_uses_feature_flag_called` - Metric Uses Feature Flag Called
      * * `metric_cannot_compile` - Metric Cannot Compile
      * * `metric_calculation_failed` - Metric Calculation Failed
      * * `metric_all_zero` - Metric All Zero
@@ -10537,6 +10736,7 @@ export namespace Schemas {
      * * `exposure_filters` - Exposure Filters
      * * `early_significance` - Early Significance
      * * `metrics_not_matured` - Metrics Not Matured
+     * * `result_ready` - Result Ready
      * * `stale_experiment` - Stale Experiment
      * * `zero_exposures` - Zero Exposures
      * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10544,6 +10744,9 @@ export namespace Schemas {
      * * `unserved_variant_exposures` - Unserved Variant Exposures
      * * `bias_risk_multiple_excluded` - Bias Risk Multiple Excluded
      * * `multiple_variants_share` - Multiple Variants Share
+     * * `events_billing_limit` - Events Billing Limit
+     * * `feature_flags_billing_limit` - Feature Flags Billing Limit
+     * * `exposure_rows_left_out` - Exposure Rows Left Out
      */
     export type ExperimentHealthCheckKeyEnum =
         | "flag_state"
@@ -10557,6 +10760,7 @@ export namespace Schemas {
         | "new_flag_no_traffic"
         | "no_metric"
         | "metric_event_not_ingested"
+        | "metric_uses_feature_flag_called"
         | "metric_cannot_compile"
         | "metric_calculation_failed"
         | "metric_all_zero"
@@ -10564,13 +10768,17 @@ export namespace Schemas {
         | "exposure_filters"
         | "early_significance"
         | "metrics_not_matured"
+        | "result_ready"
         | "stale_experiment"
         | "zero_exposures"
         | "test_account_filter_removes_exposures"
         | "srm"
         | "unserved_variant_exposures"
         | "bias_risk_multiple_excluded"
-        | "multiple_variants_share";
+        | "multiple_variants_share"
+        | "events_billing_limit"
+        | "feature_flags_billing_limit"
+        | "exposure_rows_left_out";
     export type ExperimentHealthFinding = {
         /**
          * Stable identifier of the problem. Each code has one meaning across every surface that reports it.
@@ -10583,6 +10791,7 @@ export namespace Schemas {
          * * `multiple_variants_share` - Multiple Variants Share
          * * `no_metric` - No Metric
          * * `metric_event_not_ingested` - Metric Event Not Ingested
+         * * `metric_uses_feature_flag_called` - Metric Uses Feature Flag Called
          * * `metric_cannot_compile` - Metric Cannot Compile
          * * `metric_calculation_failed` - Metric Calculation Failed
          * * `metric_all_zero` - Metric All Zero
@@ -10592,6 +10801,8 @@ export namespace Schemas {
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
          * * `unserved_variant_exposures` - Unserved Variant Exposures
+         * * `events_billing_limit` - Events Billing Limit
+         * * `feature_flags_billing_limit` - Feature Flags Billing Limit
          * * `forced_variant_release_condition` - Forced Variant Release Condition
          * * `flag_variants_mismatch` - Flag Variants Mismatch
          * * `split_changed_mid_run` - Split Changed Mid Run
@@ -10600,8 +10811,10 @@ export namespace Schemas {
          * * `new_flag_no_traffic` - New Flag No Traffic
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
+         * * `result_ready` - Result Ready
          * * `flag_shared` - Flag Shared
          * * `stale_experiment` - Stale Experiment
+         * * `exposure_rows_left_out` - Exposure Rows Left Out
          */
         code: ExperimentHealthFindingCodeEnum;
         /**
@@ -10654,6 +10867,7 @@ export namespace Schemas {
          * * `new_flag_no_traffic` - New Flag No Traffic
          * * `no_metric` - No Metric
          * * `metric_event_not_ingested` - Metric Event Not Ingested
+         * * `metric_uses_feature_flag_called` - Metric Uses Feature Flag Called
          * * `metric_cannot_compile` - Metric Cannot Compile
          * * `metric_calculation_failed` - Metric Calculation Failed
          * * `metric_all_zero` - Metric All Zero
@@ -10661,6 +10875,7 @@ export namespace Schemas {
          * * `exposure_filters` - Exposure Filters
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
+         * * `result_ready` - Result Ready
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10668,6 +10883,9 @@ export namespace Schemas {
          * * `unserved_variant_exposures` - Unserved Variant Exposures
          * * `bias_risk_multiple_excluded` - Bias Risk Multiple Excluded
          * * `multiple_variants_share` - Multiple Variants Share
+         * * `events_billing_limit` - Events Billing Limit
+         * * `feature_flags_billing_limit` - Feature Flags Billing Limit
+         * * `exposure_rows_left_out` - Exposure Rows Left Out
          */
         check: ExperimentHealthCheckKeyEnum;
     };
@@ -10695,7 +10913,8 @@ export namespace Schemas {
      * * `unserved_exposed_count` - Users or groups first exposed after the day of the feature flag's last save, in a variant that the flag doesn't serve since that save
      * * `unserved_exposed_percentage` - unserved_exposed_count as a share of the users or groups first exposed after that day
      * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
-     * * `primary_metric_count` - Primary metrics that the calculation computes
+     * * `primary_metric_count` - Primary metrics of the experiment
+     * * `secondary_metric_count` - Secondary metrics of the experiment
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -10706,8 +10925,13 @@ export namespace Schemas {
      * * `flag_rolled_out` - Whether a release condition of the feature flag rolls out to more than 0%
      * * `shipped_variant` - The key of the variant that the feature flag serves to everyone, or null when it serves more than one
      * * `flag_last_called_at` - When PostHog last recorded a call of the feature flag
+     * * `flag_called` - Whether PostHog has recorded a call of the feature flag
      * * `since_start_hours` - Hours since the experiment's start date, which can be earlier than the launch
      * * `daily_calculation_ends_at` - When the daily calculation stops covering the experiment, a fixed number of days after its start date
+     * * `events_billing_limit_reached` - Whether the organization reached its billing limit for product analytics, so that PostHog drops the project's product analytics events
+     * * `events_billing_limit_ends_at` - When PostHog stops dropping the project's product analytics events, unless the limit lifts earlier
+     * * `feature_flags_billing_limit_reached` - Whether the organization reached its billing limit for feature flags, so that PostHog returns no flags to the project's flag requests
+     * * `feature_flags_billing_limit_ends_at` - When PostHog returns flags to the project's flag requests again, unless the limit lifts earlier
      * * `metric_name` - The name of a metric
      * * `metric_role` - Whether a metric is primary or secondary
      * * `ratio_side` - The side of a ratio metric, numerator or denominator, or null for the other metric types
@@ -10718,12 +10942,15 @@ export namespace Schemas {
      * * `difference_percentage` - A variant's difference from the control on the primary metric, relative to the control, with its sign
      * * `detectable_difference_percentage` - The smallest difference from the control that the variant's sample can reliably detect, relative to the control
      * * `significant` - Whether a variant's difference from the control is significant
+     * * `significant_since_at` - Since when every result of the primary metric, up to the current one, shows a variant as significant. With more than one significant variant, the earliest date
      * * `forced_condition_count` - Release conditions of the feature flag that serve a fixed variant through a variant override
      * * `matched_count` - Users or groups that a release condition served since traffic_since_at, without those forced to a variant that has 0% in the split
      * * `variant_matched_count` - Of matched_count, the users or groups who got the variant. Estimated from the split for those assigned at random
      * * `forced_count` - Users or groups that a release condition with a variant override served
      * * `forced_percentage` - forced_count as a share of variant_matched_count
      * * `traffic_since_at` - The start of the window that matched_count counts: 7 days ago, or the launch or the flag's last save if later
+     * * `history_since_at` - The start of the feature flag's history that the check reads: the experiment's start date, which can be earlier than the launch
+     * * `change_count` - Changes of the feature flag since history_since_at of the kind that the check looks for, such as split changes
      * * `changed_at` - When a change of the feature flag was saved
      * * `before_exposure` - Whether a change of the feature flag was saved before anyone was exposed, so it moved nobody. Null when unknown
      * * `changed_setting` - The flag setting that a change of the bucketing changed, as the flag page names it
@@ -10732,6 +10959,8 @@ export namespace Schemas {
      * * `before_filters` - The feature flag's release conditions before a change, as the flag stores them: an object with the groups and the aggregation_group_type_index of its filters. Null when they don't fit the size limit of the check's rows. The flag's history shows them in full
      * * `after_filters` - The feature flag's release conditions after a change, as the flag stores them, like before_filters
      * * `flag_service_call_percentage` - Of the feature flag's calls since traffic_since_at that returned a variant, the share that the flag service evaluated. Only these calls name the release condition that served them, so local evaluation and bootstrapped values count in no condition
+     * * `cohort_count` - Cohorts that the exposure criteria filter on
+     * * `dynamic_cohort_count` - Of cohort_count, the dynamic cohorts, whose members the results read at the time of the calculation
      * * `event` - The name of an event that the check looked up
      * * `event_received` - Whether the project has received the event. Null when PostHog keeps no record of the event name
      * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
@@ -10742,6 +10971,9 @@ export namespace Schemas {
      * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
      * * `other_draft_experiment_count` - Other draft experiments on the same feature flag that are not archived
      * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
+     * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
+     * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
+     * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
      */
     export type ExperimentHealthValueKeyEnum =
         | "exposed_count"
@@ -10757,6 +10989,7 @@ export namespace Schemas {
         | "unserved_exposed_percentage"
         | "only_count_matured_users"
         | "primary_metric_count"
+        | "secondary_metric_count"
         | "waiting_metric_count"
         | "metric_count"
         | "completed_metric_count"
@@ -10767,8 +11000,13 @@ export namespace Schemas {
         | "flag_rolled_out"
         | "shipped_variant"
         | "flag_last_called_at"
+        | "flag_called"
         | "since_start_hours"
         | "daily_calculation_ends_at"
+        | "events_billing_limit_reached"
+        | "events_billing_limit_ends_at"
+        | "feature_flags_billing_limit_reached"
+        | "feature_flags_billing_limit_ends_at"
         | "metric_name"
         | "metric_role"
         | "ratio_side"
@@ -10779,12 +11017,15 @@ export namespace Schemas {
         | "difference_percentage"
         | "detectable_difference_percentage"
         | "significant"
+        | "significant_since_at"
         | "forced_condition_count"
         | "matched_count"
         | "variant_matched_count"
         | "forced_count"
         | "forced_percentage"
         | "traffic_since_at"
+        | "history_since_at"
+        | "change_count"
         | "changed_at"
         | "before_exposure"
         | "changed_setting"
@@ -10793,6 +11034,8 @@ export namespace Schemas {
         | "before_filters"
         | "after_filters"
         | "flag_service_call_percentage"
+        | "cohort_count"
+        | "dynamic_cohort_count"
         | "event"
         | "event_received"
         | "invalid_metric_count"
@@ -10802,7 +11045,10 @@ export namespace Schemas {
         | "other_running_experiment_count"
         | "assigned_outside_count"
         | "other_draft_experiment_count"
-        | "filters_test_accounts";
+        | "filters_test_accounts"
+        | "left_out_row_count"
+        | "unknown_variant_row_count"
+        | "empty_id_row_count";
     /**
      * * `above` - Finding above the threshold
      * * `below` - Finding below the threshold
@@ -10828,7 +11074,8 @@ export namespace Schemas {
          * * `unserved_exposed_count` - Users or groups first exposed after the day of the feature flag's last save, in a variant that the flag doesn't serve since that save
          * * `unserved_exposed_percentage` - unserved_exposed_count as a share of the users or groups first exposed after that day
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
-         * * `primary_metric_count` - Primary metrics that the calculation computes
+         * * `primary_metric_count` - Primary metrics of the experiment
+         * * `secondary_metric_count` - Secondary metrics of the experiment
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -10839,8 +11086,13 @@ export namespace Schemas {
          * * `flag_rolled_out` - Whether a release condition of the feature flag rolls out to more than 0%
          * * `shipped_variant` - The key of the variant that the feature flag serves to everyone, or null when it serves more than one
          * * `flag_last_called_at` - When PostHog last recorded a call of the feature flag
+         * * `flag_called` - Whether PostHog has recorded a call of the feature flag
          * * `since_start_hours` - Hours since the experiment's start date, which can be earlier than the launch
          * * `daily_calculation_ends_at` - When the daily calculation stops covering the experiment, a fixed number of days after its start date
+         * * `events_billing_limit_reached` - Whether the organization reached its billing limit for product analytics, so that PostHog drops the project's product analytics events
+         * * `events_billing_limit_ends_at` - When PostHog stops dropping the project's product analytics events, unless the limit lifts earlier
+         * * `feature_flags_billing_limit_reached` - Whether the organization reached its billing limit for feature flags, so that PostHog returns no flags to the project's flag requests
+         * * `feature_flags_billing_limit_ends_at` - When PostHog returns flags to the project's flag requests again, unless the limit lifts earlier
          * * `metric_name` - The name of a metric
          * * `metric_role` - Whether a metric is primary or secondary
          * * `ratio_side` - The side of a ratio metric, numerator or denominator, or null for the other metric types
@@ -10851,12 +11103,15 @@ export namespace Schemas {
          * * `difference_percentage` - A variant's difference from the control on the primary metric, relative to the control, with its sign
          * * `detectable_difference_percentage` - The smallest difference from the control that the variant's sample can reliably detect, relative to the control
          * * `significant` - Whether a variant's difference from the control is significant
+         * * `significant_since_at` - Since when every result of the primary metric, up to the current one, shows a variant as significant. With more than one significant variant, the earliest date
          * * `forced_condition_count` - Release conditions of the feature flag that serve a fixed variant through a variant override
          * * `matched_count` - Users or groups that a release condition served since traffic_since_at, without those forced to a variant that has 0% in the split
          * * `variant_matched_count` - Of matched_count, the users or groups who got the variant. Estimated from the split for those assigned at random
          * * `forced_count` - Users or groups that a release condition with a variant override served
          * * `forced_percentage` - forced_count as a share of variant_matched_count
          * * `traffic_since_at` - The start of the window that matched_count counts: 7 days ago, or the launch or the flag's last save if later
+         * * `history_since_at` - The start of the feature flag's history that the check reads: the experiment's start date, which can be earlier than the launch
+         * * `change_count` - Changes of the feature flag since history_since_at of the kind that the check looks for, such as split changes
          * * `changed_at` - When a change of the feature flag was saved
          * * `before_exposure` - Whether a change of the feature flag was saved before anyone was exposed, so it moved nobody. Null when unknown
          * * `changed_setting` - The flag setting that a change of the bucketing changed, as the flag page names it
@@ -10865,6 +11120,8 @@ export namespace Schemas {
          * * `before_filters` - The feature flag's release conditions before a change, as the flag stores them: an object with the groups and the aggregation_group_type_index of its filters. Null when they don't fit the size limit of the check's rows. The flag's history shows them in full
          * * `after_filters` - The feature flag's release conditions after a change, as the flag stores them, like before_filters
          * * `flag_service_call_percentage` - Of the feature flag's calls since traffic_since_at that returned a variant, the share that the flag service evaluated. Only these calls name the release condition that served them, so local evaluation and bootstrapped values count in no condition
+         * * `cohort_count` - Cohorts that the exposure criteria filter on
+         * * `dynamic_cohort_count` - Of cohort_count, the dynamic cohorts, whose members the results read at the time of the calculation
          * * `event` - The name of an event that the check looked up
          * * `event_received` - Whether the project has received the event. Null when PostHog keeps no record of the event name
          * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
@@ -10875,6 +11132,9 @@ export namespace Schemas {
          * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
          * * `other_draft_experiment_count` - Other draft experiments on the same feature flag that are not archived
          * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
+         * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
+         * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
+         * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -10898,7 +11158,8 @@ export namespace Schemas {
          * * `unserved_exposed_count` - Users or groups first exposed after the day of the feature flag's last save, in a variant that the flag doesn't serve since that save
          * * `unserved_exposed_percentage` - unserved_exposed_count as a share of the users or groups first exposed after that day
          * * `only_count_matured_users` - Whether "Require completed conversion or retention window" is on
-         * * `primary_metric_count` - Primary metrics that the calculation computes
+         * * `primary_metric_count` - Primary metrics of the experiment
+         * * `secondary_metric_count` - Secondary metrics of the experiment
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -10909,8 +11170,13 @@ export namespace Schemas {
          * * `flag_rolled_out` - Whether a release condition of the feature flag rolls out to more than 0%
          * * `shipped_variant` - The key of the variant that the feature flag serves to everyone, or null when it serves more than one
          * * `flag_last_called_at` - When PostHog last recorded a call of the feature flag
+         * * `flag_called` - Whether PostHog has recorded a call of the feature flag
          * * `since_start_hours` - Hours since the experiment's start date, which can be earlier than the launch
          * * `daily_calculation_ends_at` - When the daily calculation stops covering the experiment, a fixed number of days after its start date
+         * * `events_billing_limit_reached` - Whether the organization reached its billing limit for product analytics, so that PostHog drops the project's product analytics events
+         * * `events_billing_limit_ends_at` - When PostHog stops dropping the project's product analytics events, unless the limit lifts earlier
+         * * `feature_flags_billing_limit_reached` - Whether the organization reached its billing limit for feature flags, so that PostHog returns no flags to the project's flag requests
+         * * `feature_flags_billing_limit_ends_at` - When PostHog returns flags to the project's flag requests again, unless the limit lifts earlier
          * * `metric_name` - The name of a metric
          * * `metric_role` - Whether a metric is primary or secondary
          * * `ratio_side` - The side of a ratio metric, numerator or denominator, or null for the other metric types
@@ -10921,12 +11187,15 @@ export namespace Schemas {
          * * `difference_percentage` - A variant's difference from the control on the primary metric, relative to the control, with its sign
          * * `detectable_difference_percentage` - The smallest difference from the control that the variant's sample can reliably detect, relative to the control
          * * `significant` - Whether a variant's difference from the control is significant
+         * * `significant_since_at` - Since when every result of the primary metric, up to the current one, shows a variant as significant. With more than one significant variant, the earliest date
          * * `forced_condition_count` - Release conditions of the feature flag that serve a fixed variant through a variant override
          * * `matched_count` - Users or groups that a release condition served since traffic_since_at, without those forced to a variant that has 0% in the split
          * * `variant_matched_count` - Of matched_count, the users or groups who got the variant. Estimated from the split for those assigned at random
          * * `forced_count` - Users or groups that a release condition with a variant override served
          * * `forced_percentage` - forced_count as a share of variant_matched_count
          * * `traffic_since_at` - The start of the window that matched_count counts: 7 days ago, or the launch or the flag's last save if later
+         * * `history_since_at` - The start of the feature flag's history that the check reads: the experiment's start date, which can be earlier than the launch
+         * * `change_count` - Changes of the feature flag since history_since_at of the kind that the check looks for, such as split changes
          * * `changed_at` - When a change of the feature flag was saved
          * * `before_exposure` - Whether a change of the feature flag was saved before anyone was exposed, so it moved nobody. Null when unknown
          * * `changed_setting` - The flag setting that a change of the bucketing changed, as the flag page names it
@@ -10935,6 +11204,8 @@ export namespace Schemas {
          * * `before_filters` - The feature flag's release conditions before a change, as the flag stores them: an object with the groups and the aggregation_group_type_index of its filters. Null when they don't fit the size limit of the check's rows. The flag's history shows them in full
          * * `after_filters` - The feature flag's release conditions after a change, as the flag stores them, like before_filters
          * * `flag_service_call_percentage` - Of the feature flag's calls since traffic_since_at that returned a variant, the share that the flag service evaluated. Only these calls name the release condition that served them, so local evaluation and bootstrapped values count in no condition
+         * * `cohort_count` - Cohorts that the exposure criteria filter on
+         * * `dynamic_cohort_count` - Of cohort_count, the dynamic cohorts, whose members the results read at the time of the calculation
          * * `event` - The name of an event that the check looked up
          * * `event_received` - Whether the project has received the event. Null when PostHog keeps no record of the event name
          * * `invalid_metric_count` - Metrics whose query doesn't compile, so every calculation fails
@@ -10945,6 +11216,9 @@ export namespace Schemas {
          * * `assigned_outside_count` - Users or groups who got a variant from a call that the flag service didn't evaluate and that is no local evaluation, such as a bootstrapped value. Read only while a running experiment's feature flag has a 0% rollout
          * * `other_draft_experiment_count` - Other draft experiments on the same feature flag that are not archived
          * * `filters_test_accounts` - Whether the counts leave out internal and test users, because the experiment applies the test account filters
+         * * `left_out_row_count` - Rows of the warehouse-native exposure query that the exposures leave out, for any reason
+         * * `unknown_variant_row_count` - Rows of the warehouse-native exposure query whose variant is none of the experiment's variants
+         * * `empty_id_row_count` - Rows of the warehouse-native exposure query whose entity_id is empty
          */
         value: ExperimentHealthValueKeyEnum;
         /**
@@ -10984,6 +11258,7 @@ export namespace Schemas {
          * * `new_flag_no_traffic` - New Flag No Traffic
          * * `no_metric` - No Metric
          * * `metric_event_not_ingested` - Metric Event Not Ingested
+         * * `metric_uses_feature_flag_called` - Metric Uses Feature Flag Called
          * * `metric_cannot_compile` - Metric Cannot Compile
          * * `metric_calculation_failed` - Metric Calculation Failed
          * * `metric_all_zero` - Metric All Zero
@@ -10991,6 +11266,7 @@ export namespace Schemas {
          * * `exposure_filters` - Exposure Filters
          * * `early_significance` - Early Significance
          * * `metrics_not_matured` - Metrics Not Matured
+         * * `result_ready` - Result Ready
          * * `stale_experiment` - Stale Experiment
          * * `zero_exposures` - Zero Exposures
          * * `test_account_filter_removes_exposures` - Test Account Filter Removes Exposures
@@ -10998,6 +11274,9 @@ export namespace Schemas {
          * * `unserved_variant_exposures` - Unserved Variant Exposures
          * * `bias_risk_multiple_excluded` - Bias Risk Multiple Excluded
          * * `multiple_variants_share` - Multiple Variants Share
+         * * `events_billing_limit` - Events Billing Limit
+         * * `feature_flags_billing_limit` - Feature Flags Billing Limit
+         * * `exposure_rows_left_out` - Exposure Rows Left Out
          */
         key: ExperimentHealthCheckKeyEnum;
         /**
@@ -11045,6 +11324,10 @@ export namespace Schemas {
                 | null
             >
         >;
+        /**
+         * The end of the data that the check read, in UTC. For a check on the stored metric results, the end of the data of the latest calculation or of the current result. For a check on the feature flag's calls, the time of the scan, which is cached for up to a day. The time of the check for a check that reads only settings. A check that reads several of these gives the earliest.
+         */
+        as_of: string;
     };
     export type ExperimentHealthReleaseCondition = {
         /**
@@ -11081,6 +11364,88 @@ export namespace Schemas {
          * The event, or the name of the action, that has to follow a user's flag call before the user counts as exposed. Null without one.
          */
         activation: string | null;
+    };
+    /**
+     * * `bayesian` - Bayesian
+     * * `frequentist` - Frequentist
+     */
+    export type StatsMethodEnum = "bayesian" | "frequentist";
+    /**
+     * * `exclude` - Exclude from analysis
+     * * `first_seen` - Use first seen variant
+     */
+    export type ExperimentHealthMultipleVariantHandlingEnum =
+        | "exclude"
+        | "first_seen";
+    export type ExperimentHealthAnalysisSetup = {
+        /**
+         * The statistical method of the results.
+         *
+         * * `bayesian` - Bayesian
+         * * `frequentist` - Frequentist
+         */
+        stats_method: StatsMethodEnum;
+        /**
+         * The Bayesian credible interval, or 1 - alpha for the frequentist test, as a fraction such as 0.95.
+         */
+        confidence_level: number;
+        /**
+         * Whether the frequentist test uses sequential testing. Null for the Bayesian method.
+         */
+        sequential_testing: boolean | null;
+        /**
+         * Whether the experiment leaves sequential testing unset, so the project's default applies.
+         */
+        sequential_testing_from_project_default: boolean;
+        /**
+         * Whether the results apply CUPED variance reduction to the metrics that support it.
+         */
+        cuped: boolean;
+        /**
+         * The days before exposure that CUPED reads. Null when CUPED is off.
+         */
+        cuped_lookback_days: number | null;
+        /**
+         * Whether the experiment leaves CUPED unset, so the project's default applies.
+         */
+        cuped_from_project_default: boolean;
+        /**
+         * Whether CUPED is on and the experiment leaves its lookback unset, so the project's default applies.
+         */
+        cuped_lookback_days_from_project_default: boolean;
+        /**
+         * The names of the calculated metrics that CUPED doesn't apply to, because CUPED doesn't support their metric type. Empty when CUPED is off.
+         */
+        metrics_without_cuped_support: Array<string>;
+        /**
+         * Whether the results leave out internal and test users with the project's test account filters. Null when the exposure criteria can't be read, or the exposures come from a data warehouse table.
+         */
+        filters_test_accounts: boolean | null;
+        /**
+         * How many of the project's test account filters the results apply. 0 when they count test accounts.
+         */
+        test_account_filter_count: number;
+        /**
+         * What the results do with users exposed to more than one variant. Null when the exposure criteria can't be read.
+         *
+         * * `exclude` - Exclude from analysis
+         * * `first_seen` - Use first seen variant
+         */
+        multiple_variant_handling:
+            | ExperimentHealthMultipleVariantHandlingEnum
+            | NullEnum;
+        /**
+         * Whether a user counts only after their conversion or retention window is complete.
+         */
+        only_count_matured_users: boolean;
+        /**
+         * The variant that the others are compared against.
+         */
+        baseline_variant: string;
+        /**
+         * The variants that the results leave out.
+         */
+        excluded_variants: Array<string>;
     };
     export type ExperimentHealthSetup = {
         /**
@@ -11122,6 +11487,10 @@ export namespace Schemas {
          * What the exposure criteria count as an exposure. Null when they can't be read, or when the exposures come from a data warehouse table.
          */
         exposure: ExperimentHealthExposureSetup | null;
+        /**
+         * What the results calculation reads besides the metrics, with the project's defaults applied.
+         */
+        analysis: ExperimentHealthAnalysisSetup;
     };
     export type ExperimentHealth = {
         /**
@@ -11133,6 +11502,7 @@ export namespace Schemas {
          */
         checks: Array<ExperimentHealthCheckResult>;
         setup?: (ExperimentHealthSetup | null) | undefined;
+        stale_before?: (string | null) | undefined;
     };
     /**
      * Full experiment representation for the detail, create, and update endpoints.
@@ -11274,7 +11644,7 @@ export namespace Schemas {
          * fields, and refreshes stale action names while serializing. The list endpoint uses the
          * leaner ``ExperimentBasicSerializer`` instead.
          */
-        deleted?: (boolean | null) | undefined;
+        deleted?: boolean | undefined;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -11448,7 +11818,7 @@ export namespace Schemas {
          */
         can_freeze_exposure: boolean;
         /**
-         * The event exposures are actually counted on when the experiment doesn't configure a custom one — `$feature_flag_called`, or `$experiment_exposure` once the team is in the rollout and the experiment started at or after the cutoff. Resolved server-side so clients display the same event the results queries read. For a draft, this is what the experiment would resolve to if launched now.
+         * The event exposures are counted on when the experiment doesn't configure a custom one: `$experiment_exposure` if the experiment started at or after the deployment's cutoff (2026-09-01 UTC on PostHog Cloud, none by default on self-hosted instances), otherwise `$feature_flag_called`. Resolved server-side so clients display the same event the results queries read. For a draft, this is what the experiment would resolve to if launched now.
          */
         resolved_exposure_event: string;
         /**
@@ -11475,7 +11845,10 @@ export namespace Schemas {
         | "bias_risk_multiple_excluded"
         | "multiple_variants_share"
         | "test_account_filter_removes_exposures"
-        | "unserved_variant_exposures";
+        | "unserved_variant_exposures"
+        | "events_billing_limit"
+        | "feature_flags_billing_limit"
+        | "exposure_rows_left_out";
     export type ExperimentExposureHealthValueKey =
         | "exposed_count"
         | "compared_count"
@@ -11487,7 +11860,10 @@ export namespace Schemas {
         | "exposed_without_test_account_filter_count"
         | "kept_by_test_account_filter_percentage"
         | "unserved_exposed_count"
-        | "unserved_exposed_percentage";
+        | "unserved_exposed_percentage"
+        | "left_out_row_count"
+        | "unknown_variant_row_count"
+        | "empty_id_row_count";
     export type ExperimentExposureHealthRuleMinimum = {
         /**
          * The value that the key must reach. Below it, the check reports no finding.
@@ -11527,6 +11903,7 @@ export namespace Schemas {
         | "not_applicable"
         | "not_checked";
     export type ExperimentExposureHealthCheck = {
+        as_of?: (string | null) | undefined;
         description?: (string | null) | undefined;
         /**
          * Stable identifier of the check.
@@ -11554,14 +11931,18 @@ export namespace Schemas {
         | "edit_exposure_criteria"
         | "adjust_distribution"
         | "use_first_seen_variant"
-        | "move_start_date";
+        | "move_start_date"
+        | "show_setup_code";
     export type ExperimentExposureHealthFindingCode =
         | "zero_exposures"
         | "srm"
         | "bias_risk_multiple_excluded"
         | "multiple_variants_share"
         | "test_account_filter_removes_exposures"
-        | "unserved_variant_exposures";
+        | "unserved_variant_exposures"
+        | "events_billing_limit"
+        | "feature_flags_billing_limit"
+        | "exposure_rows_left_out";
     export type ExperimentExposureHealthFindingSeverity =
         | "critical"
         | "warning"
@@ -11625,6 +12006,9 @@ export namespace Schemas {
             | (Array<ExperimentExposureHealthFinding> | null)
             | undefined;
         kind?: string | undefined;
+        rows_left_out?:
+            | (ExperimentWarehouseNativeRowsLeftOut | null)
+            | undefined;
         sample_ratio_mismatch?: (SampleRatioMismatch | null) | undefined;
         timeseries: Array<ExperimentExposureTimeSeries>;
         total_exposures: Record<string, number>;
@@ -11759,7 +12143,7 @@ export namespace Schemas {
         /**
          * Experiment write payload. Identical to Experiment, plus the writable `feature_flag` config input.
          */
-        deleted?: (boolean | null) | undefined;
+        deleted?: boolean | undefined;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -11848,7 +12232,7 @@ export namespace Schemas {
          */
         can_freeze_exposure: boolean;
         /**
-         * The event exposures are actually counted on when the experiment doesn't configure a custom one — `$feature_flag_called`, or `$experiment_exposure` once the team is in the rollout and the experiment started at or after the cutoff. Resolved server-side so clients display the same event the results queries read. For a draft, this is what the experiment would resolve to if launched now.
+         * The event exposures are counted on when the experiment doesn't configure a custom one: `$experiment_exposure` if the experiment started at or after the deployment's cutoff (2026-09-01 UTC on PostHog Cloud, none by default on self-hosted instances), otherwise `$feature_flag_called`. Resolved server-side so clients display the same event the results queries read. For a draft, this is what the experiment would resolve to if launched now.
          */
         resolved_exposure_event: string;
         /**
@@ -11924,6 +12308,10 @@ export namespace Schemas {
     export type IncrementalSyncBlockedReasonEnum =
         | "missing_primary_key"
         | "duplicate_primary_key";
+    export type WebhookIssueEnum =
+        | "not_registered"
+        | "missing_inputs"
+        | "not_routed";
     export type ExternalDataSourceApiVersionDeprecation = {
         /**
          * The deprecated vendor API version this source is pinned to.
@@ -11963,6 +12351,10 @@ export namespace Schemas {
          */
         live_query_unavailable_reason: string | null;
         last_synced_at: string | null;
+        /**
+         * When the last successful sync of the source started, including runs that found no new rows. Use this, not `last_synced_at`, to judge whether a table is stale: `last_synced_at` can stay put while every run succeeds because the source has nothing new. Null until the first successful sync.
+         */
+        last_checked_at: string | null;
         /**
          * The latest error that occurred when syncing this schema.
          */
@@ -12035,6 +12427,10 @@ export namespace Schemas {
          * Whether this table uses webhook sync, but its source has no enabled webhook. Such a table gets no webhook updates. Each sync polls the source API instead, which is slower and can read the whole table. Set up the webhook on the source, or change `sync_type`.
          */
         webhook_not_registered: boolean;
+        /**
+         * Why this webhook-sync table gets no webhook rows, or null when nothing stops them. `not_registered`: the source has no enabled webhook. `missing_inputs`: the webhook lacks a required setting such as its signing secret, so it drops every delivery. `not_routed`: the webhook has no route for this table, so it drops the table's events. Fix the last two from the source's webhook setup (`external-data-sources-webhook-info-retrieve` lists the missing inputs; creating the webhook again adds the route).
+         */
+        webhook_issue: WebhookIssueEnum | NullEnum;
         /**
          * A schema of an external data source: its sync configuration and the warehouse table it syncs into.
          */
@@ -12294,6 +12690,9 @@ export namespace Schemas {
          * Mixin for serializers to add user access control fields
          */
         created_via?: (ExternalDataSourceCreatedViaEnum | NullEnum) | undefined;
+        /**
+         * Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule.
+         */
         status: string;
         client_secret: string;
         account_id: string;
@@ -12301,6 +12700,9 @@ export namespace Schemas {
          * The source type (e.g. 'Postgres', 'Stripe').
          */
         source_type: string;
+        /**
+         * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+         */
         latest_error: string | null;
         /**
          * Mixin for serializers to add user access control fields
@@ -12403,6 +12805,10 @@ export namespace Schemas {
          * Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag.
          */
         is_running: boolean;
+        /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         */
+        feature_flag_rule_id: string | null;
     };
     /**
      * * `feature_flags` - feature_flags
@@ -12529,7 +12935,7 @@ export namespace Schemas {
          */
         is_used_in_replay_settings: boolean;
         /**
-         * Whether this flag can back an experiment: multivariate with 2 to 20 variants.
+         * Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants.
          */
         is_eligible_for_experiment: boolean;
     };
@@ -12659,6 +13065,19 @@ export namespace Schemas {
         | "transactional_emails"
         | "transactional_email_keys"
         | "transactional_push";
+    export type WorkflowKindEnum =
+        | "messaging"
+        | "automation"
+        | "loop"
+        | "broadcast"
+        | "transactional_email"
+        | "transactional_push";
+    /**
+     * * `email` - Email
+     * * `sms` - SMS
+     * * `push` - Push
+     */
+    export type MessageChannelEnum = "email" | "sms" | "push";
     export type HogFlowMasking = {
         ttl?: (number | null) | undefined;
         threshold?: (number | null) | undefined;
@@ -12681,7 +13100,7 @@ export namespace Schemas {
         | "person-updates"
         | "data-warehouse-table"
         | "data-warehouse-view";
-    export type HogFunctionFilters = Partial<{
+    export type HogFlowFilters = Partial<{
         source: HogFunctionFiltersSourceEnum & unknown;
         actions: Array<Record<string, unknown>>;
         events: Array<Record<string, unknown>>;
@@ -12697,7 +13116,7 @@ export namespace Schemas {
         /**
          * Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side.
          */
-        filters: HogFunctionFilters;
+        filters: HogFlowFilters;
     };
     export type HogFlowConversion = Partial<{
         filters: Array<Record<string, unknown>>;
@@ -12791,7 +13210,7 @@ export namespace Schemas {
         on_error?: (OnErrorEnum | NullEnum) | undefined;
         created_at?: number | undefined;
         updated_at?: number | undefined;
-        filters?: (HogFunctionFilters | null) | undefined;
+        filters?: (HogFlowFilters | null) | undefined;
         /**
          * One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
          *
@@ -12810,7 +13229,7 @@ export namespace Schemas {
          */
         type: HogFlowActionTypeEnum;
         /**
-         * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}.
+         * Type-specific config keyed by action type. trigger: {type: event|webhook|manual|batch|schedule|tracking_pixel|internal-event, filters?}. An active event trigger must name at least one event, action or property filter; with filters.source 'person-updates' that means at least one property filter. internal-event requires filters.events naming one or more allowed event ids, and runs once for each matching event on the internal-events stream. Runs are person-less, so person-dependent steps are rejected. $slack_message_received takes filters: {properties: [<cond>]} over the message properties (channel, user, bot_id, text, subtype, is_thread_reply), and requires an exact-match channel filter; without one it runs on every message in every connected channel. $github_event_received takes filters: {properties: [<cond>]} over the delivery properties (repository, event_type, action, sender, bot_sender, own_app, author_association, actor_access, title, body, review_state, branch, repository_visibility), and requires exact-match repository and event_type filters; without them it runs on every delivery from every connected repository. webhook and manual triggers also require template_id: 'template-source-webhook', and tracking_pixel requires template_id: 'template-source-webhook-pixel'. filters shape: {events: [{id, name, type:'events', properties:[<cond>]}], properties:[<cond>], actions:[...], filter_test_accounts:<bool>}. <cond>: {key, value, operator, type: event|person|group}, or {key: 'id', type: 'cohort', value: <cohort_id>, operator: 'in'} to reference a cohort. batch triggers may set filters.audience_type: 'persons' (default) or 'accounts'. An accounts audience fans out one run per customer analytics account and takes account filters instead: properties entries of type 'account_custom_property' (key = definition id), plus tag_names: [<str>], assignment_status: 'all'|'assigned'|'unassigned', and assigned_to_user_ids: [<int>] when assignment_status is 'assigned'. all_roles_unassigned remains accepted for workflows saved before assignment_status was added. function*: {template_id, inputs: {<key>: {value: <str>}}}. Wrap values in {value:...} to enable hog templating ({person.x}, {event.x}); flat strings won't interpolate. function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked link clicks in that email are not connected to the sessions they start. The project setting workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, true otherwise) to override link click tracking without turning off opens. function_push also accepts sensitive?: <bool> (default false) - when true, the notification is still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps no variables, so it can't be rerun. email_sandbox: {message_category_id?, message_category_type?: marketing|transactional, inputs: {email: {templating: hog|liquid, value: {to: {email, name?}, subject, preheader?, text?, html?, design?}}}}. Sends from the PostHog test sender to members of the organization only, so it takes no sender, reply-to, template, headers or attachments. Needs text or html. Only workflows, not broadcasts or templates, can hold it. Dictionary input values are template strings too — write booleans/numbers as single-expression templates ('{true}', '{42}'), which evaluate to the typed value. delay: waits a fixed span or until a per-person/-event date — set EXACTLY ONE of delay_duration or delay_until. {delay_duration: '<number><unit>'} where unit is s|m|h|d, at most 365d, 24h, 60m or 60s. Fractions OK ('1.5d'=36h). A larger value is rejected. delay_until: {expression: '<SQL>', offset?: '<±number><unit>'} waits until the date expression evaluates to (an ISO string, unix seconds, or a date value all resolve to the same instant); offset is a signed duration shifting it ('-1d' a day before, '2h' two hours after). expression is compiled server-side, so any bytecode sent with it is discarded. A person property is person.properties.<key>; an event property is properties.<key>, as the 'event.' prefix resolves to nothing and aborts the run. Optional timezone (IANA name), use_person_timezone (read $geoip_time_zone) and fallback_timezone decide which zone a date with no offset of its own is read in; a date that states an offset, and unix seconds, ignore them. Default UTC. Optional sibling max_delay_duration (default 30d, at most 365d, same '<number><unit>' format) caps how far past the step's start the wait may run. conditional_branch: {conditions: [{filters}, ...]}. Index N matches the 'branch' edge with index:N. random_cohort_branch: {cohorts: [{percentage: <number>, name?}, ...]}. Index N matches the 'branch' edge with index:N; percentages are relative weights, so they should sum to 100 but a total above or below that still splits traffic in the given proportions. wait_until_condition: {condition: {filters}, events?: [{filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}], max_wait_duration: <duration>} (same format as delay, at most 30d). Continues when condition.filters match OR any events entry fires; each events entry must target at least one event or action. On resolution (a condition match or any events entry firing) it advances via the 'branch' edge with index:0; the max_wait_duration timeout falls through the 'continue' edge. exit: {reason}.
          */
         config:
             | Record<string, unknown>
@@ -12823,7 +13242,7 @@ export namespace Schemas {
                             /**
                              * Property conditions, e.g. {properties: [{key, value, operator, type}]}.
                              */
-                            filters: HogFunctionFilters | null;
+                            filters: HogFlowFilters | null;
                             /**
                              * Optional display name.
                              */
@@ -12839,7 +13258,7 @@ export namespace Schemas {
                                 /**
                                  * Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped).
                                  */
-                                filters: HogFunctionFilters | null;
+                                filters: HogFlowFilters | null;
                                 /**
                                  * Optional display name.
                                  */
@@ -12944,9 +13363,21 @@ export namespace Schemas {
          */
         origin_product?: (HogFlowOriginProductEnum | NullEnum) | undefined;
         /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
+        /**
          * Mixin for serializers to add user access control fields
          */
         source_record?: (string | null) | undefined;
+        /**
+         * Mixin for serializers to add user access control fields
+         */
+        entry_attempt_id?: (string | null) | undefined;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -13046,6 +13477,14 @@ export namespace Schemas {
         version: number;
         status: HogFlowStateEnum & unknown;
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -13129,6 +13568,14 @@ export namespace Schemas {
          * * `transactional_push` - Transactional push notifications
          */
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        /**
+         * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
+         */
+        kind: WorkflowKindEnum & unknown;
+        /**
+         * Channels the live steps send on: email, sms or push. Empty when no step sends a message.
+         */
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -13522,6 +13969,11 @@ export namespace Schemas {
          */
         needs_webhook_reconnect: boolean | null;
     };
+    export type LastMessageFromEnum =
+        | "customer"
+        | "teammate"
+        | "ai"
+        | "workflow";
     /**
      * * `burst` - burst
      * * `sustained` - sustained
@@ -13732,6 +14184,10 @@ export namespace Schemas {
         /**
          * A conversion goal counted from an action.
          */
+        use_in_recommendations?: (boolean | null) | undefined;
+        /**
+         * A conversion goal counted from an action.
+         */
         version?: (number | null) | undefined;
     };
     /**
@@ -13847,6 +14303,10 @@ export namespace Schemas {
         /**
          * A conversion goal counted from events.
          */
+        use_in_recommendations?: (boolean | null) | undefined;
+        /**
+         * A conversion goal counted from events.
+         */
         version?: (number | null) | undefined;
     };
     /**
@@ -13942,6 +14402,10 @@ export namespace Schemas {
         schema_map: Record<string, string | unknown>;
         table_name: string;
         timestamp_field: string;
+        /**
+         * A conversion goal counted from a data warehouse table.
+         */
+        use_in_recommendations?: (boolean | null) | undefined;
         /**
          * A conversion goal counted from a data warehouse table.
          */
@@ -16412,6 +16876,13 @@ export namespace Schemas {
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        /**
+         * Whether this user is a human or a service account.
+         *
+         * * `human` - Human
+         * * `service_account` - Service account
+         */
+        type: UserTypeEnum & unknown;
         first_name?: string | undefined;
         last_name?: string | undefined;
         email: string;
@@ -16552,6 +17023,7 @@ export namespace Schemas {
         severity: ErrorTrackingIssueSeverity | null;
         name: string | null;
         description: string | null;
+        resolved_until: ResolvedUntilEnum | NullEnum;
     }>;
     /**
      * An evaluation that scores LLM generations, traces, or sessions.
@@ -16630,7 +17102,7 @@ export namespace Schemas {
         saved_metrics_ids: Array<unknown> | null;
         filters: unknown;
         archived: boolean;
-        deleted: boolean | null;
+        deleted: boolean;
         created_by: UserBasic & unknown;
         created_at: string;
         updated_at: string;
@@ -16750,6 +17222,8 @@ export namespace Schemas {
         version: number;
         status: HogFlowStateEnum;
         origin_product: HogFlowOriginProductEnum | NullEnum;
+        kind: WorkflowKindEnum & unknown;
+        channels: Array<MessageChannelEnum>;
         created_at: string;
         created_by: UserBasic & unknown;
         updated_at: string;
@@ -17261,11 +17735,13 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type PatchedUser = Partial<{
         date_joined: string;
         uuid: string;
         distinct_id: string | null;
+        type: UserTypeEnum & unknown;
         first_name: string;
         last_name: string;
         email: string;
@@ -17365,18 +17841,18 @@ export namespace Schemas {
     export type RealtimeCohortsAccessEnum = "off" | "serving";
     export type TeamRealtimeCohorts = {
         /**
-         * `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+         * `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
          *
          * * `off` - Off
          * * `serving` - Serving
          */
         access: RealtimeCohortsAccessEnum;
         /**
-         * How many cohorts in this project have realtime on. Null when `access` is `off`.
+         * How many cohorts in this project have real-time on. Null when `access` is `off`.
          */
         cohorts_used: number | null;
         /**
-         * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+         * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
          */
         max_cohorts: number | null;
     };
@@ -17409,6 +17885,16 @@ export namespace Schemas {
          */
         id: string;
     };
+    export type TeamCustomerAnalyticsRoleDefaultPinnedProperties = {
+        /**
+         * Organization role whose members inherit these properties.
+         */
+        role_id: string;
+        /**
+         * Ordered account properties shown to members of this role.
+         */
+        pinned_properties: Array<TeamCustomerAnalyticsPinnedAccountProperty>;
+    };
     export type TeamCustomerAnalyticsConfig = Partial<{
         activity_event: unknown;
         signup_pageview_event: unknown;
@@ -17417,6 +17903,7 @@ export namespace Schemas {
         payment_event: unknown;
         account_group_type_index: number | null;
         default_pinned_properties: Array<TeamCustomerAnalyticsPinnedAccountProperty>;
+        role_default_pinned_properties: Array<TeamCustomerAnalyticsRoleDefaultPinnedProperties>;
     }>;
     export type TeamWorkflowsConfig = Partial<{
         capture_workflows_engagement_events: boolean;
@@ -17437,6 +17924,8 @@ export namespace Schemas {
         require_tags: boolean;
         blocked_hosts: Array<string>;
         blocked_ips: Array<string>;
+        allowed_hosts: Array<string>;
+        allowed_ips: Array<string>;
     }>;
     /**
      * A project and its settings, including the settings that live on its passthrough Team.
@@ -17883,7 +18372,7 @@ export namespace Schemas {
         user_access_level: string | null;
         managed_viewsets: Record<string, boolean>;
         /**
-         * Realtime cohorts as the request's user sees them in this project.
+         * Real-time cohorts as the request's user sees them in this project.
          */
         realtime_cohorts: TeamRealtimeCohorts & unknown;
         /**
@@ -17891,7 +18380,7 @@ export namespace Schemas {
          */
         available_error_tracking_ai_features: Array<ErrorTrackingAIFeatureEnum>;
         /**
-         * Which table this project's feature flag usage data is read from. PostHog sets it for the whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table.
+         * Which table this project's feature flag usage data is read from. PostHog sets it for the whole organization. 0 reads the events table. 1 and 2 read the flag_evaluations table. An organization whose every project reads the native JSON events table reads as 2.
          */
         flag_evaluations_mode: FlagEvaluationsModeEnum & unknown;
         /**
@@ -19251,6 +19740,22 @@ export namespace Schemas {
         message_count: number;
         last_message_at: string | null;
         last_message_text: string | null;
+        /**
+         * Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages.
+         */
+        last_message_from: LastMessageFromEnum | NullEnum;
+        /**
+         * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+         */
+        last_message_author_id: number | null;
+        /**
+         * What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer.
+         */
+        ai_handoff_reason: AiHandoffReasonEnum | NullEnum;
+        /**
+         * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+         */
+        ai_note_preview: string | null;
         unread_team_count: number;
         unread_customer_count: number;
         session_id: string | null;
@@ -19326,6 +19831,7 @@ export namespace Schemas {
         sla_due_at: string | null;
         snoozed_until: string | null;
         tags: Array<string>;
+        tags_mode: BulkUpdateTagsActionEnum & unknown;
     }>;
     export type UserGithubLogin = {
         /**

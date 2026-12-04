@@ -641,6 +641,10 @@ database "posthog" {
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "auth_type" {
+      type    = "LowCardinality(String)"
+      default = "''"
+    }
     column "_source_topic" {
       type = "String"
     }
@@ -1096,6 +1100,10 @@ database "posthog" {
       type = "UInt8"
     }
     column "internal_source" {
+      type    = "LowCardinality(String)"
+      default = "''"
+    }
+    column "auth_type" {
       type    = "LowCardinality(String)"
       default = "''"
     }

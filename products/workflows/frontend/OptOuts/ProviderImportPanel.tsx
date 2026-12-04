@@ -21,6 +21,7 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
 
+import { ImportedDomainsDnsTable } from './ImportedDomainsDnsTable'
 import { joinWithAnd, providerImportLogic } from './providerImportLogic'
 import { ProviderImportRunProgress } from './ProviderImportRunProgress'
 
@@ -34,7 +35,7 @@ function splitDescription(description: string): { summary: string; detail: strin
 }
 
 function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
-    const { deselectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
+    const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
 
     return (
@@ -47,7 +48,7 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                     <div key={step.key}>
                         <div className="flex items-center gap-2">
                             <LemonCheckbox
-                                checked={!deselectedImportSteps.includes(step.key)}
+                                checked={selectedImportSteps.includes(step.key)}
                                 onChange={() => toggleImportStep(step.key)}
                                 label={step.label}
                                 data-attr={`${provider.key}-import-step-${step.key}`}
@@ -88,6 +89,55 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                     </div>
                 )
             })}
+        </div>
+    )
+}
+
+function DomainSetupCheckBanner({ provider }: { provider: ImportProviderOptionApi }): JSX.Element | null {
+    const { domainSetupCheck, isDomainSetupSelected } = useValues(providerImportLogic)
+
+    if (!isDomainSetupSelected || !domainSetupCheck) {
+        return null
+    }
+    const { fits, wont_fit, unverified_slots_left, unverified_limit, checked_all } = domainSetupCheck
+    const total = fits.length + wont_fit.length
+    const domainCount = (count: number): string => `${count} sending ${count === 1 ? 'domain' : 'domains'}`
+    const room = `Your organization can have ${unverified_limit} domains waiting for verification at a time, and has room for ${unverified_slots_left} more.`
+    // A domain another project in the organization already has joins it, so it needs no room.
+    const alreadyInOrganization =
+        fits.length > unverified_slots_left ? " Domains another project already has don't need room." : ''
+
+    return (
+        <div data-attr={`${provider.key}-import-domain-check`} className="space-y-2">
+            {!checked_all ? (
+                <LemonBanner type="info" className="text-sm">
+                    {provider.label} took too long to list every domain, so the domains below may not be all of them.
+                    The import still checks each one.
+                </LemonBanner>
+            ) : null}
+            {wont_fit.length === 0 ? (
+                <LemonBanner type="info" className="text-sm">
+                    {total === 0
+                        ? `No sending domains to add. ${provider.label} has no verified domains that this project doesn't have yet.`
+                        : `Adds ${domainCount(total)}. ${room}${alreadyInOrganization}`}
+                </LemonBanner>
+            ) : (
+                <LemonBanner type="warning" className="text-sm">
+                    <p className="m-0">
+                        {fits.length === 0
+                            ? `Adds none of your ${domainCount(total)}. `
+                            : `Adds ${fits.length} of your ${domainCount(total)}. `}
+                        {room}
+                        {alreadyInOrganization} You can still start the import.
+                    </p>
+                    <p className="m-0 mt-1">Add these later, once a domain verifies:</p>
+                    <ul className="m-0 pl-5 list-disc">
+                        {wont_fit.map((domain) => (
+                            <li key={domain}>{domain}</li>
+                        ))}
+                    </ul>
+                </LemonBanner>
+            )}
         </div>
     )
 }
@@ -145,6 +195,7 @@ function ImportRunResult({
                 </div>
             )}
             <ProviderImportRunProgress run={run} onOpenLink={closeImportModal} />
+            <ImportedDomainsDnsTable />
             {run.finished_at && (
                 <div className="flex items-center justify-between text-sm">
                     <span>Finished</span>
@@ -177,6 +228,11 @@ const API_KEY_FORMATS: Record<string, { pattern: RegExp; length: number; hint: s
         length: 36,
         pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
         hint: "This doesn't look like a Postmark token, which has 36 characters in five groups, like 1b2c3d4e-0000-0000-0000-123456789abc. Check that you copied the whole token and nothing else.",
+    },
+    mailchimp: {
+        length: 36,
+        pattern: /^[0-9a-f]{32}-[a-z]{2,4}[0-9]{1,3}$/i,
+        hint: "This doesn't look like a Mailchimp API key, which has 32 letters and numbers, then a dash and your data center, such as -us21. Check that you copied the whole key and nothing else.",
     },
 }
 
@@ -302,6 +358,8 @@ function ImportForm({
                         <ApiKeyHelp provider={provider} />
                     </Form>
                 )}
+
+                <DomainSetupCheckBanner provider={provider} />
 
                 {importError && (
                     <LemonBanner type="error" className="text-sm">

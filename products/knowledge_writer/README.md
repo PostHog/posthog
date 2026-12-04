@@ -10,7 +10,8 @@ An internal tool for now: it opens posthog.com docs pull requests for changes me
 
 The knowledge writer is not a security check.
 It assumes what it reads, merged pull requests and their discussion, has already been through a review that would have caught obvious problems.
-So every input that arrives through GitHub is a merged pull request, never an open one.
+So every source that arrives through GitHub is a merged pull request, never an open one.
+The one open pull request a run builds on besides the writer's own is a maintainer's docs pull request from a branch of the docs repository (below), because its author can already push to the docs repository.
 It still takes basic measures: a read-only docs token in the sandbox, a commit only the server makes, the path check below, and prompt markers around untrusted text.
 It does not claim to detect or stop a bad actor, and it never runs or validates the code in a page it writes.
 Whether a docs page is safe to build is the docs repository's call.
@@ -19,20 +20,26 @@ Whether a docs page is safe to build is the docs repository's call.
 
 A person reviews every writer pull request before it merges, and that review is the control the writer relies on.
 Never auto-merge a writer pull request.
-Each pull request asks the source pull request's author to review it: they know the change best, and without the request nobody learns the pull request exists. A bot author gets no request.
+Each pull request asks the author of each source pull request to review it: they know the change best, and without the request nobody learns the pull request exists. A bot author gets no request.
 A flagged pull request opens as a draft that lists what a reviewer should check first: grounding that did not run, added lines the server could not ground in the source change, edits to existing pages the merge check did not suggest, flagged nav or redirect edits, edits to rules files such as `AGENTS.md`, and a failed run of the docs repository's own format command.
-A pull request still unapproved after 7 days closes and its branch is deleted, so unreviewed pull requests do not pile up in the docs repository.
+A pull request still unapproved after 7 days with no new commit, and no writer run still writing onto it, closes and its branch is deleted, so unreviewed pull requests do not pile up in the docs repository.
 Each closed pull request captures one `knowledge_writer outcome` event, since auto-merge needs a measured approve rate and time to approval.
 
-Publish checks the `writer-change.json` the run uploads before any branch exists. It refuses what a reviewer cannot be relied on to catch or what would run when the site builds: paths outside the docs folders other than the companion files in `COMPANION_PATHS` and the existing `RULES_FILE_NAMES` files in the root or a folder above a changed page, non-text files, nav code that is not plain data, and redirects that leave the site or could take over a live page.
+Publish checks the `writer-change.json` the run uploads before it commits anything. It refuses what a reviewer cannot be relied on to catch or what would run when the site builds: paths outside the docs folders other than the companion files in `COMPANION_PATHS` and the existing `RULES_FILE_NAMES` files in the root or a folder above a changed page, non-text files, nav code that is not plain data, and redirects that leave the site or could take over a live page.
 A nav or redirect edit it cannot tie to a page the change adds or removes is still plain data a reviewer can judge, so it opens a draft pull request that lists the edit instead of throwing the run away.
 The sandbox cannot push, so the server commits exactly what it checked, on the docs integration's token, to a branch it creates from the base the run started on.
+A run for a page that one open, unapproved writer pull request already changes starts from that pull request's head and joins it: the server fast-forwards its branch and adds the new source to its links, so related sources share one pull request instead of conflicting.
+A run for a page that one maintainer's open pull request already changes starts from that pull request's head and opens on its branch, so the two do not conflict.
+When that pull request closes, the writer's own is closed and its sources run again, because a squash merge leaves the stacked branch showing lines that already landed.
+A joining run with anything to flag turns that pull request into a draft.
+A run that joins or stacks takes only docs pages, the nav and redirects from that head and everything else from the default branch, because the head's rules and tool config may be unreviewed or out of date.
 The checks are a second layer under the review, not a replacement for it.
 
 ## Rollout
 
 Every gate below fails closed without an error, so a missing one looks like a quiet day of merges rather than a failure.
 Check each one before reading silence as "no docs needed".
+The two flags of the first two stages are the exception: a queued request waits while a flag is missing or cannot be read, so no queued request is lost to a failed read, and a merge check whose flag read fails records `admission_lookup_failed`.
 
 Production needs, before any stage:
 
@@ -46,7 +53,7 @@ Stages, in order:
 
 1. Shadow. Turn on [`knowledge-writer`](https://us.posthog.com/project/2/feature-flags/1036127), the kill switch, and keep [`knowledge-writer-agent-launch`](https://us.posthog.com/project/2/feature-flags/1036128) off. Every `master` merge gets a `knowledge_writer verdict` event, and intake returns `shadow` for each `needs_docs` one instead of starting a run. Before stage 2, check that verdicts arrive for each merge, that `reason: merge_check_failed` is rare, and that `needs_docs` verdicts name the right pages.
 2. Launch. Turn on `knowledge-writer-agent-launch` and keep `knowledge-writer-open-prs` off. A `needs_docs` verdict starts a writer run whose finished draft is captured as a `knowledge_writer draft` event (outcome `logged`) with no pull request. No branch is created, and the event's `files` carry each changed file's patch. Read those drafts before stage 3.
-3. Open pull requests. Turn on `knowledge-writer-open-prs`. A finished run opens a draft pull request on `KNOWLEDGE_WRITER_DOCS_REPOSITORY`, held to `DAILY_RUN_CAP` and `OPEN_PULL_REQUEST_CAP` in `backend/logic/caps.py`. Check that finished runs upload a `writer-change.json` artifact and get a draft pull request, that no task carries a `knowledge_writer_pull_request_failure` state entry, and which `WriterCapReached` alerts error tracking shows.
+3. Open pull requests. Create `knowledge-writer-open-prs-authors` before turning on `knowledge-writer-open-prs`, since a missing flag reads as unreadable and logs every draft with `author_flag_unreadable`. It is a person flag: add an author by adding their lowercased GitHub login to its `github_login` release condition. A finished run opens a draft pull request only for a listed author, and logs the draft with `author_not_opted_in` for everyone else. Widen that condition to grow the rollout. Pull requests open on `KNOWLEDGE_WRITER_DOCS_REPOSITORY`, held to `DAILY_RUN_CAP` and `OPEN_PULL_REQUEST_CAP` in `backend/logic/caps.py`. Check that finished runs upload a `writer-change.json` artifact and get a draft pull request, that no task carries a `knowledge_writer_pull_request_failure` state entry other than `author_not_opted_in`, and which `WriterCapReached` alerts error tracking shows.
 
 To back out, turn off `knowledge-writer-open-prs` to stop opening pull requests, or `knowledge-writer-agent-launch` to stop new runs, which still lets runs already going publish.
 Turn off `knowledge-writer` to stop everything, publishing included.

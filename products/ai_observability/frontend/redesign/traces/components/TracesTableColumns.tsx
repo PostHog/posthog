@@ -6,10 +6,11 @@ import type {
     TracePreviewApi,
     TraceSentimentApi,
 } from '../../../generated/api.schemas'
+import { type TraceCellLoad, statusOf, valueOf } from '../../shared/cellLoads'
 import { PartialTotal } from '../../shared/components/PartialTotal'
-import { formatCostUsd, formatLatencyMs, formatTokenCounts } from '../../trace/components/formatStats'
+import { formatCostUsd } from '../../shared/formatCost'
+import { formatLatencyMs, formatTokenCounts } from '../../trace/components/formatStats'
 import { ShortTimestamp } from '../../trace/components/ShortTimestamp'
-import type { TraceCellLoad, TraceCellStatus } from '../types'
 import { TraceCellValue } from './TraceCellValue'
 import { TraceErrorsCell } from './TraceErrorsCell'
 import { TraceNameCell } from './TraceNameCell'
@@ -28,15 +29,6 @@ export interface TracesTableCells {
 export interface TracesTableColumnsOptions {
     linkTo: (item: TraceListItemApi) => string
     cells: TracesTableCells
-}
-
-// The cells are read right after the row lands, so a row with no entry yet is about to load.
-function statusOf(load: TraceCellLoad<unknown> | undefined): TraceCellStatus {
-    return load?.status ?? 'loading'
-}
-
-function valueOf<T>(load: TraceCellLoad<T | null> | undefined): T | null {
-    return load?.status === 'ready' ? load.value : null
 }
 
 function TotalValue({ value, partial }: { value: string | null; partial: boolean }): JSX.Element {
@@ -103,10 +95,10 @@ export function tracesTableColumns({
             title: 'Latency',
             key: 'latency',
             align: 'right',
-            render: (_, { totals, totalsPartial }) => (
+            render: (_, { totals, costAndLatencyPartial }) => (
                 <TotalValue
                     value={totals.latencyMs !== null ? formatLatencyMs(totals.latencyMs) : null}
-                    partial={totalsPartial}
+                    partial={costAndLatencyPartial}
                 />
             ),
         },
@@ -125,10 +117,10 @@ export function tracesTableColumns({
             title: 'Cost',
             key: 'cost',
             align: 'right',
-            render: (_, { totals, totalsPartial }) => (
+            render: (_, { totals, costAndLatencyPartial }) => (
                 <TotalValue
                     value={totals.costUsd !== null ? formatCostUsd(totals.costUsd) : null}
-                    partial={totalsPartial}
+                    partial={costAndLatencyPartial}
                 />
             ),
         },

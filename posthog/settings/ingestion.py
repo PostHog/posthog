@@ -108,8 +108,9 @@ NEW_ANALYTICS_CAPTURE_ENDPOINT = os.getenv("NEW_CAPTURE_ENDPOINT", "/i/v0/e/")
 CAPTURE_V1_INTERNAL_ENDPOINT = os.getenv("CAPTURE_V1_INTERNAL_ENDPOINT", "/i/v1/analytics/events")
 CAPTURE_V1_AI_INTERNAL_ENDPOINT = os.getenv("CAPTURE_V1_AI_INTERNAL_ENDPOINT", "/i/v1/ai/events")
 CAPTURE_V1_INTERNAL_MAX_ATTEMPTS = get_from_env("CAPTURE_V1_INTERNAL_MAX_ATTEMPTS", type_cast=int, default=4)
-CAPTURE_V1_INTERNAL_TRANSPORT_RETRIES = get_from_env(
-    "CAPTURE_V1_INTERNAL_TRANSPORT_RETRIES", type_cast=int, default=0 if TEST else 3
+# First retry wait; it doubles per attempt. Zero under test, where no capture service runs.
+CAPTURE_V1_INTERNAL_RETRY_BASE_SECONDS = get_from_env(
+    "CAPTURE_V1_INTERNAL_RETRY_BASE_SECONDS", type_cast=float, default=0.0 if TEST else 0.1
 )
 CAPTURE_V1_INTERNAL_RETRY_AFTER_CAP_SECONDS = get_from_env(
     "CAPTURE_V1_INTERNAL_RETRY_AFTER_CAP_SECONDS", type_cast=float, default=5.0
@@ -195,7 +196,7 @@ AI_RESEARCH_V4_DYNAMODB_ENDPOINT = os.getenv("AI_RESEARCH_V4_DYNAMODB_ENDPOINT",
 AI_EVENTS_DEFAULT_RETENTION_DAYS = 30
 # `ai_events` partitions by the month a row expires in, so events that arrive together spread over one partition
 # per distinct retention. A few tiers keep the partitions each insert touches few, however many teams are listed.
-_AI_EVENTS_RETENTION_DAYS_TIERS = (AI_EVENTS_DEFAULT_RETENTION_DAYS, 90, 180, 365)
+_AI_EVENTS_RETENTION_DAYS_TIERS = (AI_EVENTS_DEFAULT_RETENTION_DAYS, 60, 90, 180, 365)
 
 
 def parse_ai_events_retention_days_by_team(raw: str) -> dict[int, int]:

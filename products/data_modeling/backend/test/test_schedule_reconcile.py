@@ -11,20 +11,25 @@ from temporalio.client import ScheduleAlreadyRunningError, ScheduleListActionSta
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.temporal.common.search_attributes import POSTHOG_SCHEDULE_TYPE_KEY
 
-from products.data_modeling.backend.facade.contracts import UnsatisfiableFrequencyError, UnsupportedFrequencyTargetError
+from products.data_modeling.backend.facade.contracts import (
+    PlanFloorClamp,
+    UnsatisfiableFrequencyError,
+    UnsupportedFrequencyTargetError,
+)
 from products.data_modeling.backend.logic.cohort_scheduling import tier_schedule_id
 from products.data_modeling.backend.logic.node_frequency import (
     get_declared_anchor,
     get_declared_pin,
     get_declared_target,
+    get_plan_floor_clamp,
     set_declared_anchor,
     set_declared_pin,
     set_declared_target,
-    target_before_plan_floor_clamp,
 )
-from products.data_modeling.backend.logic.saved_query_dag_sync import promote_dag_view_nodes_to_matview
+from products.data_modeling.backend.logic.saved_query_dag_sync import promote_view_nodes_to_matview
 from products.data_modeling.backend.logic.schedule_reconcile import (
     DagScheduleTeardown,
     TeamScheduleTeardownError,
@@ -32,11 +37,11 @@ from products.data_modeling.backend.logic.schedule_reconcile import (
     apply_saved_query_frequency_target,
     bootstrap_dag_to_tiers,
     clamp_dag_targets_to_plan_floor,
-    convert_dag_to_tiers,
     delete_dag_schedules,
     delete_team_data_modeling_schedules,
     maybe_reconcile_dag,
     reconcile_dag_schedules,
+    tier_run_timeout,
 )
 from products.data_modeling.backend.models.dag import DAG
 from products.data_modeling.backend.models.datawarehouse_managed_viewset import DataWarehouseManagedViewSet
@@ -45,7 +50,6 @@ from products.data_modeling.backend.models.edge import Edge
 from products.data_modeling.backend.models.node import Node, NodeType
 from products.data_modeling.backend.schedule import DATA_MODELING_EXECUTE_DAG_WORKFLOW
 from products.data_modeling.backend.test.helpers import (
-    no_existing_schedules,
     saved_query_node as _saved_query_node,
     table_node as _table_node,
     temporal_listing,
@@ -111,6 +115,7 @@ class TestReconcileDagSchedules(BaseTest):
         self.assertEqual(create.call_args.kwargs["id"], tier_schedule_id(dag_id, M15))
         created_inputs = create.call_args.kwargs["schedule"].action.args[0]
         self.assertEqual(sorted(created_inputs["node_ids"]), sorted([str(matview.id), str(endpoint.id)]))
+        self.assertEqual(create.call_args.kwargs["schedule"].action.execution_timeout, tier_run_timeout(M15))
 
         # tagged with the schedule type: get_v2_scheduled_dag_ids' unscoped sweep filters on it,
         # so an untagged tier schedule would make its DAG look un-migrated
@@ -589,7 +594,40 @@ class TestMaybeReconcileDag(BaseTest):
             apply_saved_query_frequency_target(node.saved_query, saved)
 
         node.refresh_from_db()
-        self.assertEqual(target_before_plan_floor_clamp(node.properties), expected)
+        clamp = get_plan_floor_clamp(node.properties)
+        self.assertEqual(clamp.previous_target if clamp is not None else None, expected)
+
+    def test_a_second_plan_floor_clamp_keeps_the_cadence_a_person_chose(self):
+        dag = DAG.get_or_create_default(self.team)
+        node = _saved_query_node(self.team, dag, "mv", NodeType.MAT_VIEW)
+        set_declared_target(node, M15)
+
+        clamps: list[PlanFloorClamp] = []
+        for plan_minutes in (360, 1440):
+            _grant_refresh_interval(self.organization, plan_minutes)
+            with (
+                mock.patch(FLOOR_FLAG, return_value=True),
+                mock.patch(f"{RECONCILE}.reconcile_dag_schedules"),
+                mock.patch(f"{RECONCILE}.maybe_reconcile_dag"),
+                mock.patch(f"{RECONCILE}.ph_background_capture"),
+            ):
+                self.assertEqual(clamp_dag_targets_to_plan_floor(self.team.pk, str(dag.id)), 1)
+            node.refresh_from_db()
+            clamp = get_plan_floor_clamp(node.properties)
+            assert clamp is not None
+            clamps.append(clamp)
+
+        self.assertEqual(
+            (clamps[-1].previous_target, clamps[-1].plan_floor, get_declared_target(node)), (M15, DAY, DAY)
+        )
+        self.assertGreater(clamps[1].at, clamps[0].at)
+        rows = ActivityLog.objects.filter(
+            scope="DataWarehouseSavedQuery", activity="sync_frequency_plan_floor"
+        ).order_by("created_at")
+        self.assertEqual(
+            [((row.detail or {})["changes"][0]["before"], (row.detail or {})["changes"][0]["after"]) for row in rows],
+            [("0:15:00", "6:00:00"), ("6:00:00", "1 day, 0:00:00")],
+        )
 
     def test_a_pin_on_its_own_keeps_the_stored_target(self):
         node = _saved_query_node(self.team, DAG.get_or_create_default(self.team), "mv", NodeType.MAT_VIEW)
@@ -645,7 +683,21 @@ class TestMaybeReconcileDag(BaseTest):
         capture = background_capture.return_value
         node.refresh_from_db()
         self.assertEqual((get_declared_target(node), get_declared_pin(node)), (expected, True))
-        self.assertEqual(target_before_plan_floor_clamp(node.properties), saved if expected != saved else None)
+        clamp = get_plan_floor_clamp(node.properties)
+        self.assertEqual(clamp.previous_target if clamp is not None else None, saved if expected != saved else None)
+        activity = ActivityLog.objects.filter(scope="DataWarehouseSavedQuery", activity="sync_frequency_plan_floor")
+        self.assertEqual(
+            [
+                (
+                    row.item_id,
+                    row.user,
+                    (row.detail or {})["changes"][0]["before"],
+                    (row.detail or {})["changes"][0]["after"],
+                )
+                for row in activity
+            ],
+            [(str(node.saved_query_id), None, "0:15:00", "6:00:00")] if expected != saved else [],
+        )
         self.assertEqual((rewritten, reconcile.call_count), (1, 1) if expected != saved else (0, 0))
         if expected != saved:
             self.assertEqual(reconcile.call_args.kwargs["graph"].declared_targets[str(node.id)], expected)
@@ -733,7 +785,7 @@ class TestMaybeReconcileDag(BaseTest):
 
 
 @pytest.mark.django_db
-class TestPromoteDagViewNodesToMatview(BaseTest):
+class TestPromoteViewNodesToMatview(BaseTest):
     def _backed(
         self, dag: DAG, name: str, node_type: str, *, with_table: bool = True, origin: str | None = None
     ) -> Node:
@@ -748,6 +800,13 @@ class TestPromoteDagViewNodesToMatview(BaseTest):
         saved_query.save()
         return node
 
+    def _promote(self, *nodes: Node) -> int:
+        promoted = 0
+        for node in nodes:
+            assert node.saved_query is not None
+            promoted += promote_view_nodes_to_matview(node.saved_query)
+        return promoted
+
     def test_retypes_only_the_view_nodes_that_materialize(self) -> None:
         dag = DAG.get_or_create_default(self.team)
         stranded = self._backed(dag, "stranded", NodeType.VIEW)
@@ -757,7 +816,7 @@ class TestPromoteDagViewNodesToMatview(BaseTest):
         # node that used to stay a view forever, so it could never get its table back.
         lost_its_table = self._backed(dag, "lost_its_table", NodeType.VIEW, with_table=False)
 
-        assert promote_dag_view_nodes_to_matview(dag) == 2
+        assert self._promote(stranded, endpoint, ephemeral, lost_its_table) == 2
 
         for node in (stranded, endpoint, ephemeral, lost_its_table):
             node.refresh_from_db()
@@ -782,26 +841,25 @@ class TestPromoteDagViewNodesToMatview(BaseTest):
             dag, "managed_has_run", NodeType.VIEW, origin=DataWarehouseSavedQuery.Origin.MANAGED_VIEWSET
         )
 
-        assert promote_dag_view_nodes_to_matview(dag) == 1
+        assert self._promote(never_ran, has_run) == 1
 
         never_ran.refresh_from_db()
         has_run.refresh_from_db()
         assert never_ran.type == NodeType.VIEW
         assert has_run.type == NodeType.MAT_VIEW
 
-    def test_conversion_to_tiers_repairs_stranded_nodes(self):
-        dag = DAG.get_or_create_default(self.team)
-        stranded = self._backed(dag, "stranded", NodeType.VIEW)
-        set_declared_target(stranded, M15)
 
-        with (
-            mock.patch(f"{RECONCILE}.async_connect", return_value=no_existing_schedules()),
-            mock.patch(f"{RECONCILE}.a_create_schedule"),
-        ):
-            convert_dag_to_tiers(dag)
-
-        stranded.refresh_from_db()
-        assert stranded.type == NodeType.MAT_VIEW
+class TestTierRunTimeout(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("short_tier_gets_the_floor", M15, timedelta(hours=6)),
+            ("mid_tier_gets_three_intervals", H6, timedelta(hours=18)),
+            ("daily_tier_is_capped", DAY, timedelta(hours=24)),
+            ("weekly_tier_is_capped", timedelta(days=7), timedelta(hours=24)),
+        ]
+    )
+    def test_timeout_scales_with_the_tier_interval(self, _name, interval, expected):
+        self.assertEqual(tier_run_timeout(interval), expected)
 
 
 class TestDeleteDagSchedules(SimpleTestCase):

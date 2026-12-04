@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS {settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE}.{TABLE_NA
     `pattern` String,
     `pattern_version` UInt8,
     `internal_source` LowCardinality(String) DEFAULT '',
+    `auth_type` LowCardinality(String) DEFAULT '',
     `_source_topic` String,
     `_source_partition` UInt32,
     INDEX idx_severity_text_set severity_text TYPE set(10) GRANULARITY 1,
@@ -152,6 +153,7 @@ CREATE TABLE IF NOT EXISTS {db}.writable_logs34
     `pattern` String,
     `pattern_version` UInt8,
     `internal_source` LowCardinality(String) DEFAULT '',
+    `auth_type` LowCardinality(String) DEFAULT '',
     `_source_topic` String,
     `_source_partition` UInt32
 )
@@ -303,17 +305,19 @@ SETTINGS
 # Migrations before 0361 pass `internal_source=False`, because the column does not exist yet on a
 # database that upgrades through them. 0361 adds it to every table and then rebuilds each view.
 _INTERNAL_SOURCE_TYPE = "    `internal_source` LowCardinality(String)"
-
-# Migrations before 0367 pass `source_partition=False` for the same reason. 0367 adds the columns.
+# Migrations before 0394 pass `auth_type=False` for the same reason.
+_AUTH_TYPE_TYPE = "    `auth_type` LowCardinality(String)"
+# Migrations before 0403 pass `source_partition=False` for the same reason. 0403 adds the columns.
 _SOURCE_PARTITION_TYPES = "    `_source_topic` String,\n    `_source_partition` UInt32"
 
 
-def KAFKA_LOGS34_AVRO_MV_SELECT(*, internal_source: bool = True, source_partition: bool = True):
+def KAFKA_LOGS34_AVRO_MV_SELECT(*, internal_source: bool = True, auth_type: bool = True, source_partition: bool = True):
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
-    # The logs consumer removes any incoming `internal-source` header and sets it only on a batch whose signature it verified.
+    # The logs consumer removes any incoming `internal-source` or `auth-type` header, so each column holds only a value the consumer set.
     internal_source_column = (
         ",\n    _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source" if internal_source else ""
     )
+    auth_type_column = ",\n    _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type" if auth_type else ""
     source_partition_columns = (
         ",\n    _headers.value[indexOf(_headers.name, 'source_topic')] AS _source_topic,"
         "\n    toUInt32OrZero(_headers.value[indexOf(_headers.name, 'source_partition')]) AS _source_partition"
@@ -344,11 +348,13 @@ def KAFKA_LOGS34_AVRO_MV_SELECT(*, internal_source: bool = True, source_partitio
     toInt64OrNull(_headers.value[indexOf(_headers.name, 'bytes_uncompressed')]) / _record_count AS _bytes_uncompressed,
     toInt64OrNull(_headers.value[indexOf(_headers.name, 'bytes_compressed')]) / _record_count AS _bytes_compressed,
     ifNull(pattern, '') AS pattern,
-    toUInt8(ifNull(pattern_version, 0)) AS pattern_version{internal_source_column}{source_partition_columns}
+    toUInt8(ifNull(pattern_version, 0)) AS pattern_version{internal_source_column}{auth_type_column}{source_partition_columns}
 FROM {db}.{KAFKA_TABLE_NAME}"""
 
 
-def KAFKA_LOGS34_AVRO_MV(to_table: str = TABLE_NAME, *, internal_source: bool = True, source_partition: bool = True):
+def KAFKA_LOGS34_AVRO_MV(
+    to_table: str = TABLE_NAME, *, internal_source: bool = True, auth_type: bool = True, source_partition: bool = True
+):
     db = settings.CLICKHOUSE_LOGS_CLUSTER_DATABASE
     # `to_table` defaults to `logs34` so the historical migration 0280 (which creates this MV on the
     # logs nodes, where `logs34` is local) keeps working when replayed. Migrations 0305, 0359 and 0361 pass
@@ -380,9 +386,9 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS {db}.kafka_logs34_avro_mv TO {db}.{to_tab
     `_bytes_uncompressed` Nullable(Int64),
     `_bytes_compressed` Nullable(Int64),
     `pattern` String,
-    `pattern_version` UInt8{"," + chr(10) + _INTERNAL_SOURCE_TYPE if internal_source else ""}{"," + chr(10) + _SOURCE_PARTITION_TYPES if source_partition else ""}
+    `pattern_version` UInt8{"," + chr(10) + _INTERNAL_SOURCE_TYPE if internal_source else ""}{"," + chr(10) + _AUTH_TYPE_TYPE if auth_type else ""}{"," + chr(10) + _SOURCE_PARTITION_TYPES if source_partition else ""}
 )
-AS {KAFKA_LOGS34_AVRO_MV_SELECT(internal_source=internal_source, source_partition=source_partition)}
+AS {KAFKA_LOGS34_AVRO_MV_SELECT(internal_source=internal_source, auth_type=auth_type, source_partition=source_partition)}
 """
 
 

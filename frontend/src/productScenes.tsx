@@ -11,6 +11,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     Actions: () => import('../../products/actions/frontend/pages/Actions'),
     Action: () => import('../../products/actions/frontend/pages/Action'),
     NewAction: () => import('../../products/actions/frontend/pages/Action'),
+    AgentTranscript: () => import('../../products/agent_transcripts/frontend/scenes/AgentTranscriptScene'),
     AIObservability: () => import('../../products/ai_observability/frontend/AIObservabilityScene'),
     AIObservabilityTrace: () => import('../../products/ai_observability/frontend/redesign/trace/TraceScene'),
     AIObservabilitySession: () => import('../../products/ai_observability/frontend/AIObservabilitySessionScene'),
@@ -36,8 +37,6 @@ export const productScenes: Record<string, () => Promise<any>> = {
         import('../../products/ai_observability/frontend/evaluations/AIObservabilityEvaluation'),
     AIObservabilityEvaluationTemplates: () =>
         import('../../products/ai_observability/frontend/evaluations/EvaluationTemplates'),
-    AIObservabilityTags: () => import('../../products/ai_observability/frontend/tags/AIObservabilityTagsScene'),
-    AIObservabilityTag: () => import('../../products/ai_observability/frontend/tags/AIObservabilityTagScene'),
     AIObservabilityPrompts: () => import('../../products/ai_observability/frontend/prompts/LLMPromptsScene'),
     AIObservabilityPrompt: () => import('../../products/ai_observability/frontend/prompts/LLMPromptScene'),
     AIObservabilityClusters: () =>
@@ -77,6 +76,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     CohortsStaffTools: () => import('../../products/cohorts/frontend/staff/CohortsStaffToolsScene'),
     SupportOverview: () => import('../../products/conversations/frontend/scenes/overview/SupportOverviewScene'),
     SupportTickets: () => import('../../products/conversations/frontend/scenes/tickets/SupportTicketsScene'),
+    SupportAiHandoffs: () => import('../../products/conversations/frontend/scenes/aiHandoffs/SupportAiHandoffsScene'),
     SupportTicketDetail: () => import('../../products/conversations/frontend/scenes/ticket/SupportTicketScene'),
     SupportSettings: () => import('../../products/conversations/frontend/scenes/settings/SupportSettingsScene'),
     MyTickets: () => import('../../products/conversations/frontend/scenes/myTickets/MyTicketsScene'),
@@ -94,13 +94,14 @@ export const productScenes: Record<string, () => Promise<any>> = {
         import('../../products/customer_analytics/frontend/scenes/CustomerJourneyTemplatesScene/CustomerJourneyTemplatesScene'),
     WarehouseProperties: () =>
         import('../../products/customer_analytics/frontend/scenes/WarehousePropertiesScene/WarehousePropertiesScene'),
-    DashboardV2: () => import('../../products/dashboards_v2/frontend/DashboardV2Scene'),
+    DashboardV2: () => import('../../products/dashboards_v2/frontend/scene/DashboardScene'),
+    DashboardV2List: () => import('../../products/dashboards_v2/frontend/scene/BoardListScene'),
     DataCatalog: () => import('../../products/data_catalog/frontend/DataCatalogScene'),
     DataCatalogMetric: () => import('../../products/data_catalog/frontend/DataCatalogMetricScene'),
     DataCatalogNewMetric: () => import('../../products/data_catalog/frontend/DataCatalogNewMetricScene'),
     Models: () => import('../../products/data_modeling/frontend/ModelsScene'),
     NodeDetail: () => import('../../products/data_modeling/frontend/nodeDetail/NodeDetailScene'),
-    DataOps: () => import('../../products/data_warehouse/frontend/scenes/DataOpsScene/DataWarehouseScene'),
+    DataOps: () => import('../../products/data_warehouse/frontend/scenes/WarehouseDataOpsEntry/DataOpsEntryScene'),
     Sources: () => import('../../products/data_warehouse/frontend/scenes/SourcesScene/SourcesScene'),
     DataWarehouseSource: () => import('../../products/data_warehouse/frontend/scenes/SourceScene/SourceScene'),
     DataWarehouseSourceNew: () => import('../../products/data_warehouse/frontend/scenes/NewSourceScene/NewSourceScene'),
@@ -113,6 +114,25 @@ export const productScenes: Record<string, () => Promise<any>> = {
         import('../../products/data_warehouse/frontend/scenes/WarehouseDestinationsScene/WarehouseDestinationsScene'),
     WarehouseDestinationConnect: () =>
         import('../../products/data_warehouse/frontend/scenes/DestinationConnectScene/DestinationConnectScene'),
+    Warehouse: () => import('../../products/data_warehouse/frontend/scenes/WarehouseUpsellScene/WarehouseUpsellScene'),
+    WarehouseOverview: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseOverviewScene/WarehouseOverviewScene'),
+    WarehouseUsage: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseUsageScene/WarehouseUsageScene'),
+    WarehouseQueries: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseQueriesScene/WarehouseQueriesScene'),
+    WarehouseStorage: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseStorageScene/WarehouseStorageScene'),
+    WarehousePostHogData: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehousePipelineHealthScene/WarehousePostHogDataScene'),
+    WarehouseSourceData: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehousePipelineHealthScene/WarehouseSourceDataScene'),
+    WarehouseAccess: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseAccessScene/WarehouseAccessScene'),
+    WarehouseConnect: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseConnectScene/WarehouseConnectScene'),
+    WarehouseSettings: () =>
+        import('../../products/data_warehouse/frontend/scenes/WarehouseSettingsScene/WarehouseSettingsScene'),
     EarlyAccessFeatures: () => import('../../products/early_access_features/frontend/EarlyAccessFeatures'),
     EarlyAccessFeature: () => import('../../products/early_access_features/frontend/EarlyAccessFeature'),
     EndpointsScene: () => import('../../products/endpoints/frontend/EndpointsScene'),
@@ -137,6 +157,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     ErrorTrackingFingerprint: () =>
         import('../../products/error_tracking/frontend/scenes/ErrorTrackingFingerprintScene/ErrorTrackingFingerprintScene'),
     Experiments: () => import('../../products/experiments/frontend/scenes/ExperimentsScene'),
+    ExperimentsSharedMetric: () => import('../../products/experiments/frontend/scenes/ExperimentsSharedMetricScene'),
     ExperimentsStaffTools: () => import('../../products/experiments/frontend/scenes/ExperimentsStaffToolsScene'),
     FeatureFlagTemplates: () => import('../../products/feature_flags/frontend/FeatureFlagTemplatesScene'),
     FeatureFlagsStaffTools: () => import('../../products/feature_flags/frontend/staff/FeatureFlagsStaffToolsScene'),
@@ -164,6 +185,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     ManagedMigrationNew: () => import('../../products/managed_migrations/frontend/ManagedMigration'),
     MCPAnalytics: () => import('../../products/mcp_analytics/frontend/MCPAnalyticsScene'),
     MCPAnalyticsToolDetail: () => import('../../products/mcp_analytics/frontend/MCPAnalyticsToolDetail'),
+    MCPAnalyticsUser: () => import('../../products/mcp_analytics/frontend/MCPAnalyticsUser'),
     McpGateway: () => import('../../products/mcp_store/frontend/gateway/McpGatewayScene'),
     McpGatewayServer: () => import('../../products/mcp_store/frontend/gateway/GatewayServerScene'),
     McpGatewayAgent: () => import('../../products/mcp_store/frontend/gateway/GatewayAgentScene'),

@@ -5,7 +5,6 @@ import { Message } from 'node-rdkafka'
 
 import { GroupTypeManager } from '~/common/groups/group-type-manager'
 import { GroupRepository } from '~/common/groups/repositories/group-repository.interface'
-import { PersonRepository } from '~/common/persons/repositories/person-repository'
 import { QuotaLimiting } from '~/common/services/quota-limiting.service'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { GeoIPService } from '~/common/utils/geoip'
@@ -120,7 +119,6 @@ export interface HubServices {
     teamManager: TeamManager
     groupTypeManager: GroupTypeManager
     groupRepository: GroupRepository
-    personRepository: PersonRepository
     geoipService: GeoIPService
     encryptedFields: EncryptedFields
     pubSub: PubSub
@@ -288,7 +286,6 @@ export interface Team {
     name: string
     anonymize_ips: boolean
     api_token: string
-    secret_api_token: string | null
     session_recording_opt_in: boolean
     person_processing_opt_out: boolean | null
     heatmaps_opt_in: boolean | null
@@ -296,6 +293,8 @@ export interface Team {
     person_display_name_properties: string[] | null
     minimal_flag_called_events: boolean
     flag_evaluations_mode: FlagEvaluationsMode
+    /** Ingestion reads this only when flag_evaluations_mode is FlagEvaluationsOnly. When true, ingestion keeps writing flag calls to events. */
+    keep_writing_flag_calls_to_events: boolean
     test_account_filters:
         | (EventPropertyFilter | PersonPropertyFilter | ElementPropertyFilter | CohortPropertyFilter)[]
         | null
@@ -514,15 +513,6 @@ export interface InternalPerson extends BasePerson {
     created_at: DateTime
     version: number
     last_seen_at: DateTime | null
-}
-
-/** Mutable fields that can be updated on a Person via updatePerson. */
-export interface PersonUpdateFields {
-    properties: Properties
-    is_identified: boolean
-    created_at: DateTime
-    version?: number // Optional: allows forcing a specific version
-    last_seen_at?: DateTime | null
 }
 
 /** Person model exposed outside of person-specific DB logic. */

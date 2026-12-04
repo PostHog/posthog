@@ -1,11 +1,6 @@
 import { PersonMessage } from '~/common/persons/person-message'
 import { InternalPerson } from '~/types'
 
-export type MoveDistinctIdsResult =
-    | { readonly success: true; readonly messages: PersonMessage[]; readonly distinctIdsMoved: string[] }
-    | { readonly success: false; readonly error: 'TargetNotFound' }
-    | { readonly success: false; readonly error: 'SourceNotFound' }
-
 export type CreatePersonResult =
     | {
           readonly success: true
@@ -28,7 +23,3 @@ export type CreatePersonResult =
           readonly conflictingPerson?: InternalPerson
       }
     | { readonly success: false; readonly error: 'PropertiesSizeViolation'; readonly distinctIds: string[] }
-
-export interface PersonPropertiesSize {
-    total_props_bytes: number
-}

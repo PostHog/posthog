@@ -62,6 +62,7 @@ from posthog.clickhouse.query_tagging import tag_queries
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import groups
+from posthog.exceptions_capture import capture_exception
 from posthog.ingress.contracts import WebhookDelivery
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models import OrganizationMembership, Team, User
@@ -108,11 +109,13 @@ from products.tasks.backend.constants import (
     RESERVED_SANDBOX_ENVIRONMENT_VARIABLE_KEYS,
     SANDBOX_REPOSITORIES_ROOT,
     SERVER_OWNED_RESUME_STATE_KEYS,
+    SNAPSHOT_PENDING_DELETE_STATE_KEY,
     STOPPED_BEFORE_TURN_CLOSED_STATE_KEY,
     SUBSCRIPTION_PLAN_NAMES,
     TASK_ANALYSIS_ACTIVITIES_STATE_KEY,
     TASK_ANALYSIS_FEATURE_FLAG,
     TASK_DESCRIPTION_PREVIEW_LENGTH,
+    TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS,
     TASK_SESSION_MAX_SIZE_BYTES,
     TIMED_OUT_INACTIVITY_STATE_KEY as TIMED_OUT_INACTIVITY_STATE_KEY,  # re-exported for the scout reaper
     UPSTREAM_RETRYABLE_ERROR_CATEGORIES,
@@ -156,6 +159,7 @@ from products.tasks.backend.logic.log_slice import (
     summary_to_json,
 )
 from products.tasks.backend.logic.model_access import InvalidModelAccess, resolve_model_access
+from products.tasks.backend.logic.services import storage_deletion
 from products.tasks.backend.logic.services.agent_command import send_set_config_option
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
 from products.tasks.backend.logic.services.gateway_model_pin import GATEWAY_PRODUCT_STATE_KEY, pinned_run_allows_model
@@ -168,6 +172,9 @@ from products.tasks.backend.logic.services.image_builder import (
 from products.tasks.backend.logic.services.network_policy import (
     MAX_SANDBOX_ALLOWED_DOMAINS,
     normalize_requested_domains,
+)
+from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
+    delete_stale_resume_snapshots as _delete_stale_resume_snapshots,
 )
 from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class_for_sandbox_id, is_public_sandbox_repo
@@ -189,6 +196,7 @@ from products.tasks.backend.logic.services.workflow_step_resume import resume_wo
 from products.tasks.backend.logic.stream.backlog import TaskRunStreamBacklogIndex
 from products.tasks.backend.mentions import resolve_mentioned_user_ids
 from products.tasks.backend.models import (
+    ENDED_BY_STALE_SWEEP_STATE_KEY,
     MCP_CREDENTIAL_OWNER_STATE_KEY,
     PRIOR_RUN_SUMMARY_STATE_KEY,
     PRIOR_RUN_TAGS_STATE_KEY,
@@ -224,6 +232,8 @@ from products.tasks.backend.models import (
     TaskThreadMessage,
     TaskThreadMessageMention,
     TaskWorkflowDispatch,
+    task_sessions_s3_prefix,
+    team_task_artifacts_s3_prefix,
 )
 from products.tasks.backend.pr_urls import (
     canonical_github_pull_request_url,
@@ -252,10 +262,20 @@ from products.tasks.backend.run_options import (
     run_options_record as run_options_record,
     validate_run_options as validate_run_options,
 )
+from products.tasks.backend.run_token_fencing import fence_ended_runs
+from products.tasks.backend.stale_runs import (
+    StaleRule,
+    WorkflowLiveness,
+    collect_stale_live_runs,
+    quiet_since_q,
+    reopen_swept_runs,
+    runs_to_sweep,
+)
 from products.tasks.backend.storage import (
     TaskRunLog as TaskRunLog,
     read_run_log,
     read_run_log_size,
+    read_run_log_tail,
 )
 from products.tasks.backend.task_done import (
     TaskDoneError as TaskDoneError,
@@ -263,7 +283,6 @@ from products.tasks.backend.task_done import (
     check_wake_by_task_id as check_wake_by_task_id,
     close_task as close_task,
     wake_refusal,
-    warm_done_mode,
 )
 from products.tasks.backend.task_profiles import (
     PUBLIC_RUN_OPTIONS as PUBLIC_RUN_OPTIONS,
@@ -329,6 +348,7 @@ class _AutoArchiveUnchanged:
 _AUTO_ARCHIVE_UNCHANGED = _AutoArchiveUnchanged()
 
 __all__ = [
+    "TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS",
     "is_current_task_run_actor",
     "mint_private_gateway_token",
     "revoke_private_gateway_token",
@@ -378,10 +398,12 @@ __all__ = [
     "readonly_github_integration_id",
     "check_task_run_startable",
     "collect_task_run_state_metrics",
+    "collect_stale_live_task_runs",
     "collect_task_status_mismatches",
     "compute_repository_readiness",
     "create_and_run_task",
     "get_owner_origin_latest_run",
+    "origin_run_ids_since",
     "owner_origin_has_non_terminal_run",
     "owner_origin_open_task_ids",
     "owner_origin_recent_task_ids",
@@ -401,8 +423,12 @@ __all__ = [
     "resolve_stream_base_url",
     "claim_and_fail_stale_run",
     "TIMED_OUT_INACTIVITY_STATE_KEY",
+    "delete_organization_task_storage",
     "delete_sandbox_custom_image",
     "delete_sandbox_environment",
+    "delete_stale_resume_snapshots",
+    "delete_team_task_session_storage_page",
+    "delete_team_task_storage",
     "ensure_personal_channel_id",
     "ensure_sandbox_custom_image_builder_task",
     "edit_task_run_living_artifact",
@@ -477,6 +503,7 @@ __all__ = [
     "get_task_run_logs",
     "get_task_run_log_size",
     "read_task_run_log_content",
+    "read_task_run_log_tail",
     "read_task_run_conversation_logs",
     "thread_view_of_log_content",
     "read_task_run_conversation_log_slice",
@@ -492,7 +519,10 @@ __all__ = [
     "claim_mobile_push_cooldown",
     "release_mobile_push_cooldown",
     "record_run_failure_cause",
+    "record_local_task_run_heartbeat",
     "signal_task_run_client_activity",
+    "sweep_stale_live_task_runs",
+    "fence_ended_task_runs",
     "redispatch_task_run",
     "relay_task_run_message",
     "resolve_slack_thread_context",
@@ -661,6 +691,7 @@ _TASK_RUN_PUBLIC_STATE_KEYS = frozenset(
         "benjamin_enabled",
         "claude_model_access",
         "claude_subscription_user_id",
+        "codex_apps_disabled",
         "codex_max_subagents",
         "codex_model_access",
         "codex_shared_prompt_cache",
@@ -1463,6 +1494,14 @@ def get_task_report_id(*, task_id: UUID, team_id: int) -> UUID | None:
     return Task.objects.filter(team_id=team_id, id=task_id).values_list("signal_report_id", flat=True).first()
 
 
+def get_task_signal_report_source_ids(*, task_ids: Iterable[str | UUID], team_id: int) -> dict[str, UUID]:
+    """The source report of each task that has one, keyed by task id."""
+    tasks = Task.objects.filter(team_id=team_id, id__in=list(task_ids)).only(
+        "id", "source_kind", "source_id", "signal_report_id", "hog_flow_id"
+    )
+    return {str(task.id): source_id for task in tasks if (source_id := task.signal_report_source_id) is not None}
+
+
 def signal_report_pipeline_stage(task_id: str | UUID, team_id: int) -> str | None:
     """The ``ai_stage`` the Signals report pipeline stamped on this task's runs, or ``None``.
 
@@ -1887,6 +1926,8 @@ def get_stale_queued_task_run_ids(
     """
     now = django_timezone.now()
     stale = Q(updated_at__lt=now - older_than)
+    if environment == TaskRun.Environment.LOCAL:
+        stale &= Q(last_heartbeat_at__isnull=True) | Q(last_heartbeat_at__lt=now - older_than)
     if created_hard_cap is not None:
         stale |= Q(created_at__lt=now - created_hard_cap, updated_at__lt=now - hard_cap_min_queued)
     queryset = TaskRun.objects.filter(status=TaskRun.Status.QUEUED)  # nosemgrep: celery-task-team-scope-audit
@@ -2122,6 +2163,80 @@ def repair_task_status_mismatches() -> list[contracts.TaskStatusMismatchRow]:
     ]
 
 
+def sweep_stale_live_task_runs() -> list[contracts.SweptRunRow]:
+    swept: Counter[str] = Counter()
+    workflows = WorkflowLiveness()
+    for run in runs_to_sweep():
+        try:
+            if run.rule == StaleRule.HEARTBEAT:
+                if workflows.is_running(run.workflow_id):
+                    continue
+                claimed = claim_and_fail_stale_run(
+                    run.run_id,
+                    "This run stopped responding, so it was ended.",
+                    error_type="stale_heartbeat",
+                    quiet_since=run.quiet_since,
+                    state_updates={ENDED_BY_STALE_SWEEP_STATE_KEY: run.rule.value},
+                )
+            else:
+                claimed = claim_and_fail_stale_run(
+                    run.run_id,
+                    "This run made no progress for a day, so it was ended.",
+                    error_type="stale_live_run",
+                    not_updated_since=run.not_written_since,
+                    state_updates={ENDED_BY_STALE_SWEEP_STATE_KEY: run.rule.value},
+                )
+        except Exception as error:
+            logger.exception("task_stale_sweep_run_failed", extra={"task_run_id": str(run.run_id)})
+            capture_exception(error)
+            continue
+        if claimed:
+            swept[run.profile] += 1
+    return [contracts.SweptRunRow(profile=profile, count=count) for profile, count in swept.items()]
+
+
+def reopen_swept_task_runs(
+    *,
+    profile: str,
+    hours: int = 24,
+    team_id: int | None = None,
+    check_workflows: bool = True,
+    dry_run: bool = False,
+) -> list[contracts.ReopenedSweptRunsRow]:
+    outcomes = Counter(
+        reopen_swept_runs(
+            profile=profile, hours=hours, team_id=team_id, check_workflows=check_workflows, dry_run=dry_run
+        )
+    )
+    return [contracts.ReopenedSweptRunsRow(outcome=outcome.value, count=count) for outcome, count in outcomes.items()]
+
+
+def delete_stale_resume_snapshots(
+    *, older_than_days: int | None = None, team_id: int | None = None, dry_run: bool = True
+) -> contracts.StaleResumeSnapshotCleanup:
+    return _delete_stale_resume_snapshots(
+        now=django_timezone.now(), older_than_days=older_than_days, team_id=team_id, dry_run=dry_run
+    )
+
+
+def fence_ended_task_runs() -> list[contracts.FencedRunTokensRow]:
+    from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
+
+    return [
+        contracts.FencedRunTokensRow(profile=row.profile, count=row.count)
+        for row in fence_ended_runs(revoke_scoped_token_hashes)
+    ]
+
+
+def collect_stale_live_task_runs() -> list[contracts.StaleLiveRunRow]:
+    return [
+        contracts.StaleLiveRunRow(
+            profile=row.profile or "none", run_environment=row.environment, rule=row.rule.value, count=row.count
+        )
+        for row in collect_stale_live_runs()
+    ]
+
+
 # --- Writes ---
 
 
@@ -2312,6 +2427,21 @@ def owner_origin_recent_run_ids(
         )
         .order_by("-created_at")
         .values_list("id", flat=True)[:limit]
+    )
+
+
+def origin_run_ids_since(*, team_id: int, origin_product: str, since: datetime) -> list[UUID]:
+    """Ids of every run started since ``since`` on the team's tasks of this origin, deleted tasks included.
+
+    Reads only Tasks rows, so a product that deletes its own records of a run still finds it here.
+    """
+    return list(
+        TaskRun.objects.filter(
+            team_id=team_id,
+            task__team_id=team_id,
+            task__origin_product=origin_product,
+            created_at__gte=since,
+        ).values_list("id", flat=True)
     )
 
 
@@ -2602,11 +2732,44 @@ def promote_run_to_user_authorship(run_id: str | UUID, actor_user_id: int) -> bo
 def signal_task_run_client_activity(run_id: str | UUID, task_id: str | UUID, team_id: int) -> None:
     """Best-effort: tell the run's workflow a client command landed, so the idle timer resets."""
     try:
-        run = TaskRun.objects.filter(id=run_id, task_id=task_id, team_id=team_id).only("id", "task_id", "state").first()
+        run = (
+            TaskRun.objects.filter(id=run_id, task_id=task_id, team_id=team_id)
+            .only("id", "task_id", "team_id", "state")
+            .first()
+        )
         if run is not None:
             run.signal_client_activity()
     except Exception:
         logger.warning("Failed to signal client activity for task run %s", run_id)
+
+
+def record_local_task_run_heartbeat(
+    run_id: str | UUID, task_id: str | UUID, team_id: int
+) -> Literal["recorded", "not_found", "not_live_local"]:
+    run = TaskRun.objects.filter(id=run_id, task_id=task_id, team_id=team_id).only("id", "environment").first()
+    task = Task.objects.filter(id=task_id, team_id=team_id).only("id", "team_id", "profile", "status").first()
+    if run is None or task is None:
+        return "not_found"
+    if run.environment != TaskRun.Environment.LOCAL:
+        return "not_live_local"
+    with transaction.atomic():
+        locked_task = (
+            Task.objects.select_for_update().only("id", "team_id", "profile", "status", "state").get(pk=task.pk)
+        )
+        locked_run = TaskRun.objects.select_for_update().get(pk=run.pk)
+        if not locked_run.matches_task_ownership(locked_task):
+            return "not_found"
+        if locked_run.status == TaskRun.Status.COMPLETED:
+            if wake_refusal(locked_task, source="local_run_heartbeat") is not None:
+                return "not_live_local"
+            locked_run.status = TaskRun.Status.QUEUED
+            locked_run.completed_at = None
+            locked_run.queued_at = django_timezone.now()
+            locked_run.save(update_fields=["status", "completed_at", "queued_at", "updated_at"])
+        elif locked_run.is_terminal or locked_task.status == Task.Status.DONE:
+            return "not_live_local"
+        locked_run.record_client_heartbeat()
+    return "recorded"
 
 
 def slack_actor_state_updates(*, user_id: int, slack_user_id: str | None = None) -> dict[str, Any]:
@@ -2686,7 +2849,13 @@ def complete_idle_local_task_run(run_id: str | UUID) -> bool:
 
 
 def claim_and_fail_stale_run(
-    run_id: str | UUID, error: str, error_type: str | None = None, *, not_updated_since: datetime | None = None
+    run_id: str | UUID,
+    error: str,
+    error_type: str | None = None,
+    *,
+    not_updated_since: datetime | None = None,
+    quiet_since: datetime | None = None,
+    state_updates: dict[str, Any] | None = None,
 ) -> bool:
     """Compare-and-set reap of a stranded run. Returns whether this caller won the claim.
 
@@ -2703,7 +2872,12 @@ def claim_and_fail_stale_run(
     )  # nosemgrep: celery-task-team-scope-audit
     if not_updated_since is not None:
         claimable = claimable.filter(updated_at__lt=not_updated_since)
-    claimed = claimable.update(status=TaskRun.Status.FAILED)
+    if quiet_since is not None:
+        claimable = claimable.filter(quiet_since_q(quiet_since))
+    with transaction.atomic():
+        claimed = claimable.update(status=TaskRun.Status.FAILED, completed_at=django_timezone.now())
+        if claimed and state_updates:
+            TaskRun.update_state_atomic(run_id, updates=state_updates)
     if not claimed:
         return False
     run = TaskRun.objects.filter(pk=run_id).first()  # nosemgrep: celery-task-team-scope-audit
@@ -2981,6 +3155,22 @@ def update_sandbox_environment(
         setattr(env, key, value)
     env.save()
     return _sandbox_env_to_dto(SandboxEnvironment.objects.select_related("created_by", "custom_image").get(pk=env.pk))
+
+
+def delete_team_task_storage(team_id: int, *, should_stop: Callable[[], bool]) -> int:
+    return storage_deletion.delete_team_storage(team_id, should_stop=should_stop)
+
+
+def delete_team_task_session_storage_page(
+    team_ids: list[int], *, after_task_id: str | None, limit: int, should_stop: Callable[[], bool]
+) -> str | None:
+    return storage_deletion.delete_team_task_session_storage_page(
+        team_ids, after_task_id=after_task_id, limit=limit, should_stop=should_stop
+    )
+
+
+def delete_organization_task_storage(organization_id: UUID | str, *, should_stop: Callable[[], bool]) -> int:
+    return storage_deletion.delete_organization_storage(organization_id, should_stop=should_stop)
 
 
 def delete_sandbox_environment(env_id: str | UUID, team_id: int, user_id: int) -> bool:
@@ -3287,6 +3477,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "resume_from_run_id",
         # Once another member drove the sandbox, nothing inside it may unlock the creator's memory.
         "agent_memory_locked",
+        ENDED_BY_STALE_SWEEP_STATE_KEY,
         "run_source",
         "pr_base_branch",
         "stack_base_branch",
@@ -3305,11 +3496,15 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "agent_startup_attempt",
         "agent_startup_success",
         "unprocessed_request_ids",
+        "gateway_token_hashes",
+        "gateway_token_revoke_pending",
         TASK_OWNERSHIP_VERSION_STATE_KEY,
         "pr_authorship_mode",
         "repositories",
         # Decides which repositories the run's GitHub token can write to.
         "github_access_repositories",
+        "caller_ends_run",
+        "end_run_when_done",
         "verified_pr_urls",
         "prewarmed",
         "await_user_message",
@@ -3331,6 +3526,7 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "sandbox_connect_token",
         "sandbox_jwt_kid",
         "agent_egress_probe",
+        "agent_egress_git_reads",
         DEV_STACK_PREVIEW_STATE_KEY,
         "sandbox_cpu_cores",
         "sandbox_memory_gb",
@@ -3360,6 +3556,8 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "snapshot_external_id",
         "snapshot_kind",
         "snapshot_mount_path",
+        "snapshot_expires_at",
+        SNAPSHOT_PENDING_DELETE_STATE_KEY,
         *SERVER_OWNED_RESUME_STATE_KEYS,
         "workflow_id",
         "pending_dispatch",
@@ -3426,6 +3624,8 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "claude_subscription_user_id",
         "codex_model_access",
         "codex_subscription_user_id",
+        # Keeps the apps of the plan owner out of a run that other Slack users can drive.
+        "codex_apps_disabled",
         "rtk_effective",
         "benjamin_effective",
         "usage_metrics_recorded",
@@ -3702,6 +3902,7 @@ def _post_slack_update_for_pr(run: TaskRun, *, pr_url: str | None = None, report
     from products.slack_app.backend.models import (  # noqa: PLC0415 — cross-product import kept off the api import path
         SlackThreadTaskMapping,
     )
+    from products.tasks.backend.logic.services.compute_quota import organization_deactivated  # noqa: PLC0415
     from products.tasks.backend.temporal.process_task.activities.post_slack_update import (  # noqa: PLC0415 — keep temporalio off the api import path
         PostSlackUpdateInput,
         post_slack_update,
@@ -3712,7 +3913,8 @@ def _post_slack_update_for_pr(run: TaskRun, *, pr_url: str | None = None, report
             notify_implementation_prs_opened,
         )
 
-        notify_implementation_prs_opened(run.team_id, str(run.task_id), pr_urls, run_id=str(run.id))
+        if not organization_deactivated(run.team_id):
+            notify_implementation_prs_opened(run.team_id, str(run.task_id), pr_urls, run_id=str(run.id))
         mapping = (
             SlackThreadTaskMapping.objects.filter(task_run=run)
             .order_by("-updated_at")
@@ -4278,7 +4480,12 @@ def _entries_show_agent_activity(entries: list[dict]) -> bool:
 
 
 def append_task_run_log(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, entries: list[dict]
+    run_id: str | UUID,
+    task_id: str | UUID,
+    team_id: int,
+    *,
+    entries: list[dict],
+    sent_by_run_sandbox: bool = False,
 ) -> contracts.TaskRunDetailDTO | None:
     """Append log entries to a run's S3 log and heartbeat its workflow.
 
@@ -4289,7 +4496,7 @@ def append_task_run_log(
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    run.append_log(entries, lock_attempts=1)
+    run.append_log(entries, lock_attempts=1, sent_by_run_sandbox=sent_by_run_sandbox)
     run.clear_echoed_followup_messages(entries)
     run.heartbeat_workflow(agent_active=_entries_show_agent_activity(entries))
     return _task_run_detail_to_dto(run)
@@ -4615,12 +4822,19 @@ def validate_task_run_sandbox_token(
         claims = validate_sandbox_event_ingest_token(token)
     except (InvalidTokenError, ValueError):
         return False
-    return (
-        claims.run_id == str(run_id)
-        and claims.task_id == str(task_id)
-        and claims.team_id == team_id
-        and claims.sandbox_id == sandbox_id
-    )
+    if (
+        claims.run_id != str(run_id)
+        or claims.task_id != str(task_id)
+        or claims.team_id != team_id
+        or claims.sandbox_id != sandbox_id
+    ):
+        return False
+    run = TaskRun.objects.filter(id=run_id, task_id=task_id, team_id=team_id).only("id", "status").first()
+    if run is not None and run.is_terminal:
+        from products.tasks.backend.metrics import observe_ended_run_credential_used
+
+        observe_ended_run_credential_used(surface="task_run_sandbox_token")
+    return True
 
 
 def issue_codex_subscription_access_grant(
@@ -4696,7 +4910,7 @@ def sync_task_run_session(
 
     content_sha256 = hashlib.sha256(content).hexdigest()
     object_storage_key = (
-        f"task-sessions/{visible_run.task.team.organization_id}/{visible_run.task_id}/"
+        f"{task_sessions_s3_prefix(visible_run.task.team.organization_id, visible_run.task_id)}"
         f"{visible_run.active_task_session_id}/{uuid4()}.jsonl"
     )
     object_storage.write(object_storage_key, content)
@@ -5778,11 +5992,13 @@ def thread_view_of_log_content(log_content: str) -> str:
     return "\n".join(lines)
 
 
-def read_task_run_conversation_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> str | None:
+def read_task_run_conversation_logs(
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, include_history: bool = True
+) -> str | None:
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     if len(chain) < 2 or run.task.runtime != Task.Runtime.PI:
         return read_task_run_log_content([ancestor.log for ancestor in chain])
 
@@ -5862,6 +6078,7 @@ def read_task_run_conversation_log_slice(
     tail_bytes: int,
     before: int | None = None,
     start: int | None = None,
+    include_history: bool = True,
 ) -> contracts.TaskRunLogSliceDTO | None:
     """Part of the conversation log, read from the run logs that overlap it.
 
@@ -5873,11 +6090,11 @@ def read_task_run_conversation_log_slice(
     if run is None:
         return None
     if run.task.runtime == Task.Runtime.PI:
-        content = read_task_run_conversation_logs(run_id, task_id, team_id)
+        content = read_task_run_conversation_logs(run_id, task_id, team_id, include_history=include_history)
         if content is None:
             return None
         return contracts.TaskRunLogSliceDTO(content=content, offset=0, count=0, sliced=False)
-    chain = run.get_history_chain()
+    chain = run.get_history_chain() if include_history else [run]
     parts = _conversation_log_parts([ancestor.log for ancestor in chain])
     if start is not None:
         sliced = slice_log_parts_from(parts, start, tail_bytes)
@@ -5891,6 +6108,17 @@ def read_task_run_conversation_log_slice(
         turns_before=sliced.turns_before,
         origin=str(chain[0].id),
     )
+
+
+def read_task_run_log_tail(run_id: str | UUID, task_id: str | UUID, team_id: int, *, max_bytes: int) -> str | None:
+    """The newest whole JSONL entries of the run's own log, at most `max_bytes`. None when the run is not visible.
+
+    Reads a byte range from storage, so a caller that polls pays for `max_bytes`, not for the whole log.
+    """
+    run = _get_visible_run(run_id, task_id, team_id)
+    if run is None:
+        return None
+    return read_run_log_tail(run.log, max_bytes)
 
 
 def get_task_run_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> list[TaskRunLog] | None:
@@ -6220,6 +6448,7 @@ def signal_task_run_user_message(
     message_id: str | None = None,
     actor_slack_user_id: str | None = None,
     person_message: str | None = None,
+    person_message_ts: str | None = None,
     steer: bool = False,
     rpc_timeout: timedelta | None = None,
     workflow_id: str | None = None,
@@ -6289,7 +6518,11 @@ def signal_task_run_user_message(
                 claimed.save(update_fields=["state", "updated_at"])
     accepted_at = django_timezone.now()
     try:
-        context_values = {"actor_slack_user_id": actor_slack_user_id, "person_message": person_message}
+        context_values = {
+            "actor_slack_user_id": actor_slack_user_id,
+            "person_message": person_message,
+            "person_message_ts": person_message_ts,
+        }
         context = {key: value for key, value in context_values.items() if value} or None
         signal_task_followup_message(
             workflow_id or run.workflow_id,
@@ -7193,7 +7426,6 @@ def start_task_run(
             state_updates["pending_user_artifact_ids"] = pending_user_artifact_ids
 
     previous_state = dict(run.state or {})
-    warm_done_mode(task)
     try:
         with transaction.atomic():
             task = Task.objects.select_for_update().get(id=task_id, team_id=team_id)
@@ -7280,7 +7512,6 @@ def resume_task_run_in_cloud(
         },
     )
 
-    warm_done_mode(run.task)
     with transaction.atomic():
         task = Task.objects.select_for_update().get(id=task_id, team_id=team_id)
         run = (
@@ -8581,6 +8812,8 @@ def create_task(
             warm_github_integration_id = _report_task_github_integration_id(
                 team, code_access_allowed=code_access_allowed
             )
+            if warm_custom_image_id is None:
+                warm_custom_image_id = _report_discussion_custom_image_id(team_id, warm_github_integration_id)
         warm_run = (
             None
             if validated_data["origin_product"] == Task.OriginProduct.SIGNAL_REPORT and not report_discussion
@@ -9329,7 +9562,6 @@ def finalize_task_staged_artifacts(
     artifacts: list[dict],
 ) -> contracts.StagedArtifactFinalizeResult | None:
     """Verify staged S3 uploads and cache their metadata. ``None`` if task not found."""
-    from django.conf import settings  # noqa: PLC0415
 
     from posthog.storage import object_storage  # noqa: PLC0415
 
@@ -9349,7 +9581,7 @@ def finalize_task_staged_artifacts(
     if task is None or not _task_drive_allowed(task, user_id):
         return None
 
-    artifact_prefix = f"{settings.OBJECT_STORAGE_TASKS_FOLDER}/artifacts/team_{task.team_id}/task_{task.id}/staged/"
+    artifact_prefix = f"{team_task_artifacts_s3_prefix(task.team_id)}task_{task.id}/staged/"
     finalized: list[dict] = []
     for artifact in artifacts:
         artifact_id = artifact["id"]
@@ -9958,6 +10190,14 @@ def _report_task_github_integration_id(team: Team, *, code_access_allowed: bool)
     return integration.id if integration is not None else None
 
 
+def _report_discussion_custom_image_id(team_id: int, github_integration_id: int | None) -> str | None:
+    if github_integration_id is None:
+        return None
+    from products.signals.backend.facade.report_tasks import implementation_custom_image_id  # noqa: PLC0415
+
+    return implementation_custom_image_id(team_id=team_id)
+
+
 def _reserve_report_warm_activation(
     team: Team, task: Task, *, relationship: str | None, description: str | None = None
 ) -> str:
@@ -10066,6 +10306,8 @@ def warm_task_sandbox(
         normalized_repositories = []
         repository = None
         github_integration_id = _report_task_github_integration_id(team, code_access_allowed=code_access_allowed)
+        if custom_image_id is None:
+            custom_image_id = _report_discussion_custom_image_id(team_id, github_integration_id)
     github_integration = None
     if github_integration_id is not None:
         try:
@@ -10424,6 +10666,7 @@ def run_task(
     from products.signals.backend.facade.report_tasks import (  # noqa: PLC0415 — cross-product read kept off the api import path
         enforce_report_implementation_rerun_cap,
         implementation_access_repositories,
+        implementation_custom_image_id,
         is_report_implementation_task,
     )
     from products.tasks.backend.logic.services.staged_artifacts import (  # noqa: PLC0415
@@ -10593,6 +10836,16 @@ def run_task(
                 kind="detail", detail="The run's MCP scopes exceed the task profile or run source permissions."
             )
         )
+    default_custom_image_id = None
+    if (
+        report_id_for_slot_check is not None
+        and not resume_from_run_id
+        and validated_data.get("custom_image_id") is None
+    ):
+        if is_implementation:
+            default_custom_image_id = implementation_custom_image_id(team_id=team_id)
+        elif profile is not None and profile.public:
+            default_custom_image_id = _report_discussion_custom_image_id(team_id, task.github_integration_id)
     warm_run = (
         None
         if pipeline_rerun
@@ -10626,7 +10879,7 @@ def run_task(
             desired_context_window = validated_data.get("context_window")
             desired_fast_mode = validated_data.get("fast_mode")
             desired_sandbox_environment_id = validated_data.get("sandbox_environment_id")
-            desired_custom_image_id = validated_data.get("custom_image_id")
+            desired_custom_image_id = validated_data.get("custom_image_id") or default_custom_image_id
             if previous_state is not None:
                 assert previous_run is not None
                 desired_runtime_adapter = desired_runtime_adapter or previous_state.runtime_adapter
@@ -10871,6 +11124,8 @@ def run_task(
             extra_state["github_access_repositories"] = list(
                 dict.fromkeys([*cloned_repositories, *access_repositories])
             )
+    if default_custom_image_id is not None:
+        extra_state["custom_image_id"] = default_custom_image_id
     for key, value in run_state_values.items():
         if value is not None:
             extra_state[key] = value.value if hasattr(value, "value") else value
@@ -11015,7 +11270,6 @@ def run_task(
     )
     if trial_admission is None and not pipeline_rerun and task.uses_self_driving_billing(mode):
         enforce_self_driving_pr_quota(task.team, report_id=report_id_for_slot_check, stage="task_run")
-    warm_done_mode(task)
     try:
         with transaction.atomic():
             if only_if_no_runs:
@@ -11209,27 +11463,25 @@ def _admin_change_url(instance: Model, *, build_url) -> str:
     return build_url(f"/admin/{meta.app_label}/{meta.model_name}/{instance.pk}/change/")
 
 
-def _slack_repo_research_dto(
-    team_id: int, state: dict, repo_research_runs_by_id: dict, *, build_task_view_url
-) -> contracts.SlackThreadContextRepoResearchDTO | None:
-    from posthog.storage import object_storage  # noqa: PLC0415
+def _task_run_log_entries_url(run: TaskRun, *, build_url) -> str:
+    return build_url(f"/api/projects/{run.team_id}/tasks/{run.task_id}/runs/{run.id}/log_entries/")
 
+
+def _slack_repo_research_dto(
+    team_id: int, state: dict, repo_research_runs_by_id: dict, *, build_url
+) -> contracts.SlackThreadContextRepoResearchDTO | None:
     research_task_id = state.get("repo_research_task_id")
     research_run_id = state.get("repo_research_run_id")
     if not research_task_id or not research_run_id:
         return None
     research_run = repo_research_runs_by_id.get(research_run_id)
     sandbox_url = None
-    log_url = None
+    log_entries_url = None
     run_status = None
     if research_run is not None:
         sandbox_url = (research_run.state if isinstance(research_run.state, dict) else {}).get("sandbox_url")
         run_status = research_run.status
-        try:
-            log_url = object_storage.get_presigned_url(research_run.log_url, expiration=3600)
-        except Exception:
-            logger.exception("slack_thread_context_research_log_presign_failed", extra={"run_id": research_run_id})
-            log_url = None
+        log_entries_url = _task_run_log_entries_url(research_run, build_url=build_url)
     # Prefer the run's actual id (prefixed dispatches persist it); fall back to derived when the row is gone.
     workflow_id = (
         research_run.workflow_id
@@ -11243,10 +11495,8 @@ def _slack_repo_research_dto(
         task_processing_workflow_id=workflow_id,
         task_processing_workflow_url=_temporal_workflow_url(workflow_id),
         sandbox_url=sandbox_url,
-        task_view_url=build_task_view_url(
-            f"/project/{team_id}/tasks/{research_task_id}?runId={research_run_id}&ph_debug=true"
-        ),
-        log_url=log_url,
+        task_view_url=build_url(f"/project/{team_id}/tasks/{research_task_id}?runId={research_run_id}&ph_debug=true"),
+        log_entries_url=log_entries_url,
     )
 
 
@@ -11259,8 +11509,6 @@ def resolve_slack_thread_context(
     (``request.build_absolute_uri``) so the facade stays request-agnostic. The mapping is filtered
     through the backing task's visibility after the caller enforces the internal-debug gate.
     """
-    from posthog.storage import object_storage  # noqa: PLC0415
-
     from products.slack_app.backend.models import (  # noqa: PLC0415 — cross-product import kept off the api import path
         SlackThreadTaskMapping,
     )
@@ -11310,11 +11558,6 @@ def resolve_slack_thread_context(
         output = run.output if isinstance(run.output, dict) else {}
         task_processing_workflow_id = run.workflow_id
         mention_workflow_id = state.get("slack_mention_workflow_id")
-        try:
-            presigned_log_url = object_storage.get_presigned_url(run.log_url, expiration=3600)
-        except Exception:
-            logger.exception("slack_thread_context_log_presign_failed", extra={"run_id": str(run.id)})
-            presigned_log_url = None
         run_dtos.append(
             contracts.SlackThreadContextRunDTO(
                 id=str(run.id),
@@ -11329,9 +11572,9 @@ def resolve_slack_thread_context(
                 mention_workflow_id=mention_workflow_id,
                 mention_workflow_url=_temporal_workflow_url(mention_workflow_id),
                 task_view_url=build_url(f"/project/{task.team_id}/tasks/{task.id}?runId={run.id}&ph_debug=true"),
-                log_url=presigned_log_url,
+                log_entries_url=_task_run_log_entries_url(run, build_url=build_url),
                 repo_research=_slack_repo_research_dto(
-                    task.team_id, state, repo_research_runs_by_id, build_task_view_url=build_url
+                    task.team_id, state, repo_research_runs_by_id, build_url=build_url
                 ),
                 admin_url=_admin_change_url(run, build_url=build_url),
             )
@@ -12755,13 +12998,12 @@ def _activity_visible_task_qs(team_id: int, user_id: int) -> QuerySet[Task]:
     )
 
 
-def _task_activity_qs(team_id: int, user_id: int) -> QuerySet[TaskActivity]:
+def _task_activity_qs(team_id: int, user_id: int, visible_tasks: QuerySet[Task]) -> QuerySet[TaskActivity]:
     """The requester's feed rows, gated to tasks they can still see.
 
     Rows outlive visibility changes (a task moving to a private channel, say), so the
     visibility gate belongs on read rather than being enforced when projecting.
     """
-    visible_tasks = _activity_visible_task_qs(team_id, user_id)
     return TaskActivity.objects.for_team(team_id).filter(user_id=user_id, task__in=visible_tasks)
 
 
@@ -12783,9 +13025,8 @@ def _visible_activity_canvas_ids(team_id: int, user_id: int) -> set[str]:
 
 
 def _comment_activity_qs(
-    team_id: int, user_id: int, visible_canvas_ids: set[str] | None = None
+    team_id: int, user_id: int, visible_tasks: QuerySet[Task], visible_canvas_ids: set[str] | None = None
 ) -> QuerySet[TaskCommentActivity]:
-    visible_tasks = _activity_visible_task_qs(team_id, user_id)
     if visible_canvas_ids is None:
         visible_canvas_ids = _visible_activity_canvas_ids(team_id, user_id)
     return (
@@ -12845,13 +13086,20 @@ def count_unread_task_activity(team_id: int, user_id: int | None) -> int:
     """Unread tasks across the requester's whole feed. Backs the sidebar badge."""
     if user_id is None:
         return 0
-    return _count_unread_activity(team_id, user_id, _visible_activity_canvas_ids(team_id, user_id))
+    return _count_unread_activity(
+        team_id,
+        user_id,
+        _activity_visible_task_qs(team_id, user_id),
+        _visible_activity_canvas_ids(team_id, user_id),
+    )
 
 
-def _count_unread_activity(team_id: int, user_id: int, visible_canvas_ids: set[str]) -> int:
+def _count_unread_activity(
+    team_id: int, user_id: int, visible_tasks: QuerySet[Task], visible_canvas_ids: set[str]
+) -> int:
     return (
-        _task_activity_qs(team_id, user_id).filter(read_at__isnull=True).count()
-        + _comment_activity_qs(team_id, user_id, visible_canvas_ids).filter(read_at__isnull=True).count()
+        _task_activity_qs(team_id, user_id, visible_tasks).filter(read_at__isnull=True).count()
+        + _comment_activity_qs(team_id, user_id, visible_tasks, visible_canvas_ids).filter(read_at__isnull=True).count()
     )
 
 
@@ -12870,9 +13118,10 @@ def list_task_activity(
     """
     if user_id is None:
         return contracts.TaskActivityPageDTO(results=[], unread_count=0)
-    task_qs = _task_activity_qs(team_id, user_id)
+    visible_tasks = _activity_visible_task_qs(team_id, user_id)
+    task_qs = _task_activity_qs(team_id, user_id, visible_tasks)
     visible_canvas_ids = _visible_activity_canvas_ids(team_id, user_id)
-    comment_qs = _comment_activity_qs(team_id, user_id, visible_canvas_ids)
+    comment_qs = _comment_activity_qs(team_id, user_id, visible_tasks, visible_canvas_ids)
     if before is not None and before_id is not None:
         cursor = Q(activity_at__lt=before) | Q(activity_at=before, id__lt=before_id)
         task_qs = task_qs.filter(cursor)
@@ -12926,7 +13175,7 @@ def list_task_activity(
             for row in rows
             for task_details in [_activity_task_details(row, canvases_by_id)]
         ],
-        unread_count=_count_unread_activity(team_id, user_id, visible_canvas_ids),
+        unread_count=_count_unread_activity(team_id, user_id, visible_tasks, visible_canvas_ids),
         next_before=next_row.activity_at if next_row else None,
         next_before_id=next_row.id if next_row else None,
     )
@@ -13458,7 +13707,6 @@ def request_canvas_fix(task_id: str | UUID, team_id: int, *, prompt: str, acting
         return "not_found"
     if acting_user_id is None or admission_task.created_by_id != acting_user_id:
         return "forbidden"
-    warm_done_mode(admission_task)
     trial_admission = prepare_task_trial(
         team=admission_task.team,
         origin=admission_task.origin_product,

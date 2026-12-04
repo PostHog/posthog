@@ -241,6 +241,7 @@ const ADDITIONAL_COLUMN_DEFINITIONS: CustomPropertyDefinitionApi[] = (
     ] satisfies Pick<CustomPropertyDefinitionApi, 'name' | 'display_type'>[]
 ).map((definition, index) => ({
     ...definition,
+    key: null,
     id: `00000000-0000-0000-0000-00000000000${index}`,
     is_canonical: false,
     source: null,
@@ -575,6 +576,7 @@ const PINNED_PROPERTY_DEFINITIONS: CustomPropertyDefinitionApi[] = PINNED_PROPER
         id,
         name,
         display_type,
+        key: null,
         target_type: 'account',
         is_canonical: false,
         source: null,
@@ -602,6 +604,8 @@ const PINNED_PROPERTIES_CONFIG: UserCustomerAnalyticsConfigApi = {
         { kind: 'custom_property', id: 'summary' },
         { kind: 'custom_property', id: 'active' },
     ],
+    pinned_properties_source: { kind: 'personal', roles: [] },
+    available_default_pinned_properties: [],
 }
 const PINNED_EXPANSION_SELECTOR = '[data-attr="account-pinned-properties-expansion"]'
 const PINNED_FIELD_SELECTOR = '[data-attr="account-property-row"]'

@@ -23,11 +23,18 @@ from products.data_catalog.backend.facade.contracts import (
     ProposedMetric,
     SectionFailure,
     TableSource,
-    TopicDefinition,
+    TopicCluster,
+    TopicCoverage,
     UncoveredGroup,
     UsageSnapshotPayload,
 )
-from products.data_catalog.backend.facade.enums import JudgeRelation, ShapeOutcome, UsageSection, UsageSnapshotStatus
+from products.data_catalog.backend.facade.enums import (
+    OTHER_TOPIC,
+    JudgeRelation,
+    ShapeOutcome,
+    UsageSection,
+    UsageSnapshotStatus,
+)
 from products.data_catalog.backend.logic.metrics import upsert_metric
 from products.data_catalog.backend.logic.usage_scan import (
     SCAN_START_FAILED_MESSAGE,
@@ -38,11 +45,18 @@ from products.data_catalog.backend.logic.usage_scan import (
 from products.data_catalog.backend.logic.usage_snapshots import (
     SCAN_STOPPED_MESSAGE,
     STALE_COMPUTING,
+    ShownCharts,
     UsageReader,
     _denied_tables_and_views,
-    _viewable_charts,
+    latest_usage_snapshot,
     payload_to_json,
+    shown_charts,
     visible_payload,
+)
+from products.data_catalog.backend.logic.usage_suggested_metrics import (
+    build_suggested_metrics,
+    suggested_metrics_page,
+    write_suggested_metrics,
 )
 from products.data_catalog.backend.models import Metric, UsageSnapshot
 
@@ -72,12 +86,12 @@ _VISIBLE = UUID("00000000-0000-0000-0000-000000000001")
 _HIDDEN = UUID("00000000-0000-0000-0000-000000000002")
 
 
-def _group(sql: str, matched: UUID | None = None) -> UncoveredGroup:
+def _group(sql: str) -> UncoveredGroup:
     return UncoveredGroup(
         fingerprint_digest=sql,
         measure=sql,
-        outcome=ShapeOutcome.SLICE if matched else ShapeOutcome.UNCOVERED,
-        matched_metric_id=matched,
+        outcome=ShapeOutcome.UNCOVERED,
+        matched_metric_id=None,
         distinct_people=2,
         built=1,
         sample_sql=sql,
@@ -86,13 +100,7 @@ def _group(sql: str, matched: UUID | None = None) -> UncoveredGroup:
     )
 
 
-def _proposal(
-    definition: str,
-    charts: list[ChartSource] | None = None,
-    *,
-    digests: list[str] | None = None,
-    other_charts: int = 0,
-) -> ProposedMetric:
+def _proposal(definition: str, charts: list[ChartSource], *, digests: list[str]) -> ProposedMetric:
     return ProposedMetric(
         name="revenue",
         description="Revenue.",
@@ -100,16 +108,27 @@ def _proposal(
         measures=1,
         people=2,
         built=1,
-        charts=charts or [],
-        other_charts=other_charts,
+        charts=charts,
+        other_charts=0,
         surfaces=[],
         agents=None,
-        fingerprint_digests=digests or [],
+        fingerprint_digests=digests,
     )
 
 
 def _counts(metric_id: UUID) -> MetricRunCounts:
     return MetricRunCounts(metric_id=metric_id, direct_runs={"web": 1}, direct_people=1, scout_runs=0)
+
+
+def _topic(title: str, tables: list[str] | None) -> TopicCluster:
+    return TopicCluster(
+        title=title,
+        description="",
+        session_count=1,
+        people=1,
+        coverage=TopicCoverage(metric=0, table=0, nothing=0),
+        tables=tables,
+    )
 
 
 class TestVisiblePayload(SimpleTestCase):
@@ -155,41 +174,43 @@ class TestVisiblePayload(SimpleTestCase):
 
         assert [source.name for source in visible.table_sources or []] == ["revenue_daily"]
 
-    @parameterized.expand([("open_reader", frozenset(), 1), ("reader_with_a_denied_table", frozenset({"billing"}), 0)])
-    def test_topic_titles_reach_only_readers_without_denied_tables(
-        self, _name: str, denied: frozenset[str], kept: int
-    ) -> None:
-        payload = UsageSnapshotPayload(topic_definitions=[TopicDefinition(title="Payroll", description="Salaries.")])
-
-        visible = visible_payload(payload, UsageReader(visible_metric_ids=frozenset(), denied_tables=denied))
-
-        assert len(visible.topic_definitions or []) == kept
-
-    def test_reader_does_not_see_measures_or_proposals_over_denied_tables_or_hidden_metrics(self) -> None:
-        payload = UsageSnapshotPayload(
-            uncovered=[
-                _group("select sum(amount) from billing"),
-                _group("select count() from events", matched=_HIDDEN),
-                _group("select count() from events", matched=_VISIBLE),
-                _group("select count() from events where " + "x = 1 and " * 200 + "1", matched=_VISIBLE),
-            ],
-            proposed_metrics=[
-                _proposal("select sum(amount) from billing", digests=["select sum(amount) from billing"]),
-                _proposal("select count() from events", digests=["select count() from events"]),
-                # The draft names no denied table, but the measure it drafts from reads one.
-                _proposal("select count() from invoices", digests=["select sum(amount) from billing"]),
-                # A proposal with no measures, or a measure the payload does not hold, cannot be checked.
-                _proposal("select count() from events", digests=[]),
-                _proposal("select count() from events", digests=["select avg(amount) from events"]),
-            ],
-        )
+    def test_drops_the_sections_whose_sql_it_does_not_check(self) -> None:
+        sql = "select sum(amount) from billing"
+        payload = UsageSnapshotPayload(uncovered=[_group(sql)], proposed_metrics=[_proposal(sql, [], digests=[sql])])
 
         visible = visible_payload(
-            payload, UsageReader(visible_metric_ids=frozenset({_VISIBLE}), denied_tables=frozenset({"billing"}))
+            payload, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
         )
 
-        assert [group.matched_metric_id for group in visible.uncovered or []] == [_VISIBLE]
-        assert [proposal.definition for proposal in visible.proposed_metrics or []] == ["select count() from events"]
+        assert (visible.uncovered, visible.proposed_metrics) == (None, None)
+
+    @parameterized.expand(
+        [
+            ("open_reader", frozenset(), ["Payroll", "Signups", "Untraced", OTHER_TOPIC]),
+            ("reader_denied_a_topic_table", frozenset({"billing"}), ["Signups", OTHER_TOPIC]),
+            (
+                "reader_denied_another_table",
+                frozenset({"system.data_deletion_requests"}),
+                ["Payroll", "Signups", OTHER_TOPIC],
+            ),
+        ]
+    )
+    def test_a_topic_reaches_a_reader_unless_its_sessions_read_a_denied_or_untraced_table(
+        self, _name: str, denied: frozenset[str], topics: list[str]
+    ) -> None:
+        payload = UsageSnapshotPayload(
+            topics=[
+                _topic("Payroll", ["stripe.billing"]),
+                _topic("Signups", []),
+                _topic("Untraced", None),
+                _topic(OTHER_TOPIC, None),
+            ]
+        )
+        reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied)
+
+        visible = visible_payload(payload, reader)
+
+        assert [shown.title for shown in visible.topics or []] == topics
 
 
 class TestViewableCharts(SimpleTestCase):
@@ -223,13 +244,11 @@ class TestViewableCharts(SimpleTestCase):
             patch(_VIEWABLE, return_value={"allowed": MagicMock()}),
             patch(f"{_SNAPSHOTS}.viewable_dashboard_ids", return_value=viewable_dashboards),
         ):
-            visible = _viewable_charts(
-                UsageSnapshotPayload(proposed_metrics=[_proposal("select count() from events", charts)]), reader
-            )
+            [shown] = shown_charts([ShownCharts(charts=charts, other_charts=0)], reader)
 
-        assert [
-            (chart.insight_short_id, chart.dashboard_name) for chart in (visible.proposed_metrics or [])[0].charts
-        ] == [("allowed", dashboard_name)]
+        assert [(chart.insight_short_id, chart.dashboard_name) for chart in shown.charts] == [
+            ("allowed", dashboard_name)
+        ]
 
     def test_charts_the_reader_may_not_open_leave_their_places_to_the_next_ones(self) -> None:
         access = MagicMock()
@@ -252,17 +271,11 @@ class TestViewableCharts(SimpleTestCase):
             patch(_VIEWABLE, return_value={f"allowed{index}": MagicMock() for index in range(7)}),
             patch(f"{_SNAPSHOTS}.viewable_dashboard_ids", return_value=set()),
         ):
-            visible = _viewable_charts(
-                UsageSnapshotPayload(
-                    proposed_metrics=[_proposal("select count() from events", charts, other_charts=3)]
-                ),
-                reader,
-            )
+            [shown] = shown_charts([ShownCharts(charts=charts, other_charts=3)], reader)
 
-        [proposal] = visible.proposed_metrics or []
-        assert [chart.insight_short_id for chart in proposal.charts] == [f"allowed{index}" for index in range(5)]
+        assert [chart.insight_short_id for chart in shown.charts] == [f"allowed{index}" for index in range(5)]
         # Two allowed charts past the shown ones, and the three the scan did not store.
-        assert proposal.other_charts == 5
+        assert shown.other_charts == 5
 
 
 class TestDeniedViews(SimpleTestCase):
@@ -310,7 +323,13 @@ class TestUsageSnapshotAPI(APIBaseTest):
             payload=payload_to_json(payload or UsageSnapshotPayload()),
         )
 
-    @parameterized.expand([("latest", "data_catalog/usage/latest/"), ("metric", "data_catalog/metrics/mrr/usage/")])
+    @parameterized.expand(
+        [
+            ("latest", "data_catalog/usage/latest/"),
+            ("suggested_metrics", "data_catalog/usage/suggested_metrics/"),
+            ("metric", "data_catalog/metrics/mrr/usage/"),
+        ]
+    )
     def test_usage_endpoints_404_while_flag_is_off(self, _name: str, path: str) -> None:
         upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")
         self._snapshot()
@@ -335,6 +354,82 @@ class TestUsageSnapshotAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["id"] == str(newest.id)
         assert response.json()["payload"]["metric_runs"] is None
+        assert {"uncovered", "proposed_metrics", "adjusted_runs"}.isdisjoint(response.json()["payload"])
+        assert response.json()["hidden_topics"] == 0
+
+    def test_suggested_metrics_returns_one_page_with_only_the_charts_the_reader_may_open(self) -> None:
+        url = f"/api/projects/{self.team.id}/data_catalog/usage/suggested_metrics/"
+        signup = "select count() from events where event = 'signup'"
+        signup_started = "select count() from events where event = 'signup_started'"
+        pageview = "select count() from events where event = 'pageview'"
+        missing_chart = ChartSource(
+            insight_short_id="missing", insight_name="Gone", dashboard_id=None, dashboard_name=None, people=1
+        )
+        with patch(_FLAG, return_value=True):
+            assert self.client.get(url).status_code == status.HTTP_404_NOT_FOUND
+
+            snapshot = self._snapshot()
+            write_suggested_metrics(
+                self.team.id,
+                snapshot.id,
+                build_suggested_metrics(
+                    [_group(signup), _group(signup_started), _group(pageview)],
+                    [_proposal(signup, [missing_chart], digests=[signup])],
+                ),
+            )
+            first = self.client.get(url, {"limit": "1"})
+            second = self.client.get(url, {"limit": "1", "offset": "1"})
+            searched = self.client.get(url, {"limit": "1", "search": "SIGNUP"})
+
+        assert first.status_code == status.HTTP_200_OK, first.json()
+        assert (first.json()["count"], first.json()["window_end"]) == (3, "2026-10-26T00:00:00Z")
+        assert [
+            (row["name"], row["measure"], row["charts"], row["other_charts"]) for row in first.json()["results"]
+        ] == [("revenue", None, [], 0)]
+        assert (second.json()["count"], [row["key"] for row in second.json()["results"]]) == (3, [pageview])
+        assert searched.json()["count"] == 1
+        assert [row["key"] for row in searched.json()["results"]] == [signup_started]
+
+    def test_suggested_metrics_search_does_not_count_the_rows_that_it_hides_from_the_reader(self) -> None:
+        snapshot = self._snapshot()
+        write_suggested_metrics(
+            self.team.id,
+            snapshot.id,
+            build_suggested_metrics(
+                [_group("select sum(amount) from billing"), _group("select count() from events")], []
+            ),
+        )
+
+        def count(denied_tables: frozenset[str]) -> int:
+            reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=denied_tables)
+            page = suggested_metrics_page(self.team.id, reader, limit=5, offset=0, search="billing")
+            assert page is not None
+            return page.count
+
+        assert (count(frozenset()), count(frozenset({"billing"}))) == (1, 0)
+
+    def test_suggested_metrics_names_the_failed_step_that_builds_the_list(self) -> None:
+        self._snapshot(
+            payload=UsageSnapshotPayload(
+                failed_sections=[SectionFailure(section=UsageSection.UNCOVERED, reason="The scan step timed out.")]
+            )
+        )
+
+        with patch(_FLAG, return_value=True):
+            response = self.client.get(f"/api/projects/{self.team.id}/data_catalog/usage/suggested_metrics/")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert (response.json()["results"], response.json()["failure_reason"]) == ([], "The scan step timed out.")
+
+    def test_latest_counts_the_topics_that_it_hides_from_the_reader(self) -> None:
+        self._snapshot(payload=UsageSnapshotPayload(topics=[_topic("Payroll", ["billing"]), _topic("Signups", [])]))
+        reader = UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
+
+        latest = latest_usage_snapshot(self.team.id, reader)
+
+        assert latest is not None
+        assert [topic.title for topic in latest.payload.topics or []] == ["Signups"]
+        assert latest.hidden_topics == 1
 
     def test_metric_usage_returns_only_that_metrics_slice(self) -> None:
         mrr = upsert_metric(team=self.team, user=self.user, name="mrr", description="Monthly revenue")

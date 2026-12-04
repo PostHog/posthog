@@ -268,6 +268,10 @@ database "posthog" {
       type    = "LowCardinality(String)"
       default = "''"
     }
+    column "auth_type" {
+      type    = "LowCardinality(String)"
+      default = "''"
+    }
     column "_source_topic" {
       type = "String"
     }
@@ -892,6 +896,7 @@ SELECT
   ifNull(pattern, '') AS pattern,
   toUInt8(ifNull(pattern_version, 0)) AS pattern_version,
   _headers.value[indexOf(_headers.name, 'internal-source')] AS internal_source,
+  _headers.value[indexOf(_headers.name, 'auth-type')] AS auth_type,
   _headers.value[indexOf(_headers.name, 'source_topic')] AS _source_topic,
   toUInt32OrZero(_headers.value[indexOf(_headers.name, 'source_partition')]) AS _source_partition
 FROM posthog.kafka_logs_avro
@@ -970,6 +975,9 @@ SQL
       type = "UInt8"
     }
     column "internal_source" {
+      type = "LowCardinality(String)"
+    }
+    column "auth_type" {
       type = "LowCardinality(String)"
     }
     column "_source_topic" {
@@ -1695,10 +1703,6 @@ SQL
 }
 
 named_collection "msk_cluster" {
-  external = true
-}
-
-named_collection "warpstream_calculated_events" {
   external = true
 }
 

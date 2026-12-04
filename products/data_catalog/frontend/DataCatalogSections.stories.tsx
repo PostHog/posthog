@@ -12,7 +12,7 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
 import { DataCatalogScene } from './DataCatalogScene'
 import { METRICS_INTRO_SEEN_KEY } from './metricsIntroLogic'
-import { USAGE_SNAPSHOT } from './usageStoryFixtures'
+import { USAGE_SNAPSHOT, suggestedMetricsPage } from './usageStoryFixtures'
 
 const nodes = [
     {
@@ -169,7 +169,6 @@ const proposals = [
         joining_table_name: 'stripe_customers',
         joining_table_key: 'metadata.account_id',
         field_name: 'stripe_customer',
-        confidence: 0.91,
         reasoning: 'Both columns hold the same account id format.',
         evidence: { matched_rows: 1200, sample_size: 1300 },
         status: 'pending',
@@ -187,7 +186,6 @@ const proposals = [
         joining_table_name: 'hubspot_contacts',
         joining_table_key: 'id',
         field_name: 'contact',
-        confidence: 0.4,
         reasoning: 'The ids look alike but rarely match.',
         status: 'rejected',
         reviewed_by: owner,
@@ -415,6 +413,7 @@ const usageScanParameters = {
             get: {
                 '/api/projects/:team_id/data_catalog/usage/': [USAGE_SNAPSHOT],
                 '/api/projects/:team_id/data_catalog/usage/latest/': USAGE_SNAPSHOT,
+                '/api/projects/:team_id/data_catalog/usage/suggested_metrics/': suggestedMetricsPage,
             },
         },
     },

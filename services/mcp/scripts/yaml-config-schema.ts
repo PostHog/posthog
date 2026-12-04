@@ -486,6 +486,8 @@ const CustomUiAppSchema = z
         description: z.string(),
         /** Additional CSP resource sources required by this app. */
         resource_domains: z.array(z.string()).optional(),
+        /** Asks the host to let the app write to the clipboard (MCP Apps `permissions.clipboardWrite`). */
+        clipboard_write: z.boolean().optional(),
         /** Reusable view component that lets the render-ui umbrella app mount this custom app. */
         render_ui: z
             .object({
@@ -546,6 +548,7 @@ export interface ResolvedCustomUiApp {
     app_name: string
     description: string
     resource_domains?: string[]
+    clipboard_write?: boolean
     render_ui?: {
         component_import: string
         view_component: string
