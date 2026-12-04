@@ -450,6 +450,50 @@ Security: a sampled read uses the real `POST /resolve` route.
 So the decrypted secrets of a sampled row travel from the service to a Django process that already holds the same secrets.
 `resolve` never returns `refresh_token`, or the `client_secret` of an OAuth row.
 
+#### Coverage sweep
+
+The sweep compares every Django row of one kind with the service, one time.
+The exit check of a kind needs at least 100 compares in each region, or one full sweep. Use the sweep for a kind with few reads.
+
+```bash
+python manage.py shadow_read_integrations --kind <kind> [--team <id>] [--rows-per-second <n>]
+```
+
+- `--kind` is required. The command refuses `*`, an empty kind and an unknown kind.
+- `--team` compares only the rows of that team.
+- `--rows-per-second` is the most rows to scan in one second. The default is 5. It must be from 0.1 to 100, so that a page never waits more than 20 seconds for the next one.
+
+The command only validates the arguments and enqueues the first `shadow_read_sweep_page` task on the `integrations` Celery queue, because the pods that run commands cannot sign service requests.
+It prints the task id. Each page and the finish line log that id as `sweep_id`.
+`shadow/sweep.py` holds the task. Each task does one page:
+
+1. Stop when the loaded flag definitions show that no payload of the shadow-read flag holds the kind. Without loaded definitions, step 3 decides.
+2. Read the next page of row ids of the kind from `Integration._base_manager`, in id order, after the id cursor. Warehouse source rows are included. A page holds at most 20 seconds of rows at `--rows-per-second`, and at most 100 rows. The first page records the highest row id. Rows created after that are not swept, so the sweep ends.
+3. Evaluate both flags for each team of the page, past the 60-second cache. A failed evaluation retries the page with a backoff, up to 5 times, before any row of the page is compared. It never reads "off" from a failure.
+4. Skip the rows of a team whose shadow-read flag lacks the kind. The summary counts them as `not_enrolled`, and the metric does not count them. With `--team`, such a team stops the sweep.
+5. Count `dual_write_off` for the rows of a team whose dual-write flag lacks the kind.
+6. Compare each other row: read the row again, do a `get` on the shadow `ServiceBackend`, and compare as a sampled `get` does. A row with a lossy number counts `excluded_lossy_number` and calls no service. A row that was deleted, or moved to another kind or team, counts as `gone`.
+7. Enqueue the next page with the last id of the page as the cursor.
+
+The sweep does not use `sample_percent`, the row limiter or the token bucket, because it is a full sweep.
+It holds its own rate:
+
+- A compare starts at least `1 / rows-per-second` seconds after the previous compare started. A slow compare does not let the next compares start in a burst.
+- Each scanned row uses `1 / rows-per-second` seconds of the page, also a skipped row. The next page waits for the rest of that time, so the flag evaluations of skipped rows are paced too.
+It counts each outcome in `integrations_shadow_read_total{kind, outcome}` with the real kind of the row, in the process counters of the worker. It never pushes to the Pushgateway.
+A difference logs `integrations_shadow_read_differs` with `operation="sweep"`, with ids and names only.
+The last page logs one `integrations_shadow_sweep_finished` line at INFO with:
+
+- `stop`: the reason that the sweep stopped: `complete`, `flag_off`, `team_not_enrolled`, `flag_unavailable` or `unconfigured`. `complete` only means that the scan reached the last row.
+- `outcomes`: the counts by outcome.
+- `compared`: the rows that the service answered and the compare judged (`match`, `mismatch`, `missing_in_service`, `extra_in_service`, `service_behind`, `service_ahead`, `unreadable`).
+- `not_compared`: the rows of enrolled teams without a compare (`dual_write_off`, `excluded_lossy_number`, `forbidden`, `unavailable`, `error`).
+- `full_coverage`: true only when `stop` is `complete` and `not_compared` is 0. Only such a sweep counts as the full coverage sweep of the exit check.
+- `not_enrolled`, `gone`, the number of pages and `sweep_id`.
+
+To stop a sweep, remove the kind from the shadow-read flag payload. The first page that starts after the worker loads the new flag definitions stops. That takes up to the poll interval of the flag definitions.
+A worker that restarts during a page loses that page and the rest of the sweep. Run the command again: a second sweep compares the rows again and changes nothing.
+
 ## Metrics
 
 `observability.py` records Prometheus metrics for every operation.

@@ -19,6 +19,7 @@
     'posthog.integrations.mirror.reconcile.reconcile_integrations_kind',
     'posthog.integrations.mirror.tasks.mirror_integration_row',
     'posthog.integrations.mirror.tasks.mirror_integration_rows_batch',
+    'posthog.integrations.shadow.sweep.shadow_read_sweep_page',
     'posthog.models.product_intent.product_intent.calculate_product_activation',
     'posthog.query_cache.tasks.delete_query_cache_blob',
     'posthog.tasks.activity_log.broadcast_activity_log_to_organization',

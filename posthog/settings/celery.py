@@ -31,6 +31,7 @@ CELERY_IMPORTS: list[str] = [
     "posthog.integrations.mirror.purge",
     "posthog.integrations.mirror.tasks",
     "posthog.integrations.mirror.reconcile",
+    "posthog.integrations.shadow.sweep",
     "posthog.models.product_intent.product_intent",
     "posthog.models.scoping",
     "posthog.query_cache.tasks",
