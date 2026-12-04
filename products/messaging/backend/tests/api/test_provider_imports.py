@@ -326,8 +326,19 @@ class TestProviderImportsAPI(APIBaseTest):
     ) -> None:
         cache.clear()
         body = {"provider": "customerio", "api_key": "app-key"}
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save(update_fields=["available_product_features"])
+        viewer_only = AccessControl.objects.create(
+            team=self.team, resource="hog_flow", resource_id=None, access_level="viewer"
+        )
 
         with patch.object(EmailImportDomainCheckBurstRateThrottle, "rate", "2/minute"):
+            # Calls the check refuses don't spend the project's budget.
+            for _ in range(3):
+                assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 403
+            viewer_only.delete()
             for _ in range(2):
                 assert self.client.post(f"{self._url()}domain_setup_check/", body).status_code == 400
             throttled = self.client.post(f"{self._url()}domain_setup_check/", body)

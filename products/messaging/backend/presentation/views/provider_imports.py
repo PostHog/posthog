@@ -268,6 +268,12 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             return ["hog_flow:write", "person:read"]
         return None
 
+    def check_permissions(self, request: Request) -> None:
+        super().check_permissions(request)
+        # Before the throttles, so a caller the check refuses can't spend the project's shared budget.
+        if self.action == "domain_setup_check":
+            self._require_project_access("editor")
+
     def get_throttles(self) -> list[BaseThrottle]:
         if self.action == "domain_setup_check":
             return [
@@ -442,7 +448,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["post"], url_path="domain_setup_check", required_scopes=["hog_flow:read"])
     def domain_setup_check(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        self._require_project_access("editor")
         data = request.validated_data
         if data["provider"] not in {provider.key for provider in self._providers()}:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
