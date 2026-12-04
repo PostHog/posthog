@@ -6126,16 +6126,6 @@
 # name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -6144,7 +6134,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort.2
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6186,7 +6176,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort.3
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6243,16 +6233,6 @@
 # name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_materialized
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_materialized.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -6261,7 +6241,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_materialized.2
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_materialized.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6303,7 +6283,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_materialized.3
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_materialized.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6360,16 +6340,6 @@
 # name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -6378,7 +6348,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events.2
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6420,7 +6390,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events.3
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6477,16 +6447,6 @@
 # name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events_materialized
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events_materialized.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -6495,7 +6455,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events_materialized.2
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events_materialized.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -6537,7 +6497,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events_materialized.3
+# name: TestSessionRecordingsListFromQuery_0.test_filter_users_from_excluded_cohort_no_events_materialized.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13335,16 +13295,6 @@
 # name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -13353,7 +13303,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort.2
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13395,7 +13345,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort.3
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13452,16 +13402,6 @@
 # name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_materialized
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_materialized.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -13470,7 +13410,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_materialized.2
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_materialized.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13512,7 +13452,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_materialized.3
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_materialized.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13569,16 +13509,6 @@
 # name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -13587,7 +13517,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events.2
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13629,7 +13559,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events.3
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13686,16 +13616,6 @@
 # name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events_materialized
   '''
   
-  SELECT count(DISTINCT person_id)
-  FROM cohortpeople
-  WHERE team_id = 99999
-    AND cohort_id = 99999
-    AND version = 0
-  '''
-# ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events_materialized.1
-  '''
-  
   SELECT DISTINCT person_id
   FROM cohortpeople
   WHERE team_id = 99999
@@ -13704,7 +13624,7 @@
   ORDER BY person_id
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events_materialized.2
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events_materialized.1
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
@@ -13746,7 +13666,7 @@
                     use_hive_partitioning=0
   '''
 # ---
-# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events_materialized.3
+# name: TestSessionRecordingsListFromQuery_1.test_filter_users_from_excluded_cohort_no_events_materialized.2
   '''
   SELECT s.session_id AS session_id,
          any(s.team_id) AS `any(s.team_id)`,
