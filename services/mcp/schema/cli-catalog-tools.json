@@ -19831,8 +19831,16 @@
                     "key": "color"
                 },
                 {
+                    "param": "kind",
+                    "key": "kind"
+                },
+                {
                     "param": "filters",
                     "key": "filters"
+                },
+                {
+                    "param": "question",
+                    "key": "question"
                 },
                 {
                     "param": "order_key",
@@ -19950,6 +19958,10 @@
                 {
                     "param": "filters",
                     "key": "filters"
+                },
+                {
+                    "param": "question",
+                    "key": "question"
                 }
             ],
             "injectBody": {},
