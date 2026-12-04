@@ -345,6 +345,22 @@ describe('load', () => {
             'valves.0.dose.share: ',
         ],
         [
+            'a pool exhaustion that waits longer than a timer can',
+            {
+                ...card,
+                valves: [
+                    {
+                        ...emailWorkerKill,
+                        valve: 'pg.read_pool_exhausted',
+                        target: 'reader',
+                        dose: { wait: '2147483648ms' },
+                    },
+                ],
+            },
+            undefined,
+            'valves.0.dose.wait: at most 2147483647ms, the longest a timer waits',
+        ],
+        [
             'a terminate armed on running_on_queue',
             { ...card, valves: [{ ...emailWorkerKill, valve: 'role.terminate', dose: { grace: '20s' } }] },
             undefined,

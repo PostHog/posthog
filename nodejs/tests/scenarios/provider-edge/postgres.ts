@@ -1,7 +1,7 @@
 import net, { AddressInfo } from 'net'
 import { setTimeout as sleep } from 'timers/promises'
 
-import type { ReadThrottle } from './faults'
+import type { ReadPoolExhausted, ReadThrottle } from './faults'
 
 // The edge answers an encryption request "no", so the client speaks the plain wire protocol it can read.
 const SSL_REQUEST = 80877103
@@ -11,6 +11,7 @@ const PARSE = 'P'.charCodeAt(0)
 const QUERY = 'Q'.charCodeAt(0)
 const SYNC = 'S'.charCodeAt(0)
 const FUNCTION_CALL = 'F'.charCodeAt(0)
+const TERMINATE = 'X'.charCodeAt(0)
 const ERROR_RESPONSE = 'E'.charCodeAt(0)
 const COMMAND_COMPLETE = 'C'.charCodeAt(0)
 const READY_FOR_QUERY = 'Z'.charCodeAt(0)
@@ -45,10 +46,17 @@ export const NO_PG_FAULTS: PgFaults = {
     pgWriterDown: () => false,
 }
 
-export type HeldThrottle = { throttle: ReadThrottle; heldBack(): void }
+export type HeldRead<A> = { faultId: string; answer: A; applied(): void; endedAt(): number | undefined }
+
+export type ReadFaults = {
+    throttle(): HeldRead<ReadThrottle> | undefined
+    poolExhausted(): HeldRead<ReadPoolExhausted> | undefined
+}
+
+const NO_READ_FAULTS: ReadFaults = { throttle: () => undefined, poolExhausted: () => undefined }
 
 // The answers the proxy holds back for a moment: one wait in milliseconds per chunk the server sends.
-type Shaper = { waitMs(bytes: number): number; heldBy(): object | undefined }
+type Shaper = { waitMs(bytes: number): number; heldBy(): string | undefined }
 
 const UNSHAPED: Shaper = { waitMs: () => 0, heldBy: () => undefined }
 
@@ -170,6 +178,21 @@ function committed(replies: Buffer[]): boolean {
 const insertedRows = (reply: Buffer): boolean =>
     reply[0] === COMMAND_COMPLETE && ROWS_INSERTED.test(reply.toString('latin1', TYPED_HEADER_BYTES))
 
+function errorResponseOf(fields: Record<string, string>): Buffer {
+    const body = Buffer.from(
+        Object.entries(fields)
+            .map(([code, value]) => `${code}${value}\0`)
+            .join('') + '\0'
+    )
+    const header = Buffer.alloc(TYPED_HEADER_BYTES)
+    header[0] = ERROR_RESPONSE
+    header.writeInt32BE(body.length + 4, 1)
+    return Buffer.concat([header, body])
+}
+
+// PgBouncer closes a client whose query waited past query_wait_timeout for a server connection with this error.
+const POOL_WAIT_TIMEOUT = errorResponseOf({ S: 'ERROR', V: 'ERROR', C: '08P01', M: 'query_wait_timeout' })
+
 function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void, shape: Shaper = UNSHAPED): void {
     let delivered = Promise.resolve()
     let waiting = 0
@@ -231,39 +254,75 @@ function relay(from: net.Socket, to: net.Socket, frames: (chunk: Buffer) => void
     from.on('close', (hadError) => (hadError ? to.destroy() : after(() => to.end())))
 }
 
-// One link carries every connection of a proxy, so the throttle's rate holds across all of them.
-function shaperOf(throttle: () => HeldThrottle | undefined): Shaper {
-    let linkFreeAt = 0
-    let shapedBy: ReadThrottle | undefined
-    const waitMs = (bytes: number): number => {
-        const held = throttle()
-        if (held?.throttle !== shapedBy) {
-            linkFreeAt = 0
-            shapedBy = held?.throttle
+// Connections spread over the poolers in turn and stay on theirs, as a load balancer spreads them. One link carries
+// every connection of a throttled pooler, so the throttle's rate holds across all of them.
+function shaperOf(throttle: ReadFaults['throttle']): (connection: number) => Shaper {
+    const linkFreeAt = new Map<number, number>()
+    let shapedBy: string | undefined
+    const heldBy = (): string | undefined => throttle()?.faultId
+    return (connection) => {
+        let pooler: number | undefined
+        const waitMs = (bytes: number): number => {
+            const held = throttle()
+            if (held?.faultId !== shapedBy) {
+                linkFreeAt.clear()
+                shapedBy = held?.faultId
+            }
+            if (held === undefined) {
+                return 0
+            }
+            const { bytesPerSecond, latencyMs, poolers, throttled } = held.answer
+            pooler = (pooler ?? connection) % poolers
+            if (pooler >= throttled) {
+                return 0
+            }
+            const now = Date.now()
+            const freeAt = Math.max(linkFreeAt.get(pooler) ?? 0, now) + (bytes / bytesPerSecond) * 1000
+            linkFreeAt.set(pooler, freeAt)
+            const wait = Math.ceil(freeAt - now) + latencyMs
+            if (wait > 0) {
+                held.applied()
+            }
+            return wait
         }
-        if (held === undefined) {
-            return 0
-        }
-        const { bytesPerSecond, latencyMs } = held.throttle
-        const now = Date.now()
-        linkFreeAt = Math.max(linkFreeAt, now) + (bytes / bytesPerSecond) * 1000
-        const wait = Math.ceil(linkFreeAt - now) + latencyMs
-        if (wait > 0) {
-            held.heldBack()
-        }
-        return wait
+        return { waitMs, heldBy }
     }
-    return { waitMs, heldBy: () => throttle()?.throttle }
 }
 
-function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape: Shaper): void {
+// A pooler with no free server holds a query until one frees up, and answers it with an error once it waited too long.
+function starve(client: net.Socket, server: net.Socket, held: HeldRead<ReadPoolExhausted>, resume: () => void): void {
+    held.applied()
+    const deadline = Date.now() + held.answer.waitMs
+    let check: NodeJS.Timeout | undefined
+    const stop = (): void => clearTimeout(check)
+    // A timer can run late, so the query passes only when its fault ended before the deadline, whenever the check runs.
+    const recheck = (): void => {
+        const endedAt = held.endedAt()
+        if (endedAt !== undefined && endedAt < deadline) {
+            client.off('close', stop)
+            resume()
+        } else if (Date.now() >= deadline) {
+            client.end(POOL_WAIT_TIMEOUT)
+            server.destroy()
+        } else {
+            check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, deadline - Date.now()))
+        }
+    }
+    check = setTimeout(recheck, Math.min(HOLD_RECHECK_MS, held.answer.waitMs))
+    client.once('close', stop)
+}
+
+function connect(client: net.Socket, server: net.Socket, faults: PgFaults, reads: ReadFaults, shape: Shaper): void {
     let started = false
+    let starved: Buffer[] | undefined
+    let midCycle = false
     // Postgres answers each simple query and each sync with one ReadyForQuery, in the order the client sent them, so
     // the edge pairs every answer with the cycle it closes and holds only the answers of a cycle that may commit an
     // enqueue. Answers a client reads before its sync pass at once.
     let enqueueInCycle = false
     const cycles: boolean[] = []
     let ready = false
+    let inTransaction = false
     let insertedInTransaction = false
     let insertedInCycle = false
     let held: Buffer[] = []
@@ -279,15 +338,25 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape
                 server.destroy()
                 return
             }
+            if (starved !== undefined) {
+                starved.push(message)
+                return
+            }
             if (started) {
-                const enqueue = enqueueOf(message)
-                const token = enqueue && faults.refusePg()
-                enqueueInCycle ||= enqueue !== undefined
-                if (message[0] === QUERY || message[0] === SYNC || message[0] === FUNCTION_CALL) {
-                    cycles.push(enqueueInCycle)
-                    enqueueInCycle = false
+                // A client in a transaction keeps its server connection, so only a client between transactions waits for one.
+                const startsCycle =
+                    ready && !inTransaction && !midCycle && cycles.length === 0 && message[0] !== TERMINATE
+                const poolExhausted = startsCycle ? reads.poolExhausted() : undefined
+                if (poolExhausted !== undefined) {
+                    starved = [message]
+                    starve(client, server, poolExhausted, () => {
+                        const queued = starved ?? []
+                        starved = undefined
+                        queued.forEach(send)
+                    })
+                    return
                 }
-                server.write(enqueue && token ? refusedMessage(message, enqueue, token) : message)
+                send(message)
                 return
             }
             const code = message.readInt32BE(4)
@@ -299,6 +368,18 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape
             server.write(message)
         }
     )
+    function send(message: Buffer): void {
+        const enqueue = enqueueOf(message)
+        const token = enqueue && faults.refusePg()
+        enqueueInCycle ||= enqueue !== undefined
+        midCycle = ready
+        if (message[0] === QUERY || message[0] === SYNC || message[0] === FUNCTION_CALL) {
+            cycles.push(enqueueInCycle)
+            enqueueInCycle = false
+            midCycle = false
+        }
+        server.write(enqueue && token ? refusedMessage(message, enqueue, token) : message)
+    }
     const answer = (message: Buffer): void => {
         const token = refusalTokenOf(message)
         client.write(message, (error) => {
@@ -312,6 +393,9 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape
         typedLength,
         (message) => {
             const closesCycle = message[0] === READY_FOR_QUERY
+            if (closesCycle) {
+                inTransaction = message[TYPED_HEADER_BYTES] !== IDLE
+            }
             if (!ready) {
                 ready = closesCycle
                 answer(message)
@@ -356,7 +440,7 @@ function connect(client: net.Socket, server: net.Socket, faults: PgFaults, shape
 export async function startPgProxy(
     upstream: string,
     faults: PgFaults,
-    throttle: () => HeldThrottle | undefined = () => undefined
+    reads: ReadFaults = NO_READ_FAULTS
 ): Promise<PgProxy> {
     const target = new URL(upstream)
     const overrides = ENDPOINT_PARAMETERS.filter((name) => target.searchParams.has(name))
@@ -366,7 +450,8 @@ export async function startPgProxy(
         )
     }
     const sockets = new Set<net.Socket>()
-    const shape = shaperOf(throttle)
+    const shaperFor = shaperOf(reads.throttle)
+    let connections = 0
     const track = (socket: net.Socket): net.Socket => {
         sockets.add(socket)
         socket.once('close', () => sockets.delete(socket))
@@ -382,7 +467,7 @@ export async function startPgProxy(
             allowHalfOpen: true,
             noDelay: true,
         })
-        connect(track(client), track(server), faults, shape)
+        connect(track(client), track(server), faults, reads, shaperFor(connections++))
     })
     await new Promise<void>((resolve, reject) => {
         proxy.once('error', reject)
