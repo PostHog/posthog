@@ -52,7 +52,6 @@ from products.messaging.backend.facade.contracts import (
     InvalidIdempotencyKey,
     InvalidRecipient,
     InvalidRequest,
-    MarketingTemplate,
     MessageTooLarge,
     NamedSenderNotVerified,
     PresentAttachment,
@@ -80,8 +79,8 @@ from products.messaging.backend.facade.contracts import (
     UploadQuotaExceeded,
 )
 from products.messaging.backend.models import FirstCodeSend, MessageCategory, MessageTemplate, TransactionalEmailKey
-from products.messaging.backend.models.message_category import MessageCategoryType
 from products.messaging.backend.models.transactional_email_key import lock_team_keys as _lock_team_keys
+from products.messaging.backend.services.categories import check_category_sendable
 from products.messaging.backend.services.code_email_source import source_detection_enabled
 from products.messaging.backend.services.html_text import text_from_html
 from products.messaging.backend.services.refusal_explanations import (
@@ -359,11 +358,8 @@ def check_sendable(team_id: int, *, template_type: str, content: dict, message_c
     if message_category_id:
         # A deleted category still classifies the template, and the category field accepts one.
         category = MessageCategory.objects.filter(team_id=team_id, id=message_category_id).first()
-        # Transactional sends skip opt-outs, so a marketing template must never go out this way.
-        if category and category.category_type == MessageCategoryType.MARKETING:
-            raise MarketingTemplate(
-                "The template is in a marketing category. Only transactional templates can be sent."
-            )
+        if category:
+            check_category_sendable(category.category_type)
 
 
 def _check_email_sendable(template_type: str, content: dict) -> None:

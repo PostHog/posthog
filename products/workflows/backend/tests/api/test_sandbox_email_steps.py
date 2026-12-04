@@ -1451,21 +1451,22 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         )
 
     def _test(
-        self, template_id: str | None, step: dict[str, Any] | None = None, **request: Any
+        self, template_id: str | None, step: dict[str, Any] | None = None, staged_in: HogFlow | None = None
     ) -> tuple[Any, list[dict]]:
         step = step or _sandbox_step_to_ada()
-        cdp_url = f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/new/invocations"
+        flow_id = str(staged_in.id) if staged_in else "new"
+        source = {"use_draft": True} if staged_in else {"configuration": _flow(step)}
+        cdp_url = f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations"
         with _flag(True), _runtime(True), responses.RequestsMock(assert_all_requests_are_fired=False) as executor:
             executor.post(cdp_url, json={"status": "success"})
             response = self.client.post(
-                f"/api/projects/{self.team.id}/hog_flows/new/invocations",
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/invocations",
                 {
-                    "configuration": _flow(step),
+                    **source,
                     "globals": {"event": {"event": "$pageview", "distinct_id": "person-1", "properties": {}}},
                     "current_action_id": step["id"],
                     "mock_async_functions": False,
                     **({"message_template_id": template_id} if template_id else {}),
-                    **request,
                 },
                 format="json",
             )
@@ -1485,6 +1486,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             ("transactional_template", "transactional", False, True, "transactional"),
             ("transactional_template_without_category", None, False, True, "transactional"),
             ("no_category", None, False, False, None),
+            ("template_with_a_blank_type", "marketing", False, False, "marketing", ""),
         ]
     )
     def test_a_saved_template_test_sends_as_the_saved_template(
@@ -1494,6 +1496,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         category_deleted: bool,
         transactional: bool,
         expected_type: str | None,
+        template_type: str = "email",
     ) -> None:
         category_id = self._category(category_type, deleted=category_deleted) if category_type else None
         step = _sandbox_step_to_ada()
@@ -1501,7 +1504,9 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
             message_category_id=str(self._category("marketing", key="claimed")), message_category_type="marketing"
         )
         template_id = self._template(
-            message_category_id=category_id, transactional_hog_flow_id=uuid4() if transactional else None
+            message_category_id=category_id,
+            transactional_hog_flow_id=uuid4() if transactional else None,
+            type=template_type,
         )
 
         response, forwarded = self._test(template_id, step)
@@ -1536,7 +1541,7 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
     )
     def test_a_saved_template_test_is_refused_before_it_sends(self, case: str, status: int, message: str) -> None:
         step = None
-        request: dict[str, Any] = {}
+        staged_in = None
         if case == "protected":
             template_id = self._template(sensitive=True)
         elif case == "other_team":
@@ -1546,17 +1551,28 @@ class TestSandboxTestOfASavedTemplate(APIBaseTest):
         elif case == "push_template":
             template_id = self._template(type="push")
         elif case == "transactional_in_marketing_category":
-            template_id = self._template(
-                message_category_id=self._category("marketing"), transactional_hog_flow_id=uuid4()
+            category_id = self._category("transactional")
+            template_id = self._template(message_category_id=category_id, transactional_hog_flow_id=uuid4())
+            self.client.patch(
+                f"/api/environments/{self.team.id}/messaging_categories/{category_id}/",
+                {"category_type": "marketing"},
+                format="json",
             )
         elif case == "not_a_test_sender_step":
             template_id = self._template()
             step = {"id": "delay_node", "name": "Delay", "type": "delay", "config": {"delay_duration": "1h"}}
         else:
             template_id = self._template()
-            request = {"use_draft": True}
+            staged = _flow(_sandbox_step_to_ada())
+            staged_in = HogFlow.objects.create(
+                team=self.team,
+                name="Sandbox flow",
+                status="active",
+                actions=[_trigger()],
+                draft={"actions": staged["actions"], "edges": staged["edges"]},
+            )
 
-        response, forwarded = self._test(template_id, step, **request)
+        response, forwarded = self._test(template_id, step, staged_in)
 
         assert response.status_code == status, response.json()
         assert message in response.json()["detail"]

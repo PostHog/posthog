@@ -10,14 +10,11 @@ from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from posthog.api.tagged_item import current_tag_names
 from posthog.dataclasses import frozen
 
-from products.messaging.backend.facade.contracts import (
-    MarketingTemplate,
-    MessageTemplateListFilter,
-    TemplateNotSendable,
-)
+from products.messaging.backend.facade.contracts import MessageTemplateListFilter, TemplateNotSendable
 from products.messaging.backend.models.message_category import MessageCategoryType
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.services import message_templates as templates_service
+from products.messaging.backend.services.categories import check_category_sendable
 from products.messaging.backend.services.lazy_list import LazyList
 
 
@@ -146,18 +143,15 @@ def get_template_test_category(team_id: int, template_id: UUID | str) -> Templat
     """Raises `MessageTemplateMissing` for a template the team doesn't have or deleted, `TemplateNotSendable` for
     one that isn't an email, and `MarketingTemplate` for a transactional template in a marketing category."""
     try:
-        template = templates_service.team_template_with_category(team_id, template_id)
+        template = templates_service.team_template_with_any_category(team_id, template_id)
     except (MessageTemplate.DoesNotExist, ValidationError, ValueError, TypeError) as e:
         raise MessageTemplateMissing() from e
-    if template.type != "email":
+    if template.type not in ("email", ""):
         raise TemplateNotSendable("The template isn't an email template.")
     category_type = template.message_category.category_type if template.message_category else None
     if template.transactional_hog_flow_id:
-        # A transactional send skips opt-outs, so the live send refuses a template whose category became marketing.
-        if category_type == MessageCategoryType.MARKETING:
-            raise MarketingTemplate(
-                "The template is in a marketing category. Only transactional templates can be sent."
-            )
+        if category_type is not None:
+            check_category_sendable(category_type)
         category_type = MessageCategoryType.TRANSACTIONAL.value
     return TemplateTestCategory(
         sensitive=template.sensitive,

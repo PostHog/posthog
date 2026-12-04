@@ -1291,7 +1291,7 @@ def _saved_template_test_step(payload: dict[str, Any]) -> dict[str, Any]:
     actions = (payload.get("configuration") or {}).get("actions")
     step_id = payload.get("current_action_id")
     step = next((a for a in actions if isinstance(a, dict) and a.get("id") == step_id), {}) if actions else {}
-    if payload.get("use_draft") or step_id is None or step.get("type") != SANDBOX_EMAIL_ACTION_TYPE:
+    if step_id is None or step.get("type") != SANDBOX_EMAIL_ACTION_TYPE:
         raise exceptions.ValidationError(
             {
                 "message_template_id": (
