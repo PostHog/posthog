@@ -115,7 +115,7 @@ export const SIGN_UP_NOTE =
     "If you don't have a PostHog account yet, sign up on that page and confirm your email first. PostHog then asks you to approve the code. Once you approve it, come back to the terminal."
 
 const MAX_RETRIES = 3
-const REQUEST_TIMEOUT_MS = 30_000
+export const POLL_TIMEOUT_MS = 30_000
 // RFC 8628 asks clients to poll this much slower after each `slow_down`.
 const SLOW_DOWN_SECONDS = 5
 // Reusing a request this close to expiry would hand the person a link that dies while they open it.
@@ -212,7 +212,7 @@ async function waitFor<Pending extends PendingApproval, Value>(
     let intervalSeconds = pending.intervalSeconds
     const giveUpAt = flow.maxWaitMs === undefined ? Infinity : runtime.now() + flow.maxWaitMs
     while (runtime.now() < pending.expiresAt) {
-        if (runtime.now() >= giveUpAt) {
+        if (runtime.now() + intervalSeconds * 1000 > giveUpAt) {
             throw new HogError(
                 `${errorCode(flow.noun)}_still_pending`,
                 `The ${flow.noun} is still waiting for approval.`,
@@ -227,7 +227,7 @@ async function waitFor<Pending extends PendingApproval, Value>(
         }
         let outcome: PollOutcome<Value>
         try {
-            outcome = await flow.poll(pending, Math.min(REQUEST_TIMEOUT_MS, remaining))
+            outcome = await flow.poll(pending, Math.min(POLL_TIMEOUT_MS, remaining))
         } catch (error) {
             if (!(error instanceof HogError)) {
                 throw error
@@ -272,7 +272,7 @@ async function waitFor<Pending extends PendingApproval, Value>(
     }
     // PostHog keeps an approval given before the deadline.
     try {
-        const last = await flow.poll(pending, REQUEST_TIMEOUT_MS)
+        const last = await flow.poll(pending, POLL_TIMEOUT_MS)
         if (last.state === 'approved') {
             return last.value
         }
@@ -375,7 +375,7 @@ export async function runApproval<Pending extends PendingApproval, Value>(
     // Over SSH, a browser would open on the remote machine, where nobody sees it.
     const overSsh = runtime.env.SSH_CONNECTION !== undefined || runtime.env.SSH_TTY !== undefined
     const opened = !overSsh && (await runtime.openUrl(pending.url))
-    const spinner = prompts.spinner(
+    const spinner = await prompts.spinner(
         opened ? 'Waiting for you to approve in the browser' : 'Open the link above to approve. Waiting'
     )
     return { status: 'approved', value: await withSpinner(spinner, flow.noun, waitFor(runtime, flow, pending)) }
@@ -395,7 +395,7 @@ export async function resumeApproval<Pending extends PendingApproval, Value>(
         )
     }
     flow.checkResumable?.(pending)
-    const spinner = ctx.prompts?.spinner(`Waiting for you to approve the ${flow.noun} in the browser`)
+    const spinner = await ctx.prompts?.spinner(`Waiting for you to approve the ${flow.noun} in the browser`)
     return { pending, value: await withSpinner(spinner, flow.noun, waitFor(ctx.runtime, flow, pending)) }
 }
 

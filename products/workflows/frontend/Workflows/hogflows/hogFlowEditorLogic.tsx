@@ -628,6 +628,7 @@ export interface hogFlowEditorLogicActions {
                                                         | 'task_mcp_installations'
                                                         | 'task_model'
                                                         | 'task_repository'
+                                                        | 'task_sandbox_environment'
                                                         | 'task_skills'
                                                 }[]
                                               | undefined
@@ -818,6 +819,7 @@ export interface hogFlowEditorLogicActions {
                         }
                       | {
                             config: {
+                                click_tracking_enabled?: boolean | undefined
                                 inputs: Record<
                                     string,
                                     {
@@ -830,6 +832,7 @@ export interface hogFlowEditorLogicActions {
                                 >
                                 message_category_id?: string | null | undefined
                                 message_category_type?: 'marketing' | 'transactional' | undefined
+                                run_link_tag_enabled?: boolean | undefined
                                 sensitive?: boolean | undefined
                                 skip_frequency_cap?: boolean | undefined
                                 template_id: 'template-email'
@@ -1211,6 +1214,7 @@ export interface hogFlowEditorLogicActions {
                                 | 'task_mcp_installations'
                                 | 'task_model'
                                 | 'task_repository'
+                                | 'task_sandbox_environment'
                                 | 'task_skills'
                         }[]
                       | null
@@ -1582,6 +1586,7 @@ export interface hogFlowEditorLogicActions {
                                                         | 'task_mcp_installations'
                                                         | 'task_model'
                                                         | 'task_repository'
+                                                        | 'task_sandbox_environment'
                                                         | 'task_skills'
                                                 }[]
                                               | undefined
@@ -1772,6 +1777,7 @@ export interface hogFlowEditorLogicActions {
                         }
                       | {
                             config: {
+                                click_tracking_enabled?: boolean | undefined
                                 inputs: Record<
                                     string,
                                     {
@@ -1784,6 +1790,7 @@ export interface hogFlowEditorLogicActions {
                                 >
                                 message_category_id?: string | null | undefined
                                 message_category_type?: 'marketing' | 'transactional' | undefined
+                                run_link_tag_enabled?: boolean | undefined
                                 sensitive?: boolean | undefined
                                 skip_frequency_cap?: boolean | undefined
                                 template_id: 'template-email'
@@ -2165,6 +2172,7 @@ export interface hogFlowEditorLogicActions {
                                 | 'task_mcp_installations'
                                 | 'task_model'
                                 | 'task_repository'
+                                | 'task_sandbox_environment'
                                 | 'task_skills'
                         }[]
                       | null

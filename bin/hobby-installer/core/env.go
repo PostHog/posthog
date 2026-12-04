@@ -12,13 +12,17 @@ import (
 // Secrets that each get their own random value. A leak of a service-to-service secret from
 // one container cannot yield POSTHOG_SECRET, which is Django's SECRET_KEY. The object storage
 // keys sign requests that Caddy forwards from the internet to objectstorage, so every install
-// needs keys of its own.
+// needs keys of its own, and the replay and cymbal services get narrower keys of their own.
 var dedicatedSecretKeys = []string{
 	"INTERNAL_REQUEST_TOKEN",
 	"BROWSERLESS_SECRET",
 	"RECORDING_API_JWT_SECRET",
 	"OBJECT_STORAGE_ACCESS_KEY_ID",
 	"OBJECT_STORAGE_SECRET_ACCESS_KEY",
+	"OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID",
+	"OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY",
+	"OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID",
+	"OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY",
 }
 
 // The shared object storage keys from the public compose file. An .env edited by hand can
@@ -237,6 +241,14 @@ func UpdateEnvForUpgrade(version string) error {
 		}
 	}
 
+	// Batch exports are off unless .env turns them on. The old stack is still up here, so an
+	// install keeps them on unless its database shows that it has none.
+	if !envHasKey("BATCH_EXPORTS_ENABLED") && keepBatchExportsEnabled(countBatchExports()) {
+		if err := AppendToEnv("BATCH_EXPORTS_ENABLED", "true"); err != nil {
+			return err
+		}
+	}
+
 	if version != "" {
 		if err := UpdateEnvValue("POSTHOG_APP_TAG", version); err != nil {
 			return err
@@ -244,6 +256,32 @@ func UpdateEnvForUpgrade(version string) error {
 	}
 
 	return nil
+}
+
+func envHasKey(key string) bool {
+	data, err := os.ReadFile(".env")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, key+"=") {
+			return true
+		}
+	}
+	return false
+}
+
+func countBatchExports() (string, error) {
+	cmd, args := GetDockerComposeCommand()
+	fullArgs := append(args, "exec", "-T", "db", "psql", "-U", "posthog", "-d", "posthog", "-tAc",
+		"SELECT count(*) FROM posthog_batchexport WHERE deleted IS NOT TRUE")
+	return RunCommand(cmd, fullArgs...)
+}
+
+// A count that cannot be read keeps batch exports on, so that a stopped database never turns
+// off an export that is running.
+func keepBatchExportsEnabled(count string, err error) bool {
+	return err != nil || strings.TrimSpace(count) != "0"
 }
 
 func FixEnvQuoting() error {

@@ -12,6 +12,7 @@ export enum Scene {
     Action = 'Action',
     Actions = 'Actions',
     AdvancedActivityLogs = 'AdvancedActivityLogs',
+    AgentTranscript = 'AgentTranscript',
     AgenticAccountMismatch = 'AgenticAccountMismatch',
     AgenticAuthorize = 'AgenticAuthorize',
     Alerts = 'Alerts',
@@ -22,7 +23,6 @@ export enum Scene {
     AutoresearchNew = 'AutoresearchNew',
     AutoresearchPipeline = 'AutoresearchPipeline',
     Approval = 'Approval',
-    AsyncMigrations = 'AsyncMigrations',
     BatchExport = 'BatchExport',
     BatchExportNew = 'BatchExportNew',
     Billing = 'Billing',
@@ -105,6 +105,7 @@ export enum Scene {
     IngestionWarnings = 'IngestionWarnings',
     IdentityProviderConfig = 'IdentityProviderConfig',
     OAuthApplication = 'OAuthApplication',
+    ServiceAccount = 'ServiceAccount',
     InviteSignup = 'InviteSignup',
     BusinessKnowledge = 'BusinessKnowledge',
     BusinessKnowledgeLibraries = 'BusinessKnowledgeLibraries',
@@ -130,7 +131,6 @@ export enum Scene {
     McpGatewayAgent = 'McpGatewayAgent',
     McpGatewayMember = 'McpGatewayMember',
     McpGatewayServer = 'McpGatewayServer',
-    Models = 'Models',
     NodeDetail = 'NodeDetail',
     MoveToPostHogCloud = 'MoveToPostHogCloud',
     NewTab = 'NewTab',
@@ -154,8 +154,6 @@ export enum Scene {
     PipelineNode = 'PipelineNode',
     PipelineNodeNew = 'PipelineNodeNew',
     PreflightCheck = 'PreflightCheck',
-    ProductTour = 'ProductTour',
-    ProductTours = 'ProductTours',
     ProjectCreateFirst = 'ProjectCreate',
     ProjectHomepage = 'ProjectHomepage',
     PropertyDefinition = 'PropertyDefinition',
@@ -196,6 +194,7 @@ export enum Scene {
     Survey = 'Survey',
     SurveyWizard = 'SurveyWizard',
     SurveyFormBuilder = 'SurveyFormBuilder',
+    SupportAiHandoffs = 'SupportAiHandoffs',
     SupportTickets = 'SupportTickets',
     Surveys = 'Surveys',
     SystemStatus = 'SystemStatus',
@@ -217,6 +216,16 @@ export enum Scene {
     VerifyEmail = 'VerifyEmail',
     WarehouseDestinations = 'WarehouseDestinations',
     WarehouseDestinationConnect = 'WarehouseDestinationConnect',
+    Warehouse = 'Warehouse',
+    WarehouseOverview = 'WarehouseOverview',
+    WarehouseUsage = 'WarehouseUsage',
+    WarehouseQueries = 'WarehouseQueries',
+    WarehouseStorage = 'WarehouseStorage',
+    WarehousePostHogData = 'WarehousePostHogData',
+    WarehouseSourceData = 'WarehouseSourceData',
+    WarehouseAccess = 'WarehouseAccess',
+    WarehouseConnect = 'WarehouseConnect',
+    WarehouseSettings = 'WarehouseSettings',
     WarehouseProperties = 'WarehouseProperties',
     WebAnalytics = 'WebAnalytics',
     WebAnalyticsPageReports = 'WebAnalyticsPageReports',
@@ -262,6 +271,7 @@ export enum Scene {
     Logs = 'Logs',
     MCPAnalytics = 'MCPAnalytics',
     MCPAnalyticsToolDetail = 'MCPAnalyticsToolDetail',
+    MCPAnalyticsUser = 'MCPAnalyticsUser',
     LogsAlertDetail = 'LogsAlertDetail',
     LogsAlertNotificationDetail = 'LogsAlertNotificationDetail',
     LogsSamplingNew = 'LogsSamplingNew',
@@ -455,6 +465,7 @@ export const sceneToAccessControlResourceType: Partial<
 
     // Support (conversations)
     [Scene.SupportTickets]: AccessControlResourceType.Ticket,
+    [Scene.SupportAiHandoffs]: AccessControlResourceType.Ticket,
     [Scene.SupportOverview]: AccessControlResourceType.Ticket,
     [Scene.SupportTicketDetail]: AccessControlResourceType.Ticket,
 
@@ -479,10 +490,6 @@ export const sceneToAccessControlResourceType: Partial<
     [Scene.Workflows]: AccessControlResourceType.Workflow,
     [Scene.Broadcast]: AccessControlResourceType.Workflow,
     [Scene.WorkflowsEmailDomain]: AccessControlResourceType.Workflow,
-
-    // Product Tours
-    [Scene.ProductTour]: AccessControlResourceType.ProductTour,
-    [Scene.ProductTours]: AccessControlResourceType.ProductTour,
 
     // Experiments
     [Scene.Experiment]: AccessControlResourceType.Experiment,
@@ -523,6 +530,7 @@ export const sceneToAccessControlResourceType: Partial<
     // MCP analytics
     [Scene.MCPAnalytics]: AccessControlResourceType.McpAnalytics,
     [Scene.MCPAnalyticsToolDetail]: AccessControlResourceType.McpAnalytics,
+    [Scene.MCPAnalyticsUser]: AccessControlResourceType.McpAnalytics,
 
     // Skills
     [Scene.Skill]: AccessControlResourceType.LlmSkill,

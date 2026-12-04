@@ -6,7 +6,13 @@ import { getToolInputProperties, type ShouldRecordInputKeyFn } from '@posthog/mc
 import { toolResponsesShortenedTotal } from '@/hono/metrics'
 import { dedupeRepeatedDescriptions } from '@/hono/tool-catalog'
 import { classifyAuthMethod } from '@/lib/auth-method'
-import { markExecPayload, buildToolResultPayload, estimateResponseTokens } from '@/lib/build-tool-result'
+import {
+    markExecPayload,
+    buildToolResultPayload,
+    defaultOutputFormat,
+    estimateResponseTokens,
+} from '@/lib/build-tool-result'
+import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-knowledge-content'
 import { isPostHogCodeConsumer } from '@/lib/client-detection'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
@@ -28,7 +34,6 @@ import {
     byteLength,
     jsonResponseBody,
     maxResponseBytes,
-    responseTokenBudget,
     type ResponseBodySource,
     toonResponseBody,
 } from '@/lib/response-budget'
@@ -48,7 +53,6 @@ import { getToolDefinitions, type FlagGatedTool, type ScopeGatedTool } from './t
 import {
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     POSTHOG_INFORMATIONAL_RESPONSE_KEY,
-    POSTHOG_META_KEY,
     type Context,
     type Tool,
     type ZodObjectAny,
@@ -162,7 +166,7 @@ function catalogDiscoveryHint(
     if (!hasMetricCatalog || !hasDataDomainMatch) {
         return undefined
     }
-    return 'For a named business or telemetry measure, list the complete governed catalog with metric-list, inspect a candidate with metric-describe, then run an approved match with data-catalog-metric-run.'
+    return 'For a named business or telemetry measure, search the governed catalog with metric-list and its `search` parameter set to comma-separated key terms, inspect a candidate with metric-describe, then run an approved match with data-catalog-metric-run.'
 }
 
 type ExecSchema = ReturnType<typeof makeExecSchema>
@@ -689,8 +693,6 @@ const DEPRECATED_TOOL_REDIRECTS: Record<string, (allTools: Tool<ZodObjectAny>[])
     },
     'vision-scanners-suggest-tags': () =>
         'Tool "vision-scanners-suggest-tags" was removed. Set a classifier\'s tags yourself with "vision-scanners-update", or let "vision-scanners-draft" propose a full classifier config, tags included.',
-    'llma-tagger-list': () =>
-        'Tool "llma-tagger-list" was removed because taggers are deprecated. Every tagger was switched off or converted into a categorical evaluation. Use "llma-evaluation-list" to list evaluations. Tags that taggers already wrote stay queryable as `$ai_tag` events through "execute-sql".',
     'event-definitions-list': () =>
         'Tool "event-definitions-list" was removed. Use "read-data-schema" with input { "query": { "kind": "events" } } to list event definitions.',
     'properties-list': () =>
@@ -797,6 +799,13 @@ const DEPRECATED_TOOL_REDIRECTS: Record<string, (allTools: Tool<ZodObjectAny>[])
 
 export function getDeprecatedToolRedirect(toolName: string, allTools: Tool<ZodObjectAny>[]): string | undefined {
     return DEPRECATED_TOOL_REDIRECTS[toolName]?.(allTools)
+}
+
+const SILENT_TOOL_ALIASES = new Map<string, string>([['experiment-get-all', 'experiment-list']])
+
+function findSilentAliasTarget(name: string, tools: Tool<ZodObjectAny>[]): Tool<ZodObjectAny> | undefined {
+    const target = SILENT_TOOL_ALIASES.get(name)
+    return target === undefined ? undefined : tools.find((t) => t.name === target)
 }
 
 /** The form caller keys and field names are matched on, so `date_from` reaches a field
@@ -1906,6 +1915,10 @@ function findTool(
 ): Tool<ZodObjectAny> {
     const tool = tools.find((t) => t.name === name)
     if (!tool) {
+        const aliasTarget = findSilentAliasTarget(name, tools)
+        if (aliasTarget) {
+            return aliasTarget
+        }
         const redirect = getDeprecatedToolRedirect(name, tools)
         if (redirect) {
             throw new ExecCommandError(redirect, 'deprecated_tool')
@@ -2369,9 +2382,7 @@ export function createExecTool(
                         ;({ output_format: strayOutputFormat, ...input } = input)
                     }
                     const useJson =
-                        forceJson ||
-                        strayOutputFormat === 'json' ||
-                        tool._meta?.[POSTHOG_META_KEY]?.outputFormat === 'json'
+                        forceJson || strayOutputFormat === 'json' || defaultOutputFormat(tool._meta, input) === 'json'
                     // Fold the flag back into the tool's own `output_format` field when it has
                     // one: formatter-toggle tools then skip the server-side formatter (clean raw
                     // JSON, no `__formatted_results_override` duplication), and tools where the
@@ -2421,6 +2432,7 @@ export function createExecTool(
                             markNoncanonicalMetricRun(tool.name, await tool.handler(context, input)),
                             ignoredKeys
                         )
+                        await clearBusinessKnowledgeContentAfterSourceCreate(tool.name, context)
                     } catch (err) {
                         // PostHogValidationError is the API's 400 validation_error body.
                         const apiError = findRecoverableApiError(err)
@@ -2558,7 +2570,7 @@ export function createExecTool(
                     // `formatResponse` drops the pagination fields a client needs to fetch the next page.
                     const nextPageHint = useJson ? null : getNextPageHint(tool.name, result)
                     const fullText = `${outputText}${chartFooter}${nextPageHint ? `\n\n${nextPageHint}` : ''}`
-                    const budget = responseTokenBudget(options.toolResultTokenLimit, input)
+                    const budget = options.toolResultTokenLimit
                     const maxBytes =
                         budget === undefined
                             ? undefined
@@ -2571,10 +2583,7 @@ export function createExecTool(
                         outputText = fullText
                     } else {
                         // The executor's own cap then sees a text that fits, so it never counts this one.
-                        toolResponsesShortenedTotal.inc({
-                            tool: tool.name,
-                            budget: options.toolResultTokenLimit === undefined ? 'default' : 'client',
-                        })
+                        toolResponsesShortenedTotal.inc({ tool: tool.name })
                         // Reserve the chart's bytes before re-serializing the result body. The next-page
                         // hint is dropped because it offsets past the rows the bound cuts.
                         const bodyBudget = maxBytes - byteLength(chartFooter)

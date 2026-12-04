@@ -1,6 +1,6 @@
 import math
 from functools import cached_property
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 import structlog
 
@@ -37,6 +37,7 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
     classify_dimensional_read_failure,
     dimensional_precompute_stale,
     dimensional_precomputed_at,
+    reads_dimensional,
     ready_dimensional_job_ids,
 )
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import lazy_precompute_ineligible_reason
@@ -56,11 +57,8 @@ class WebOverviewQueryRunner(WebAnalyticsQueryRunner[WebOverviewQueryResponse]):
     cached_response: CachedWebOverviewQueryResponse
     preaggregated_query_builder: WebOverviewPreAggregatedQueryBuilder
 
-    def __init__(self, *args, use_v2_tables: bool = True, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # Determine table version from team property, fallback to parameter for compatibility
-        team_version = getattr(self.team, "web_analytics_pre_aggregated_tables_version", "v2")
-        self.use_v2_tables = team_version == "v2" if team_version else use_v2_tables
         self.preaggregated_query_builder = WebOverviewPreAggregatedQueryBuilder(self)
         # None = not yet checked (e.g. EXPLAIN paths); set by `_calculate` before execution.
         self._session_id_set_selectivity_ok: Optional[bool] = None
@@ -269,6 +267,10 @@ CROSS JOIN {sessions_agg} AS sessions_agg
         assert isinstance(combined, ast.SelectQuery)
         return combined
 
+    def get_cache_key_variant(self) -> str:
+        variant = super().get_cache_key_variant()
+        return f"{variant}_dim" if reads_dimensional(self) else variant
+
     def get_dimensional_response(self) -> tuple[Optional[HogQLQueryResponse], Optional[DimensionalJobIds]]:
         if self.query.conversionGoal or not self.preaggregated_query_builder.can_use_preaggregated_tables():
             return None, None
@@ -287,21 +289,6 @@ CROSS JOIN {sessions_agg} AS sessions_agg
             raise_errors=True,
         )
         return response, job_ids if response else None
-
-    def get_pre_aggregated_response(self):
-        should_use_preaggregated = (
-            self.modifiers
-            and self.modifiers.useWebAnalyticsPreAggregatedTables
-            and self.preaggregated_query_builder.can_use_preaggregated_tables()
-            and not self.query.conversionGoal
-        )
-
-        if not should_use_preaggregated:
-            return None
-
-        return self._execute_pre_aggregated(
-            self.preaggregated_query_builder, query_type="web_overview_preaggregated_query"
-        )
 
     def _execute_pre_aggregated(
         self, builder: WebOverviewPreAggregatedQueryBuilder, query_type: str, raise_errors: bool = False
@@ -506,8 +493,7 @@ WHERE and(
             if lazy_row is not None:
                 return self._build_response_from_row(lazy_row)
 
-            pre_aggregated_response = self.get_pre_aggregated_response()
-            if live_blocking_error is not None and not pre_aggregated_response:
+            if live_blocking_error is not None:
                 raise live_blocking_error
 
         # Preflight only when the main query will actually run — if the
@@ -526,6 +512,15 @@ WHERE and(
             # The session-id-set shape relies on `build_direct_session_id_in_pushdown`
             # rewriting the id-set filter below the sessions GROUP BY; that rewrite
             # is gated on the sessionIdPushdown modifier.
+            execution_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+            execution_modifiers.sessionIdPushdown = True
+        elif (
+            not self.should_skip_session_join
+            and not pre_aggregated_response
+            and self.restricts_sessions_to_event_sessions
+        ):
+            # The join query reads each session only for its matching events, so the lazy join may read only those
+            # sessions. The join pushes the session id set below the sessions GROUP BY only with this modifier on.
             execution_modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
             execution_modifiers.sessionIdPushdown = True
 

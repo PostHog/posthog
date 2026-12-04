@@ -13,6 +13,6 @@ from products.product_analytics.backend import insight_test_account_filters
 from products.product_analytics.backend.insight_test_account_filters import TestAccountFilterUpdate
 
 
-def plan_test_account_filter_update(query: Any, *, enabled: bool) -> TestAccountFilterUpdate:
+def plan_test_account_filter_update(query: dict[str, Any] | None, *, enabled: bool) -> TestAccountFilterUpdate:
     """Work out how to set the test account filter on an insight, without touching the stored query."""
     return insight_test_account_filters.plan_test_account_filter_update(query, enabled=enabled)

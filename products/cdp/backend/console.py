@@ -26,6 +26,8 @@ from posthog.admin.console.tools import (
     Live,
     Notice,
     Page,
+    Progress,
+    ProgressPart,
     Row,
     Stat,
     Stats,
@@ -42,6 +44,7 @@ from products.cdp.backend.services.invocation_replay import (
     OUTCOME_WAIT,
     SKIP_REASON_LABELS,
     WORKFLOWS_TEMPLATE_KEY,
+    OutcomeStatus,
     ReplayCriteria,
     ReplayOverlapError,
     ReplayPlan,
@@ -103,6 +106,25 @@ def _count(value: int, singular: str, plural: str | None = None) -> str:
     return f"{value:,} {singular if value == 1 else (plural or singular + 's')}"
 
 
+def _delivery_progress(counts: dict[OutcomeStatus, int], *, planned: int, sending: bool, waiting: bool) -> Progress:
+    queued = sum(counts.values())
+    # The counts hold only the runs of requests that went out, so on their own they read as complete too early.
+    total = max(planned, queued)
+    unsent = total - queued if sending else 0
+    delivered = counts.get("succeeded", 0)
+    failed = counts.get("failed", 0)
+    text = f"{delivered:,} of {_count(total, 'run')} delivered"
+    return Progress(
+        text=f"{text}, {failed:,} failed again" if failed else text,
+        total=total,
+        parts=(
+            ProgressPart(count=delivered, tone=Tone.SUCCESS),
+            ProgressPart(count=failed, tone=Tone.DESTRUCTIVE),
+        ),
+        moving=counts.get("running", 0) + counts.get("waiting", 0) + unsent if waiting else 0,
+    )
+
+
 def _result_summary(result: dict[str, Any]) -> str:
     # A successful rerun call answers with the id of the job it queued. Anything
     # else is an error message, which the operator needs to read in full.
@@ -142,7 +164,7 @@ class ReplayFiltersForm(forms.Form):
         ),
     )
     team_ids = forms.CharField(
-        required=False, label="Team IDs", help_text="Comma-separated. Leave empty for every team."
+        required=False, label="Project IDs", help_text="Comma-separated. Leave empty for every project."
     )
     template_ids = forms.CharField(
         required=False,
@@ -195,7 +217,7 @@ class ReplayFiltersForm(forms.Form):
         try:
             return [int(part) for part in _split_list(self.cleaned_data.get("team_ids") or "")]
         except ValueError:
-            raise forms.ValidationError("Team IDs must be whole numbers.")
+            raise forms.ValidationError("Project IDs must be whole numbers.")
 
     def clean(self) -> dict[str, Any]:
         cleaned = super().clean() or {}
@@ -265,9 +287,9 @@ def _filters_query(request: HttpRequest, **extra: str) -> QueryDict:
 
 def _team_cell(team_id: int, team_name: str) -> Cell:
     return Cell(
-        text=team_name or f"Team {team_id}",
+        text=team_name or f"Project {team_id}",
         href=reverse("admin_console_team", kwargs={"pk": team_id}),
-        detail=f"Team {team_id}",
+        detail=f"Project {team_id}",
     )
 
 
@@ -333,9 +355,9 @@ def _plan_tables(plan: ReplayPlan) -> list[Block]:
 
 def _teams_table(plan: ReplayPlan) -> Table:
     return Table(
-        title="Teams",
+        title="Projects",
         scrolls=True,
-        columns=("Team", "Organization", _targets_label(plan), "Runs to replay"),
+        columns=("Project", "Organization", _targets_label(plan), "Runs to replay"),
         numeric_columns=(2, 3),
         rows=tuple(
             Row(
@@ -356,7 +378,7 @@ def _destinations_table(plan: ReplayPlan) -> Table:
         title=_targets_label(plan),
         scrolls=True,
         columns=(
-            "Team",
+            "Project",
             "Destination or workflow" if plan.criteria.include_workflows else "Destination",
             "Template",
             "Runs to replay",
@@ -444,7 +466,7 @@ class ReplayStatus:
             title="Requests sent",
             scrolls=True,
             columns=(
-                "Team",
+                "Project",
                 "Destination or workflow"
                 if any(result.get("function_kind") == "hog_flow" for result in self.results)
                 else "Destination",
@@ -458,7 +480,7 @@ class ReplayStatus:
                 Row(
                     cells=(
                         Cell(
-                            text=f"Team {result['team_id']}",
+                            text=f"Project {result['team_id']}",
                             href=reverse("admin_console_team", kwargs={"pk": result["team_id"]}),
                         ),
                         Cell(
@@ -514,6 +536,7 @@ class ReplayStatus:
             rows.extend(
                 Row(cells=(Cell(text=error, mono=True), Cell(text=f"{count:,}"))) for error, count in outcome.errors
             )
+        refresh_seconds = None if outcome.settled and not self.refresh_seconds else OUTCOME_REFRESH_SECONDS
         return Live(
             key="outcome",
             block=Table(
@@ -521,8 +544,14 @@ class ReplayStatus:
                 columns=("Latest attempt", "Runs"),
                 numeric_columns=(1,),
                 rows=tuple(rows),
+                progress=_delivery_progress(
+                    outcome.counts,
+                    planned=self.state["invocation_count"],
+                    sending=bool(self.refresh_seconds),
+                    waiting=refresh_seconds is not None,
+                ),
             ),
-            refresh_seconds=None if outcome.settled and not self.refresh_seconds else OUTCOME_REFRESH_SECONDS,
+            refresh_seconds=refresh_seconds,
         )
 
     def live(self, key: str) -> Live | None:
@@ -543,7 +572,7 @@ class ReplayFailedRunsTool(ConsoleTool):
     title = "Replay failed CDP runs"
     owner = WORKFLOWS
     group = "Incidents"
-    description = "Send failed destination and workflow runs from an incident window again, across teams. You review the runs first."
+    description = "Send failed destination and workflow runs from an incident window again, across projects. You review the runs first."
 
     def _filters_form(self, request: HttpRequest) -> ReplayFiltersForm | None:
         if "window_start" not in request.GET:
@@ -621,7 +650,7 @@ class ReplayFailedRunsTool(ConsoleTool):
             )
             description = (
                 f"This queues {_count(int(runs), 'run')} for {targets} "
-                f"in {_count(int(teams), 'team')}. Type {runs} to confirm."
+                f"in {_count(int(teams), 'project')}. Type {runs} to confirm."
             )
         return [
             ToolOperation(
@@ -667,7 +696,7 @@ class ReplayFailedRunsTool(ConsoleTool):
         blocks: list[Block] = [
             Notice(
                 text=(
-                    "The next page shows how many destinations, workflows, teams and runs this covers. "
+                    "The next page shows how many destinations, workflows, projects and runs this covers. "
                     "Nothing is sent until you confirm on the details page."
                 )
             )
@@ -685,7 +714,7 @@ class ReplayFailedRunsTool(ConsoleTool):
             Stats(
                 items=(
                     Stat(label=_targets_label(plan), value=f"{len(plan.replayable_functions):,}"),
-                    Stat(label="Teams", value=f"{plan.team_count:,}"),
+                    Stat(label="Projects", value=f"{plan.team_count:,}"),
                     Stat(label="Runs to replay", value=f"{plan.invocation_count:,}"),
                 )
             ),

@@ -1,9 +1,10 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import structlog
 from pydantic import BaseModel
 
-from posthog.llm.gateway_client import build_ai_gateway_anthropic_client, trace_id_from_seed
+from posthog.llm.gateway_client import build_anthropic_client, trace_id_from_seed
 
 from ...merge_check.sources import GitHubReader, LandedChange, read_diff_by_path, read_page_sources
 from .docs_pages import added_page_lines, is_quoted, quotable_source
@@ -45,18 +46,32 @@ class GroundingReply(BaseModel):
     lines: list[LineSupport]
 
 
-def ground_draft(github: GitHubReader | None, source: SourceChange, changed_files: list[dict]) -> GroundingResult:
+def ground_draft(
+    github_by_source: Mapping[SourceChange, GitHubReader | None], changed_files: list[dict]
+) -> GroundingResult:
     page_lines = added_page_lines(changed_files)
     if not page_lines:
         return GroundingResult(ran=True, unsupported_lines=())
-    source_text = read_source_diff(github, source)
-    if source_text is None or source.commit_sha is None:
+    source_text = read_source_diffs(github_by_source)
+    commit_sha = next((source.commit_sha for source in github_by_source if source.commit_sha is not None), None)
+    if source_text is None or commit_sha is None:
         return GROUNDING_NOT_RUN
     try:
-        return grounded_lines(page_lines, source_text, source.commit_sha)
+        return grounded_lines(page_lines, source_text, commit_sha)
     except Exception:
-        logger.warning("knowledge_writer_grounding_failed", commit_sha=source.commit_sha, exc_info=True)
+        logger.warning("knowledge_writer_grounding_failed", commit_sha=commit_sha, exc_info=True)
         return GROUNDING_NOT_RUN
+
+
+def read_source_diffs(github_by_source: Mapping[SourceChange, GitHubReader | None]) -> str | None:
+    characters_per_source = MAX_GROUNDING_SOURCE_CHARACTERS // len(github_by_source)
+    source_texts: list[str] = []
+    for source, github in github_by_source.items():
+        source_text = read_source_diff(github, source)
+        if source_text is None:
+            return None
+        source_texts.append(source_text[:characters_per_source])
+    return "\n".join(source_texts)
 
 
 def read_source_diff(github: GitHubReader | None, source: SourceChange) -> str | None:
@@ -100,7 +115,7 @@ def grounded_lines(page_lines: list[str], source_text: str, commit_sha: str) -> 
     sent_lines = page_lines[:MAX_GROUNDED_LINES]
     numbered_lines = "\n".join(f"{line_id}: {line}" for line_id, line in enumerate(sent_lines, start=1))
     reply = parse_structured_output(
-        build_ai_gateway_anthropic_client(
+        build_anthropic_client(
             ai_product=JUDGE_AI_PRODUCT,
             trace_id=trace_id_from_seed(f"knowledge_writer:grounding:{commit_sha}"),
             properties={"commit_sha": commit_sha},
@@ -111,6 +126,7 @@ def grounded_lines(page_lines: list[str], source_text: str, commit_sha: str) -> 
         max_retries=GROUNDING_MAX_RETRIES,
         system=GROUNDING_INSTRUCTIONS,
         content=f"<source>\n{source_text}\n</source>\n\n<lines>\n{numbered_lines}\n</lines>",
+        stage="grounding",
     )
     if isinstance(reply, Declined):
         logger.warning("knowledge_writer_grounding_declined", cause=reply.cause)

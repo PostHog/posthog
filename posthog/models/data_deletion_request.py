@@ -8,7 +8,8 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import F, QuerySet
+from django.db.models import F, Q, QuerySet, Sum, Value
+from django.db.models.functions import Coalesce
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -922,10 +923,38 @@ def fetch_property_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | 
     return _fetch_stats(obj.team_id, extra_filter, params, user_id=user_id)
 
 
+def fetch_query_backed_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | None = None) -> dict:
+    """Count the events a query-backed request selects.
+
+    The stored query returns only event UUIDs, so there are no timestamps or parts to report.
+    """
+    from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+    from posthog.clickhouse.workload import Workload
+    from posthog.data_deletion import count_query_backed_deletion
+
+    with tags_context(
+        product=Product.INTERNAL,
+        feature=Feature.DATA_DELETION,
+        team_id=obj.team_id,
+        user_id=user_id,
+        workload=Workload.OFFLINE,
+        query_type="delete_event_count",
+    ):
+        count = count_query_backed_deletion(obj)
+    return {
+        "count": count,
+        "min_timestamp": None,
+        "max_timestamp": None,
+        "part_count": None,
+        "parts_size": None,
+        "parts_row_count": None,
+    }
+
+
 def fetch_deletion_stats(obj: "DataDeletionRequest", *, user_id: int | None = None) -> dict:
     """Dispatch to the appropriate stats function based on request type."""
     if obj.request_type == RequestType.HOGQL_EVENT_REMOVAL:
-        raise ValueError("Stats are not available for query-backed deletion requests yet.")
+        return fetch_query_backed_deletion_stats(obj, user_id=user_id)
     if obj.request_type == RequestType.PROPERTY_REMOVAL:
         return fetch_property_deletion_stats(obj, user_id=user_id)
     return fetch_event_deletion_stats(obj, user_id=user_id)
@@ -1078,7 +1107,7 @@ def count_remaining_matching_events(request: "DataDeletionRequest") -> int:
         query_type="data_deletion_request_verify_queued",
     ):
         for target in resolve_read_targets_via_sync_execute(DEFAULT_DELETION_TARGETS):
-            if not target.may_hold_any_of(events):
+            if target.derived_from_events or not target.may_hold_any_of(events):
                 continue
             try:
                 predicate, params = event_removal_where(request, target)
@@ -1302,20 +1331,90 @@ def refuse_to_delete_an_unfinished_property_removal(sender, instance: DataDeleti
         )
 
 
-# An event removal below this many events is cheap enough that a dedicated ClickHouse Team review buys
-# nothing. The sweep job approves it instead, always deferred so the scheduled deletes_job drains it
-# alongside everything else rather than running a mutation of its own.
-AUTO_APPROVE_MAX_EVENTS = 100_000
+# The sweep job approves an event removal without a ClickHouse Team review while the event uuids waiting
+# for the scheduled deletes_job stay under both limits, counting this request. The drain's cost grows with
+# the whole queue, and one team's uuids land in the same parts, so a team is capped as well as the queue.
+# An approved request is always deferred, so it joins that drain rather than running a mutation of its own.
+AUTO_APPROVE_MAX_TEAM_UUIDS = 250_000
+AUTO_APPROVE_MAX_TOTAL_UUIDS = 10_000_000
 # How often the sweep job runs. Lives here rather than beside the schedule so the admin can tell an
 # operator how long their request will sit before it's looked at, without the two drifting apart.
 AUTO_APPROVE_INTERVAL_MINUTES = 30
 
 
-def auto_approve_blocker(request: "DataDeletionRequest") -> str | None:
+@frozen
+class PendingUuidDeletions:
+    """Event uuids that the scheduled deletes_job has yet to remove, per team."""
+
+    by_team: dict[int, int]
+
+    def for_team(self, team_id: int) -> int:
+        return self.by_team.get(team_id, 0)
+
+    def add(self, team_id: int, uuids: int) -> "PendingUuidDeletions":
+        return PendingUuidDeletions(by_team={**self.by_team, team_id: self.for_team(team_id) + uuids})
+
+    def total_with(self, team_id: int, uuids: int) -> int:
+        """The total once ``team_id`` adds ``uuids``, with each other team counted up to the limit per team.
+
+        The cap keeps one team's backlog, or one large approved request, from using up every other team's room.
+        """
+        others = sum(min(n, AUTO_APPROVE_MAX_TEAM_UUIDS) for team, n in self.by_team.items() if team != team_id)
+        return others + self.for_team(team_id) + uuids
+
+
+def _queued_uuids_by_team() -> dict[int, int]:
+    from posthog.clickhouse.adhoc_events_deletion import ADHOC_EVENTS_DELETION_TABLE
+    from posthog.clickhouse.client import sync_execute
+    from posthog.clickhouse.client.connection import ClickHouseUser
+    from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+    from posthog.clickhouse.workload import Workload
+
+    with tags_context(
+        product=Product.INTERNAL,
+        feature=Feature.DATA_DELETION,
+        workload=Workload.OFFLINE,
+        query_type="data_deletion_request_auto_approve_backlog",
+    ):
+        rows = sync_execute(
+            f"SELECT team_id, count() FROM {ADHOC_EVENTS_DELETION_TABLE} FINAL WHERE is_deleted = 0 GROUP BY team_id",
+            readonly=True,
+            workload=Workload.OFFLINE,
+            ch_user=ClickHouseUser.META,
+        )
+    return {int(team_id): int(uuids) for team_id, uuids in rows or []}
+
+
+def pending_uuid_deletions() -> PendingUuidDeletions:
+    """Uuids queued in ``adhoc_events_deletion``, plus the counts of approved requests that will queue more.
+
+    A request in progress may have queued part of its uuids already, so those are counted twice. That
+    only makes the limits stricter while the run lasts.
+    """
+    # Postgres is read first: a request that queues in between is then counted twice rather than not at all.
+    will_queue = list(
+        DataDeletionRequest.objects.filter(status__in=[RequestStatus.APPROVED, RequestStatus.IN_PROGRESS])
+        .filter(
+            Q(request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED)
+            | Q(request_type=RequestType.HOGQL_EVENT_REMOVAL)
+        )
+        .values("team_id")
+        # A request approved without stats can queue any number of uuids, so it takes the team's whole budget.
+        .annotate(uuids=Sum(Coalesce("count", Value(AUTO_APPROVE_MAX_TEAM_UUIDS))))
+    )
+    by_team = _queued_uuids_by_team()
+    pending = PendingUuidDeletions(by_team=by_team)
+    for row in will_queue:
+        pending = pending.add(row["team_id"], row["uuids"])
+    return pending
+
+
+def auto_approve_blocker(request: "DataDeletionRequest", pending: PendingUuidDeletions) -> str | None:
     """Why this pending request can't be auto-approved, or None when it can.
 
     Called by the sweep job immediately after it refreshes the request's stats, so ``count`` is
-    current by construction — there is no staleness to defend against here.
+    current by construction — there is no staleness to defend against here. ``pending`` excludes this
+    request, which is still PENDING.
 
     ``requires_approval`` and ``status`` are deliberately not checked: they narrow which requests the
     job considers at all (a queryset filter) and guard the write (a status-guarded update), rather
@@ -1332,8 +1431,18 @@ def auto_approve_blocker(request: "DataDeletionRequest") -> str | None:
         return "its time range has not closed yet, so matching events are still arriving"
     if request.count is None:
         return "the stats refresh produced no matching event count"
-    if request.count >= AUTO_APPROVE_MAX_EVENTS:
-        return f"{request.count:,} matching events is at or above the {AUTO_APPROVE_MAX_EVENTS:,} limit"
+    team_uuids = pending.for_team(request.team_id) + request.count
+    if team_uuids >= AUTO_APPROVE_MAX_TEAM_UUIDS:
+        return (
+            f"the team would have {team_uuids:,} event uuids waiting for deletion, "
+            f"at or above the {AUTO_APPROVE_MAX_TEAM_UUIDS:,} limit per team"
+        )
+    total_uuids = pending.total_with(request.team_id, request.count)
+    if total_uuids >= AUTO_APPROVE_MAX_TOTAL_UUIDS:
+        return (
+            f"{total_uuids:,} event uuids would be waiting for deletion across all teams, "
+            f"at or above the {AUTO_APPROVE_MAX_TOTAL_UUIDS:,} limit"
+        )
     return None
 
 
@@ -1342,6 +1451,29 @@ class AutoApproveOutcome:
     approved: int
     skipped: int
     errored: int
+
+
+def _auto_approve_candidates() -> QuerySet["DataDeletionRequest"]:
+    return DataDeletionRequest.objects.filter(
+        status=RequestStatus.PENDING,
+        request_type=RequestType.EVENT_REMOVAL,
+        requires_approval=False,
+    )
+
+
+def has_auto_approve_candidates_due() -> bool:
+    """Whether the next sweep has work: a candidate never measured, or one last measured a tick ago.
+
+    The sweep measures every candidate it looks at, so a request it leaves pending comes due again on
+    the following tick. Half an interval of slack keeps that request due even when the next tick fires
+    a little less than a full interval after the measurement.
+    """
+    measured_before = timezone.now() - timedelta(minutes=AUTO_APPROVE_INTERVAL_MINUTES / 2)
+    return (
+        _auto_approve_candidates()
+        .filter(Q(stats_calculated_at__isnull=True) | Q(stats_calculated_at__lte=measured_before))
+        .exists()
+    )
 
 
 def auto_approve_pending_requests(
@@ -1364,12 +1496,11 @@ def auto_approve_pending_requests(
     # over the limit, range still open, predicate that won't compile — stays pending and stays a
     # candidate forever, so ordering by age would park it at the front of every tick and starve the
     # requests behind it. Ordering by the measurement instead means taking a slot costs you your place.
-    candidates = DataDeletionRequest.objects.filter(
-        status=RequestStatus.PENDING,
-        request_type=RequestType.EVENT_REMOVAL,
-        requires_approval=False,
-    ).order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[:max_requests]
+    candidates = _auto_approve_candidates().order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[
+        :max_requests
+    ]
 
+    pending = pending_uuid_deletions()
     approved = skipped = errored = 0
     for request in candidates:
         try:
@@ -1379,7 +1510,7 @@ def auto_approve_pending_requests(
             log(f"Request {request.pk}: could not refresh stats, leaving pending: {exc}")
             continue
 
-        blocker = auto_approve_blocker(request)
+        blocker = auto_approve_blocker(request, pending)
         if blocker is not None:
             skipped += 1
             log(f"Request {request.pk}: left pending for review because {blocker}.")
@@ -1404,6 +1535,8 @@ def auto_approve_pending_requests(
             skipped += 1
             log(f"Request {request.pk}: changed while being evaluated, left alone.")
             continue
+        assert request.count is not None
+        pending = pending.add(request.team_id, request.count)
         approved += 1
         log(f"Request {request.pk}: auto-approved (deferred), {request.count:,} matching events.")
 

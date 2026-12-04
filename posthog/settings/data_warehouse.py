@@ -277,6 +277,10 @@ WAREHOUSE_SOURCES_DATABASE_URL: str = (
     os.getenv("WAREHOUSE_SOURCES_DATABASE_URL") or PRODUCT_DB_WRITER_URLS.get("warehouse_sources_queue") or DATABASE_URL
 )
 
+WAREHOUSE_SOURCES_READER_DATABASE_URL: str = (
+    os.getenv("WAREHOUSE_SOURCES_READER_DATABASE_URL") or WAREHOUSE_SOURCES_DATABASE_URL
+)
+
 # Warehouse-pipeline and cyclotron Kafka config live in `posthog/settings/kafka.py`
 # (profiles `warehouse_sources` and `cyclotron`) — read from `settings.KAFKA_PROFILES[...]`
 # or via the back-compat top-level names that settings/kafka.py exposes.
@@ -306,3 +310,7 @@ DATA_WAREHOUSE_V3_COALESCE_MAX_ARROW_BYTES = get_from_env(
 DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES = get_from_env(
     "DATA_WAREHOUSE_DESTINATION_PAUSE_AFTER_CONFIGURATION_FAILURES", 3, type_cast=int
 )
+
+# PostHog's broker role for warehouse sources that connect with a customer's IAM role. PostHog assumes it,
+# then the customer's role with the external ID `posthog-<organization id>`. Empty turns role connections off.
+WAREHOUSE_SOURCES_AWS_ROLE_ARN: str = os.getenv("WAREHOUSE_SOURCES_AWS_ROLE_ARN", "")

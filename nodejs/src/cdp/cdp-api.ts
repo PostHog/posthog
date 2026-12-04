@@ -3,8 +3,10 @@ import express from 'ultimate-express'
 import { z } from 'zod'
 
 import { ModifiedRequest } from '~/common/api/router'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
+import { PromiseScheduler } from '~/common/utils/promise-scheduler'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
 import { LogRecord } from '~/logs/log-record-avro'
 import {
@@ -13,7 +15,9 @@ import {
     executeLogTransformation,
     resolveLogTransformationInputs,
 } from '~/logs/transformations/hog-log-exec'
+import { matchLogTransformationFilter } from '~/logs/transformations/log-transformation-filter'
 import { PluginEvent } from '~/plugin-scaffold'
+import type { ValueMatcher } from '~/types'
 
 import {
     HealthCheckResult,
@@ -111,7 +115,7 @@ import {
     MessageBodySizing,
     SendRefusal,
 } from './services/messaging/attachment-uploads'
-import { EmailStatusService } from './services/messaging/email-status.service'
+import { EMAIL_STATUS_STOP_MAX_WAIT_MS, EmailStatusService } from './services/messaging/email-status.service'
 import { EmailSuppressionService } from './services/messaging/email-suppression.service'
 import { EmailTrackingService } from './services/messaging/email-tracking.service'
 import { EmailValidationService } from './services/messaging/email-validation.service'
@@ -134,6 +138,7 @@ import {
 import { WorkflowsActivationReporter } from './services/monitoring/workflows-activation-reporter'
 import { NativeDestinationExecutorService } from './services/native-destination-executor.service'
 import { SegmentDestinationExecutorService } from './services/segment-destination-executor.service'
+import { CdpUsageReporterService } from './services/usage/cdp-usage-reporter.service'
 import { HOG_FUNCTION_TEMPLATES } from './templates'
 import {
     CyclotronJobInvocationHogFlow,
@@ -158,9 +163,19 @@ import { isHogLimitError, isHogVMError } from './utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 import { buildHogFunctionInvocations } from './utils/invocation-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
-import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
+import {
+    EMAIL_BODY_TAG_LIMIT,
+    LiquidCheckBudget,
+    LiquidCheckBudgetExceeded,
+    countLiquidTags,
+    findLiquidTemplateError,
+} from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
+import { settleAllThenThrowFirst } from './utils/settle-all'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
+
+// Code send fields that each team gets only once its email workers can send them.
+const CALLER_EMAIL_FIELDS = ['headers', 'tags'] as const
 
 // Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([
@@ -218,6 +233,11 @@ function canDedupeByEmail(hogFlow: { actions?: unknown }): boolean {
 }
 
 export type CdpApiConfig = PluginsServerConfig
+export type CdpApiMode = 'full' | 'transactional'
+export type CdpApiOptions = {
+    mode?: CdpApiMode
+    isStopping?: () => boolean
+}
 export type CdpApiDeps = CdpConsumerBaseDeps & {
     /** Holds the daily upload byte budget. Null or unset makes the upload route answer 503. */
     emailAttachmentsValkey?: RedisV2 | null
@@ -310,7 +330,6 @@ type WorkerRenderContext = { person: CyclotronPerson | undefined; groups: Groups
 
 const TRANSACTIONAL_SEND_REFUSAL_STATUS: Record<TransactionalSendRefusal, number> = {
     idempotency_key_reused: 422,
-    idempotency_unavailable: 503,
     intake_unavailable: 503,
     invalid_request: 400,
     not_sendable: 400,
@@ -388,6 +407,7 @@ export class CdpApi {
     private hogFlowManager: HogFlowManagerService
 
     private hogFlowExecutor: HogFlowExecutorService
+    private cdpUsageReporter: CdpUsageReporterService
     private hogFlowFunctionsService: HogFlowFunctionsService
     private hogWatcher: HogWatcherService
     private hogWatcherMirror: HogWatcherService
@@ -395,12 +415,13 @@ export class CdpApi {
     private invocationResultsService: InvocationResultsService
     private workflowsActivationReporter: WorkflowsActivationReporter
     private rerunJobManager: RerunJobManager | null = null
-    private cdpSourceWebhooksConsumer: CdpSourceWebhooksConsumer
+    private _cdpSourceWebhooksConsumer: CdpSourceWebhooksConsumer | null
     private hogQueue: JobQueue
     private hogflowQueue: IdempotentJobQueue
     private emailTrackingService: EmailTrackingService
     private sandboxFeedbackService: SandboxFeedbackService
     private fingerprintSigner: EncryptedFields
+    private sealedFingerprintSigner?: EncryptedFields
     private recipientTokensService: RecipientTokensService
     private batchExportHogFunctionService: BatchExportHogFunctionService
     private groupsManager: GroupsManagerService
@@ -417,20 +438,31 @@ export class CdpApi {
     private stepResumeJwt: ScopedServiceJwt
     private transactionalEmailJwt: ScopedServiceJwt
     private manageTransactionalEmailJwt: ScopedServiceJwt
+    private liquidValidateJwt: ScopedServiceJwt
     private transactionalEmailBatchCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
+    private callerEmailFieldsTeams: ValueMatcher<number>
     private emailSuppressionService: EmailSuppressionService
     private emailValidationService: EmailValidationService
     private teamWorkflowsConfigService: TeamWorkflowsConfigService
     private emailStatusService: EmailStatusService
     private resumeBatchJwt: ScopedServiceJwt
+    private readonly mode: CdpApiMode
+    private readonly isStopping?: () => boolean
+    private readonly inFlightWork = new PromiseScheduler()
+    private draining = false
+    private drainPromise: Promise<void> | null = null
+    private drainDeadlineMs: number | null = null
 
     constructor(
         private config: PluginsServerConfig,
         private deps: CdpApiDeps,
         jobQueues: { hogQueue: JobQueue; hogflowQueue: IdempotentJobQueue },
-        batchResolverProducer: CyclotronV2JobProducer | null = null
+        batchResolverProducer: CyclotronV2JobProducer | null = null,
+        options: CdpApiOptions = {}
     ) {
+        this.mode = options.mode ?? 'full'
+        this.isStopping = options.isStopping
         const services = createCdpCoreServices(config, deps, 'cdp-api-redis')
 
         this.hogFunctionManager = services.hogFunctionManager
@@ -442,6 +474,7 @@ export class CdpApi {
         this.hogExecutorAsync = services.hogExecutorAsync
         this.hogInputsService = services.hogInputsService
         this.hogFlowExecutor = services.hogFlowExecutor
+        this.cdpUsageReporter = services.cdpUsageReporter
         this.hogFlowFunctionsService = services.hogFlowFunctionsService
         this.nativeDestinationExecutorService = services.nativeDestinationExecutorService
         this.segmentDestinationExecutorService = services.segmentDestinationExecutorService
@@ -461,12 +494,16 @@ export class CdpApi {
         })
         this.hogQueue = jobQueues.hogQueue
         this.hogflowQueue = jobQueues.hogflowQueue
-        this.cdpSourceWebhooksConsumer = new CdpSourceWebhooksConsumer(config, deps, jobQueues)
+        this._cdpSourceWebhooksConsumer =
+            this.mode === 'full' ? new CdpSourceWebhooksConsumer(config, deps, jobQueues) : null
         // A fingerprint hashes the request, login code included, so new ones are signed with the sealed state keys. The
         // shared keys come last, so a claim signed with them before this change still replays.
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
+        this.sealedFingerprintSigner = config.CDP_SEALED_STATE_KEYS
+            ? new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
+            : undefined
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -519,11 +556,16 @@ export class CdpApi {
             PosthogJwtAudience.WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL,
             config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET || ''
         )
+        this.liquidValidateJwt = new ScopedServiceJwt(
+            PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+            config.CDP_LIQUID_VALIDATE_JWT_SECRET || ''
+        )
         this.transactionalEmailBatchCapacity = new BatchCapacity(config.CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS)
         this.attachmentUploads = new AttachmentUploads(services.attachmentStore, deps.emailAttachmentsValkey ?? null, {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
         })
+        this.callerEmailFieldsTeams = buildIntegerMatcher(config.CDP_EMAIL_CALLER_FIELDS_TEAMS, true)
         // The same workers that wake parked steps wake parked batch resolvers, so they share the
         // key. The audience keeps a step-resume token from waking a batch, and the reverse.
         this.resumeBatchJwt = new ScopedServiceJwt(
@@ -532,7 +574,23 @@ export class CdpApi {
         )
     }
 
+    private get cdpSourceWebhooksConsumer(): CdpSourceWebhooksConsumer {
+        if (!this._cdpSourceWebhooksConsumer) {
+            throw new Error('CdpSourceWebhooksConsumer is not enabled in transactional mode')
+        }
+        return this._cdpSourceWebhooksConsumer
+    }
+
     public get service(): PluginServerService {
+        if (this.mode === 'transactional') {
+            return {
+                id: 'cdp-api-transactional',
+                onDrain: () => this.drain(),
+                onShutdown: async () => await this.stop(),
+                healthcheck: () => this.isHealthy() ?? new HealthCheckResultError('CDP API is not healthy', {}),
+                readinessCheck: () => this.isReady(),
+            }
+        }
         return {
             id: 'cdp-api',
             onShutdown: async () => await this.stop(),
@@ -540,9 +598,35 @@ export class CdpApi {
         }
     }
 
+    private isDraining(): boolean {
+        return this.mode === 'transactional' && (this.draining || (this.isStopping?.() ?? false))
+    }
+
+    isReady(): HealthCheckResult {
+        if (this.isDraining()) {
+            return new HealthCheckResultError('CDP API is shutting down', {})
+        }
+        return new HealthCheckResultOk()
+    }
+
+    drain(): Promise<void> {
+        this.draining = true
+        if (!this.drainPromise) {
+            const timeoutMs = Math.max(1, this.config.CDP_TRANSACTIONAL_STOP_DRAIN_TIMEOUT_MS)
+            this.drainDeadlineMs = performance.now() + timeoutMs
+            this.drainPromise = this.drainInFlightWork(timeoutMs)
+        }
+        return this.drainPromise
+    }
+
     async start(): Promise<void> {
+        if (this.mode === 'transactional') {
+            await this.hogflowQueue.startAsProducer()
+            return
+        }
+
         // CdpSourceWebhooksConsumer.start() calls startAsProducer on both queues
-        await this.cdpSourceWebhooksConsumer.start()
+        await this._cdpSourceWebhooksConsumer?.start()
 
         // Rerun endpoints don't run the work — they just enqueue a wrapper
         // job onto the cyclotron-v2 'rerun' queue. A dedicated consumer
@@ -560,13 +644,52 @@ export class CdpApi {
         }
     }
 
+    private async drainInFlightWork(timeoutMs: number): Promise<void> {
+        const drain = async (): Promise<void> => {
+            while (this.inFlightWork.promises.size > 0) {
+                await this.inFlightWork.waitForAllSettled()
+            }
+        }
+        let timer: NodeJS.Timeout | undefined
+        const timedOut = new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(true), timeoutMs)
+            timer.unref()
+        })
+        try {
+            const expired = await Promise.race([drain().then(() => false), timedOut])
+            if (expired && this.inFlightWork.promises.size > 0) {
+                logger.warn('⚠️', 'CDP API stop drain deadline passed with work still in flight', {
+                    in_flight: this.inFlightWork.promises.size,
+                })
+            }
+        } finally {
+            clearTimeout(timer)
+        }
+    }
+
     async stop(): Promise<void> {
-        // CdpSourceWebhooksConsumer.stop() calls stopProducer on both queues
-        await Promise.all([
-            this.cdpSourceWebhooksConsumer.stop(),
-            this.batchExportHogFunctionService.stop(),
-            this.rerunJobManager?.disconnect() ?? Promise.resolve(),
-            this.invocationResultsService.stop(),
+        if (this.mode === 'transactional') {
+            await this.drain()
+        }
+
+        const queueStops =
+            this.mode === 'transactional'
+                ? [this.hogflowQueue.stopProducer()]
+                : [
+                      this._cdpSourceWebhooksConsumer?.stop() ?? Promise.resolve(),
+                      this.batchExportHogFunctionService.stop(),
+                      this.rerunJobManager?.disconnect() ?? Promise.resolve(),
+                  ]
+
+        const statusStopBudgetMs =
+            this.mode === 'transactional' && this.drainDeadlineMs !== null
+                ? Math.min(EMAIL_STATUS_STOP_MAX_WAIT_MS, Math.max(0, this.drainDeadlineMs - performance.now()))
+                : undefined
+
+        await settleAllThenThrowFirst([
+            ...queueStops,
+            this.cdpUsageReporter.shutdown(),
+            this.invocationResultsService.stop(statusStopBudgetMs),
         ])
     }
 
@@ -582,6 +705,22 @@ export class CdpApi {
             (fn: (req: ModifiedRequest, res: express.Response) => Promise<void>) =>
             (req: ModifiedRequest, res: express.Response, next: express.NextFunction): Promise<void> =>
                 fn(req, res).catch(next)
+
+        const mountSingleSendTransactionalRoutes = (): void => {
+            router.post(
+                '/api/projects/:team_id/hog_flows/:id/transactional_email',
+                asyncHandler(this.postTransactionalEmail(TransactionalEmailRequestSchema, TEMPLATE_SEND_TOKEN_CLAIMS))
+            )
+            router.post(
+                '/api/projects/:team_id/hog_flows/:id/transactional_email/send',
+                asyncHandler(this.postTransactionalEmail(AcceptedSendRequestSchema, CODE_SEND_TOKEN_CLAIMS))
+            )
+        }
+
+        if (this.mode === 'transactional') {
+            mountSingleSendTransactionalRoutes()
+            return router
+        }
 
         // API routes (authentication handled globally by middleware)
         router.post('/api/projects/:team_id/hog_functions/:id/invocations', asyncHandler(this.postFunctionInvocation))
@@ -622,14 +761,7 @@ export class CdpApi {
             asyncHandler(this.postHogFlowResumeBatchJob)
         )
         router.post('/api/projects/:team_id/workflow_steps/resume', asyncHandler(this.postWorkflowStepResume))
-        router.post(
-            '/api/projects/:team_id/hog_flows/:id/transactional_email',
-            asyncHandler(this.postTransactionalEmail(TransactionalEmailRequestSchema, TEMPLATE_SEND_TOKEN_CLAIMS))
-        )
-        router.post(
-            '/api/projects/:team_id/hog_flows/:id/transactional_email/send',
-            asyncHandler(this.postTransactionalEmail(AcceptedSendRequestSchema, CODE_SEND_TOKEN_CLAIMS))
-        )
+        mountSingleSendTransactionalRoutes()
         router.post(
             '/api/projects/:team_id/hog_flows/:id/transactional_email/batch',
             asyncHandler(this.postTransactionalEmailBatch(TemplateBatchRequestSchema, TEMPLATE_BATCH_TOKEN_CLAIMS))
@@ -654,6 +786,7 @@ export class CdpApi {
         router.patch('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.patchFunctionStatus()))
         router.get('/api/hog_functions/states', asyncHandler(this.getFunctionStates()))
         router.get('/api/hog_function_templates', this.getHogFunctionTemplates)
+        router.post('/api/projects/:team_id/liquid/validate', this.postLiquidValidate)
         router.post('/api/messaging/generate_preferences_token', asyncHandler(this.generatePreferencesToken()))
         router.get('/api/messaging/validate_preferences_token/:token', asyncHandler(this.validatePreferencesToken()))
         router.post(
@@ -692,6 +825,44 @@ export class CdpApi {
 
     private getHogFunctionTemplates = (req: ModifiedRequest, res: express.Response): void => {
         res.json(HOG_FUNCTION_TEMPLATES)
+    }
+
+    private postLiquidValidate = (req: ModifiedRequest, res: express.Response): void => {
+        if (!this.liquidValidateJwt.enabled) {
+            res.status(503).json({
+                error: 'Liquid validation auth not configured (CDP_LIQUID_VALIDATE_JWT_SECRET unset)',
+            })
+            return
+        }
+        if (!this.verifyScopedWorkflowJwt(this.liquidValidateJwt, req, res, 'liquid validation')) {
+            return
+        }
+        const values: unknown = req.body?.values
+        if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            res.status(400).json({ error: 'values must be an object' })
+            return
+        }
+        const errors: Record<string, string> = Object.create(null)
+        const budget = new LiquidCheckBudget()
+        try {
+            const entries = values as Record<string, unknown>
+            for (const key in entries) {
+                if (!Object.hasOwn(entries, key)) {
+                    continue
+                }
+                const error = findLiquidTemplateError(entries[key], budget)
+                if (error) {
+                    errors[key] = error
+                }
+            }
+        } catch (error) {
+            if (!(error instanceof LiquidCheckBudgetExceeded)) {
+                throw error
+            }
+            res.status(413).json({ error: error.message })
+            return
+        }
+        res.json({ errors })
     }
 
     private getFunctionStatus =
@@ -1013,6 +1184,32 @@ export class CdpApi {
                     bytes_uncompressed: null,
                 }
 
+                const filterResult = matchLogTransformationFilter(compoundConfiguration.filters, record)
+                if (filterResult === 'invalid') {
+                    return res.json({
+                        result: null,
+                        status: 'error',
+                        errors: ['The filters could not be evaluated against this record.'],
+                        logs: [],
+                        request_origins: [...requestOrigins].sort(),
+                    })
+                }
+                if (filterResult === 'skip') {
+                    return res.json({
+                        result: buildLogRecordGlobals(record, triggerGlobals.project, {}).record,
+                        status: 'skipped',
+                        errors: [],
+                        logs: [
+                            {
+                                level: 'info',
+                                timestamp: DateTime.now(),
+                                message: 'Record not matching filters was passed through unchanged.',
+                            },
+                        ],
+                        request_origins: [...requestOrigins].sort(),
+                    })
+                }
+
                 const hogGlobals = buildLogRecordGlobals(record, triggerGlobals.project, {})
 
                 try {
@@ -1143,6 +1340,7 @@ export class CdpApi {
             const compoundConfiguration = {
                 ...hogFlow,
                 ...configuration,
+                ...(isNewHogFlow && { id: 'new' }),
                 team_id: team.id,
             }
 
@@ -1368,8 +1566,11 @@ export class CdpApi {
         }
         const { user_id: userId, variables } = parsed.data
 
+        if (!this._cdpSourceWebhooksConsumer) {
+            return res.status(404).json({ error: 'Not found' })
+        }
         try {
-            const invocationId = await this.cdpSourceWebhooksConsumer.processManualTrigger(parseInt(team_id), id, {
+            const invocationId = await this._cdpSourceWebhooksConsumer.processManualTrigger(parseInt(team_id), id, {
                 userId,
                 variables: variables ?? {},
             })
@@ -1518,105 +1719,123 @@ export class CdpApi {
     private postTransactionalEmail =
         (schema: z.ZodType<TransactionalEmailRequest, unknown>, tokenClaims: Record<string, string | undefined>) =>
         async (req: ModifiedRequest, res: express.Response): Promise<any> => {
-            const verificationDeadline = deadlineAfter(ATTACHMENT_VERIFICATION_DEADLINE_MS)
-            const stages = new TransactionalEmailStageTimer()
             const reply = (outcome: TransactionalEmailOutcome, status: number, body: Record<string, unknown>) => {
+                if (this.isDraining()) {
+                    res.set('Connection', 'close')
+                }
                 transactionalEmailRequestsTotal.inc({ outcome, route: 'single' })
                 return res.status(status).json(body)
             }
+            if (this.isDraining()) {
+                res.set('Retry-After', '1')
+                return reply('delivery_unavailable', 503, { error: 'delivery_unavailable' })
+            }
             const replyWith = ({ outcome, status, body }: SendReply) => reply(outcome, status, body)
-            try {
-                stages.start('auth')
-                if (!this.transactionalEmailJwt.enabled) {
-                    return reply('not_configured', 503, {
-                        error: 'Transactional email auth not configured (WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET unset)',
-                    })
-                }
-                if (
-                    !this.verifyScopedWorkflowJwt(
-                        this.transactionalEmailJwt,
-                        req,
-                        res,
-                        'transactional email',
-                        tokenClaims
-                    )
-                ) {
-                    transactionalEmailRequestsTotal.inc({ outcome: 'unauthorized', route: 'single' })
-                    return
-                }
-                stages.start('validate')
-                const parsed = schema.safeParse(req.body)
-                if (!parsed.success) {
-                    return replyWith(
-                        invalidSendReplyOf(parsed.error, { team_id: req.params.team_id, hog_flow_id: req.params.id })
-                    )
-                }
-                const { send } = parsed.data
-                const senderLookup = send?.from
-                    ? this.deps.integrationManager.getCheckingPrimaryOnMiss(send.from.integrationId)
-                    : Promise.resolve(null)
-                // Several answers return before the sender lookup is awaited, so its failure must not go unhandled.
-                senderLookup.catch(() => undefined)
-                const answer = (result: TransactionalSendResult) => replyWith(sendReplyOf(result))
-                const sends = this.transactionalSendsForRequest()
-                const recalled = await sends.recall(
-                    parseInt(req.params.team_id),
-                    req.params.id,
+            const handle = this.handleTransactionalEmail(req, res, schema, tokenClaims, reply, replyWith)
+            return this.mode === 'transactional' ? await this.inFlightWork.schedule(handle) : await handle
+        }
+
+    private async handleTransactionalEmail(
+        req: ModifiedRequest,
+        res: express.Response,
+        schema: z.ZodType<TransactionalEmailRequest, unknown>,
+        tokenClaims: Record<string, string | undefined>,
+        reply: (outcome: TransactionalEmailOutcome, status: number, body: Record<string, unknown>) => express.Response,
+        replyWith: (sendReply: SendReply) => express.Response
+    ): Promise<any> {
+        const verificationDeadline = deadlineAfter(ATTACHMENT_VERIFICATION_DEADLINE_MS)
+        const stages = new TransactionalEmailStageTimer()
+        try {
+            stages.start('auth')
+            if (!this.transactionalEmailJwt.enabled) {
+                return reply('not_configured', 503, {
+                    error: 'Transactional email auth not configured (WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET unset)',
+                })
+            }
+            if (
+                !this.verifyScopedWorkflowJwt(this.transactionalEmailJwt, req, res, 'transactional email', tokenClaims)
+            ) {
+                transactionalEmailRequestsTotal.inc({ outcome: 'unauthorized', route: 'single' })
+                return
+            }
+            stages.start('validate')
+            const parsed = schema.safeParse(req.body)
+            if (!parsed.success) {
+                return replyWith(
+                    invalidSendReplyOf(parsed.error, { team_id: req.params.team_id, hog_flow_id: req.params.id })
+                )
+            }
+            const { send } = parsed.data
+            const senderLookup = send?.from
+                ? this.deps.integrationManager.getCheckingPrimaryOnMiss(send.from.integrationId)
+                : Promise.resolve(null)
+            // Several answers return before the sender lookup is awaited, so its failure must not go unhandled.
+            senderLookup.catch(() => undefined)
+            const answer = (result: TransactionalSendResult) => replyWith(sendReplyOf(result))
+            const sends = this.transactionalSendsForRequest()
+            const recalled = await sends.recall(
+                parseInt(req.params.team_id),
+                req.params.id,
+                parsed.data,
+                stages,
+                senderLookup
+            )
+            if (recalled) {
+                return answer(recalled)
+            }
+            const references = send?.attachments ?? []
+            if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
+                return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
+            }
+            const callerField = CALLER_EMAIL_FIELDS.find((field) => send?.[field])
+            if (callerField && !this.callerEmailFieldsTeams(parseInt(req.params.team_id))) {
+                const issue = { code: 'unrecognized_keys', path: ['send'], keys: [callerField] }
+                return reply('field_not_accepted', 400, { error: JSON.stringify([issue]) })
+            }
+
+            stages.start('load')
+            const teamLookup = this.deps.teamManager.getTeam(parseInt(req.params.team_id)).catch(() => null)
+            const hogFlowLookup = this.hogFlowManager.getHogFlowCheckingPrimaryOnMiss(req.params.id)
+            // A missing team returns before the workflow lookup is awaited, so its failure must not go unhandled.
+            hogFlowLookup.catch(() => undefined)
+            const team = await teamLookup
+            if (!team) {
+                return reply('not_found', 404, { error: 'Team not found' })
+            }
+            const hogFlow = await hogFlowLookup
+            if (!hogFlow || hogFlow.team_id !== team.id) {
+                return reply('not_found', 404, { error: 'Workflow not found' })
+            }
+            if (hogFlow.trigger?.type !== 'api') {
+                return reply('not_sendable', 400, { error: 'not_sendable' })
+            }
+            const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
+            const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
+
+            return answer(
+                await sends.accept(
+                    team,
+                    hogFlow,
                     parsed.data,
                     stages,
-                    senderLookup
+                    {
+                        shape: filesShape,
+                        sizeMessageBodies: (invocation, emailStep, deadline) =>
+                            this.messageBodyBytes(hogFlow, invocation, emailStep, deadline),
+                        deadline: verificationDeadline,
+                    },
+                    sender
                 )
-                if (recalled) {
-                    return answer(recalled)
-                }
-                const references = send?.attachments ?? []
-                if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
-                    return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
-                }
-
-                stages.start('load')
-                const teamLookup = this.deps.teamManager.getTeam(parseInt(req.params.team_id)).catch(() => null)
-                const hogFlowLookup = this.hogFlowManager.getHogFlowCheckingPrimaryOnMiss(req.params.id)
-                // A missing team returns before the workflow lookup is awaited, so its failure must not go unhandled.
-                hogFlowLookup.catch(() => undefined)
-                const team = await teamLookup
-                if (!team) {
-                    return reply('not_found', 404, { error: 'Team not found' })
-                }
-                const hogFlow = await hogFlowLookup
-                if (!hogFlow || hogFlow.team_id !== team.id) {
-                    return reply('not_found', 404, { error: 'Workflow not found' })
-                }
-                if (hogFlow.trigger?.type !== 'api') {
-                    return reply('not_sendable', 400, { error: 'not_sendable' })
-                }
-                const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
-                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
-
-                return answer(
-                    await sends.accept(
-                        team,
-                        hogFlow,
-                        parsed.data,
-                        stages,
-                        {
-                            shape: filesShape,
-                            sizeMessageBodies: (invocation, emailStep, deadline) =>
-                                this.messageBodyBytes(hogFlow, invocation, emailStep, deadline),
-                            deadline: verificationDeadline,
-                        },
-                        sender
-                    )
-                )
-            } catch (e) {
-                logger.error('Error queueing transactional email', {
-                    error: e instanceof Error ? e.message : String(e),
-                })
-                return reply('error', 500, { error: e instanceof Error ? e.message : String(e) })
-            } finally {
-                stages.finish()
-            }
+            )
+        } catch (e) {
+            logger.error('Error queueing transactional email', {
+                error: e instanceof Error ? e.message : String(e),
+            })
+            return reply('error', 500, { error: e instanceof Error ? e.message : String(e) })
+        } finally {
+            stages.finish()
         }
+    }
 
     private postTransactionalEmailBatch =
         (schema: z.ZodType<TransactionalEmailBatchRequest, unknown>, tokenClaims: Record<string, string>) =>
@@ -1866,6 +2085,7 @@ export class CdpApi {
             refusalDeadline: this.refusalDeadline,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
+            sealedFingerprintSigner: this.sealedFingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
                 producer: new IntakeProducer(
@@ -2423,12 +2643,13 @@ export class CdpApi {
         webhookId: string,
         req: ModifiedRequest,
         res: express.Response,
-        onSuccess: (
-            result: Awaited<ReturnType<typeof this.cdpSourceWebhooksConsumer.processWebhook>>
-        ) => Promise<any> | any
+        onSuccess: (result: Awaited<ReturnType<CdpSourceWebhooksConsumer['processWebhook']>>) => Promise<any> | any
     ): Promise<any> {
+        if (!this._cdpSourceWebhooksConsumer) {
+            return res.status(404).json({ error: 'Not found' })
+        }
         try {
-            const result = await this.cdpSourceWebhooksConsumer.processWebhook(webhookId, req)
+            const result = await this._cdpSourceWebhooksConsumer.processWebhook(webhookId, req)
 
             if (typeof result.execResult === 'object' && result.execResult && 'httpResponse' in result.execResult) {
                 const httpResponse = result.execResult.httpResponse as HogFunctionWebhookResult

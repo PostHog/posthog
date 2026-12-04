@@ -2,7 +2,7 @@ import avro from 'avsc'
 import { Message } from 'node-rdkafka'
 
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
-import { APP_METRICS_OUTPUT, DLQ_OUTPUT } from '~/common/outputs'
+import { APP_METRICS_OUTPUT, DLQ_OUTPUT, INGESTION_WARNINGS_OUTPUT } from '~/common/outputs'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
 import { SingleIngestionOutput } from '~/common/outputs/single-ingestion-output'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
@@ -145,6 +145,12 @@ describe('MetricsIngestionPipeline', () => {
                     mockKafkaProducer,
                     'test'
                 ),
+                [INGESTION_WARNINGS_OUTPUT]: new SingleIngestionOutput(
+                    INGESTION_WARNINGS_OUTPUT,
+                    'clickhouse_ingestion_warnings_test',
+                    mockKafkaProducer,
+                    'test'
+                ),
             }),
             promiseScheduler,
             teamManager: {
@@ -160,6 +166,7 @@ describe('MetricsIngestionPipeline', () => {
             },
             rateLimiter,
             isAggregationEnabled: () => false,
+            isLabelWarningEnabled: () => false,
         }
     })
 

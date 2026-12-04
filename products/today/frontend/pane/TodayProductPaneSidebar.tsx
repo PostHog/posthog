@@ -7,6 +7,7 @@ import type { TodayPaneGroup, TodayPaneProduct, TodayProductPaneKey } from '~/la
 import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSections'
 import { TodayRecentRow } from '~/layout/today/TodayRecentRow'
 import { recentRowKey } from '~/layout/today/todayRecents'
+import { todayRecordType } from '~/layout/today/todayRecordTypes'
 
 import { TodayPaneProductRow } from '../TodayPaneProductRow'
 import { todayProductPaneLogic } from './todayProductPaneLogic'
@@ -20,6 +21,7 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
         matchingRecentRows,
         activeRow,
         isSectionOpen,
+        isSearching,
         noMatches,
         searchQuery,
     } = useValues(logic)
@@ -37,8 +39,8 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
     const renderRecent = (recent: { type: string; name: string; href: string }, dataAttr: string): JSX.Element => (
         <TodayRecentRow
             recent={recent}
-            icon={iconForType(config.recentTypeInfo[recent.type].iconType)}
-            typeCopy={config.recentTypeInfo[recent.type]}
+            icon={iconForType(todayRecordType(recent.type).iconType)}
+            typeCopy={todayRecordType(recent.type)}
             active={activeRow === recentRowKey(recent.href)}
             dataAttr={dataAttr}
         />
@@ -68,6 +70,7 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
                     renderRecent={(recent) => renderRecent(recent, `${pane}-sidebar-recent`)}
                     isSectionOpen={isSectionOpen}
                     onToggleSection={toggleSection}
+                    searching={isSearching}
                     dataAttrPrefix={pane}
                 />
                 {matching.sections.map(
@@ -77,8 +80,6 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
                                 key={section.id}
                                 label={section.label}
                                 open={isSectionOpen(section.id)}
-                                count={products.length}
-                                showCount={false}
                                 onToggle={() => toggleSection(section.id)}
                                 divider
                                 dataAttr={`${pane}-section-${section.id}`}

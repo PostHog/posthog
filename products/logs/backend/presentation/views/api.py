@@ -30,7 +30,7 @@ from posthog.hogql.errors import QueryError
 from posthog.api.documentation import PropertyGroupOperator, _FallbackSerializer
 from posthog.api.mixins import PydanticModelMixin
 from posthog.api.property_value_metrics import PROPERTY_VALUES_DURATION
-from posthog.api.query import CONCURRENCY_LIMIT_USER_MESSAGE
+from posthog.api.query import CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, CONCURRENCY_LIMIT_USER_MESSAGE
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import PersonalAPIKeyAuthentication, ProjectSecretAPIKeyAuthentication
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, ConcurrencySlot, get_logs_api_team_rate_limiter
@@ -40,6 +40,7 @@ from posthog.event_usage import get_request_analytics_properties, report_user_ac
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.hogql_queries.utils.time_sliced_query import time_sliced_results
 from posthog.models import User
+from posthog.models.property.filter_group_validation import filter_group_has_leaf
 from posthog.models.property.property import STRING_PREFIX_SUFFIX_OPERATORS
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -77,7 +78,6 @@ from products.logs.backend.logs_query_runner import (
 )
 from products.logs.backend.pattern_diff import run_patterns_diff
 from products.logs.backend.patterns_query_runner import PatternsQueryRunner
-from products.logs.backend.presentation.filter_group_validation import filter_group_has_leaf
 from products.logs.backend.presentation.views.alerts_api import LogsAlertViewSet
 from products.logs.backend.presentation.views.context_api import (
     LogsContextRequestSerializer,
@@ -1585,6 +1585,11 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
                 self._logs_api_slot = None
 
     def handle_exception(self, exc: Exception) -> Response:
+        # A query runner raises this when the org's app query slots are full. The client should retry, so it gets a
+        # 429 with Retry-After instead of a 500 that is reported to error tracking.
+        if isinstance(exc, ConcurrencyLimitExceeded):
+            logger.warning("logs_query_concurrency_limit_exceeded", team_id=self.team_id, detail=str(exc))
+            exc = Throttled(wait=CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS, detail=CONCURRENCY_LIMIT_USER_MESSAGE)
         # Filters compile into HogQL on every read action, so a filter the caller got wrong (such as a
         # message regex RE2 cannot compile) is a 400 everywhere, not a 500 reported to error tracking.
         if isinstance(exc, QueryError | ExposedCHQueryError):

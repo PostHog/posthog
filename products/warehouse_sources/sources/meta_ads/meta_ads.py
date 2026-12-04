@@ -450,6 +450,16 @@ META_PERMISSION_ERROR_CODES = {10, *range(200, 300)}
 # must keep surfacing as real errors rather than being reclassified as auth failures.
 META_UNSUPPORTED_GET_REQUEST_MESSAGE = "unsupported get request"
 
+# Graph API code 100, type GraphMethodException, with this exact message: Meta refuses to
+# route a GET at all for the node+edge our request names — distinct from
+# `META_UNSUPPORTED_GET_REQUEST_MESSAGE` above, which is Meta's "object not found/no
+# permission" wording. Observed with no identifying detail beyond this fixed text, so the
+# node and edge that triggered it aren't recoverable from the error body. Re-issuing the same
+# request reaches the same node+edge again and gets the same refusal, so retrying this job
+# cannot succeed; only the account's own state (e.g. the edge isn't available for its account
+# type) can change the outcome.
+META_UNSUPPORTED_METHOD_MESSAGE = "Unsupported request - method type: get"
+
 # Meta throttling codes. The request was rejected for its volume, not for being malformed, so the
 # call is fine and the only fix is waiting — never a bug on our side.
 #   4 — application request limit reached (our app, across all users).
@@ -857,6 +867,12 @@ def _fetch_fields_for_nodes(
                 if malformed_json_attempts >= MALFORMED_JSON_MAX_ATTEMPTS:
                     raise
                 continue
+            # A 200 body that is not a list of subresponses (e.g. one top-level error object) would
+            # otherwise be iterated key by key; classify it like any other Meta error instead.
+            if not isinstance(sub_responses, list) or not all(
+                sub_response is None or isinstance(sub_response, dict) for sub_response in sub_responses
+            ):
+                _raise_meta_api_error(response)
 
             parsed_sub_responses: list[tuple[dict | None, typing.Any, dict | None]] = []
             for sub_response in sub_responses:

@@ -86,6 +86,12 @@ ENDED_RUN_CREDENTIAL_USED_TOTAL = Counter(
     labelnames=["surface"],
 )
 
+ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL = Counter(
+    "posthog_tasks_ended_run_gateway_tokens_revoked_at_cleanup_total",
+    "Gateway tokens of an ended TaskRun that the sandbox cleanup revoked",
+    labelnames=["profile"],
+)
+
 TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL = Counter(
     "posthog_tasks_status_outside_transitions_total",
     "Task status changes mirrored from a run that the task status transition table does not allow",
@@ -680,29 +686,33 @@ def observe_ended_run_credential_used(*, surface: str) -> None:
     ENDED_RUN_CREDENTIAL_USED_TOTAL.labels(surface=surface).inc()
 
 
+def observe_ended_run_tokens_revoked_at_cleanup(*, profile: str, count: int) -> None:
+    ENDED_RUN_TOKENS_REVOKED_AT_CLEANUP_TOTAL.labels(profile=profile).inc(count)
+
+
 def observe_task_status_outside_transitions(*, from_status: str, to_status: str) -> None:
     TASK_STATUS_OUTSIDE_TRANSITIONS_TOTAL.labels(from_status=from_status, to_status=to_status).inc()
 
 
 TASK_DONE_TOTAL = Counter(
     "posthog_tasks_done_total",
-    "Tasks moved to done, or that would move under shadow mode, by profile, reason and done mode",
-    labelnames=["profile", "reason", "mode"],
+    "Tasks moved to done, by profile and reason",
+    labelnames=["profile", "reason"],
 )
 
 TASK_WAKE_REFUSED_TOTAL = Counter(
     "posthog_tasks_wake_refused_total",
-    "Wakes refused because the task is done, or that would be refused under shadow mode",
-    labelnames=["profile", "source", "mode"],
+    "Wakes refused because the task is done, by profile and source",
+    labelnames=["profile", "source"],
 )
 
 
-def observe_task_done(*, profile: str, reason: str, mode: str) -> None:
-    TASK_DONE_TOTAL.labels(profile=profile, reason=reason, mode=mode).inc()
+def observe_task_done(*, profile: str, reason: str) -> None:
+    TASK_DONE_TOTAL.labels(profile=profile, reason=reason).inc()
 
 
-def observe_task_wake_refused(*, profile: str, source: str, mode: str) -> None:
-    TASK_WAKE_REFUSED_TOTAL.labels(profile=profile, source=source, mode=mode).inc()
+def observe_task_wake_refused(*, profile: str, source: str) -> None:
+    TASK_WAKE_REFUSED_TOTAL.labels(profile=profile, source=source).inc()
 
 
 def observe_contract_violation(*, check: str, profile: str) -> None:

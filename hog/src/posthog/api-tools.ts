@@ -9,6 +9,7 @@ import type {
 
 import type { Context } from '@/core/context'
 import { EXIT_FAILURE, EXIT_NEEDS_PERSON, HogError } from '@/core/errors'
+import { withoutPosthogPrefix } from '@/core/text'
 import { VERSION } from '@/version'
 
 import { ApiError, stepUpRequired } from './api'
@@ -73,7 +74,8 @@ export function findGroup(library: ApiToolLibrary, query: string): ToolGroup {
 export const STALE_TOOLS_HINT =
     'The tool definitions may be out of date. Update hog to the latest version, or run `hog api refresh`.'
 
-export function findTool(library: ApiToolLibrary, name: string): ApiToolSummary {
+export function findTool(library: ApiToolLibrary, input: string): ApiToolSummary {
+    const name = withoutPosthogPrefix(input)
     const tool = library.tools().find((candidate) => candidate.name === name)
     if (tool) {
         return tool

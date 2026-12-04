@@ -15,7 +15,7 @@ import time
 import uuid
 import datetime as dt
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from django.core.cache import caches
 from django.utils import timezone
@@ -27,14 +27,16 @@ from posthog.dataclasses import frozen
 from posthog.llm.gateway_client import resolve_ai_gateway_config
 from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
-from products.aeo.backend import catalog
+from products.aeo.backend import catalog, jev
 from products.aeo.backend.brand import brand_names
+from products.aeo.backend.engines import AICreditsExhausted
 from products.aeo.backend.facade.contracts import (
     KEYWORD_MAX_LENGTH,
     KEYWORD_SUGGESTION_SEARCH_CHECKS,
     KEYWORD_SUGGESTION_SEARCH_DAYS,
     MAX_KEYWORDS_PER_TEAM,
     MAX_SUGGESTED_KEYWORDS,
+    OUT_OF_AI_CREDITS_MESSAGE,
     BrandKind,
     BrandStatus,
     KeywordSuggestion,
@@ -45,7 +47,7 @@ from products.aeo.backend.facade.contracts import (
     SuggestionJobStatus,
 )
 from products.aeo.backend.keywords import normalize_keyword
-from products.aeo.backend.llm import UnreadableAnswerError, answer_items, ask_with_web_search, visible
+from products.aeo.backend.llm import DEADLINE_SECONDS, UnreadableAnswerError, answer_items, ask_with_web_search, visible
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOKeyword, AEOPrompt
 from products.aeo.backend.suggestions import (
     REASON_MAX_LENGTH,
@@ -53,6 +55,8 @@ from products.aeo.backend.suggestions import (
     SUGGESTION_JOB_STALE_SECONDS,
     SUGGESTION_JOB_TTL_SECONDS,
 )
+from products.ml_inference.backend.facade.contracts import DecisionQuestion
+from products.ml_inference.backend.facade.enums import DecisionQuestionType
 
 logger = structlog.get_logger(__name__)
 
@@ -255,9 +259,149 @@ def _excluded_terms(request: KeywordSuggestionRequest, context: KeywordContext) 
     return frozenset(terms)
 
 
+# Words a keyword never starts or ends with, in English and Portuguese, the languages tracked questions come in.
+_STOP_WORDS = frozenset(
+    """
+a an the and or but if because as until while of at by for with about against between into through during
+before after above below to from up down in out on off over under again further then once here there when
+where why how all any both each few more most other some such no nor not only own same so than too very can
+will just should now i me my we our you your he she it its they them their what which who whom this that
+these those am is are was were be been being have has had having do does did doing would could might must
+shall may also like get got use using used need needs want wants best top good better vs versus
+o os as um uma uns umas e ou mas se porque como até enquanto de do da dos das em no na nos nas por para com
+sobre entre durante antes depois sem sob desde ao aos à às que qual quais quem onde quando quanto este esta
+estes estas esse essa esses essas aquele aquela isso isto aquilo eu tu ele ela nós vós eles elas meu minha
+seu sua nosso nossa é são foi foram ser estar tem têm ter há não sim mais menos muito pouco já ainda também
+melhor melhores
+""".split()
+)
+_WORD = re.compile(r"[^\W_]+(?:[-'][^\W_]+)*")
+MAX_KEYWORD_CANDIDATES = 96
+# The de-duplication compares each phrase with every one kept, so only the most widely shared phrases enter it.
+MAX_RANKED_PHRASES = 4 * MAX_KEYWORD_CANDIDATES
+# The decision model's share of the suggestion deadline: Claude keeps the rest when the model stalls.
+JEV_KEYWORD_SECONDS = 60
+KEEP_KEYWORD_PROBABILITY = 0.5
+_KEYWORD_QUESTION = DecisionQuestion(
+    type=DecisionQuestionType.NOUL,
+    instructions="Is `{key}` a keyword worth tracking for the AI visibility of `site`: a product category, a "
+    "feature, a use case or a problem that a buyer of what `site` sells would type into an AI assistant, where the "
+    "brand should come up in the answer?",
+    criteria={
+        "true": "A clear, self-contained phrase about the category, a feature, a use case or a problem the site "
+        "solves, written the way a person types it.",
+        "false": "A fragment that is not a phrase on its own, a generic word, a brand or company name, a place or a "
+        "date, a phrase about something the site does not sell, or wording nobody would type.",
+    },
+)
+
+
+def _phrases(text: str) -> set[str]:
+    """Every run of up to MAX_KEYWORD_WORDS words that neither starts nor ends with a stop word or a short word."""
+    words = [match.group().lower() for match in _WORD.finditer(text)]
+    edge = [word not in _STOP_WORDS and len(word) >= 3 for word in words]
+    return {
+        " ".join(words[start:end])
+        for start in range(len(words))
+        for end in range(start + 1, min(start + MAX_KEYWORD_WORDS, len(words)) + 1)
+        if edge[start] and edge[end - 1] and len(" ".join(words[start:end])) <= KEYWORD_MAX_LENGTH
+    }
+
+
+def keyword_candidates(
+    request: KeywordSuggestionRequest, context: KeywordContext
+) -> list[tuple[str, Mapping[str, int]]]:
+    """Phrases from the project's material, with the distinct texts per source each appears in. A search is a
+    candidate on its own; anything else must recur and be two words or more. Most widely shared first."""
+    texts = {
+        "prompt": context.prompts,
+        "topic": context.topics,
+        "description": (request.description,),
+        "search": [s.search for s in context.top_searches],
+    }
+    counts = {source: Counter(p for text in items for p in _phrases(text)) for source, items in texts.items()}
+    excluded = _excluded_terms(request, context)
+    ranked: list[tuple[str, Mapping[str, int]]] = []
+    for phrase in sorted({phrase for found in counts.values() for phrase in found}):
+        sources = {source: found[phrase] for source, found in counts.items() if found[phrase]}
+        if phrase in context.existing_keywords or _names_a_term(phrase, excluded):
+            continue
+        if "search" in sources or (sum(sources.values()) >= 2 and " " in phrase):
+            ranked.append((phrase, sources))
+    ranked.sort(key=lambda item: (-len(item[1]), -sum(item[1].values()), -len(item[0].split())))
+    ranked = ranked[:MAX_RANKED_PHRASES]
+    # "replay tool" inside "session replay tool" with the same counts is the same term asked twice.
+    kept: list[tuple[str, Mapping[str, int]]] = []
+    for phrase, found in ranked:
+        if not any(phrase in other and phrase != other and found == other_found for other, other_found in kept):
+            kept.append((phrase, found))
+    return kept[:MAX_KEYWORD_CANDIDATES]
+
+
+def _candidate_reason(sources: Mapping[str, int]) -> str:
+    parts = [f"{n} tracked question{'s' * (n != 1)}" for n in [sources.get("prompt", 0)] if n]
+    parts += [f"{n} engine search{'es' * (n != 1)}" for n in [sources.get("search", 0)] if n]
+    parts += ["the project's topics"] if sources.keys() & {"topic", "description"} else []
+    return "Appears in " + ", ".join(parts) + "." if parts else ""
+
+
+def select_keyword_suggestions(
+    team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int, deadline: float
+) -> list[KeywordSuggestion]:
+    """The candidates Jev rates most worth tracking, most likely first. Raises when the model gives no answer."""
+    candidates = keyword_candidates(request, context)
+    if not candidates:
+        return []
+    answers = jev.ask(
+        team_id,
+        _KEYWORD_QUESTION,
+        feature="keyword_selection",
+        # The same treatment as Claude's instructions. The phrases are runs of plain words, so they need none.
+        context={
+            "site": _plain(request.domain, 200),
+            "brand": _plain(request.brand, 200) or "unknown",
+            "description": _plain(request.description, 1000) or "unknown",
+        },
+        items=[phrase for phrase, _ in candidates],
+        item_key="phrases",
+        deadline=min(deadline, time.monotonic() + JEV_KEYWORD_SECONDS),
+    )
+    scored = sorted(
+        zip(candidates, map(jev.probability, answers)), key=lambda item: (-item[1], -sum(item[0][1].values()))
+    )
+    return [
+        KeywordSuggestion(
+            keyword=phrase,
+            reason=_candidate_reason(sources),
+            searched_checks=sum(1 for check in context.searches if any(phrase in search for search in check)),
+        )
+        for (phrase, sources), probability in scored[:count]
+        if probability >= KEEP_KEYWORD_PROBABILITY
+    ]
+
+
 def generate_keyword_suggestions(
     team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int
 ) -> list[KeywordSuggestion]:
+    # One deadline for both paths, so the fallback after a slow model still finishes inside the task's time limit.
+    deadline = time.monotonic() + DEADLINE_SECONDS
+    if jev.mode(team_id) == "live":
+        picked = jev.with_fallback(
+            lambda: select_keyword_suggestions(team_id, request, context, count=count, deadline=deadline),
+            lambda: [],
+            team_id=team_id,
+            feature="keyword_selection",
+        )
+        # A project with no phrases yet, such as a fresh setup, gets nothing from Jev, so Claude writes them.
+        if picked:
+            return picked
+    return write_keyword_suggestions(team_id, request, context, count=count, deadline=deadline)
+
+
+def write_keyword_suggestions(
+    team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int, deadline: float
+) -> list[KeywordSuggestion]:
+    """Keywords Claude writes after researching the site."""
     gateway = resolve_ai_gateway_config()
     if gateway is None:
         raise KeywordSuggestionError("Keyword suggestions are not available on this instance")
@@ -271,7 +415,11 @@ def generate_keyword_suggestions(
             aeo_feature="keyword_suggestions",
             max_tokens=BASE_KEYWORD_TOKENS + TOKENS_PER_KEYWORD * count,
             max_searches=MAX_KEYWORD_SEARCHES,
+            deadline=deadline,
         )
+    except AICreditsExhausted as error:
+        logger.info("aeo_keyword_suggestions_out_of_credits", team_id=team_id, trace_id=trace_id)
+        raise KeywordSuggestionError(OUT_OF_AI_CREDITS_MESSAGE) from error
     except (requests.RequestException, ValueError) as error:
         logger.warning("aeo_keyword_suggestions_failed", team_id=team_id, trace_id=trace_id, error=type(error).__name__)
         raise KeywordSuggestionError(FAILED_ERROR) from error

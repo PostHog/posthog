@@ -2,7 +2,7 @@ import { useValues } from 'kea'
 import { useEffect, useState } from 'react'
 
 import { IconTrash } from '@posthog/icons'
-import { LemonButton, LemonDialog, LemonInput, LemonSelect, LemonSwitch, Tooltip } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonSelect, LemonSwitch, Tooltip } from '@posthog/lemon-ui'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { describeCron } from 'lib/cron'
@@ -36,11 +36,14 @@ import {
     weeklyCronToDayTime,
 } from '../../../utils/scoutRunsWindow'
 import { CustomImagePicker } from '../CustomImagePicker'
+import { confirmDeleteScout } from './confirmDeleteScout'
 import { ScoutMcpServersPicker } from './ScoutMcpServersPicker'
+import { ScoutMessagesSection } from './ScoutMessagesSection'
 import { ScoutPrecheckSection } from './ScoutPrecheckSection'
 import { ScoutReportActionsSection } from './ScoutReportActionsSection'
 import { ScoutRepositoriesPicker } from './ScoutRepositoriesPicker'
 import { ScoutSlackDestination } from './ScoutSlackDestination'
+import { ScoutSpendLimitSection } from './ScoutSpendLimitSection'
 import { ScoutStructuredOutputSection } from './ScoutStructuredOutputSection'
 import { ScoutTagsEditor } from './ScoutTagsEditor'
 import { ScoutToolsSection } from './ScoutToolsSection'
@@ -126,12 +129,13 @@ export function ScoutConfigForm({
     // config stays the truth for them, including when a failed write rolls it back.
     const [customModePicked, setCustomModePicked] = useState(false)
     const scheduleMode = customModePicked ? SCOUT_CUSTOM_CRON_SCHEDULE_MODE : savedScheduleMode
-    // Two sections stage edits, and either one alone must keep the host modal guarded.
+    // Three sections stage edits, and any one alone must keep the host modal guarded.
     const [precheckUnsaved, setPrecheckUnsaved] = useState(false)
     const [schemaUnsaved, setSchemaUnsaved] = useState(false)
+    const [messagesUnsaved, setMessagesUnsaved] = useState(false)
     useEffect(() => {
-        onUnsavedChange?.(precheckUnsaved || schemaUnsaved)
-    }, [precheckUnsaved, schemaUnsaved, onUnsavedChange])
+        onUnsavedChange?.(precheckUnsaved || schemaUnsaved || messagesUnsaved)
+    }, [precheckUnsaved, schemaUnsaved, messagesUnsaved, onUnsavedChange])
     const controlsDisabledReason = updating
         ? 'Saving scout settings'
         : config.enabled
@@ -312,6 +316,15 @@ export function ScoutConfigForm({
                     />
                 </div>
             ) : null}
+            {featureFlags[FEATURE_FLAGS.SCOUTS_SPEND_LIMIT] ? (
+                // Keyed by scout so a typed amount does not become the next scout's save.
+                <ScoutSpendLimitSection
+                    key={`spend-limit-${config.id}`}
+                    config={config}
+                    onUpdate={onUpdate}
+                    updating={updating}
+                />
+            ) : null}
             <CustomImagePicker
                 origin={SandboxCustomImagesListOriginProduct.SignalsScout}
                 value={config.custom_image_id ?? null}
@@ -388,6 +401,16 @@ export function ScoutConfigForm({
                 onChange={(outputDestinations) => onUpdate(config.id, { output_destinations: outputDestinations })}
                 disabledReason={controlsDisabledReason}
             />
+            {featureFlags[FEATURE_FLAGS.SCOUT_SEND_MESSAGE] ? (
+                // Keyed by scout so an unsaved draft does not become the next scout's save.
+                <ScoutMessagesSection
+                    key={`messages-${config.id}`}
+                    config={config}
+                    onUpdate={onUpdate}
+                    updating={updating}
+                    onUnsavedChange={setMessagesUnsaved}
+                />
+            ) : null}
             <ScoutMcpServersPicker
                 compact
                 selectedServerIds={[...(config.mcp_gateway_server_ids ?? [])]}
@@ -510,29 +533,4 @@ function ScoutCustomCronField({
             </div>
         </div>
     )
-}
-
-/**
- * Confirm-then-delete for a custom scout. Deletion archives the scout's skill (the permanent off
- * switch — the coordinator won't re-seed a tombstoned skill or re-create its config) and removes
- * its config. Irreversible, so the dialog steers users toward disable when they only want a pause.
- */
-function confirmDeleteScout(config: SignalScoutConfig, onDelete: (configId: string) => void): void {
-    const displayName = scoutDisplayName(config)
-    LemonDialog.open({
-        title: `Delete the ${displayName} scout?`,
-        description: (
-            <span>
-                This archives the <span className="font-mono text-[11px]">{config.skill_name}</span> skill and removes
-                its config. The scout stops running and won't come back — this can't be undone. To pause a scout without
-                deleting it, disable it instead.
-            </span>
-        ),
-        primaryButton: {
-            children: 'Delete',
-            status: 'danger',
-            onClick: () => onDelete(config.id),
-        },
-        secondaryButton: { children: 'Cancel' },
-    })
 }

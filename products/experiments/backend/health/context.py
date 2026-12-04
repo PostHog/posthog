@@ -19,6 +19,7 @@ from posthog.schema import (
     EventPropertyFilter,
     ExperimentEventExposureConfig,
     ExperimentWarehouseNativeExposureConfig,
+    ExperimentWarehouseNativeRowsLeftOut,
     MultipleVariantHandling,
     PersonPropertyFilter,
     PropertyOperator,
@@ -27,6 +28,7 @@ from posthog.schema import (
 from posthog.hogql.constants import EXCEPTION_STRING_ARRAY_PROPERTIES
 from posthog.hogql.property import operator_is_negative
 
+from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.models.activity_logging.activity_log import ActivityLog
@@ -51,7 +53,8 @@ from products.experiments.backend.hogql_queries.exposure_query_logic import (
     get_exposure_event_and_property,
     normalize_to_exposure_criteria,
 )
-from products.experiments.backend.logic.result_stats import MetricResultStats
+from products.experiments.backend.logic.result_stats import MetricResultStats, StatsMethod
+from products.experiments.backend.metric_calculation.results import SignificanceHistory
 from products.experiments.backend.metric_resolution import MetricRole, saved_metric_link_role, saved_metric_links
 from products.experiments.backend.metric_utils import get_default_metric_title
 from products.experiments.backend.metric_validation import defined_event_names, event_last_seen, extract_entity_nodes
@@ -308,6 +311,26 @@ class ExperimentOnFlag:
 
 
 @frozen
+class PreExposureVariant:
+    """One variant's primary metric in the CUPED lookback before each user's first exposure, from the stored result."""
+
+    key: str
+    number_of_samples: int
+    sum: float
+    sum_squares: float
+    # Percentage points that CUPED's adjustment adds to the variant's difference from the control, as the results page
+    # shows it. None for the control, and when the adjustment can't be computed.
+    cuped_shift: float | None = None
+
+
+@frozen
+class PreExposure:
+    lookback_days: int
+    baseline: PreExposureVariant
+    variants: tuple[PreExposureVariant, ...]
+
+
+@frozen
 class PrimaryMetric:
     """The experiment's first primary metric, which its running-time estimate sizes, with its stored result."""
 
@@ -316,10 +339,56 @@ class PrimaryMetric:
     # The target of the running time estimate, which the header of the experiment page shows.
     target: RunningTimeTarget
     # The current stored result, the one the results page shows after its last calculation. None when no completed
-    # result is stored under the metric's current calculation key. Only read for a funnel.
+    # result is stored under the metric's current calculation key.
     result: MetricResultStats | None
+    # The conversion or retention window that each user gets after exposure, whatever "Require completed conversion or
+    # retention window" says. 0 when the metric has no window.
+    window_seconds: int = 0
     # The persons or groups that the current stored result counts, across the variants. None without a stored result.
     exposures: int | None = None
+    # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
+    significance: SignificanceHistory | None = None
+    # Whether the analysis uses the Frequentist method with sequential testing, from the experiment or the project
+    # default. Its significance stays valid however often someone looks, so a result can be acted on before the
+    # planned sample.
+    sequential_testing: bool = False
+    result_from_earlier_settings: bool = False
+    # None when the stored result has no CUPED covariate.
+    pre_exposure: PreExposure | None = None
+
+    @property
+    def data_until(self) -> datetime | None:
+        """The end of the data of the current stored result. None without a stored result."""
+        return self.significance.current_until if self.significance is not None else None
+
+    @property
+    def samples(self) -> int | None:
+        """The total that the running time estimate's "Target reached" compares, so a check that reads it and the
+        estimate agree. None without a stored result."""
+        if self.result is None:
+            return None
+        if self.target.current_sample_size is not None:
+            return self.target.current_sample_size
+        return self.result.number_of_samples
+
+
+@frozen
+class SecondaryMetric:
+    name: str
+    # The current stored result, as for `PrimaryMetric.result`. None when no completed result is stored for the metric,
+    # which also happens for a while during a recalculation.
+    result: MetricResultStats | None
+    result_from_earlier_settings: bool = False
+
+
+@frozen
+class SecondaryMetrics:
+    """The secondary metrics that the experiment calculates, in the order of the results page, and the level at which
+    their results are significant."""
+
+    metrics: tuple[SecondaryMetric, ...]
+    method: StatsMethod
+    confidence_level: float
 
 
 @frozen
@@ -376,6 +445,12 @@ class ExposureTotals:
     # Whether the totals come from precomputed exposures. These lag the events that the count without the test account
     # filter scans, so a burst of new users would read as users that the filter removes. Only the exposure query sets it.
     reads_precomputed_exposures: bool = False
+    # The rows of a warehouse-native exposure query that the totals leave out, by reason. Only the exposure query of a
+    # warehouse-native experiment sets it, and None when its count of those rows failed.
+    rows_left_out: ExperimentWarehouseNativeRowsLeftOut | None = None
+    # The end of the exposures that the totals count. Precomputed exposures of the current day end at the time of their
+    # last build. Only the exposure query sets it.
+    data_until: datetime | None = None
 
     @property
     def total(self) -> int:
@@ -482,6 +557,9 @@ class ZeroMetric:
     has_filters: bool
     # Of `events`, those that the project last received before launch, by the time of the last one.
     stopped_events: Mapping[str, datetime]
+    # Of `events`, those that the project first received after the end of the calculation's data, which the zero
+    # therefore can't count.
+    events_after_data: tuple[str, ...]
 
 
 @frozen
@@ -503,6 +581,7 @@ class LatestCalculation:
     # The hours from launch to the end of the data of this calculation. None when no calculation has finished. The
     # page can show a calculation from days ago until its refresh finishes.
     hours_of_data: float | None = None
+    data_until: datetime | None = None
 
 
 @frozen
@@ -693,6 +772,10 @@ class HealthContext:
     # None without a start date.
     daily_calculation_ends_at: datetime | None
     metric_events: tuple[MetricEvents, ...]
+    # Whether PostHog keeps `$feature_flag_called` events for a shorter time than other events, and copies each call of
+    # a multivariate flag to `$experiment_exposure`. Both hold on PostHog Cloud only: self-hosted ingestion makes no
+    # copy and keeps flag calls in the events table.
+    flag_calls_kept_shorter: bool
     # Whether a warehouse-native query on the customer's warehouse returns the exposures. No event of this project
     # describes them then, and an experiment with such an exposure reads only warehouse-native metrics.
     warehouse_native_exposures: bool
@@ -718,6 +801,9 @@ class HealthContext:
     # None when not loaded, unknown, or the experiment calculates no primary metric. Only the health endpoints load it,
     # and only for a launched experiment.
     primary_metric: PrimaryMetric | None
+    # None when not loaded or unknown. Only the health endpoints load it, and only for a running experiment that isn't
+    # archived.
+    secondary_metrics: SecondaryMetrics | None
     only_count_matured_users: bool
     # In the order of the results page. None when not loaded or when a metric doesn't parse. Only the health endpoints
     # load it, and only for a launched experiment that hasn't ended, isn't archived and has `only_count_matured_users`
@@ -733,6 +819,8 @@ class HealthContext:
     # None when not loaded or unknown. Only the health endpoints load it, and only when no metric of the latest
     # calculation completed and a failed query read the events.
     exposure_filters_without_column: tuple[ExposureFilterWithoutColumn, ...] | None
+    # The kill switch `SECONDARY_SIGNIFICANCE_DISABLED_FLAG` is on, so the secondary metrics aren't loaded.
+    secondary_significance_disabled: bool = False
 
 
 def parse_flag_state(
@@ -1031,7 +1119,7 @@ def _limit_end(score: float | None) -> datetime | None:
 def _other_experiments_on_flag(experiment: Experiment) -> tuple[ExperimentOnFlag, ...]:
     others = (
         live_experiments_for_flag(experiment.feature_flag_id)
-        .filter(team_id=experiment.team_id)
+        .for_team(experiment.team_id)
         .exclude(id=experiment.id)
         .values_list("start_date", "end_date", "archived", named=True)
     )
@@ -1366,6 +1454,7 @@ def load_health_context(
         past_daily_calculation=is_past_daily_calculation(experiment.start_date, timezone.now()),
         daily_calculation_ends_at=daily_calculation_end(experiment.start_date),
         metric_events=metric_events,
+        flag_calls_kept_shorter=is_cloud(),
         warehouse_native_exposures=warehouse_native_exposure_config(experiment.exposure_criteria) is not None,
         exposure_events=exposure_events,
         events_received=events_received,
@@ -1376,6 +1465,7 @@ def load_health_context(
         condition_set_traffic=None,
         pause_history=None,
         primary_metric=None,
+        secondary_metrics=None,
         only_count_matured_users=experiment.only_count_matured_users,
         primary_metric_windows=None,
         excluded_variant_keys=frozenset(experiment.excluded_variants or []),

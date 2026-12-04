@@ -29,6 +29,8 @@ rules:
       owners: team-warehouse-sources
     - match: '/data-management/schema/'
       owners: team-analytics
+    - match: '/data-management/tags/'
+      owners: team-platform-features
     - match: '/data-pipelines/'
       owners: team-workflows
     # Narrower than the rule above, which would otherwise route the batch exports
@@ -118,9 +120,11 @@ rules:
           - '/sites/*.test.*'
       owners: team-growth
     - match:
+          - '/organization/*.test.*'
           - '/project/*.test.*'
           - '/settings/organization/Approvals/*.test.*'
           - '/settings/user/passkeys/*.test.*'
+          - '/settings/user/PersonalAPIKeys.test.tsx'
       owners: team-platform-features
     - match:
           - '/analytics/*.test.*'
@@ -137,3 +141,5 @@ rules:
     - match:
           - '/integrations/aws-s3/*.test.*'
       owners: team-workflows
+    - match: '/integrations/aws-warehouse-sources/'
+      owners: team-warehouse-sources

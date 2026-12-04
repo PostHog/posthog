@@ -1,6 +1,5 @@
 import time
 from collections.abc import Callable
-from datetime import timedelta
 from typing import Any
 
 from django.apps import apps
@@ -9,8 +8,6 @@ from django.db import connections
 import structlog
 from prometheus_client import Gauge, Histogram
 
-from posthog.cache_utils import cache_for
-from posthog.models.async_migration import is_async_migration_complete
 from posthog.models.instance_setting import get_instance_setting
 from posthog.models.person.team_delete_batch_slots import TeamDeletePersonsBatchSlots
 from posthog.models.utils import transaction_with_timeouts
@@ -18,7 +15,10 @@ from posthog.models.utils import transaction_with_timeouts
 from products.ai_training.backend.facade.api import queue_training_deletion
 from products.dashboards.backend.facade.api import delete_widget_tiles_for_teams
 from products.error_tracking.backend.facade import api as error_tracking_facade
-from products.event_definitions.backend.logic.event_property_purge import delete_event_properties_for_team
+from products.event_definitions.backend.facade.api import (
+    delete_event_properties_for_team,
+    delete_retained_ee_rows_for_teams,
+)
 from products.event_definitions.backend.models import EventDefinition
 from products.ui_customization.backend.facade.api import delete_fragments_for_teams
 
@@ -146,6 +146,8 @@ def _delete_misc_small_tables_for_teams(team_ids: list[int], should_stop: Callab
     # FeatureFlagHashKeyOverride references Person, so it must go before persons are deleted.
     _delete_hash_key_overrides_for_teams(team_ids)
     _delete_llm_evaluations_for_teams(team_ids)
+    # Before the definitions, which it finds the retained rows through
+    delete_retained_ee_rows_for_teams(team_ids)
     _delete_event_definitions_for_teams(team_ids, should_stop=should_stop)
     _delete_stack_frames_and_symbol_sets_for_teams(team_ids, should_stop=should_stop)
     _delete_retired_session_summaries_for_teams(team_ids)
@@ -176,7 +178,7 @@ def _delete_event_definitions_for_teams(
 
     The cascade loads every event definition of a team into memory at once, so a team with millions of them
     runs the worker out of memory. A queryset delete per batch keeps memory bounded, and it still cascades to
-    the rows that reference each definition, such as EnterpriseEventDefinition.
+    the rows that reference each definition, such as its metadata.
 
     Each batch resumes the (team_id, name) index walk at the last name it deleted, so no batch reads the index
     entries of rows that earlier batches deleted. ``should_stop`` is checked before each batch.
@@ -459,6 +461,7 @@ def delete_team_records(team_ids: list[int], should_stop: Callable[[], bool] | N
     # A workflow that passed the small-tables step before these purges existed retries only this step, so they run
     # here too. Each purge finds nothing to delete once the small-tables step ran it.
     _delete_stack_frames_and_symbol_sets_for_teams(team_ids, should_stop=should_stop)
+    delete_retained_ee_rows_for_teams(team_ids)
     _delete_event_definitions_for_teams(team_ids, should_stop=should_stop)
 
     with transaction_with_timeouts(TEAM_RECORDS_LOCK_TIMEOUT_MS, TEAM_RECORDS_STATEMENT_TIMEOUT_MS):
@@ -481,22 +484,3 @@ def delete_organization_record(organization_id: str) -> None:
     from posthog.models.organization import Organization
 
     Organization.objects.filter(id=organization_id).delete()
-
-
-can_enable_actor_on_events = False
-
-
-# :TRICKY: Avoid overly eagerly checking whether the migration is complete.
-# We instead cache negative responses for a minute and a positive one forever.
-def actor_on_events_ready() -> bool:
-    global can_enable_actor_on_events
-
-    if can_enable_actor_on_events:
-        return True
-    can_enable_actor_on_events = _actor_on_events_ready()
-    return can_enable_actor_on_events
-
-
-@cache_for(timedelta(minutes=1))
-def _actor_on_events_ready() -> bool:
-    return is_async_migration_complete("0007_persons_and_groups_on_events_backfill")

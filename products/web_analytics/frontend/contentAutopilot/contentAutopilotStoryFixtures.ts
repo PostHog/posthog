@@ -11,32 +11,12 @@ import type {
     AEOPromptSetMoversApi,
     AEOPromptSetOverviewApi,
     AEOPromptSetRankingsApi,
+    AEOPromptSetTopicBrandPromptsApi,
     AEOPromptStatsApi,
     AEOPromptTopicApi,
     AEOPromptVersionApi,
-    ContentAutopilotSiteProfileApi,
+    AEOSetupContextApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
-
-export const EXAMPLE_PROFILE: ContentAutopilotSiteProfileApi = {
-    id: '00000000-0000-4000-8000-000000000001',
-    name: 'Example docs',
-    domain: 'https://docs.example.com',
-    source_urls: ['https://docs.example.com/sitemap.xml'],
-    content_boundaries: ['/docs'],
-    brand_rules: ['Use sentence case for headings'],
-    search_console_enabled: true,
-    created_at: '2026-08-26T12:00:00Z',
-    updated_at: '2026-08-26T12:00:00Z',
-}
-
-export const EXAMPLE_SECOND_PROFILE: ContentAutopilotSiteProfileApi = {
-    ...EXAMPLE_PROFILE,
-    id: '00000000-0000-4000-8000-000000000002',
-    name: 'Example blog',
-    domain: 'https://blog.example.com',
-    source_urls: ['https://blog.example.com/sitemap.xml'],
-    content_boundaries: ['/blog'],
-}
 
 const EXAMPLE_PROMPT: AEOPromptApi = {
     id: '00000000-0000-4000-8000-000000000301',
@@ -233,6 +213,16 @@ const EXAMPLE_ANSWER_TEXT =
     '3. A self-hosted option if you need to keep data on your own servers.\n\n' +
     `${EXAMPLE_SCORED_SENTENCES[1].sentence} Pick the one that matches how much infrastructure you want to run.`
 
+// List rows carry the start of the answer, as the API returns them; the whole answer comes from one check's read.
+const ANSWER_SNIPPET_CHARS = 300
+const answerFields = (
+    answerText: string | null
+): Pick<AEOPromptCheckApi, 'answer_text' | 'answer_snippet' | 'answer_truncated'> => ({
+    answer_text: null,
+    answer_snippet: answerText?.slice(0, ANSWER_SNIPPET_CHARS) ?? null,
+    answer_truncated: (answerText?.length ?? 0) > ANSWER_SNIPPET_CHARS,
+})
+
 const EXAMPLE_CHECK: AEOPromptCheckApi = {
     id: '00000000-0000-4000-8000-000000000401',
     run_id: '00000000-0000-4000-8000-000000000501',
@@ -261,8 +251,10 @@ const EXAMPLE_CHECK: AEOPromptCheckApi = {
         label,
         score,
     })),
-    answer_text: EXAMPLE_ANSWER_TEXT,
+    ...answerFields(EXAMPLE_ANSWER_TEXT),
 }
+
+export const EXAMPLE_FULL_CHECK: AEOPromptCheckApi = { ...EXAMPLE_CHECK, answer_text: EXAMPLE_ANSWER_TEXT }
 
 export const EXAMPLE_COMPETITOR_BRANDS: AEOBrandApi[] = [
     {
@@ -293,7 +285,7 @@ export const EXAMPLE_PROMPT_CHECKS: AEOPromptCheckApi[] = [
         brand_sentiment: null,
         brand_sentiment_score: null,
         brand_sentiment_sentences: [],
-        answer_text: 'Most startups begin with a hosted tool.\nCompare pricing tiers before you commit.',
+        ...answerFields('Most startups begin with a hosted tool.\nCompare pricing tiers before you commit.'),
     },
     {
         ...EXAMPLE_CHECK,
@@ -312,7 +304,7 @@ export const EXAMPLE_PROMPT_CHECKS: AEOPromptCheckApi[] = [
         brand_sentiment: null,
         brand_sentiment_score: null,
         brand_sentiment_sentences: [],
-        answer_text: null,
+        ...answerFields(null),
     },
 ]
 
@@ -336,7 +328,7 @@ export const EXAMPLE_PROMPT_CITATIONS: AEOPromptCitationApi[] = [
         id: '00000000-0000-4000-8000-000000000404',
         engine: 'exa-answer',
         created_at: '2026-09-27T09:00:00Z',
-        answer_text: 'Example Analytics and Rival Analytics both have free tiers.',
+        ...answerFields('Example Analytics and Rival Analytics both have free tiers.'),
         prompt_id: EXAMPLE_PROMPTS[1].id,
         prompt_text: EXAMPLE_PROMPTS[1].prompt,
         prompt_topic: EXAMPLE_PROMPTS[1].topic,
@@ -558,6 +550,8 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
         mentioned,
         mention_rate: mentioned / answers,
     })),
+    avg_mention_place: 1.8,
+    tracked_competitors: 3,
     top_domains: [
         { domain: 'analytics-review.example.com', answers: 1180, share_of_answers: 0.48, is_target: false },
         { domain: 'example.com', answers: 984, share_of_answers: 0.4, is_target: true },
@@ -613,6 +607,7 @@ export const EXAMPLE_PROMPT_SET_OVERVIEW: AEOPromptSetOverviewApi = {
 const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     {
         domain: 'example.com',
+        brand_id: '01900000-0000-7000-8000-000000000001',
         name: 'example',
         is_target: true,
         answers_mentioning: 1012,
@@ -622,6 +617,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'rival.example.org',
+        brand_id: '01900000-0000-7000-8000-000000000002',
         name: 'rival',
         is_target: false,
         answers_mentioning: 457,
@@ -631,6 +627,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'metrics.example.net',
+        brand_id: '01900000-0000-7000-8000-000000000003',
         name: 'metrics',
         is_target: false,
         answers_mentioning: 425,
@@ -640,6 +637,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
     },
     {
         domain: 'flagship.example.io',
+        brand_id: '01900000-0000-7000-8000-000000000004',
         name: 'flagship',
         is_target: false,
         answers_mentioning: 306,
@@ -654,6 +652,50 @@ const RANKED_DAYS = Array.from({ length: 30 }, (_, index) => {
     const date = new Date(Date.UTC(2026, 8, 1 + index))
     return date.toISOString().slice(0, 10)
 })
+
+// Per topic: its answers, then each ranked brand's answers naming it, answers naming it in the text and average place.
+const TOPIC_MATRIX: [string, number, [number, number, number | null][]][] = [
+    [
+        'Product analytics',
+        820,
+        [
+            [541, 498, 1.4],
+            [205, 190, 2.1],
+            [262, 240, 1.9],
+            [41, 33, 3.2],
+        ],
+    ],
+    [
+        'Session replay',
+        610,
+        [
+            [183, 160, 2.3],
+            [311, 297, 1.3],
+            [12, 9, 3.8],
+            [0, 0, null],
+        ],
+    ],
+    [
+        'Feature flags',
+        574,
+        [
+            [126, 101, 2.6],
+            [23, 18, 3.1],
+            [96, 90, 2.2],
+            [241, 233, 1.1],
+        ],
+    ],
+    [
+        '',
+        464,
+        [
+            [162, 150, 1.7],
+            [28, 25, 2.4],
+            [55, 51, 2.0],
+            [24, 20, 2.9],
+        ],
+    ],
+]
 
 export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
     days: 30,
@@ -709,6 +751,49 @@ export const EXAMPLE_PROMPT_SET_RANKINGS: AEOPromptSetRankingsApi = {
         },
         { url: 'https://example.com/pricing', answers: 47, share_of_answers: 0.019, is_target: true },
     ],
+    topic_brands: TOPIC_MATRIX.flatMap(([topic, answers, cells]) =>
+        cells.map(([mentioning, placed, place], index) => ({
+            topic,
+            domain: RANKED_BRANDS[index].domain,
+            answers,
+            answers_mentioning: mentioning,
+            visibility: Math.round((mentioning / answers) * 1000) / 1000,
+            answers_placed: placed,
+            average_place: place,
+        }))
+    ),
+}
+
+// Per prompt: its text and answers, then your brand's answers naming it and place, then the compared brand's.
+const TOPIC_BRAND_PROMPTS: [string, number, number, number | null, number, number | null][] = [
+    ['Which session replay tool is easiest to set up on a single-page app?', 96, 12, 2.5, 81, 1.2],
+    ['How can I watch recordings of users who hit an error?', 88, 40, 1.8, 52, 1.6],
+    ['What are the best open source session replay tools?', 74, 61, 1.3, 47, 1.9],
+    ['Can I mask sensitive inputs in session recordings by default?', 70, 9, 3.0, 38, 1.4],
+    ['Session replay that works with feature flags and experiments', 62, 55, 1.1, 0, null],
+]
+
+export const EXAMPLE_TOPIC_BRAND_PROMPTS: AEOPromptSetTopicBrandPromptsApi = {
+    days: 30,
+    window_from: RANKED_DAYS[0],
+    window_to: RANKED_DAYS[RANKED_DAYS.length - 1],
+    branded: 'non_branded',
+    engine: null,
+    topic: 'Session replay',
+    domain: 'rival.example.org',
+    name: 'rival',
+    is_target: false,
+    prompts: TOPIC_BRAND_PROMPTS.map(([prompt, answers, target, targetPlace, brand, brandPlace], index) => ({
+        prompt_id: `00000000-0000-4000-8000-00000000041${index}`,
+        prompt,
+        answers,
+        target_answers_mentioning: target,
+        target_visibility: Math.round((target / answers) * 1000) / 1000,
+        target_average_place: targetPlace,
+        brand_answers_mentioning: brand,
+        brand_visibility: Math.round((brand / answers) * 1000) / 1000,
+        brand_average_place: brandPlace,
+    })),
 }
 
 export const EXAMPLE_PROMPT_SET_MOVERS: AEOPromptSetMoversApi = {
@@ -1036,5 +1121,26 @@ export const EXAMPLE_PROMPT_SET_SOURCES_RESPONSE = {
         ['community.example.org', 590, 0.24, 0],
         ['docs.example.net', 402, 0.163, 0],
         ['news.example.io', 233, 0.095, 0],
+    ],
+}
+
+export const EXAMPLE_SETUP_CONTEXT: AEOSetupContextApi = {
+    websites: [{ domain: 'hedgebox.net', source: 'own_brand', pageviews: null }],
+    own_domains: ['hedgebox.net'],
+    active_prompts: 20,
+    max_active_prompts: 100,
+    paused_prompts: 0,
+    keywords: 18,
+    has_checks: true,
+    checks_running: false,
+    ai_data_processing_approved: true,
+    first_run_available: true,
+    prompt_target: 20,
+    prompt_count_max: 50,
+    website_days: 7,
+    first_run_checks: [],
+    engines: [
+        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
     ],
 }

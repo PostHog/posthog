@@ -78,12 +78,7 @@ from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.feature_flags.backend.flag_analytics import USAGE_EVENT_NAMES, billable_feature_flag_requests
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.billing import (
-    get_replay_vision_credits_by_team,
-    get_replay_vision_observations_by_team,
-)
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner
-from products.replay_vision.backend.quota import unreported_spend_by_org
+from products.replay_vision.backend.facade import api as replay_vision_api
 from products.signals.backend.facade.billing import (
     TeamSignalsCredits,
     credited_refund_credits_for_org,
@@ -380,6 +375,8 @@ class UsageReportCounters:
 
     # AI Billing Credits (PostHog AI feature usage)
     ai_credits_used_in_period: int
+    # The sandbox compute share, already inside ai_credits_used_in_period
+    ai_compute_credits_used_in_period: int
 
     # Signals Billing Credits (flat credits per report whose implementation shipped a PR)
     signals_credits_used_in_period: int
@@ -415,7 +412,7 @@ class UsageReportCounters:
 
     # Excluded from web_events_count_in_period, like the other per-SDK MCP counts.
     web_mcp_events_count_in_period: int
-    # MCP usage overlaps billable event and per-SDK totals.
+    # MCP events by type
     mcp_tool_call_events_count_in_period: int
     mcp_missing_capability_events_count_in_period: int
     mcp_initialize_events_count_in_period: int
@@ -424,6 +421,18 @@ class UsageReportCounters:
     mcp_resources_list_events_count_in_period: int
     mcp_prompt_get_events_count_in_period: int
     mcp_prompts_list_events_count_in_period: int
+    # MCP tool call instrumentation
+    mcp_tool_calls_with_intent_count_in_period: int
+    mcp_tool_calls_with_session_count_in_period: int
+    mcp_identified_tool_calls_count_in_period: int
+    mcp_tool_calls_with_conversation_count_in_period: int
+    mcp_tool_calls_with_client_count_in_period: int
+    mcp_tool_calls_with_parameters_count_in_period: int
+    mcp_errored_tool_calls_count_in_period: int
+    mcp_distinct_tools_count_in_period: int
+    mcp_distinct_servers_count_in_period: int
+    mcp_distinct_tool_callers_count_in_period: int
+    mcp_distinct_sessions_count_in_period: int
 
     # SDK usage (continued)
     openclaw_events_count_in_period: int
@@ -1063,6 +1072,41 @@ MCP_ANALYTICS_EVENT_METRICS: dict[str, str] = {
 WEB_MCP_RAW_EVENT_ROWS = "web_mcp_raw_event_rows"
 
 
+def _mcp_tool_call_quality_expressions(prop: Callable[[str], str]) -> dict[str, str]:
+    is_tool_call = "event = '$mcp_tool_call'"
+    is_error = f"{prop('$mcp_is_error')} = 'true'"
+    session = prop("$session_id")
+    server = prop("$mcp_server_name")
+    # Raw-SQL copy of EFFECTIVE_TOOL_SQL in products/mcp_analytics/backend/hogql_queries/base.py, so an exec call
+    # counts its inner tool.
+    tool = f"""coalesce(
+        nullIf({prop("$mcp_exec_tool_call_name")}, ''),
+        if({prop("$mcp_tool_name")} = 'exec' AND {prop("$mcp_exec_verb")} = 'call',
+           nullIf(nullIf({prop("$mcp_exec_target_tool")}, ''), 'unrecognized'), NULL),
+        {prop("$mcp_tool_name")}
+    )"""
+    # Raw rows, unlike the deduplicated event counts: duplicates are rare, and a uniqExact set per metric
+    # would multiply the query's memory.
+    return {
+        "mcp_tool_calls_with_intent": f"countIf({is_tool_call} AND {prop('$mcp_intent')} != '')",
+        "mcp_tool_calls_with_session": f"countIf({is_tool_call} AND {session} != '')",
+        # The MCP SDKs set distinct_id to the identified user, else a session ID, else 'anonymous'.
+        "mcp_identified_tool_calls": f"countIf({is_tool_call} AND distinct_id != 'anonymous' AND distinct_id != {session} AND distinct_id != {prop('$mcp_session_id')})",
+        "mcp_tool_calls_with_conversation": f"countIf({is_tool_call} AND {prop('$mcp_conversation_id')} != '')",
+        "mcp_tool_calls_with_client": f"countIf({is_tool_call} AND {prop('$mcp_client_name')} != '')",
+        "mcp_tool_calls_with_parameters": f"countIf({is_tool_call} AND {prop('$mcp_parameters')} != '')",
+        "mcp_errored_tool_calls": f"countIf({is_tool_call} AND {is_error})",
+        # Distinct counts are per team and split, and the report sums them, so a value seen in two teams counts twice.
+        "mcp_distinct_tools": f"uniqIf({tool}, {is_tool_call} AND {tool} != '')",
+        "mcp_distinct_servers": f"uniqIf({server}, {is_tool_call} AND {server} != '')",
+        "mcp_distinct_tool_callers": f"uniqIf(distinct_id, {is_tool_call})",
+        "mcp_distinct_sessions": f"uniqIf({session}, {is_tool_call} AND {session} != '')",
+    }
+
+
+MCP_TOOL_CALL_QUALITY_METRICS = tuple(_mcp_tool_call_quality_expressions(lambda name: ""))
+
+
 def _get_mcp_analytics_event_metric_counts(begin: datetime, end: datetime) -> dict[str, list[tuple[int, int]]]:
     """Keep MCP metrics on `events`, whose ORDER BY key matches their dedup expression.
 
@@ -1075,10 +1119,21 @@ def _get_mcp_analytics_event_metric_counts(begin: datetime, end: datetime) -> di
     library_expression, _ = get_property_string_expr(
         "events", "$lib", "'$lib'", "properties", use_new_events_schema=False
     )
-    metric_names = (*MCP_ANALYTICS_EVENT_METRICS.values(), "web_mcp_events", WEB_MCP_RAW_EVENT_ROWS)
+    quality_expressions = _mcp_tool_call_quality_expressions(
+        lambda name: get_property_string_expr("events", name, f"'{name}'", "properties", use_new_events_schema=False)[0]
+    )
+    metric_names = (
+        *MCP_ANALYTICS_EVENT_METRICS.values(),
+        "web_mcp_events",
+        WEB_MCP_RAW_EVENT_ROWS,
+        *quality_expressions,
+    )
     metric_expressions = ",\n            ".join(
         f"uniqExactIf(event_key, event = %({metric_name})s) AS {metric_name}"
         for metric_name in MCP_ANALYTICS_EVENT_METRICS.values()
+    )
+    quality_metric_expressions = ",\n            ".join(
+        f"{expression} AS {metric_name}" for metric_name, expression in quality_expressions.items()
     )
     # nosemgrep: clickhouse-fstring-param-audit - metric names and property expressions come from internal definitions
     query_template = f"""
@@ -1093,7 +1148,8 @@ def _get_mcp_analytics_event_metric_counts(begin: datetime, end: datetime) -> di
             team_id,
             {metric_expressions},
             uniqExactIf(event_key, is_web_mcp) AS web_mcp_events,
-            countIf(is_web_mcp) AS {WEB_MCP_RAW_EVENT_ROWS}
+            countIf(is_web_mcp) AS {WEB_MCP_RAW_EVENT_ROWS},
+            {quality_metric_expressions}
         FROM events
         PREWHERE timestamp >= %(begin)s AND timestamp < %(end)s
             AND startsWith(event, %(mcp_event_prefix)s)
@@ -1417,20 +1473,20 @@ def get_teams_with_heatmap_count_in_period(begin: datetime, end: datetime) -> li
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_credits_used_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Billed from the ReplayObservationUsage receipt ledger, the same source the in-product quota meter reads.
-    return get_replay_vision_credits_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.credits_used_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_observation_count_in_period(begin: datetime, end: datetime) -> list[tuple[int, int]]:
     # Counted from the same ReplayObservationUsage receipt ledger the credits sum over, so it stays consistent.
-    return get_replay_vision_observations_by_team(begin, end)
+    return [(row.team_id, row.total) for row in replay_vision_api.observations_billed_by_team(begin, end)]
 
 
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_replay_vision_spend_projection(begin: datetime, end: datetime) -> ReplayVisionSpendProjection:
-    spend_by_org = unreported_spend_by_org(report_cutoff=end)
+    spend_by_org = replay_vision_api.unreported_spend_by_org(report_cutoff=end)
     scanners: TeamUsageRows = []
     backfills: TeamUsageRows = []
     if not spend_by_org:
@@ -2436,6 +2492,10 @@ def combine_posthog_code_credits(token_credits: int, compute_credits: int) -> in
     return token_credits + compute_credits
 
 
+def combine_ai_credits(token_credits: int, compute_credits: int) -> int:
+    return token_credits + compute_credits
+
+
 @timed_log()
 @retry(tries=QUERY_RETRIES, delay=QUERY_RETRY_DELAY, backoff=QUERY_RETRY_BACKOFF)
 def get_teams_with_rows_synced_in_period(begin: datetime, end: datetime) -> list:
@@ -3402,6 +3462,7 @@ def _get_all_usage_data(period_start: datetime, period_end: datetime) -> dict[st
         "teams_with_mcp_resources_list_events_count_in_period": all_metrics["mcp_resources_list_events"],
         "teams_with_mcp_prompt_get_events_count_in_period": all_metrics["mcp_prompt_get_events"],
         "teams_with_mcp_prompts_list_events_count_in_period": all_metrics["mcp_prompts_list_events"],
+        **{f"teams_with_{metric}_count_in_period": all_metrics[metric] for metric in MCP_TOOL_CALL_QUALITY_METRICS},
         "teams_with_openclaw_events_count_in_period": all_metrics["openclaw_events"],
         "teams_with_opencode_events_count_in_period": all_metrics["opencode_events"],
         "teams_with_posthog_pi_events_count_in_period": all_metrics["posthog_pi_events"],
@@ -3457,12 +3518,8 @@ def _get_all_usage_data(period_start: datetime, period_end: datetime) -> dict[st
         "teams_with_ff_active_count": list(
             FeatureFlag.objects.filter(active=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
         ),
-        "teams_with_replay_vision_scanner_count": list(
-            ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
-        "teams_with_replay_vision_scanner_active_count": list(
-            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
-        ),
+        "teams_with_replay_vision_scanner_count": replay_vision_api.scanner_count_by_team(),
+        "teams_with_replay_vision_scanner_active_count": replay_vision_api.enabled_scanner_count_by_team(),
         **_replay_vision_spend_projection_rows(period_start, period_end),
         "teams_with_issues_created_total": [
             {"team_id": team_id, "total": total} for team_id, total in error_tracking_api.get_issue_counts_by_team()
@@ -3663,6 +3720,8 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
     ai_overage_bytes_in_period = all_data["teams_with_ai_overage_bytes_in_period"].get(team.id, 0)
     logs_bytes_in_period = all_data["teams_with_logs_bytes_in_period"].get(team.id, 0)
     apm_tracing_bytes_in_period = all_data["teams_with_apm_tracing_bytes_in_period"].get(team.id, 0)
+    # Absent from counter reports and query results saved before the key existed.
+    ai_compute_credits_used_in_period = all_data.get("teams_with_ai_compute_credits_used_in_period", {}).get(team.id, 0)
     return UsageReportCounters(
         event_count_in_period=all_data["teams_with_event_count_in_period"].get(team.id, 0),
         enhanced_persons_event_count_in_period=all_data["teams_with_enhanced_persons_event_count_in_period"].get(
@@ -3809,6 +3868,10 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
         mcp_prompts_list_events_count_in_period=all_data["teams_with_mcp_prompts_list_events_count_in_period"].get(
             team.id, 0
         ),
+        **{
+            f"{metric}_count_in_period": all_data[f"teams_with_{metric}_count_in_period"].get(team.id, 0)
+            for metric in MCP_TOOL_CALL_QUALITY_METRICS
+        },
         openclaw_events_count_in_period=all_data["teams_with_openclaw_events_count_in_period"].get(team.id, 0),
         opencode_events_count_in_period=all_data["teams_with_opencode_events_count_in_period"].get(team.id, 0),
         posthog_pi_events_count_in_period=all_data["teams_with_posthog_pi_events_count_in_period"].get(team.id, 0),
@@ -3850,7 +3913,10 @@ def _get_team_report(all_data: dict[str, Any], team: Team) -> UsageReportCounter
         business_knowledge_queries_in_period=all_data["teams_with_business_knowledge_queries_in_period"].get(
             team.id, 0
         ),
-        ai_credits_used_in_period=all_data["teams_with_ai_credits_used_in_period"].get(team.id, 0),
+        ai_credits_used_in_period=combine_ai_credits(
+            all_data["teams_with_ai_credits_used_in_period"].get(team.id, 0), ai_compute_credits_used_in_period
+        ),
+        ai_compute_credits_used_in_period=ai_compute_credits_used_in_period,
         signals_credits_used_in_period=all_data["teams_with_signals_credits_used_in_period"].get(team.id, 0),
         signals_spend_credits_used_in_period=all_data["teams_with_signals_spend_credits_used_in_period"].get(
             team.id, 0
@@ -4204,7 +4270,6 @@ def send_all_org_usage_reports(
     skip_capture_event: bool = False,
     organization_ids: Optional[list[str]] = None,
 ) -> None:
-
     are_usage_reports_disabled = posthoganalytics.feature_enabled("disable-usage-reports", "internal_billing_events")
     if are_usage_reports_disabled:
         posthoganalytics.capture_exception(Exception(f"Usage reports are disabled for {at}"))

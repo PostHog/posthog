@@ -1103,12 +1103,16 @@ export interface ExternalDataSourceSerializersApi {
      * * `wizard` - wizard
      * * `self_driving` - self_driving */
     created_via?: ExternalDataSourceCreatedViaEnumApi | null
+    /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
     readonly status: string
     client_secret: string
     account_id: string
     /** The source type (e.g. 'Postgres', 'Stripe'). */
     readonly source_type: string
-    /** @nullable */
+    /**
+     * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+     * @nullable
+     */
     readonly latest_error: string | null
     /**
      * @maxLength 100
@@ -1348,12 +1352,16 @@ export interface PatchedExternalDataSourceSerializersApi {
      * * `wizard` - wizard
      * * `self_driving` - self_driving */
     created_via?: ExternalDataSourceCreatedViaEnumApi | null
+    /** Sync status rolled up from the enabled tables: Failed, Billing limits, Billing limits too low, Paused, Running or Completed, strongest first. Paused when every table is disabled. Disabled tables never count. `system.data_warehouse_sources.status` applies the same rule. */
     readonly status?: string
     client_secret?: string
     account_id?: string
     /** The source type (e.g. 'Postgres', 'Stripe'). */
     readonly source_type?: string
-    /** @nullable */
+    /**
+     * The newest error among the source's enabled tables, with secrets redacted. Null when none has one.
+     * @nullable
+     */
     readonly latest_error?: string | null
     /**
      * @maxLength 100
@@ -1999,6 +2007,8 @@ export interface SourceConnectLinkApi {
     auth_method: AuthMethodEnumApi
     /** Full URL to share with the user. It opens the source's connection form in PostHog — credentials never pass through the agent or the chat. */
     connect_url: string
+    /** URL of the project's connect page without a source picked. It lists the sources PostHog found in the project's code and lets the user connect several in a row. Share it instead of one connect_url per source when the user has several to connect. */
+    index_url: string
     /** Next steps for the agent to relay to the user. */
     instructions: string
 }
@@ -2625,6 +2635,8 @@ export interface SourceConfigResponseApi {
     deprecatedVersions: SourceVersionDeprecationApi[]
     /** Change data capture engine, which picks the CDC setup form and status panel. Null when the source has no CDC. */
     cdcEngine?: CDCEngineApi | null
+    /** Whether the source can sync tables with xmin replication. Each table still needs a primary key and a physical `xmin` column, which the schema API checks per table. */
+    supportsXmin?: boolean
     /** Credential-free documented table catalog, empty for SQL and file sources with user-defined schemas. The public endpoint sets it; the wizard omits it to keep its payload small. */
     tables?: SourceDocumentedTableApi[] | null
 }
@@ -3378,10 +3390,21 @@ export type ExternalDataSourcesConnectLinkRetrieveParams = {
      */
     migration_item_id?: string
     /**
+     * Optional. 'index' makes the connect page create the source when the user saves, then return them to index_url. Can't be combined with migration_item_id.
+     */
+    return_to?: ExternalDataSourcesConnectLinkRetrieveReturnTo
+    /**
      * The source type to generate a connect link for (e.g. 'Stripe', 'Postgres', 'Hubspot').
      */
     source_type: string
 }
+
+export type ExternalDataSourcesConnectLinkRetrieveReturnTo =
+    (typeof ExternalDataSourcesConnectLinkRetrieveReturnTo)[keyof typeof ExternalDataSourcesConnectLinkRetrieveReturnTo]
+
+export const ExternalDataSourcesConnectLinkRetrieveReturnTo = {
+    Index: 'index',
+} as const
 
 export type ExternalDataSourcesOauthAccountsRetrieveParams = {
     /**
